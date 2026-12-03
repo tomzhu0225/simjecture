@@ -1809,5 +1809,17 @@
   "workspace.files.previous": "上一个文件",
   "workspace.files.next": "下一个文件",
   "workspace.swarm.viewAgents": "智能体",
-  "workspace.swarm.viewBoard": "看板"
+  "workspace.swarm.viewBoard": "看板",
+  "ui.rename-conversation": "重命名对话",
+  "ui.confirm-move-conversation": "是否确定将“{name}”移至项目“{target}”？",
+  "ui.confirm-ungroup-conversation": "是否确定将“{name}”移出项目，放回对话列表？不会删除任何文件。",
+  "ui.conversation-moved": "已移动对话",
+  "ui.drop-conversation-here": "将对话拖到这里可移出项目",
+  "ui.save": "保存",
+  "ui.conversation-menu-delete": "删除对话",
+  "ui.rename-project": "重命名项目",
+  "ui.delete-project-menu": "删除项目",
+  "ui.confirm-delete-project": "是否删除项目“{name}”？其中的对话及其文件会保留并移回对话列表。项目共享文件与设置会在本机归档，已有上下文快照不变。",
+  "ui.confirm-delete-project-hosted": "是否删除项目“{name}”？其中的对话及其文件会保留并移回对话列表。项目设置将被移除，已有上下文快照不变。",
+  "ui.project-deleted-kept-conversations": "项目已删除，对话已保留"
 }

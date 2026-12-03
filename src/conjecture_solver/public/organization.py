@@ -140,6 +140,24 @@ class Organization:
             )
         return self.collection(identifier) | {"files": []}
 
+    def delete_collection(self, identifier, confirm):
+        if confirm != identifier:
+            raise ValueError("Confirm the project before deleting it")
+        self.collection(identifier)
+        with self.store.connect(write=True) as db:
+            if db.execute(
+                "SELECT 1 FROM jobs JOIN projects ON jobs.project=projects.id "
+                "WHERE projects.collection=? AND jobs.status IN ('queued','running')",
+                (identifier,),
+            ).fetchone():
+                raise ValueError("Wait for current tasks before deleting the project")
+            db.execute("UPDATE projects SET collection=NULL WHERE collection=?", (identifier,))
+            db.execute(
+                "DELETE FROM hosted_collections WHERE id=? AND tenant=? AND workspace=?",
+                (identifier, self.tenant, self.workspace),
+            )
+        return {"id": identifier}
+
     def conversation(self, identifier):
         if not isinstance(identifier, str) or not 1 <= len(identifier) <= 100:
             raise ValueError("Invalid conversation identifier")

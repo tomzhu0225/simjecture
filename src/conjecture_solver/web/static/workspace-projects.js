@@ -47,6 +47,165 @@ window.WorkspaceProjects = (() => {
     $("collection-dialog").showModal();
     $("collection-name").focus();
   }
+  const dragType = "application/x-simjecture-conversation";
+  let dragging = null, moving = false;
+  let closeConversationMenu = () => {};
+  function conversationMenu(node, conversation, collection = false) {
+    function open(event) {
+      if (state.readonly) return;
+      event.preventDefault(); event.stopPropagation(); closeConversationMenu();
+      const menu = el("div", undefined, "conversation-context-menu");
+      menu.id = collection ? "collection-context-menu" : "conversation-context-menu";
+      menu.setAttribute("role", "menu");
+      menu.setAttribute("aria-label", conversation.name);
+      const renameItem = el("button", SimjectureI18n.t(collection ? "ui.rename-project" : "ui.rename-conversation"));
+      const deleteItem = el("button", SimjectureI18n.t(collection ? "ui.delete-project-menu" : "ui.conversation-menu-delete"), "conversation-menu-delete");
+      for (const item of [renameItem, deleteItem]) {
+        item.type = "button"; item.setAttribute("role", "menuitem"); item.tabIndex = -1;
+      }
+      menu.append(renameItem, deleteItem); document.body.append(menu);
+      const rect = node.getBoundingClientRect();
+      const keyboard = event.type === "keydown";
+      const x = keyboard ? rect.left : event.clientX;
+      const y = keyboard ? rect.bottom : event.clientY;
+      menu.style.left = `${Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4))}px`;
+      menu.style.top = `${Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4))}px`;
+      const events = new AbortController();
+      const close = (restore = false) => {
+        events.abort(); menu.remove();
+        if (restore && node.isConnected) (node.matches("button") ? node : node.querySelector("button"))?.focus();
+        closeConversationMenu = () => {};
+      };
+      closeConversationMenu = close;
+      renameItem.onclick = () => { close(); rename(conversation, collection); };
+      deleteItem.onclick = () => {
+        close();
+        if (collection) { deleteCollection(conversation); return; }
+        $("delete-form").dataset.project = conversation.id;
+        SimjectureI18n.content($("delete-name"), conversation.name);
+        SimjectureI18n.content($("delete-path"), conversation.path || conversation.id);
+        $("delete-error").hidden = true;
+        $("delete-dialog").showModal(); $("cancel-delete").focus();
+      };
+      document.addEventListener("pointerdown", e => {
+        if (!menu.contains(e.target)) close();
+      }, {capture:true, signal:events.signal});
+      document.addEventListener("keydown", e => {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+        else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+          e.preventDefault();
+          const items = [renameItem, deleteItem];
+          let index = items.indexOf(document.activeElement);
+          index = e.key === "Home" ? 0 : e.key === "End" ? 1 : (index + (e.key === "ArrowUp" ? -1 : 1) + 2) % 2;
+          items[index].focus();
+        } else if (e.key === "Tab") close(true);
+      }, {capture:true, signal:events.signal});
+      window.addEventListener("resize", () => close(), {signal:events.signal});
+      window.addEventListener("scroll", e => { if (!menu.contains(e.target)) close(); }, {capture:true, signal:events.signal});
+      window.addEventListener("hashchange", () => close(), {signal:events.signal});
+      window.addEventListener("blur", () => close(), {signal:events.signal});
+      renameItem.focus();
+    }
+    node.addEventListener("contextmenu", open);
+    node.addEventListener("keydown", event => {
+      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) open(event);
+    });
+  }
+  function draggable(node, conversation) {
+    conversationMenu(node, conversation);
+    node.draggable = !state.readonly && !conversation.running &&
+      !(state.project?.id === conversation.id && state.project.running);
+    node.addEventListener("dragstart", event => {
+      if (!node.draggable) { event.preventDefault(); return; }
+      dragging = conversation.id;
+      event.dataTransfer.setData(dragType, conversation.id);
+      event.dataTransfer.effectAllowed = "move";
+    });
+    node.addEventListener("dragend", () => {
+      dragging = null;
+      document.querySelectorAll(".conversation-drop-active").forEach(n => n.classList.remove("conversation-drop-active"));
+    });
+  }
+  function dropTarget(node, collection = null) {
+    const allowed = event => !state.readonly && !moving &&
+      Array.from(event.dataTransfer.types).includes(dragType);
+    node.ondragover = event => {
+      if (!allowed(event)) return;
+      event.preventDefault(); event.stopPropagation();
+      event.dataTransfer.dropEffect = "move";
+      node.classList.add("conversation-drop-active");
+    };
+    node.ondragleave = event => {
+      if (!node.contains(event.relatedTarget)) node.classList.remove("conversation-drop-active");
+    };
+    node.ondrop = async event => {
+      node.classList.remove("conversation-drop-active");
+      if (!allowed(event)) return;
+      event.preventDefault(); event.stopPropagation();
+      const id = event.dataTransfer.getData(dragType);
+      if (id !== dragging) return;
+      const conversation = state.projects.find(p => p.id === id);
+      if (!conversation || conversation.running || (conversation.collection || null) === collection) return;
+      const target = collection ? collections.find(c => c.id === collection)?.name : null;
+      const message = collection
+        ? SimjectureI18n.t("ui.confirm-move-conversation", {name:conversation.name, target})
+        : SimjectureI18n.t("ui.confirm-ungroup-conversation", {name:conversation.name});
+      moving = true;
+      try {
+        if (!window.confirm(message)) return;
+        const result = await api("assign-collection", {project:id, collection});
+        if (state.project?.id === id) state.project = result;
+        await reloadProjects();
+        if (state.view === "collection") select(selected, false);
+        toast(SimjectureI18n.t("ui.conversation-moved"));
+      } catch (error) { toast(error.message, true); }
+      finally { moving = false; dragging = null; }
+    };
+  }
+  async function deleteCollection(collection) {
+    if (state.readonly || !window.confirm(SimjectureI18n.t(
+      hosted ? "ui.confirm-delete-project-hosted" : "ui.confirm-delete-project",
+      {name:collection.name}))) return;
+    try {
+      await api("delete-collection", {id:collection.id, confirm:collection.id});
+      if (state.project?.collection === collection.id) await refreshProject();
+      if (selected === collection.id) selected = null;
+      await reloadProjects();
+      if (state.view === "collection") { location.hash = "home"; view("home"); }
+      toast(SimjectureI18n.t("ui.project-deleted-kept-conversations"));
+    } catch (error) { toast(error.message, true); }
+  }
+  function rename(conversation, collection = false) {
+    if (state.readonly || document.getElementById("rename-conversation-dialog")) return;
+    const dialog = el("dialog", undefined, "organization-dialog");
+    dialog.id = "rename-conversation-dialog";
+    const form = el("form");
+    const label = el("label", SimjectureI18n.t(collection ? "ui.rename-project" : "ui.rename-conversation"));
+    const input = el("input"); input.id = "rename-conversation-name";
+    label.htmlFor = input.id; input.value = conversation.name; input.maxLength = collection ? (hosted ? 100 : 160) : 200; input.required = true;
+    const error = el("p", ""); error.setAttribute("role", "alert");
+    const save = el("button", SimjectureI18n.t("ui.save")); save.type = "submit";
+    const cancel = el("button", SimjectureI18n.t("ui.cancel")); cancel.type = "button";
+    cancel.onclick = () => dialog.close();
+    form.append(label, input, error, save, cancel); dialog.append(form); document.body.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove());
+    form.onsubmit = async event => {
+      event.preventDefault(); save.disabled = true;
+      try {
+        const result = collection
+          ? await api("collections", {id:conversation.id, name:input.value,
+              description:conversation.description || "", instructions:conversation.instructions || ""})
+          : await api("rename-conversation", {project:conversation.id, name:input.value});
+        if (!collection && state.project?.id === conversation.id) state.project = result;
+        await reloadProjects();
+        if (state.project?.id === conversation.id) renderProject(true);
+        if (state.view === "collection") select(selected, false);
+        dialog.close();
+      } catch (e) { error.textContent = e.message; }
+      finally { save.disabled = false; }
+    };
+    dialog.showModal(); input.focus(); input.select();
+  }
   function init(data) {
     enabled = !!data.workspaces;
     if (!enabled) return;
@@ -114,8 +273,13 @@ window.WorkspaceProjects = (() => {
     for (const collection of collections) {
       const button = el("button", undefined, "collection-link"); button.append(el("span", "▱"), el("span", collection.name));
       button.classList.toggle("selected", selected === collection.id); button.onclick = () => select(collection.id);
+      conversationMenu(button, collection, true);
+      dropTarget(button, collection.id);
       $("collection-list").append(button);
     }
+    dropTarget($("conversation-drop-target"));
+    SimjectureI18n.attribute($("conversation-drop-target"), "title", () => SimjectureI18n.t("ui.drop-conversation-here"));
+    dropTarget($("project-list"));
     const current = collections.find(c => c.id === selected);
     $("home-collection").hidden = !current;
     SimjectureI18n.content($("home-collection"), current ? `▱ ${current.name}` : "");
@@ -136,6 +300,7 @@ window.WorkspaceProjects = (() => {
     for (const conversation of state.projects.filter(p => p.collection === id)) {
       const button = el("button", undefined, "collection-conversation");
       button.append(el("span", conversation.name), el("small", SimjectureI18n.live(() => SimjectureI18n.t("ui.studies-2", {p0: conversation.studies.length}))));
+      draggable(button, conversation);
       button.onclick = () => openProject(conversation.id).catch(e => toast(e.message, true));
       $("collection-conversations").append(button);
     }
@@ -150,5 +315,5 @@ window.WorkspaceProjects = (() => {
     $("collection-new-chat").disabled = state.readonly;
     render(); return true;
   }
-  return {init, update, render, select, selected:() => selected, setSelected:id => {selected=id || null; render();}};
+  return {init, update, render, select, draggable, rename, selected:() => selected, setSelected:id => {selected=id || null; render();}};
 })();
