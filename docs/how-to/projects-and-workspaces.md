@@ -28,6 +28,25 @@ The project overview shows its conversations and shared files. Start a conversat
 there to include it in the project. For an existing conversation, use the **Project**
 selector below its title. Choose **No project** to remove that membership.
 
+On desktop, drag a conversation from the sidebar onto a project. The destination
+highlights while you hover; confirm the move or cancel to keep its membership.
+To move out, drag a conversation from the project overview onto the sidebar's
+**Conversations** heading or list and confirm. This removes membership without
+deleting messages or files. The sidebar continues to list all conversations.
+The selector remains available for touch and keyboard use.
+
+Right-click a conversation in the sidebar or project overview for **Rename
+conversation** and **Delete conversation**. Renaming saves a trimmed, single-line
+name of up to 200 characters without another confirmation; its ID, storage path,
+messages and study records stay the same. Deletion still opens a confirmation
+that includes the conversation name and files. These actions have no permanent
+inline buttons. With a conversation focused, use **Shift+F10** or the keyboard's
+Menu key to open the menu, arrow keys to select, and **Esc** to dismiss it.
+
+![Conversation context menu on desktop](../_static/conversation-management/desktop.png)
+
+![Conversation context menu in a narrow viewport](../_static/conversation-management/narrow.png)
+
 Shared files are explicit uploads, not an automatic scan of your computer. Each
 upload is limited to 20 MB. Larger files may be placed directly in the project's
 `files/` directory shown by the CLI. The complete shared input set is limited to
@@ -44,6 +63,13 @@ experiment contracts and independent review.
 Project membership does not move conversation directories or rewrite historical
 study records. Moving is blocked while the interactive agent is working. A running
 autonomous study retains its launch context.
+
+Right-click a project in the sidebar to **Rename project** or **Delete project**.
+Renaming keeps its shared instructions and files. Deletion asks for confirmation
+and moves its conversations back to the ungrouped list, preserving their files
+and historical context snapshots. Local project files and settings are archived
+under `.workspace/deleted-collections/`; hosted project settings are removed.
+Wait for active conversation turns (or hosted queued/running tasks) before deleting.
 
 ## CLI and external agents
 
@@ -140,9 +166,10 @@ existing study controls.
 The local HTTP counterparts are under `/api/workspace/`. Append
 `?workspace=WORKSPACE_ID` to every scoped request. `GET bootstrap` returns spaces,
 collections and conversations; `GET collection?id=PROJECT_ID` returns shared
-context. `POST workspaces`, `collections`, `assign-collection` and
-`collection-file` create spaces, create/update projects, change conversation
-membership, and upload base64-encoded files. Existing conversation APIs keep
+context. `POST workspaces`, `collections`, `delete-collection`, `assign-collection`,
+`rename-conversation` and `collection-file` create spaces, create/update/delete
+projects, change conversation membership or display names, and upload
+base64-encoded files. Existing conversation APIs keep
 their historical `project` names for compatibility. Mutations require the local
 control token, and read-only servers reject them.
 

@@ -1809,5 +1809,21 @@
   "workspace.files.previous": "Previous file",
   "workspace.files.next": "Next file",
   "workspace.swarm.viewAgents": "Agents",
-  "workspace.swarm.viewBoard": "Board"
+  "workspace.swarm.viewBoard": "Board",
+  "ui.rename-conversation": "Rename conversation",
+  "ui.confirm-move-conversation": "Move “{name}” to project “{target}”?",
+  "ui.confirm-ungroup-conversation": "Remove “{name}” from its project and keep it in Conversations? No files will be deleted.",
+  "ui.conversation-moved": "Conversation moved",
+  "ui.drop-conversation-here": "Drop a conversation here to remove it from its project",
+  "ui.save": "Save",
+  "ui.conversation-menu-delete": "Delete conversation",
+  "ui.rename-project": "Rename project",
+  "ui.delete-project-menu": "Delete project",
+  "ui.confirm-delete-project": "Delete project “{name}”? Conversations and their files will be kept and ungrouped. Shared project files and settings will be archived locally. Existing context snapshots are preserved.",
+  "ui.confirm-delete-project-hosted": "Delete project “{name}”? Conversations and their files will be kept and ungrouped. Project settings will be removed; existing context snapshots are preserved.",
+  "ui.project-deleted-kept-conversations": "Project deleted; conversations kept",
+  "ui.move-conversation": "Move conversation",
+  "ui.remove-from-project": "Remove from project",
+  "ui.move": "Move",
+  "ui.remove": "Remove"
 }

@@ -596,6 +596,10 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                 )
             elif endpoint == "collections":
                 result = workspace.save_collection(payload)
+            elif endpoint == "delete-collection":
+                result = workspace.delete_collection(payload.get("id"), payload.get("confirm"))
+            elif endpoint == "rename-conversation":
+                result = workspace.rename_conversation(payload.get("project"), payload.get("name"))
             elif endpoint == "assign-collection":
                 result = workspace.assign_collection(
                     payload.get("project"), payload.get("collection")

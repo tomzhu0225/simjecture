@@ -4,6 +4,14 @@ This project follows semantic versioning. Dates use ISO 8601.
 
 ## Unreleased
 
+- Organize existing conversations by dragging them to a highlighted project or
+  back to Conversations, with confirmation before changing membership. Add a
+  right-click menu for renaming and deleting conversations without inline action
+  buttons; renaming preserves IDs, files and history, and deletion still requires
+  confirmation. Add project rename/delete context menus; deleting a project
+  ungroups its conversations and archives local shared files. Support keyboard
+  menus with Shift+F10 and Escape.
+
 - Fix new conversations with long Chinese and other multibyte titles failing
   with `File name too long`. Bound generated folder names by UTF-8 bytes and
   use short temporary filenames for private connection records, including

@@ -21,6 +21,17 @@ DEFAULT_SPACE = "personal"
 MAX_CONTEXT_BYTES = 512 * 1024**2
 
 
+def conversation_name(name):
+    if not isinstance(name, str):
+        raise ValueError("Conversation name must contain 1 to 200 characters")
+    cleaned = name.strip()
+    if not cleaned or len(cleaned) > 200:
+        raise ValueError("Conversation name must contain 1 to 200 characters")
+    if any(ord(c) < 32 or ord(c) == 127 or c in "\u0085\u2028\u2029" for c in cleaned):
+        raise ValueError("Conversation name must be a single line")
+    return cleaned
+
+
 def identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", value):
         raise ValueError("Supply a valid workspace or project ID")
@@ -156,6 +167,46 @@ class ProjectCollections:
             record.update(values, updated_at=time.time())
             put(path / "collection.json", record)
         return self.collection(record["id"])
+
+    def delete_collection(self, key, confirm):
+        if not isinstance(key, str) or confirm != key:
+            raise ValueError("Confirm the project before deleting it")
+        with self.lock():
+            path = self.collection_path(key)
+            members = [p for p in self.projects() if p.get("collection") == key]
+            if any(self.project(p["id"])["running"] for p in members):
+                raise ValueError("Wait for active conversation turns before deleting the project")
+            archive = self.root / "deleted-collections"
+            if archive.is_symlink():
+                raise ValueError("Linked archive storage is not supported")
+            archive.mkdir(exist_ok=True, mode=0o700)
+            target = archive / (key + "-" + uuid.uuid4().hex[:12])
+            changed = []
+            try:
+                for member in members:
+                    record_path = self.directory(member["id"]) / "project.json"
+                    record = read(record_path)
+                    changed.append((record_path, record))
+                    put(record_path, record | {"collection": None, "previous_collection": key,
+                                              "updated_at": time.time()})
+                path.rename(target)
+            except Exception:
+                for record_path, original in changed:
+                    put(record_path, original)
+                raise
+        return {"id": key, "conversations_kept": len(members), "archived_path": str(target)}
+
+    def rename_conversation(self, conversation, name):
+        if not isinstance(conversation, str):
+            raise ValueError("Unknown project")
+        name = conversation_name(name)
+        with self.lock():
+            path = self.directory(conversation) / "project.json"
+            record = read(path)
+            record["name"] = name
+            record["updated_at"] = time.time()
+            put(path, record)
+        return self.project(conversation)
 
     def assign_collection(self, conversation, collection):
         # Assignment affects future context only; old receipts and paths stay intact.

@@ -717,14 +717,20 @@ def test_theme_and_confirmed_conversation_deletion(tmp_path):
             playwright.expect(page.locator("html")).to_have_attribute("data-theme", "dark")
             page.locator("#chat-input").wait_for()
             page.screenshot(path="artifacts/workspace-preview/dark-theme.png", full_page=True)
-            page.get_by_role(
-                "button", name="Delete conversation: Disposable theme preview", exact=True
+            page.locator("#project-list .project-link").filter(
+                has_text="Disposable theme preview"
+            ).click(button="right")
+            page.locator("#conversation-context-menu").get_by_role(
+                "menuitem", name="Delete conversation", exact=True
             ).click()
             playwright.expect(page.locator("#delete-path")).to_have_text(str(directory))
             page.get_by_role("button", name="Cancel", exact=True).click()
             assert directory.exists()
-            page.get_by_role(
-                "button", name="Delete conversation: Disposable theme preview", exact=True
+            page.locator("#project-list .project-link").filter(
+                has_text="Disposable theme preview"
+            ).click(button="right")
+            page.locator("#conversation-context-menu").get_by_role(
+                "menuitem", name="Delete conversation", exact=True
             ).click()
             page.get_by_role("button", name="Delete conversation and files", exact=True).click()
             page.locator("#delete-dialog").wait_for(state="hidden")

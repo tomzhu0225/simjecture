@@ -492,20 +492,8 @@ function renderProjects() {
     button.onclick = () =>
       openProject(project.id).catch((e) => toast(e.message, true));
     const row = el("div", undefined, "conversation-row");
-    const remove = el("button", "×", "delete-conversation");
-    remove.type = "button";
-    SimjectureI18n.attribute(remove, "title", () => SimjectureI18n.t("ui.delete-conversation-and-files"));
-    SimjectureI18n.attribute(remove, "aria-label", () => SimjectureI18n.t("ui.delete-conversation", {p0: project.name}));
-    remove.disabled = state.readonly;
-    remove.onclick = () => {
-      $("delete-form").dataset.project = project.id;
-      SimjectureI18n.content($("delete-name"), project.name);
-      SimjectureI18n.content($("delete-path"), project.path || project.id);
-      $("delete-error").hidden = true;
-      $("delete-dialog").showModal();
-      $("cancel-delete").focus();
-    };
-    row.append(button, remove);
+    globalThis.WorkspaceProjects?.draggable(row, project);
+    row.append(button);
     $("project-list").append(row);
   }
   globalThis.WorkspaceProjects?.render();
@@ -2675,7 +2663,8 @@ setInterval(async () => {
   if (polling || !state.token) return;
   polling = true;
   try {
-    if (!hosted && ++organizationTicks % 5 === 0) await reloadProjects();
+    if (!hosted && ++organizationTicks % 5 === 0 && !globalThis.WorkspaceProjects?.isInteracting?.())
+      await reloadProjects();
     if (state.view === "project" && state.project) {
       const id = state.project.id;
       const pendingAgentWrite = agentWrite;
@@ -2738,10 +2727,12 @@ $("delete-form").onsubmit = async (event) => {
       state.project = null;
       state.messageRevision = "";
       $("sidebar-simulations").hidden = true;
-      view("home");
+      if (state.view === "project") view("home");
     }
     $("delete-dialog").close();
     await reloadProjects();
+    if (state.view === "collection")
+      globalThis.WorkspaceProjects?.select(globalThis.WorkspaceProjects.selected(), false);
     toast(SimjectureI18n.live(() => SimjectureI18n.known("ui.conversation-deleted-response", result.message) || SimjectureI18n.t("ui.conversation-and-saved-folders-deleted")));
   } catch (error) {
     SimjectureI18n.content($("delete-error"), error.message);

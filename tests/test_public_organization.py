@@ -307,3 +307,69 @@ def test_pending_deletion_hides_index_before_files_are_erased(app, monkeypatch):
     assert client.get(endpoint("knowledge-read") + "&id=" + reference["id"]).status_code == 404
     with app.state.store.connect() as db:
         assert db.execute("SELECT count(*) FROM knowledge_passages").fetchone()[0] > 0
+
+
+def test_rename_conversation_enforces_account_and_workspace_ownership(app):
+    first, second = member(app), member(app, 456)
+    space = first.post(endpoint("workspaces"), json={"name": "Lab"}).json()["id"]
+    conversation = create_conversation(first, space)
+    values = {"project": conversation["id"], "name": "Renamed <literal>"}
+    assert first.post(endpoint("rename-conversation", space), json=values).status_code == 200
+    assert (
+        first.get(endpoint("project", space) + "&id=" + conversation["id"]).json()["name"]
+        == "Renamed <literal>"
+    )
+    assert first.post(endpoint("rename-conversation"), json=values).status_code == 404
+    assert second.post(endpoint("rename-conversation"), json=values).status_code == 404
+    for name in ("", "a\nb", "x" * 201):
+        assert (
+            first.post(
+                endpoint("rename-conversation", space), json=values | {"name": name}
+            ).status_code
+            == 400
+        )
+    assert (
+        first.post(
+            endpoint("rename-conversation", space), json=values | {"owner": "other"}
+        ).status_code
+        == 400
+    )
+
+
+def test_delete_project_keeps_conversations_and_checks_scope(app):
+    guest = session(app)
+    first, second = member(app), member(app, 456)
+    space = first.post(endpoint("workspaces"), json={"name": "Lab"}).json()["id"]
+    group = first.post(
+        endpoint("collections", space),
+        json={"name": "Project", "description": "Shared summary", "instructions": "Keep guidance"},
+    ).json()
+    renamed = first.post(
+        endpoint("collections", space), json={"id": group["id"], "name": "Renamed project"}
+    ).json()
+    assert renamed["description"] == "Shared summary"
+    assert renamed["instructions"] == "Keep guidance"
+    conversation = create_conversation(first, space, collection=group["id"])
+    values = {"id": group["id"], "confirm": group["id"]}
+    assert guest.post(endpoint("delete-collection"), json=values).status_code == 403
+    assert second.post(endpoint("delete-collection"), json=values).status_code == 404
+    assert first.post(endpoint("delete-collection"), json=values).status_code == 404
+    assert (
+        first.post(
+            endpoint("delete-collection", space), json=values | {"confirm": "wrong"}
+        ).status_code
+        == 400
+    )
+    queued = first.post(
+        endpoint("message", space), json={"project": conversation["id"], "message": "Busy turn"}
+    )
+    assert queued.status_code == 200
+    assert first.post(endpoint("delete-collection", space), json=values).status_code == 400
+    app.state.store.update(
+        queued.json()["id"], status="completed", finished=time.time(), summary="ok"
+    )
+    assert first.post(endpoint("delete-collection", space), json=values).status_code == 200
+    assert first.get(endpoint("bootstrap", space)).json()["collections"] == []
+    result = first.get(endpoint("project", space) + "&id=" + conversation["id"]).json()
+    assert result["name"] == conversation["name"]
+    assert result["collection"] is None

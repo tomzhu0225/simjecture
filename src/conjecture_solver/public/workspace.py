@@ -699,11 +699,28 @@ class HostedWorkspace:
             return organization.create_workspace(values)
         if name == "collections":
             return organization.save_collection(values)
+        if name == "delete-collection":
+            if set(values) != {"id", "confirm"}:
+                raise ValueError("Choose and confirm a project")
+            return organization.delete_collection(values["id"], values["confirm"])
         if name == "assign-collection":
             if set(values) != {"project", "collection"}:
                 raise ValueError("Choose a conversation and project")
             organization.assign(values["project"], values["collection"])
             return self.project(values["project"], owner)
+        if name == "rename-conversation":
+            from ..workspace_projects import conversation_name
+
+            if set(values) != {"project", "name"}:
+                raise ValueError("Choose a conversation and name")
+            project = organization.conversation(values["project"])
+            title = conversation_name(values["name"])
+            with self.store.connect(write=True) as db:
+                db.execute(
+                    "UPDATE projects SET name=? WHERE id=? AND workspace=? AND deleting=0",
+                    (title, project["id"], space),
+                )
+            return self.project(project["id"], owner)
         if name.startswith("knowledge-"):
             from .knowledge import HostedKnowledge
 

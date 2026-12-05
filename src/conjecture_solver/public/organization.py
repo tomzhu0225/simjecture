@@ -108,12 +108,23 @@ class Organization:
             raise ValueError("Unsupported project field")
         identifier = values.get("id")
         if identifier:
-            self.collection(identifier)
+            existing = self.collection(identifier)
         else:
+            existing = None
             identifier = "project-" + secrets.token_hex(12)
         name = text(values.get("name"), "Project name", 100)
-        description = text(values.get("description", ""), "Description", 4000, optional=True)
-        instructions = text(values.get("instructions", ""), "Instructions", 12000, optional=True)
+        description = text(
+            values.get("description", existing["description"] if existing else ""),
+            "Description",
+            4000,
+            optional=True,
+        )
+        instructions = text(
+            values.get("instructions", existing["instructions"] if existing else ""),
+            "Instructions",
+            12000,
+            optional=True,
+        )
         with self.store.connect(write=True) as db:
             if (
                 not values.get("id")
@@ -139,6 +150,29 @@ class Organization:
                 ),
             )
         return self.collection(identifier) | {"files": []}
+
+    def delete_collection(self, identifier, confirm):
+        self.require_member()
+        if not isinstance(identifier, str) or confirm != identifier:
+            raise ValueError("Confirm the project before deleting it")
+        self.collection(identifier)
+        with self.store.connect(write=True) as db:
+            if db.execute(
+                "SELECT 1 FROM jobs JOIN projects ON jobs.project=projects.id "
+                "WHERE projects.collection=? AND projects.workspace=? "
+                "AND jobs.status IN ('queued','running')",
+                (identifier, self.workspace),
+            ).fetchone():
+                raise ValueError("Wait for current tasks before deleting the project")
+            db.execute(
+                "UPDATE projects SET collection=NULL WHERE collection=? AND workspace=?",
+                (identifier, self.workspace),
+            )
+            db.execute(
+                "DELETE FROM hosted_collections WHERE id=? AND tenant=? AND workspace=?",
+                (identifier, self.tenant, self.workspace),
+            )
+        return {"id": identifier}
 
     def conversation(self, identifier):
         if not isinstance(identifier, str) or not 1 <= len(identifier) <= 100:
