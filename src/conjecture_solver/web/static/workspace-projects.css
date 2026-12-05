@@ -105,18 +105,26 @@
 
 /* Conversation organization: highlight the active destination. */
 .conversation-drop-active { outline: 2px solid #79a8ff !important; outline-offset: -2px; background: #79a8ff30 !important; border-radius: 8px; }
-[draggable="true"] { cursor: grab; }
+#conversation-drop-target.conversation-drop-active { padding: 4px 8px; margin-inline: 2px; outline-offset: 0; }
+.conversation-row[draggable="true"], .collection-conversation[draggable="true"] { cursor: grab; }
+.conversation-row[draggable="true"]:active, .collection-conversation[draggable="true"]:active { cursor: grabbing; }
 .conversation-context-menu {
-  position: fixed; z-index: 10000; display: grid; min-width: 170px;
+  position: fixed; z-index: 10000; display: grid; gap: 2px; min-width: 170px;
   max-width: calc(100vw - 8px); padding: 5px; border: 1px solid var(--line);
-  border-radius: 10px; background: var(--paper); color: var(--ink);
-  box-shadow: 0 6px 24px #0004;
+  border-radius: 10px; background: var(--surface-raised, var(--white)); color: var(--ink);
+  box-shadow: 0 8px 28px #0004;
 }
 .conversation-context-menu button {
   border: 0; background: transparent; color: inherit; padding: 9px 12px;
   border-radius: 6px; text-align: left; font-size: 14px; cursor: pointer;
 }
-.conversation-context-menu button:hover, .conversation-context-menu button:focus-visible {
+.conversation-context-menu button:hover { background: var(--soft); }
+.conversation-context-menu button:focus-visible {
   background: var(--soft); outline: 2px solid var(--accent); outline-offset: -2px;
 }
 .conversation-context-menu .conversation-menu-delete { color: #c64343; }
+:root[data-theme="dark"] .conversation-context-menu .conversation-menu-delete { color: #ff8a8a; }
+.organization-dialog .organization-confirm-message { margin: 16px 0 0; line-height: 1.6; overflow-wrap: anywhere; }
+.organization-dialog .form-actions { justify-content: flex-end; margin-top: 14px; }
+.organization-dialog .form-error { margin: 0; font-size: 13px; }
+.organization-dialog .form-error[hidden] { display: none; }

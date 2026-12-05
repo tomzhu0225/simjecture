@@ -2663,7 +2663,8 @@ setInterval(async () => {
   if (polling || !state.token) return;
   polling = true;
   try {
-    if (!hosted && ++organizationTicks % 5 === 0) await reloadProjects();
+    if (!hosted && ++organizationTicks % 5 === 0 && !globalThis.WorkspaceProjects?.isInteracting?.())
+      await reloadProjects();
     if (state.view === "project" && state.project) {
       const id = state.project.id;
       const pendingAgentWrite = agentWrite;
@@ -2726,10 +2727,12 @@ $("delete-form").onsubmit = async (event) => {
       state.project = null;
       state.messageRevision = "";
       $("sidebar-simulations").hidden = true;
-      view("home");
+      if (state.view === "project") view("home");
     }
     $("delete-dialog").close();
     await reloadProjects();
+    if (state.view === "collection")
+      globalThis.WorkspaceProjects?.select(globalThis.WorkspaceProjects.selected(), false);
     toast(SimjectureI18n.live(() => SimjectureI18n.known("ui.conversation-deleted-response", result.message) || SimjectureI18n.t("ui.conversation-and-saved-folders-deleted")));
   } catch (error) {
     SimjectureI18n.content($("delete-error"), error.message);

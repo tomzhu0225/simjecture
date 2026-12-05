@@ -43,20 +43,28 @@ def test_conversation_organization(tmp_path):
             target = page.locator("#collection-list .collection-link").filter(
                 has_text="Destination"
             )
-            # Hovering a destination must show its outline, then cancel must preserve assignment.
+            # Hovering a no-op destination must not highlight; a valid destination highlights,
+            # and cancelling the confirmation modal preserves assignment.
             data = page.evaluate_handle("new DataTransfer()")
             row.dispatch_event("dragstart", {"dataTransfer": data})
+            page.locator("#conversation-drop-target").dispatch_event(
+                "dragover", {"dataTransfer": data}
+            )
+            expect(page.locator("#conversation-drop-target")).not_to_have_class(
+                "sidebar-label conversation-drop-active"
+            )
             target.dispatch_event("dragover", {"dataTransfer": data})
             expect(target).to_have_class("collection-link conversation-drop-active")
-            page.once("dialog", lambda d: d.dismiss())
             target.dispatch_event("drop", {"dataTransfer": data})
+            expect(page.locator("#organization-confirm-dialog")).to_be_visible()
+            page.locator("#organization-confirm-cancel").click()
+            expect(page.locator("#organization-confirm-dialog")).to_have_count(0)
             assert w.project(id).get("collection") is None
             row.dispatch_event("dragend", {"dataTransfer": data})
-            page.once("dialog", lambda d: d.accept())
             row.drag_to(target)
-            page.wait_for_function(
-                'document.querySelector("#project-list .conversation-row") !== null'
-            )
+            expect(page.locator("#organization-confirm-dialog")).to_be_visible()
+            page.locator("#organization-confirm-accept").click()
+            expect(page.locator("#organization-confirm-dialog")).to_have_count(0)
             for _ in range(100):
                 if w.project(id).get("collection") == group["id"]:
                     break
@@ -69,8 +77,10 @@ def test_conversation_organization(tmp_path):
                 has_text="Drag me"
             )
             card.wait_for()
-            page.once("dialog", lambda d: d.accept())
             card.drag_to(page.locator("#conversation-drop-target"))
+            expect(page.locator("#organization-confirm-dialog")).to_be_visible()
+            page.locator("#organization-confirm-accept").click()
+            expect(page.locator("#organization-confirm-dialog")).to_have_count(0)
             expect(
                 page.locator("#collection-conversations .collection-conversation")
             ).to_have_count(0)
@@ -135,10 +145,13 @@ def test_conversation_organization(tmp_path):
                 page.screenshot(path=str(root / f"menu-{name}.png"))
                 page.keyboard.press("Escape")
             page.set_viewport_size({"width": 1440, "height": 1000})
-            title.click(button="right")
+            page.locator("#collection-conversations .collection-conversation").click(button="right")
             page.locator("#conversation-context-menu .conversation-menu-delete").click()
             page.locator("#confirm-delete").click()
             expect(page.locator("#project-list .project-link")).to_have_count(0)
+            expect(
+                page.locator("#collection-conversations .collection-conversation")
+            ).to_have_count(0)
             assert not directory.exists()
             assert not errors, errors
             browser.close()

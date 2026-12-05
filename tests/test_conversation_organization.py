@@ -11,7 +11,9 @@ from conjecture_solver.web.server import create_server
 from conjecture_solver.workspace_projects import WorkspaceDirectory
 
 
-@pytest.mark.parametrize("name", [None, 7, [], "", "  ", "x" * 201, "a\nb", "a\x00b"])
+@pytest.mark.parametrize(
+    "name", [None, 7, [], "", "  ", "x" * 201, "a\nb", "a\x00b", "a\x7fb", "a\u2028b"]
+)
 def test_rename_rejects_invalid_names_without_writing(tmp_path, name):
     workspace = WorkspaceDirectory(tmp_path).open()
     conversation = workspace.create({"name": "Original"})
@@ -64,6 +66,10 @@ def test_rename_http_requires_token_workspace_and_write_access(tmp_path):
                 c.post(
                     "/api/workspace/rename-conversation", json=values, headers=headers
                 ).status_code
+                == 400
+            )
+            assert (
+                c.post(route, json={"project": 123, "name": "Bad id"}, headers=headers).status_code
                 == 400
             )
             assert workspace.project(conversation["id"])["name"] == "Renamed"

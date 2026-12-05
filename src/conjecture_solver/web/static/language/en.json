@@ -1821,5 +1821,9 @@
   "ui.delete-project-menu": "Delete project",
   "ui.confirm-delete-project": "Delete project “{name}”? Conversations and their files will be kept and ungrouped. Shared project files and settings will be archived locally. Existing context snapshots are preserved.",
   "ui.confirm-delete-project-hosted": "Delete project “{name}”? Conversations and their files will be kept and ungrouped. Project settings will be removed; existing context snapshots are preserved.",
-  "ui.project-deleted-kept-conversations": "Project deleted; conversations kept"
+  "ui.project-deleted-kept-conversations": "Project deleted; conversations kept",
+  "ui.move-conversation": "Move conversation",
+  "ui.remove-from-project": "Remove from project",
+  "ui.move": "Move",
+  "ui.remove": "Remove"
 }

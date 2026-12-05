@@ -22,11 +22,14 @@ MAX_CONTEXT_BYTES = 512 * 1024**2
 
 
 def conversation_name(name):
-    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 200:
+    if not isinstance(name, str):
         raise ValueError("Conversation name must contain 1 to 200 characters")
-    if any(ord(c) < 32 for c in name.strip()):
+    cleaned = name.strip()
+    if not cleaned or len(cleaned) > 200:
+        raise ValueError("Conversation name must contain 1 to 200 characters")
+    if any(ord(c) < 32 or ord(c) == 127 or c in "\u0085\u2028\u2029" for c in cleaned):
         raise ValueError("Conversation name must be a single line")
-    return name.strip()
+    return cleaned
 
 
 def identifier(value):
@@ -166,7 +169,7 @@ class ProjectCollections:
         return self.collection(record["id"])
 
     def delete_collection(self, key, confirm):
-        if confirm != key:
+        if not isinstance(key, str) or confirm != key:
             raise ValueError("Confirm the project before deleting it")
         with self.lock():
             path = self.collection_path(key)
@@ -194,6 +197,8 @@ class ProjectCollections:
         return {"id": key, "conversations_kept": len(members), "archived_path": str(target)}
 
     def rename_conversation(self, conversation, name):
+        if not isinstance(conversation, str):
+            raise ValueError("Unknown project")
         name = conversation_name(name)
         with self.lock():
             path = self.directory(conversation) / "project.json"

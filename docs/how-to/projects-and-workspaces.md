@@ -166,9 +166,10 @@ existing study controls.
 The local HTTP counterparts are under `/api/workspace/`. Append
 `?workspace=WORKSPACE_ID` to every scoped request. `GET bootstrap` returns spaces,
 collections and conversations; `GET collection?id=PROJECT_ID` returns shared
-context. `POST workspaces`, `collections`, `assign-collection` and
-`collection-file` create spaces, create/update projects, change conversation
-membership, and upload base64-encoded files. Existing conversation APIs keep
+context. `POST workspaces`, `collections`, `delete-collection`, `assign-collection`,
+`rename-conversation` and `collection-file` create spaces, create/update/delete
+projects, change conversation membership or display names, and upload
+base64-encoded files. Existing conversation APIs keep
 their historical `project` names for compatibility. Mutations require the local
 control token, and read-only servers reject them.
 

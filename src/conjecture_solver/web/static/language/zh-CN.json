@@ -1821,5 +1821,9 @@
   "ui.delete-project-menu": "删除项目",
   "ui.confirm-delete-project": "是否删除项目“{name}”？其中的对话及其文件会保留并移回对话列表。项目共享文件与设置会在本机归档，已有上下文快照不变。",
   "ui.confirm-delete-project-hosted": "是否删除项目“{name}”？其中的对话及其文件会保留并移回对话列表。项目设置将被移除，已有上下文快照不变。",
-  "ui.project-deleted-kept-conversations": "项目已删除，对话已保留"
+  "ui.project-deleted-kept-conversations": "项目已删除，对话已保留",
+  "ui.move-conversation": "移动对话",
+  "ui.remove-from-project": "移出项目",
+  "ui.move": "移动",
+  "ui.remove": "移出"
 }
