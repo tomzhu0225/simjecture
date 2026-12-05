@@ -1,7 +1,4 @@
-"""Check a compact research audit's retained bytes and recorded dispositions.
-
-This does not rerun omitted simulations or independently endorse a claim.
-"""
+"""Verify retained file hashes and recorded dispositions in a compact research audit."""
 
 from __future__ import annotations
 
@@ -81,10 +78,7 @@ def verify(root: Path) -> dict:
             for r in report.get("reviews", [])
             if r.get("verdict", {}).get("decision") == "approved"
         ],
-        "scope": (
-            "Retained-file integrity and recorded dispositions; "
-            "not numerical replay or scientific endorsement."
-        ),
+        "scope": "Retained-file integrity and recorded dispositions",
     }
 
 

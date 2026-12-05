@@ -16,11 +16,12 @@
     "PYTHONNOUSERSITE": "1"
   },
   "manifest": {
+    "schema_version": "0.1.0",
     "name": "lean-4.24.0",
     "version": "4.24.0",
     "skill": "lean",
     "executable_kind": "python-lean",
-    "description": "Lean 4 and Mathlib theorem checking with frozen sources, bounded execution and transitive axiom audits",
+    "description": "Lean 4 and Mathlib theorem checker with transitive axiom audits",
     "preflight_resource": "examples/health_check.py",
     "preflight_result": "lean_health.json",
     "preflight_checks": [

@@ -16,7 +16,12 @@ window.WorkspaceTour = (() => {
       target: () => pick("#quick-start"),
       title: SimjectureI18n.message("ui.ask-your-agent-anything"),
       get body() {
-        return (SimjectureI18n.t("ui.describe-a-question-a-puzzling-result-or-a-simulation-you-want-to-ru") + (permissions.change_model === false ? SimjectureI18n.t("ui.the-hosted-agent-and-model-are-provided-for-this-workspace") : SimjectureI18n.t("ui.choose-which-agent-and-model-answers-from-the-menu-on-the-right")));
+        const lead = SimjectureI18n.t("ui.describe-a-question-a-puzzling-result-or-a-simulation-you-want-to-ru");
+        const tail = permissions.change_model === false
+          ? SimjectureI18n.t("ui.the-hosted-agent-and-model-are-provided-for-this-workspace")
+          : SimjectureI18n.t("ui.choose-which-agent-and-model-answers-from-the-menu-on-the-right");
+        const sep = SimjectureI18n.getLanguage() === "en" && !/\s$/.test(lead) && tail ? " " : "";
+        return `${lead}${sep}${tail}`;
       },
     },
     {

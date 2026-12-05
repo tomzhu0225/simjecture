@@ -11,7 +11,7 @@
     "share/installed-requirements.txt"
   ],
   "manifest": {
-    "description": "CHERAB/Raysect synthetic diagnostics and IMAS data tools; does not include JOREK, SOLPS or DINA binaries",
+    "description": "CHERAB/Raysect synthetic diagnostics and IMAS data tools",
     "executable_kind": "python-iter-pack",
     "name": "iter-pack-1.0",
     "preflight_checks": [

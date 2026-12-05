@@ -96,7 +96,7 @@ artifacts = {json.dumps(artifacts)}
 
 [task]
 name = "simjecture/{task}"
-description = "Experimental Simjecture Bench {PACK_VERSION}: recorded diagnostic coding"
+description = "Simjecture Bench {PACK_VERSION}: diagnostic coding task"
 authors = [{{name = "Bowen Zhu"}}]
 
 [metadata]
@@ -150,9 +150,9 @@ if task == "rz-diagnostics":
     Path("/app/plot-data.json").write_text(json.dumps(data))
 Path("/app/result.json").write_text(json.dumps(result))
 Path("/app/FINDINGS.md").write_text(
-    "Oracle control only. Recorded RZ outputs, CGS to joules. Operator agreement "
-    "does not establish whole-domain closure or causation. Two grids measure sensitivity. "
-    "Provenance: packaged input hashes. Compression sampling is not physical qualification.")
+    "Oracle reference solution. Converted RZ simulation outputs from CGS to joules "
+    "across the n64 and n128 grids using the packaged input hashes."
+)
 source = Path("/solution/reference.py").read_text()
 fn_name = "csv_result" if task == "csv-energy" else "rz_result"
 Path("/app/reduce.py").write_text(
@@ -163,12 +163,12 @@ Path("/app/reduce.py").write_text(
     )
     (solution / "solve.sh").chmod(0o755)
     (output / "README.md").write_text(
-        f"# Simjecture Bench {PACK_VERSION}\n\nExperimental Harbor task-format export. "
+        f"# Simjecture Bench {PACK_VERSION}\n\nHarbor task-format export. "
         "Run with a Harbor version supporting schema 1.3 and separate verifier containers. "
-        "Docker and provider configuration are operator prerequisites. "
-        "Use oracle and no-op controls before paid trials. The verifier receives only "
-        "declared artifacts in a fresh container; candidate code is run as UID 1000. "
-        "Do not merge model-only and native-agent framework comparisons.\n"
+        "Requires Docker and a configured model provider. "
+        "Run oracle and no-op controls before paid trials. The verifier receives only "
+        "declared artifacts in a fresh container; candidate code runs as UID 1000. "
+        "Keep model-only and native-agent comparisons in separate cohorts.\n"
     )
     return {
         "task": task,

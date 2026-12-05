@@ -1,8 +1,4 @@
-"""Permanently non-evidentiary health check for a local Optab capability.
-
-Copies the operator-prepared input tree, launches Optab, and reads back HDF5.
-This checks process wiring only; it does not validate an opacity model.
-"""
+"""Runtime smoke check for the Optab capability (one-zone continuum HDF5 readback)."""
 
 from __future__ import annotations
 

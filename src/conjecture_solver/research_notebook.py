@@ -185,7 +185,7 @@ class NotebookService:
                     metrics=values,
                 )
             )
-        return dict(rows=rows, authority="Recorded values; not a scientific adjudication")
+        return dict(rows=rows, authority="Recorded output metrics.")
 
     def brief(self, *, max_bytes=16000):
         """Bounded recovery context without code/log duplication or invented summaries."""
@@ -230,7 +230,7 @@ class NotebookService:
 
         brief = dict(
             hypothesis=shorten(self.manifest["hypothesis"], min(900, max_bytes // 16)),
-            authority="Worker notes are unreviewed; only independent verdicts accept claims.",
+            authority="Worker notes are unreviewed.",
             remaining_seconds=snapshot["remaining_seconds"],
             completed=snapshot["completed"],
             original_disposition=snapshot["original_disposition"],
@@ -469,7 +469,7 @@ class NotebookService:
             )
             body = dict(
                 hypothesis=shorten(self.manifest["hypothesis"], 250),
-                authority="Degraded recovery context; only independent verdicts accept claims.",
+                authority="Fallback recovery summary.",
                 remaining_seconds=snapshot["remaining_seconds"],
                 completed=snapshot["completed"],
                 original_disposition=snapshot["original_disposition"],
@@ -514,7 +514,7 @@ class NotebookService:
         temp = self.work / ".RESEARCH_BRIEF.tmp"
         temp.write_text(
             "# Current research brief\n\n"
-            "Host-generated from receipts and unreviewed worker notes.\n\n```json\n"
+            "Summary of experiments, reviews, and notes.\n\n```json\n"
             + json.dumps(body, ensure_ascii=False)
             + "\n```\n"
         )

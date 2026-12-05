@@ -1,45 +1,41 @@
 # SOLPS-ITER guided setup
 
 Upstream: https://github.com/iterorganization/SOLPS-ITER
-Inspected revision: `ca0d04d9b0b2d4887bd3262e4e867d471ba86d62`.
+Reference revision: `ca0d04d9b0b2d4887bd3262e4e867d471ba86d62`.
 Tutorials: https://solps-tutorials.readthedocs.io/
-Read installation/container instructions, first simulation, output processing,
-convergence and common pitfalls. Reuse their structured `baserun/` and `run/`
-workflow rather than inventing a new layout.
+Follow the upstream `baserun/` and `run/` layout for mesh preparation,
+simulation, output processing, and convergence checks.
 
-The checkout contains B2.5/EIRENE and geometry tools as submodules. Pin both the
-superproject and submodules. At the inspected revision the ADAS submodule still
-points to `ssh://git@git.iter.org/imex/amns-adas.git`; a public superproject alone
-is not evidence that all rate data can be obtained anonymously. Inspect the
-upstream public container/data route and record any unresolved requirement;
-never replace missing atomic rates with fabricated values.
+Pin both the superproject and its B2.5/EIRENE/CARRE/DivGeo submodules. Note
+that the ADAS submodule (`ssh://git@git.iter.org/imex/amns-adas.git`) requires
+ITER Git credentials; obtain atomic rate data through an authorized upstream
+container or data distribution and record any missing data requirements.
 
-The non-graphical `setup.ksh` / `make nox` route can support headless operation.
-Check the container runtime against the host: a restricted container may not
-allow Apptainer/Docker namespaces. Native installation is an alternative.
-Use upstream dependencies/setup instructions and record any configuration patch.
+For headless environments, use either the upstream container (if host
+Apptainer/Docker namespaces are permitted) or a native `setup.ksh` / `make nox`
+build, recording any configuration patches.
 
-Full example cases are fetched separately; see `runs/examples/README.md` and its
-Makefile's version-matched Zenodo record. Preserve archive checksums. A different
-release's sample is not automatically compatible. Start with a supplied coupled
-B2.5-EIRENE example, not an empty set of parameter stencils.
+Fetch version-matched example cases as described in `runs/examples/README.md`
+(Zenodo records) and preserve archive checksums. Start from a coupled
+B2.5-EIRENE example rather than assembling parameter files from scratch.
 
-Treat equilibrium/wall geometry, plasma mesh and neutral mesh as different inputs.
-Convergence assessment must include residual evolution, particle and power
-balances, and sensitivity to neutral sampling. A zero exit code or one iteration
-is not a converged divertor solution. Retain imposed cross-field transport
-coefficients as model assumptions, not measured turbulent transport.
+Track equilibrium/wall geometry, plasma mesh, and neutral mesh separately.
+Assess convergence using residual histories, particle and power balances, and
+neutral-sampling sensitivity, and document all prescribed cross-field transport
+coefficients.
 
-Register the actual runtime only after its bounded example and readers work.
-The Research tools card offers **Install with agent**. Public SOLPS output loaded
-through CHERAB-IMAS is an analysis demonstration, not a locally executed SOLPS run.
+Use **Install with agent** in the Research tools panel to set up and register a
+working SOLPS runtime once its coupled example and readers pass. (CHERAB-IMAS
+can analyze public SOLPS datasets without a local SOLPS build.)
 
-## Observed build boundary (2026-09-29)
+## Build and dependency notes
 
-The pinned public B2.5, EIRENE, CARRE and DivGeo submodules were fetched. EIRENE's
-standalone executable and coupled libraries compiled with GNU Fortran. The full
-`make nox` build remained unqualified: site configuration required LD_MSCL,
-LD_NCARG, LD_NAG and LD_NETCDF setup. An empty `LD_NCARG=` did not satisfy the
-upstream `ifndef` check. Installing tcsh only in PATH also does not fix scripts
-with an absolute `/bin/csh` shebang. Use a supported native dependency recipe or
-upstream container; do not call the partially built tree a working SOLPS runtime.
+- **Required site libraries for `make nox`:** Full `make nox` compilation
+  requires valid `LD_MSCL`, `LD_NCARG`, `LD_NAG`, and `LD_NETCDF` site
+  configurations (an empty `LD_NCARG=` does not satisfy the upstream `ifndef`
+  check). EIRENE's standalone executable and coupled libraries build with GNU
+  Fortran independently of those site libraries.
+- **Shell shebangs:** Upstream scripts hardcode `#!/bin/csh`, so installing
+  `tcsh` only on `PATH` is insufficient unless `/bin/csh` exists.
+- Prefer an upstream SOLPS container or a complete native dependency recipe
+  before registering the runtime.

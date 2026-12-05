@@ -1,46 +1,45 @@
 ---
 name: quantum-espresso
-description: Deploy Quantum ESPRESSO and run material-configured scalar and collinear plane-wave DFT with independent DOS and band branches, readable diagnostics and source-bound checks.
+description: Deploy Quantum ESPRESSO 7.4 and run scalar or collinear plane-wave DFT workflows (relaxation, SCF, DOS/PDOS, and band projections) with plan confirmation and XML diagnostics.
 ---
 
 # Quantum ESPRESSO
 
-Use `simjecture install quantum-espresso`, then `simjecture doctor --profile
-quantum-espresso`. Users and agents use the same operator entry. The first
-qualified environment is Linux/WSL2 x86_64, QE 7.4 conda-forge build hac89879_0.
-Packages stay in the project's managed runtime; base Conda is unchanged.
-See [deployment](references/deployment.md) for Windows invocation and disk limits.
+Install with `simjecture install quantum-espresso` and check with
+`simjecture doctor --profile quantum-espresso`. The managed runtime targets
+Linux and WSL2 x86_64 with QE 7.4 (`conda-forge` build `hac89879_0`), keeping
+all packages isolated inside `.runtime/`. See
+[deployment](references/deployment.md) for Windows/WSL2 wrappers, prerequisites,
+and disk-space requirements.
 
-The capability is `quantum-espresso-7.4`. It launches Python and exposes sibling
-PW/PP executables through `QE_BIN`. Project Python need not contain QE.
-The runtime smoke checks availability/version only; calculation validity requires
-a separately commissioned numerical instrument.
+The `quantum-espresso-7.4` capability launches Python and exposes `pw.x`,
+`dos.x`, `bands.x`, and `projwfc.x` via `QE_BIN`.
 
-Before any scientific execution, follow [research plan confirmation](references/research-plan.md):
-preview the full effective plan with the user, disclose defaults and acceptance,
-then record their explicit approval of the displayed hash. Deployment is not
-calculation consent. The driver and launcher both require the unchanged plan,
-protocol and confirmation. Reuse existing approval only for identical contents;
-changes require a new preview/confirmation. Never self-approve a real research
-plan just because installation or tests succeeded.
+## Confirm the research plan before running
 
-The reusable [driver](examples/dft_workflow.py) reads structures, species, PP
-hashes, cutoffs, meshes, paths, empty bands and acceptance rules from JSON.
-Configure nspin=1 or collinear nspin=2, fixed/smeared/tetrahedron occupations,
-smearing widths and species starting magnetizations. Metals need no band gap.
-See [workflow](references/workflow.md) for stage-specific settings and concrete
-remaining gaps. Implementation coverage and real material validation are separate;
-read each example's validation record rather than inferring coverage from a tool name.
+Before executing a DFT calculation, follow
+[research plan confirmation](references/research-plan.md): run `plan` to
+preview effective parameters, defaults, and acceptance bounds with the user,
+obtain explicit user approval of the displayed SHA256, and record it with
+`confirm`. Both `dft_workflow.py run` and `scripts/run_qe_in_simjecture.py`
+require matching plan, protocol, and confirmation files; any edit requires a
+new plan and confirmation.
 
-Fetch pseudopotentials outside the offline sandbox. Verify source, license and
-hash; never silently select a functional or PP. Execute only the confirmed
-supported mode. Full mode comprises relaxation, final SCF, independent uniform
-NSCF/DOS/optional PDOS and path bands/projections in a fresh output.
-Keep raw inputs/outputs, XML-derived arrays, energy units, occupied-band counts,
-source/runtime identities and command receipts. Binary checkpoints remain local.
+## Configure and run calculations
 
-Commission the actual configured program through the selected launcher.
-Follow source-bound methods review and prospective contracts for evidence.
-Guided readiness and copied reference outputs are exploratory context.
-Run new materials through the same entry with a new case and its own checks.
-Report numerical validation separately from implemented configuration modes.
+The reusable [driver](examples/dft_workflow.py) reads structures, species,
+pseudopotential hashes, cutoffs, k-meshes, k-paths, band counts, and acceptance
+rules from a version-1 JSON case file. It supports nonmagnetic (`nspin=1`) and
+collinear spin (`nspin=2`) calculations, fixed/smeared/tetrahedron occupations,
+smearing widths, and species starting magnetizations. See
+[workflow](references/workflow.md) for stage options, XML parsing, and current
+feature limits.
+
+Fetch and hash-verify pseudopotentials outside the offline sandbox before
+running (`examples/dft_workflow.py fetch`), checking source and license. Full
+mode executes relaxation, final SCF, uniform NSCF/DOS (plus optional PDOS), and
+path bands/projections into a fresh output directory, preserving raw inputs,
+XML-derived arrays, energy references, and provenance receipts.
+
+Run studies through `lab.run` (or `scripts/run_qe_in_simjecture.py`), keeping
+exploratory checks distinct from committed evidence runs.

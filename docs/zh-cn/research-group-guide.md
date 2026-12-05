@@ -2,7 +2,7 @@
 
 这份指南面向第一次接触 Simjecture、Git 和 GitHub 的同学。先把程序跑起来，再用一个真实的小修改走完开发和提交 PR 的流程。只使用软件的同学可以读到第 4 节；准备参与开发的同学继续往下读。
 
-Simjecture 有两种主要用法：**交互模式**让你和智能体一起写代码、运行仿真、看图和排查问题；**自主研究模式**从你给出的假设、研究范围和时间预算出发，让智能体设计实验、寻找反例，并把证据提交给独立审阅者。仿真成功退出和科学结论成立，是两件需要分别检查的事。
+Simjecture 有两种主要用法：**交互模式**让你和智能体一起写代码、运行仿真、看图和排查问题；**自主研究**从你给出的假设、研究范围和时间预算出发，让智能体设计实验、寻找反例，并由独立评审检验完整证据链。
 
 项目仓库：[github.com/tomzhu0225/simjecture](https://github.com/tomzhu0225/simjecture) · 在线试用：[simjecture.com](https://simjecture.com) · 完整文档：[drawingsword.com/simjecture](https://drawingsword.com/simjecture/)
 
@@ -15,7 +15,7 @@ Simjecture 有两种主要用法：**交互模式**让你和智能体一起写�
 | 修改 Simjecture、修问题或贡献新功能 | Fork 仓库，再安装源码开发环境 | 需要自己的 GitHub 账号 |
 | 接入自己的求解器或诊断程序 | 先跑通程序，再提供接口、示例和验证 | 提交公开贡献时需要账号 |
 
-**第一次使用，建议先完成一个普通 Python 小任务。** 不必先装 FLASH、WarpX，也不必先配置 GPU。
+**第一次使用，建议先完成一个基础 Python 小任务。** 不必先装 FLASH、WarpX，也不必先配置 GPU。
 
 发布版和开发版可以同时存在，但要分清两个目录：发布版一般在 `~/simjecture`，自己 Fork 的源码建议放在 `~/src/simjecture`。修改源码后，要从源码目录启动，才能看到修改。
 
@@ -111,21 +111,21 @@ ssh -p 22 -N -L 8766:127.0.0.1:8765 YOUR_USER@YOUR_SERVER
 
 升级稳定版时，可以重新运行第 2.2 节的安装命令。安装器保留项目、工具和旧程序版本，切换启动入口。组内正式计算仍应保存重要数据的备份，并记录所用版本。
 
-复现论文或组内统一环境时，从 [Releases 页面](https://github.com/tomzhu0225/simjecture/releases) 选择**已发布**的指定版本，使用该版本的安装地址。`rc` 是候选版；它不会由 `latest` 自动选中。未发布的 Draft 也没有普通用户可用的公开下载地址。源码 `main` 则可能比稳定版更新。
+复现论文或统一组内环境时，从 [Releases 页面](https://github.com/tomzhu0225/simjecture/releases) 选择**已发布**的指定版本并使用对应的安装地址。`rc` 为候选版本，不会由 `latest` 自动选中；源码 `main` 分支可能包含尚未发布的更新。
 
 更详细的部署说明见 [安装文档](https://drawingsword.com/simjecture/getting-started/installation.html)。
 
 ## 3. 连接模型，完成第一次小任务
 
-安装 Simjecture 和获得模型访问权限是两件事。本地版需要接入你有权限使用的模型；在线试用站提供的模型和算力则受该站的使用额度限制。
+本地运行 Simjecture 需要配置你有权限使用的模型；在线试用站则内置了限额内的模型与算力。你也可以在浏览器界面的 **设置（Settings）** 中将界面语言切换为简体中文。
 
 ### 3.1 本地版怎么选择智能体
 
-如果使用兼容 API，在本地界面的账户 / 工作区菜单里打开 **Connections（连接设置）**，填入模型服务商提供的 Base URL 和 API key。然后回到会话，选择连接和模型。没有模型列表时，按界面提示输入准确的模型 ID。
+如果使用兼容 API，在本地界面左侧栏打开 **设置（Settings）→ API 连接（API connection）**，填入模型服务商提供的 Base URL 和 API Key。回到会话后即可选择该连接与模型；如果服务商未返回模型列表，按界面提示手动输入准确的模型 ID。
 
-如果机器上已经装好并登录了支持的原生 CLI 智能体，可以直接在会话中选择它。CLI 的登录应在**运行 Simjecture 的那台机器、同一个系统用户**下完成。自己的 Windows 浏览器里登录过模型网站，不代表 Linux 服务器上的 CLI 已经登录。
+如果本机或服务器上已安装并登录受支持的原生 CLI 智能体，可以直接在会话中选择它。CLI 的登录应在**运行 Simjecture 的那台计算设备、同一个系统用户**下完成。在自己的 Windows 浏览器里登录过模型网站，不代表 Linux 服务器上的 CLI 已经登录。
 
-密钥放在连接设置里，不要写进聊天、源代码或 GitHub 提交。组内共享服务器最好使用各自的系统账号和模型账号。具体界面步骤见 [研究工作区说明](https://drawingsword.com/simjecture/getting-started/research-workspace.html)。
+密钥保存在 API 连接设置中，不要写进聊天、源代码或 GitHub 提交。组内共享服务器建议使用各自的系统账号和模型账号。具体界面步骤见 [研究工作区说明](https://drawingsword.com/simjecture/getting-started/research-workspace.html)。
 
 ### 3.2 先做一个可以检查的小任务
 
@@ -139,15 +139,15 @@ ssh -p 22 -N -L 8766:127.0.0.1:8765 YOUR_USER@YOUR_SERVER
 
 在同一会话准备研究简报。例如：
 
-> 检验假设：摆长 1 m、重力加速度 9.81 m/s² 时，对于 10° 到 80° 的释放角，非线性单摆周期与小角度近似的相对差异都不超过 1%。寻找反例，并通过积分精度或时间步检查确认。先给 10 分钟计算预算；若独立审阅接受了反例，可以结束并报告。使用普通 Python 即可。
+> 检验假设：摆长 1 m、重力加速度 9.81 m/s² 时，对于 10° 到 80° 的释放角，非线性单摆周期与小角度近似的相对差异都不超过 1%。寻找反例，并通过积分精度或时间步检查确认。先给 10 分钟计算预算；若独立评审接受了反例，可以结束并报告。使用标准 Python 即可。
 
-在 **Autonomous study（自主研究）**中由智能体准备简报，检查假设、范围、完成策略和预算，再启动。新研究使用 minimal 模式；不同完成策略决定接受反例后直接结束，还是继续提出并验证修正假设。
+在 **自主研究（Autonomous study）** 中由智能体准备简报，确认假设、范围、完成策略和预算后再启动。完成策略决定接受反例后直接结束，还是继续提出并验证修正假设。
 
-研究结束时，先读证据和审阅意见。时间耗尽、证据不足和假设被反驳，分别说明不同情况，不应混在一起。具体操作见 [第一次研究](https://drawingsword.com/simjecture/getting-started/first-run.html)。
+研究结束后，可在界面中查看证据链与评审意见，清楚区分假设被证伪、证据尚不充分与预算到期等不同结果。具体操作见 [第一次研究](https://drawingsword.com/simjecture/getting-started/first-run.html)。
 
 ## 4. 什么时候需要 FLASH、WarpX 或其他工具
 
-普通 Python 计算、拟合、画图和分析已有数据，可以先用默认环境。专业求解器是另行安装和验证的工具，不会因为装好了 Simjecture 就全部出现。
+基础 Python 计算、拟合、画图和数据分析可以直接使用默认环境。专业求解器按需安装和校验，不会随 Simjecture 自动全部预装。
 
 | 任务 | 通常需要准备什么 |
 | --- | --- |
@@ -157,11 +157,11 @@ ssh -p 22 -N -L 8766:127.0.0.1:8765 YOUR_USER@YOUR_SERVER
 | EOS、opacity、合成诊断等 | 对应工具及其需要的数据、材料和接口 |
 | 课题组自己的程序 | 一个能运行的例子、输入输出说明和数值验证 |
 
-在 **Research tools（科研工具）**中查看安装和就绪状态。可以让智能体协助构建、接入和检查。FLASH 不随 Simjecture 分发；需要按上游渠道取得源码并按其许可使用。编译好的 FLASH 程序对应特定应用和物理配置，需要其他初值或模块时可能要重新构建。
+在 **科研工具（Research tools）** 中查看安装和就绪状态，也可以让智能体协助构建、接入和检查。FLASH 不随 Simjecture 分发，需从官方渠道获取源码并按其许可使用。编译好的 FLASH 程序对应特定应用和物理配置，需要其他初值或模块时可能要重新构建。
 
-没有 GPU 的电脑也能参与多数文档、界面、证据服务和普通 Python 开发。真正使用 GPU 的测试，再放到组内已配置的机器上做。加入 SSH 计算机器后，先通过相同的实验启动路径跑一个已知例子。
+没有 GPU 的电脑也能参与多数文档、界面、证据服务和基础 Python 开发；需要 GPU 的测试再放到组内已配置的服务器上运行。接入 SSH 计算节点后，先通过相同的实验启动路径跑通一个已知算例。
 
-工具“已安装”、例子“运行成功”和方法“足以支持科学结论”，是三个层次。接入时分别给出证据。可继续读 [工具部署](https://drawingsword.com/simjecture/how-to/deploy-runtimes.html)、[添加工具接口](https://drawingsword.com/simjecture/how-to/add-a-capability.html) 和 [实际启动路径的 commissioning](https://drawingsword.com/simjecture/how-to/guided-commissioning.html)。
+工具接入完成后，建议通过实际启动路径跑通已知基准算例，并记录输出、误差范围与适用条件。详见 [工具部署](https://drawingsword.com/simjecture/how-to/deploy-runtimes.html)、[添加工具接口](https://drawingsword.com/simjecture/how-to/add-a-capability.html) 和 [引导校准指南](https://drawingsword.com/simjecture/how-to/guided-commissioning.html)。
 
 ## 5. 开发前，先认识这几个词
 
@@ -273,7 +273,7 @@ uv run --extra workspace simjecture doctor --profile core
 uv run --extra workspace simjecture web
 ```
 
-第一条命令准备项目的 `.venv`；第二条检查核心运行环境；第三条启动本地界面。如果 doctor 提示实验沙箱不可用，先读诊断并请管理员参考 [受限容器说明](https://drawingsword.com/simjecture/how-to/restricted-containers.html)。没有安装的可选求解器，不需要为一次文档或界面修改全部补齐。
+第一条命令准备项目的 `.venv`；第二条检查核心运行环境；第三条启动本地界面。如果 `doctor` 提示实验沙箱不可用，先查看诊断输出并请管理员参考 [受限容器说明](https://drawingsword.com/simjecture/how-to/restricted-containers.html)。做文档或界面修改时，不必补齐未安装的可选求解器。
 
 以后从这个源码目录启动，也可以用：
 
@@ -366,11 +366,11 @@ uv run --extra workspace --group docs sphinx-build -W --keep-going -b html docs 
 uv run --extra workspace --group docs python scripts/check_docs_links.py docs/_build/check
 ```
 
-最后的链接检查会指出缺失的本地页面或文件。若复用过不同主题的旧输出目录，可换一个新的构建目录，避免旧文件影响结果。
+最后的链接检查会指出缺失的本地页面或文件。
 
-浏览器测试需要额外的 `browser` 依赖组和 Chromium；完整命令、公共服务和 MCP 等专项检查见 [CONTRIBUTING.md](https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md)。普通回归测试不应使用真实密钥或消耗付费模型额度。
+浏览器测试需要额外的 `browser` 依赖组和 Chromium；完整命令、公共服务和 MCP 等专项检查见 [CONTRIBUTING.md](https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md)。常规回归测试请保持离线，不要使用真实密钥或消耗付费模型额度。
 
-测试失败时，先区分代码错误、缺依赖和机器不支持的执行环境。把未运行的检查写清楚，不要把“没有测试”写成“通过”，也不要删除检查来掩盖失败。
+测试失败时，请区分代码错误、缺少依赖和计算环境限制，并在 PR 中如实说明未运行的检查项。
 
 ## 9. Commit、Push，然后提交 PR
 
@@ -420,19 +420,18 @@ Windows 新用户容易把 Linux 安装命令输入到 PowerShell。
 
 怎样检查
 文档构建和本地链接检查通过；Ubuntu 安装步骤已核对。
-没有改动程序行为，没有重新运行付费科研任务。
 
 相关 Issue
 如果有，对应 #问题编号。
 ```
 
-这里的检查结果必须换成自己真正做过的结果，不要直接复制示例中的“通过”。
+提交前请将示例中的检查结果替换为自己实际运行的结果。
 
 ### 9.4 收到意见后怎么改
 
 继续修改**同一个工作分支**，重新检查、Commit，然后执行 `git push`。新提交会自动出现在原 PR 里，不必每次重新建 PR。
 
-PR 的红叉通常表示自动检查失败。点击对应检查，看具体报错。首次贡献者的 CI 有时需要维护者批准才能运行；等待批准不等于代码有问题。一个绿色检查也不等于 PR 已经合并，仍需审阅。
+PR 出现红叉通常表示自动检查失败，点击对应检查即可查看具体报错。首次贡献者的 CI 通常需要维护者批准后才会运行；所有自动检查通过后，还需等待维护者审阅并合并。
 
 合并后，可以在 GitHub 上删除已合并的远程工作分支；历史提交和 PR 讨论仍然保留。本地切回 `main`，按第 7.1 节的更新步骤同步。再使用 `git branch -d 分支名` 删除已合并的本地分支。如果因 squash 合并提示“未完全合并”，先保留，请同学核对，不必强制删除。
 
@@ -448,7 +447,7 @@ PR 的红叉通常表示自动检查失败。点击对应检查，看具体报�
 4. **已知例子**：给定输入应该得到什么，误差允许多少。
 5. **适用范围与来源**：哪些物理可以做，哪些不可以；代码和数据来自哪里、是否可以分发。
 
-先把这些说明和例子做好，再讨论是否增加 `skills/`、`capabilities/`、安装入口或 GUI 控件。接入工具的说明应写稳定接口和数值注意事项，具体研究问题交给每场研究设计。
+先把这些说明和例子做好，再讨论是否增加 `skills/`、`capabilities/`、安装入口或 GUI 控件。工具说明聚焦稳定的运行接口与数值注意事项，具体科学问题由每次研究单独设定。
 
 带来源限制的求解器可以贡献构建与运行接口，原始源码和二进制留在各自的合法安装环境中。大规模输出、检查点和组内未公开资料也不要直接放入公开 Fork。可先用小型公开或合成数据验证接口。
 
@@ -456,7 +455,7 @@ PR 的红叉通常表示自动检查失败。点击对应检查，看具体报�
 
 一个可靠的诊断、一套能发现错误的数值控制、一个准确的问题复现，或者一份有输入输出和限制说明的研究记录，都能帮助项目。
 
-用科学算例提交结果时，保留人提出的问题、模型和程序版本、输入、实际运行、数值控制、失败尝试与审阅意见。已有输出的重绘或重放，应明确标注；它不等于新做了一场仿真。
+提交科学研究算例时，请完整保留研究问题、模型和程序版本、输入、实际运行、数值控制、失败尝试与评审意见。若是对已有输出结果进行重绘或复核，请明确注明数据来源。
 
 普通代码贡献按项目的 Apache-2.0 许可处理，保留必要来源和上游署名。论文署名则应按实际科研贡献，与该研究的合作者另行讨论。
 
@@ -470,7 +469,7 @@ PR 的红叉通常表示自动检查失败。点击对应检查，看具体报�
 | `Author identity unknown` | 在仓库中设置第 6.4 节的姓名和邮箱 |
 | Push 时提示 `Permission denied` / 403 | `origin` 是否指向自己的 Fork；`gh auth status` 是否登录自己的账号 |
 | 无法在原仓库直接 Push | 使用自己的 Fork，推送工作分支，再提交 PR |
-| 网页中的模型不可用 | 登录 / API 配置是否在运行 Simjecture 的机器上，模型 ID 是否正确 |
+| 网页中的模型不可用 | 登录 / API 配置是否在运行 Simjecture 的计算设备上，模型 ID 是否正确 |
 | 改代码后界面没变 | 是否仍启动着发布版或旧服务，浏览器是否打开了正确端口 |
 | 沙箱或 Linux namespace 报错 | 保存 doctor 诊断，按受限主机文档由管理员确定执行后端 |
 | Shell 脚本提示 `bash\r` 不存在 | 检查编辑器是否保存成 CRLF；Shell 脚本应使用 LF |

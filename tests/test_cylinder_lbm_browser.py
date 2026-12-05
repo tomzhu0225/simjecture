@@ -101,7 +101,7 @@ def test_hosted_cylinder_card_credit_custom_study_and_benchmark(tmp_path, genera
                 dialog.get_by_role("button", name="Prepare in chat").click()
                 playwright.expect(dialog).not_to_be_visible()
                 playwright.expect(page.locator("#chat-input")).to_have_value(
-                    re.compile("Help me prepare a custom study with Cylinder flow")
+                    re.compile("Help me set up a custom Cylinder flow")
                 )
 
             # A permitted preset still queues through the hosted endpoint.

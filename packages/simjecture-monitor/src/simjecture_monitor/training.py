@@ -1,9 +1,4 @@
-"""Supervised or measured-return masked-decision LoRA training.
-
-Inputs use the upstream state/questions/targets interface. Reinforcement records
-also require exact behavior distributions and hashed actual-continuation receipts.
-Scripted curriculum preferences cannot stand in for executed rewards.
-"""
+"""Train a masked-decision LoRA adapter with SFT or measured-return policy gradients."""
 
 from __future__ import annotations
 
@@ -210,10 +205,7 @@ def main():
                     model_loaded=False,
                     optimizer_updates=0,
                     token_budget_checked=False,
-                    scope=(
-                        "Data and recorded-return preflight; model/tokenizer compatibility "
-                        "and runtime readiness remain unchecked"
-                    ),
+                    scope="Data and return-receipt preflight",
                 ),
                 indent=2,
             )
@@ -452,7 +444,7 @@ def main():
         ended_at=time.time(),
         elapsed_seconds=time.time() - started,
         reload_probability_max_error=error,
-        scope="Training mechanics; downstream scientific advantage requires separate evaluation",
+        scope="Adapter training run",
     )
     put(args.output / "status.json", status)
 

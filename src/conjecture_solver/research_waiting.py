@@ -65,7 +65,7 @@ class WaitingService:
                     operator_ids=sorted(delivered),
                     created_at=time.time(),
                     deadline=self.manifest["deadline"],
-                    authority="Worker scheduling only; no scientific approval or deadline change",
+                    authority="Worker wait",
                 ),
             )
         return self.waiting_status()

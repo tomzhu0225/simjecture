@@ -35,20 +35,19 @@ Example configuration for a 20 mm long cylinder carrying 1 kA toward −z:
 }
 ```
 
-Each material tag maps to an Elmer body, recorded in `body-map.json`. Zero
-conductivity represents air; every material has μr = 1. Boundary groups are
-disjoint and must account for all physical surface groups. The driven terminal
-has W = 1, the return terminal W = 0, with A-edge = 0 on all external surfaces.
-Both terminal roles may contain multiple electrically equipotential faces.
-This is one massive component with one FEM port, not arbitrary circuit topology.
+Each material tag maps to an Elmer body recorded in `body-map.json`. Zero
+conductivity represents air; every material has μr = 1. Boundary groups must be
+disjoint and cover all physical surface groups. The driven terminal sets W = 1,
+the return terminal sets W = 0, and A-edge = 0 on external surfaces (each
+terminal may span multiple equipotential faces). The driver models one massive
+conductor with a single FEM port.
 
-`current_regions` integrate **J · direction over the volume, divided by length**.
-They must represent complete straight sections with constant axial extent and
-no side-current leakage. They are not arbitrary branch volumes. A direction
-sets the sign; a sum such as `["coil_pin", "shell"]` compares the two branch
-currents with the port, while `["return_rods"]` provides a separate check.
-The geometry definition must justify each length and orientation. The tool
-cannot infer that geometric justification from a tag alone.
+`current_regions` integrate **J · direction** over volume divided by `length_m`,
+so each region must be a straight constant-length section with no side current
+leakage. The direction vector sets the sign; `current_balances` groups regions
+whose summed current is compared against the port (e.g., `["coil_pin", "shell"]`
+or `["return_rods"]`). Verify each region's length and orientation against the
+CAD geometry.
 
 Drivers:
 
@@ -57,18 +56,17 @@ Drivers:
   I(t) = current_A sin(πt / (2 peak_time_s)). It continues sinusoidally;
   the caller chooses the simulated interval.
 - `rlc`: nonnegative `R_ohm`, positive `L_H`, `C_F`, `V0_V`, and `provenance`.
-  The capacitor starts at V0 and current at zero. The implicit equations are
-  L di/dt + R i + v_FEM + u = V0 and C du/dt = i, where u = V0 − Vcap.
-  This transformation represents finite stored energy, not a replenished bank.
+  The capacitor discharges from `V0` with zero initial current under the
+  implicit equations `L di/dt + R i + v_FEM + u = V0` and `C du/dt = i`, where
+  `u = V0 − Vcap` (finite stored energy).
 
-`solve CASE --timeout 900 --memory-gib 8` uses the prepared SIF and preserves
-logs and per-step fields. Set optional `save_state: true` to retain native state
-files; these can be large, and restart replay is not qualified. The memory limit is address space for
-a single process; it is not a measured RAM requirement or a scheduler limit.
-The fixed solver recipe uses Hypre for W and unpreconditioned BiCGStabL for A-v.
-It is experimental and may fail on large or ill-conditioned meshes. Failed
-trials are retained. To change the recipe, make a distinct, reviewed driver
-version; there is no automatic solver retry or silent tolerance relaxation.
+`solve CASE --timeout 900 --memory-gib 8` runs the prepared SIF and retains
+logs and per-step fields. Set `save_state: true` to keep native state files
+(large; restart replay is unsupported). `--memory-gib` sets a per-process
+virtual address-space limit (`RLIMIT_AS`). The fixed recipe uses Hypre for W
+and unpreconditioned BiCGStabL for A-v, retaining failed runs without automatic
+tolerance relaxation. To adjust solver settings, create a separate driver or
+native SIF.
 
 `audit CASE` records `audit.json` and exits nonzero on failed checks. Current
 errors use max(|I_port|, 1 A) as the denominator. FEM energy errors use cumulative
@@ -77,8 +75,6 @@ also checks element-field energy against the solver scalar, every saved time,
 and circuit KVL, capacitor charge and energy for an RLC driver. Non-finite data,
 missing fields and out-of-mesh probes fail the stage.
 
-`plot CASE` requires an unchanged passing audit and writes `results.png`,
-`results.pdf`, and `field-slice.png`. The field slice is the xy plane through the
-first probe at the last saved time. VTU files retain full 3D fields for PyVista
-or ParaView. Plots state the limited qualification; passing checks alone does
-not establish experimental accuracy.
+`plot CASE` requires a passing audit and writes `results.png`, `results.pdf`,
+and `field-slice.png` (the xy plane through the first probe at the last saved
+step). VTU files retain full 3D fields for PyVista or ParaView.

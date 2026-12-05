@@ -1,4 +1,4 @@
-"""Permanently non-evidentiary builder/export interface check with an upstream deck."""
+"""Runtime smoke check for the material EOS builder and table exporter."""
 
 from __future__ import annotations
 

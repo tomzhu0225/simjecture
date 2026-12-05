@@ -9,9 +9,9 @@ made after a cutoff are not credited to the autonomous worker.
 | Investigation | Budget and worker | Result |
 |---|---|---|
 | [Kepler orbit](../demos/kepler-energy.md) | Luna medium; completed in 399.5 seconds | Accepted root falsification and fresh, independently supported finite repair |
-| [FLASH island coalescence](../demos/island-coalescence.md) | One hour; Luna medium | Four completed prospective trajectories rejected by a faulty path diagnostic; no accepted claim |
+| [FLASH island coalescence](../demos/island-coalescence-historical.md) | One hour; Luna medium | Four completed prospective trajectories rejected by a faulty path diagnostic; no accepted claim |
 | Same FLASH question | One hour; Sol medium | Five baseline runs, two complete refinements and recoverable full-window output from a third; final processing and scientific review remained incomplete |
-| [FLASH → WarpX](../demos/flash-warpx-patch.md) | Two hours; Sol high | Actual state transfer and completed spatial, timestep, particle-count and boundary controls; no accepted claim |
+| [FLASH → WarpX](../demos/flash-warpx-patch-historical.md) | Two hours; Sol high | Actual state transfer and completed spatial, timestep, particle-count and boundary controls; no accepted claim |
 
 The three plasma runs used a separate Sol-high reviewer context and a research
 director. Budgets, models and concurrent machine use differ from the historical

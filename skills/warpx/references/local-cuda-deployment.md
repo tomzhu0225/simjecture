@@ -39,7 +39,7 @@ interrupted downloads and share a package cache with other installers.
 The bootstrap writes a host-specific descriptor in
 `.runtime/warpx-cuda-openpmd/capabilities/`, selecting native NVIDIA device files
 or the WSL GPU/driver mount as appropriate. Register that directory, then run
-the catalogue readiness check. The versioned descriptor remains a template.
+the tool catalog readiness check. The versioned descriptor remains a template.
 Do not stop after compilation or a host-only import test.
 
 ## Why the bootstrap is strict
@@ -58,26 +58,22 @@ Do not stop after compilation or a host-only import test.
   require MPI.
 - The bootstrap uses its managed Python headers instead of relying on Ubuntu
   development packages. Keep the conda compiler sysroot separate from system headers.
-- Compile for the actual device architecture. This host's RTX 4000 Ada is
-  compute capability 8.9, expressed to CMake as `89`.
+- Compile for your GPU's compute capability (for example, compute capability
+  8.9 is passed to CMake as `89`; `--arch` overrides autodetection).
 
 ## Validate after deployment
 
-Run the reusable launcher and require both CUDA and openPMD HDF5:
+Run the local launcher and verify CUDA + openPMD HDF5:
 
 ```bash
 skills/warpx/scripts/run_local_cuda.sh \
   skills/warpx/scripts/probe_local_cuda.py --require-openpmd
 ```
 
-The probe must report `cuda_warpx`, `cupy_device_kernel`, `openpmd_hdf5_reader`, and
-`openpmd_hdf5_roundtrip` as true. This proves GPU-aware AMReX was loaded and
-that openPMD can create and read an HDF5 series. It does not replace the WarpX
-field-diagnostic smoke test, which proves the producer path.
-
-Then execute `examples/openpmd_field_smoke.py` in a fresh directory and verify
-every boolean in `openpmd_capability_smoke.json`. Finally run a representative
-scientific program and inspect both its realized input and openPMD records.
+Confirm `cuda_warpx`, `cupy_device_kernel`, `openpmd_hdf5_reader`, and
+`openpmd_hdf5_roundtrip` all report `true`, then run
+`examples/openpmd_field_smoke.py` in a fresh directory and verify all booleans
+in `openpmd_capability_smoke.json`.
 
 Set `WARPX_CUDA_RUNTIME` to select an alternate installed runtime while keeping
 the same launcher:
@@ -106,10 +102,7 @@ probe after driver, CUDA, Python, WarpX, HDF5, or openPMD changes.
 ## Complete the browser handoff
 
 After registering the descriptor, call `research_tools(action="check", name=ID)`
-with the returned catalogue ID, then `research_tools(action="list")` until that
-check completes. Verify the actual selected descriptor under the configured
-execution backend. A manual host-shell run or relocated copy is insufficient.
-If readiness is failed, inspect the reported error, repair and rerun this check.
-Do not call it a stale UI error or report success while the card is failed.
-Generic CLI profiles can refer to a different pinned capability; check the
-actual custom installation through its own registered catalogue ID.
+with the returned ID and poll `research_tools(action="list")` until the check
+completes under the configured execution backend. If readiness fails, inspect
+the reported error, fix the setup, and rerun the check (custom installations
+are verified by their registered ID rather than the default CLI profile).

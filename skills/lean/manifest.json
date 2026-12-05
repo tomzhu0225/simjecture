@@ -1,7 +1,8 @@
 {
+  "schema_version": "0.1.0",
   "name": "lean",
   "version": "0.1.0",
-  "description": "Formalize and check numerical-method propositions in Lean; audit assumptions and retain proof and counterexample artifacts.",
+  "description": "Formalize and verify mathematical propositions and numerical-method properties in Lean 4 with Mathlib and transitive axiom audits.",
   "entrypoint": "SKILL.md",
   "capability_names": ["lean-4.24.0"]
 }

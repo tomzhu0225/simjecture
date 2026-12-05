@@ -205,7 +205,7 @@ def test_reviewed_unresolved_report_never_approves_claim(tmp_path, monkeypatch):
     def launch(directory, prompt, judge=False):
         calls.append((judge, sup.launch_deadline))
         if judge:
-            assert "not a claim-approval" in prompt
+            assert "separate from claim approval" in prompt
             answer(directory)
         else:
             assert "PROTECTED FINALIZATION" in prompt
@@ -305,7 +305,10 @@ def test_unreviewed_separate_report_is_deferred_when_finalization_ends(tmp_path,
     monkeypatch.setattr(sup, "launch", launch)
     sup.finalize_report()
     record = sup.service.report_assessment_status(request["id"])
-    assert record["status"] == "deferred" and "no acceptance" in record["error"]
+    assert (
+        record["status"] == "deferred"
+        and "before this report could be reviewed" in record["error"]
+    )
     assert "assessment" not in record
 
 

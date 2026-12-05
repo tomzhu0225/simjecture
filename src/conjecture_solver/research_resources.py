@@ -93,7 +93,7 @@ class ResourceService:
                 request=request,
                 before=before,
                 after=after,
-                scope="Future experiment admissions; existing reservations and deadline unchanged",
+                scope="Applies to future experiments.",
             )
             directory.mkdir(exist_ok=True)
             put(path, record)

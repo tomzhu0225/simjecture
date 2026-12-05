@@ -56,8 +56,7 @@ def main():
             completion_policy="answer",
         )
         service.freeze_protocol(
-            "Operator readiness case, executed through the public launcher. "
-            "Not independent approval of a physical conjecture."
+            "Operator readiness case executed through the public launcher."
         )
         print("Qualifying", entry["id"], flush=True)
         try:

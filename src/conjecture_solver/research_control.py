@@ -1,4 +1,4 @@
-"""Receipt-aware execution control and explicitly non-evidentiary live telemetry."""
+"""Receipt-aware execution control and live operational telemetry."""
 
 from __future__ import annotations
 
@@ -38,13 +38,13 @@ class ExperimentMonitor(BaseModel):
 
 
 def read_monitor(view, specification, elapsed):
-    """Bounded mutable observations for planning; never scientific evidence."""
+    """Read live operational telemetry for an active experiment."""
     m = ExperimentMonitor.model_validate(specification)
     result = dict(
         **m.model_dump(),
         observed_at=time.time(),
         elapsed_seconds=elapsed,
-        authority="Mutable operational telemetry; not scientific evidence",
+        authority="Live operational telemetry",
         available=False,
     )
     try:
@@ -169,7 +169,7 @@ class ControlService:
             reason=reason.strip(),
             plan=plan,
             created_at=time.time(),
-            authority="Worker response; not scientific approval",
+            authority="Worker response",
         )
         with self.lock():
             p = self.root / "director-acks" / (decision + ".json")

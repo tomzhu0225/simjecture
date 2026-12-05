@@ -9,7 +9,7 @@
     "share/build-record.json"
   ],
   "manifest": {
-    "description": "Operator-supplied Singularity-EOS 1.12 query runtime for named analytic closures",
+    "description": "Singularity-EOS 1.12 query runtime for named analytic EOS closures",
     "executable_kind": "python-singularity-eos-query",
     "name": "singularity-eos-1.12.1",
     "preflight_checks": [

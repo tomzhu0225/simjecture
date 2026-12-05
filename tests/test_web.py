@@ -378,7 +378,7 @@ def test_web_assets_keep_live_detail_state_and_separate_operator_views() -> None
     assert 'SimjectureI18n.t("ui.scientific-only")' in javascript
     for kind in ("Scientific", "Instrument", "Diagnostic", "Control"):
         assert kind in html
-    assert "private hidden chain-of-thought" in html
+    assert "Decisions, lab notes, tool results, and model usage." in html
     assert "expandedDetails: new Set()" in javascript
     assert "persistentDetails(" in javascript
     assert "setPointerCapture" in javascript

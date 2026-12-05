@@ -1,8 +1,4 @@
-"""Permanently non-evidentiary health check for a local Singularity-EOS capability.
-
-Evaluates IdealGas at one state through the operator query driver or the Python
-module. This is an interface check, not a scientific result.
-"""
+"""Runtime smoke check for Singularity-EOS (IdealGas evaluation)."""
 
 from __future__ import annotations
 

@@ -3,7 +3,7 @@ set -euo pipefail
 package_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 release_version="$(cat "$package_root/VERSION")"
 if [[ $# -ne 0 ]]; then
-  echo 'Setup takes no options. DSH was removed; use minimal research.' >&2
+  echo 'Usage: ./setup.sh (takes no options)' >&2
   exit 2
 fi
 for command_name in python3 bwrap; do

@@ -11,7 +11,7 @@
     "share/preflight/ANEOS.INPUT"
   ],
   "manifest": {
-    "description": "Operator-supplied M-ANEOS 1.0 total-material analytic EOS query runtime",
+    "description": "M-ANEOS 1.0 total-material analytic EOS query runtime",
     "executable_kind": "python-maneos-query",
     "name": "m-aneos-1.0",
     "preflight_checks": [

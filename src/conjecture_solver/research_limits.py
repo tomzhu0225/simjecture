@@ -1,4 +1,4 @@
-"""Recorded operating settings; never changes scientific or operator budgets."""
+"""Recorded operating settings for running studies."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def configure_limits(root, values, *, actor="operator", reason):
     if not isinstance(values, dict) or not values:
         raise ValueError("Supply operating settings to change")
     if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 2400:
-        raise ValueError("Give a concrete reason of at most 2400 characters")
+        raise ValueError("Enter a reason (max 2400 characters).")
     service = ResearchService(root)
     with service.lock():
         before = operating_limits(service.root)
@@ -42,7 +42,7 @@ def configure_limits(root, values, *, actor="operator", reason):
             actor=actor,
             reason=reason.strip(),
             created_at=time.time(),
-            authority="Operating settings only; budgets unchanged",
+            authority="Operating settings",
         )
         directory = service.root / "operating_limit_changes"
         directory.mkdir(exist_ok=True)

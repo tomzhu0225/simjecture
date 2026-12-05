@@ -94,23 +94,15 @@ class MachineWorkspace:
 
     def prepare_machine_chat(self, payload):
         machine = self.machine_registry.machine(payload.get("id"))
-        goal = str(payload.get("goal") or "Prepare this machine for plasma experiments.").strip()
+        goal = str(payload.get("goal") or "Prepare this machine to run simulations.").strip()
         if len(goal) > 8000:
             raise ValueError("Keep setup instructions under 8000 characters")
         project = self.create({"name": f"Prepare {machine.label or machine.id}"})
         prompt = (
-            f"Help me prepare the registered execution machine {machine.id}. {goal}\n\n"
-            "Use execution_machines to inspect its connection, hardware, setup status and jobs. "
-            "Use prepare/check for the managed worker. Use execution_machine_command for "
-            "operator-authorized setup and solver commands through its saved SSH connection; "
-            "credentials stay on the coordinator. Inspect installed tools and source first. "
-            "Keep builds, logs and tables in persistent directories. Prefer existing tested "
-            "runtimes; run real demonstrations before registering descriptor directories with "
-            "execution_machines(action='configure', configuration=...). Preserve active jobs "
-            "and frozen instruments; use a new runtime directory for changes. Explain "
-            "consequential solver/physics choices and ask when they are missing. This is "
-            "machine preparation, not a scientific research result. Do not ask me to fill "
-            "environment variables or setup forms."
+            f"Help me prepare {machine.label or machine.id} ({machine.id}): {goal}\n\n"
+            "Inspect its status, hardware, and installed tools using execution_machines and "
+            "execution_machine_command, test changes in persistent directories before registering "
+            "descriptors, and ask about any consequential solver choices."
         )
         return {"project": project["id"], "prompt": prompt, "view": "interactive"}
 
@@ -128,7 +120,7 @@ class MachineWorkspace:
 
     def machine_command(self, identifier, command, timeout_seconds=60):
         if not isinstance(command, str) or not command.strip() or len(command) > 32000:
-            raise ValueError("Supply a bounded setup command")
+            raise ValueError("Enter a setup command (up to 32,000 characters).")
         if not 1 <= timeout_seconds <= 7200:
             raise ValueError("Setup command timeout must be between 1 and 7200 seconds")
         self.machine_registry.machine(identifier)

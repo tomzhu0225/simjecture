@@ -1,4 +1,4 @@
-"""Reuse the classic guided package without treating supplied outputs as evidence."""
+"""Install and verify guided commissioning packages in a study."""
 
 import json
 
@@ -98,7 +98,7 @@ class GuidedResearch:
 
 
 def main():
-    """Bounded, model-free readiness run; never starts a hypothesis campaign."""
+    """Verify a guided commissioning package by reproducing its anchor run."""
     import argparse
     import time
     from pathlib import Path
@@ -118,7 +118,7 @@ def main():
     )
     args = parser.parse_args()
     if args.output.exists():
-        parser.error("Use a fresh output directory; readiness never overwrites prior work")
+        parser.error("Output directory already exists; choose a new directory.")
     require_execution_backend(args.execution_backend)
     package = MVPGuidedCommissioningPackage.read(args.guided_commission)
     s = ResearchService.create(
@@ -145,7 +145,7 @@ def main():
         status=exp["status"],
         package_sha256=package.package_sha256,
         scientific_evidence_eligible=False,
-        scope="Anchor reproduction only; no hypothesis or new geometry qualification",
+        scope="Anchor reproduction check",
         elapsed_seconds=time.time() - s.manifest["created_at"],
     )
     put(s.root / "readiness.json", result)

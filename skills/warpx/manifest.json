@@ -3,7 +3,7 @@
     "warpx-cpu-26.07",
     "warpx-cuda-openpmd-26.07"
   ],
-  "description": "General guidance for authoring, commissioning, and diagnosing WarpX PICMI simulations",
+  "description": "Author, tune, and diagnose WarpX 26.07 PICMI particle-in-cell simulations",
   "entrypoint": "SKILL.md",
   "name": "warpx",
   "schema_version": "0.1.0",

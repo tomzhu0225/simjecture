@@ -1,9 +1,9 @@
 # The autonomous research loop
 
-You bring a scientific question, a starting hypothesis and the conditions under
-which an answer would matter. Simjecture gives an agent a bounded period in which
-to investigate it, while keeping an inspectable connection between each claim,
-the experiments behind it and the decisions made in review.
+You bring a scientific question, a starting hypothesis, and the conditions under
+which an answer would matter. Simjecture gives an agent a fixed time budget to
+investigate it while keeping an inspectable connection between each claim, the
+experiments behind it, and the decisions made in review.
 
 [![Human direction and director oversight connect scientific hypothesis testing with independently reviewed instrument development.](../_static/architecture/research-loop.png)](../_static/architecture/research-loop.pdf)
 
@@ -21,11 +21,10 @@ over twenty orbits" specifies an implication that an experiment can challenge.
 
 ## 2. Let the agent choose the experiments
 
-In the default **minimal** mode, the worker chooses its plan, writes code, uses
-its native tools and selects which numerical experiments to run next. It can
-develop diagnostics, commission an instrument and explore alternatives. A research
-director can check whether its strategy is still useful and affordable, and request
-a recorded replan.
+The worker chooses its plan, writes code, uses its native tools, and selects which
+numerical experiments to run next. It can develop diagnostics, commission an
+instrument, and explore alternatives. A research director monitors strategy and
+affordability, and can request a recorded replan.
 
 The worker submits decisive computations through the experiment service. Each
 submission preserves the source and declared inputs, command, runtime identity,
@@ -58,28 +57,21 @@ meaningful. Further counterexamples can produce further branches.
 
 The **When the question is answered** policy also permits a reviewed falsification of the
 original claim to finish the study. New browser studies default to this policy;
-the headless CLI defaults to the repair policy. The hosted public trial currently
-uses answer policy; use a local workspace or CLI study for the full repair loop.
-Choose deliberately when preparing the brief. Research **mode** and **completion policy** are separate settings.
+the headless CLI defaults to the repair policy. The hosted service currently
+uses the answer policy; use a local workspace or CLI study for the full repair loop.
 
-Finishing an investigation is separate from resolving its hypothesis. When no useful
-feasible test remains, the director can finish early with an independently accepted
-report and an explicit reason. There must be no active jobs, pending reviews or
-unconsidered guidance. A finished investigation can retain an **unresolved** scientific
-outcome; report acceptance alone never establishes the hypothesis. Waiting for a
-running job, review or needed operator input does not finish the investigation.
+When no further feasible test remains and no active jobs, pending reviews, or
+unaddressed guidance are open, the director can finish early with an independently
+reviewed final report recording any unresolved findings.
 
 ## 5. Review the evidence independently
 
 A separate agent context examines the target claim, frozen source, results,
-controls, counterexample search and, for a repair, its ancestry and prospective
+controls, counterexample search, and (for a repair) its ancestry and prospective
 commitment. It can accept support or falsification, or return specific evidence
-gaps. Gaps send the worker back to investigation while time remains.
-
-The worker cannot approve its own claim through the research API. An independent
-agent review is still a model judgment; domain experts remain responsible for
-interpreting physical adequacy and any publication claim. The record makes that
-judgment inspectable.
+gaps that send the worker back to investigation while time remains. The worker cannot
+approve its own claim through the research API; see
+[how independent review works](evidence-and-claims.md).
 
 ## Keep human insight in the loop
 
@@ -87,11 +79,10 @@ You can inspect intermediate results and send guidance at a checkpoint: consider
 a neglected mechanism, compare against a paper, or seek a cheaper complete
 calculation. The original claim and requirements stay fixed within the phase.
 Changing them or adding time creates a linked continuation with selected prior
-files and an explicit new brief.
+files and a new brief.
 
-At the deadline, incomplete work remains incomplete. A normal model exit, a failed
-solver or an attractive plot does not constitute a reviewed answer. Partial work
-can still inform the next phase.
+If the deadline expires before final acceptance, all partial findings and recorded
+runs remain preserved to inform the next phase.
 
 ## What you take away
 

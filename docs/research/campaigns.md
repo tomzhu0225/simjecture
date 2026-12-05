@@ -2,8 +2,8 @@
 
 These reports follow autonomous investigations through their original wall-time
 budgets. They record the scientific question, numerical coverage, model usage,
-compute accounting, failures and unresolved results. Small public data bundles
-support the reported arithmetic without exposing deployment details.
+compute accounting, failures, and unresolved results. Compact public data bundles
+reproduce the reported figures and cost tables.
 
 The [48 hour FRC campaign](frc-48-hour-campaign-20261014.md) used eight RTX 2080 Ti
 GPUs and separate worker, director and review contexts. It ended with the merger

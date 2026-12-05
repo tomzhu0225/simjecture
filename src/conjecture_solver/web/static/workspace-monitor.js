@@ -180,7 +180,7 @@ window.WorkspaceMonitor = {
           if (remaining <= 0) continue;
           const more = node(
             "button",
-            SimjectureI18n.live(() => SimjectureI18n.t("ui.show-more", {p0: Math.min(50, remaining), p1: SimjectureI18n.t(panel === "commands" ? "ui.commands" : "ui.simulations")})),
+            SimjectureI18n.live(() => SimjectureI18n.t(panel === "commands" ? "ui.show-more-commands" : "ui.show-more-simulations", {p0: Math.min(50, remaining)})),
             "quiet load-more-runs",
           );
           more.type = "button";
@@ -420,9 +420,13 @@ window.WorkspaceMonitor = {
         SimjectureI18n.content(status, SimjectureI18n.live(() => SimjectureI18n.label(job.status, job.status.replaceAll("_", " "))));
         status.className = `run-state ${job.status}`;
         const elapsed = container.querySelector(".run-elapsed");
-        if (job.live && job.created_at)
+        if (job.live && job.created_at) {
           elapsed.dataset.elapsed = job.created_at;
-        else {
+          const seconds = Math.max(0, Math.floor(Date.now() / 1000 - Number(job.created_at)));
+          SimjectureI18n.bindText(elapsed, () => seconds < 60
+            ? SimjectureI18n.t("ui.live-elapsed-s", {p0: seconds})
+            : SimjectureI18n.t("ui.live-elapsed-m-s", {p0: Math.floor(seconds / 60), p1: seconds % 60}));
+        } else {
           delete elapsed.dataset.elapsed;
           SimjectureI18n.bindText(elapsed, () => job.elapsed_seconds === undefined ? "" : SimjectureI18n.t("ui.s-elapsed", {p0: Math.floor(job.elapsed_seconds)}));
         }

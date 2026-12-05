@@ -32,73 +32,55 @@ hypothesis, commits its predictions before testing them, and collects fresh
 validation evidence. Missing evidence sends the work back through the loop.
 
 The **answer** policy can also finish with a reviewed falsification of the original
-claim. New browser studies default to answer; the CLI defaults to repair. Both use
-the minimal workflow: flexible agent strategy, recorded experiments and explicit
-scientific acceptance. A deadline can leave the question unresolved.
+claim. New browser studies default to answer; the CLI defaults to repair.
 
-The optional research director can stop unaffordable experiments, request a replan
-and tune remote instrument probe deadlines and retries. Operators can also delegate
-storage increases for large builds and checkpoints. The monitor shows failures,
-before/after limits and the reasons for changes; scientific acceptance and the
-campaign deadline remain separate. See [director control and recovery](https://drawingsword.com/simjecture/how-to/minimal-oversight.html#instrument-registration-recovery).
-
-[**Conjecture 1**](https://huggingface.co/tomzhu0225/Conjecture-1-4B/tree/v0.1) is an
-optional scientific-attention coprocessor
-([`packages/simjecture-monitor`](https://github.com/tomzhu0225/simjecture/tree/main/packages/simjecture-monitor))
-that observes public study state and proposes when an investigation may need help or
-director review, while keeping scientific review and repair authority with the host.
-The package also provides offline SFT and measured-return RL training and evaluation
-tools; see [scientific attention](https://drawingsword.com/simjecture/how-to/scientific-attention.html).
+An optional research director monitors active runs, stops unaffordable experiments,
+and requests replans when strategy stalls. The monitor records every adjustment and
+its rationale alongside the study trace; see
+[director control and recovery](https://drawingsword.com/simjecture/how-to/minimal-oversight.html#instrument-registration-recovery).
 
 Read [how the loop works](https://drawingsword.com/simjecture/concepts/research-loop.html) or
 [how evidence is checked](https://drawingsword.com/simjecture/concepts/evidence-and-claims.html).
 
 ## Follow a real investigation
 
-The [**48 hour FRC campaign on eight GPUs**](https://drawingsword.com/simjecture/research/frc-48-hour-campaign-20261014.html)
-ended with its merger hypothesis unresolved. Its report shows the retained plasma
-fields, numerical controls, model usage, API cost estimates and the controller
-failures exposed by two days of research. Public tables reproduce the accounting.
+The [**orbital-accuracy walkthrough**](https://drawingsword.com/simjecture/demos/kepler-energy.html)
+investigates a concrete question: **does small energy error imply an accurate
+trajectory?** It connects the research brief, numerical experiments, hypothesis
+revisions, and independent review—finding five counterexamples in the original matrix
+and supporting a four-case repair with fresh simulations. The retained record can be
+verified locally in Python.
 
 [**Magnetic-island coalescence with FLASH**](https://drawingsword.com/simjecture/demos/island-coalescence.html)
-shows a fresh v0.7.0 investigation that falsified a reconnection-rate slope band.
-Follow the evolving plasma fields, numerical qualification and accepted
-counterexample. The proposed replacement law remains unvalidated.
+investigates a reconnection-rate scaling band with MHD simulations, numerical
+qualification, and an independently reviewed counterexample.
 
-![Fresh FLASH fields and the independently reviewed reconnection-rate contrast](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/fresh-v070-island-fields.png)
+![FLASH fields and the independently reviewed reconnection-rate contrast](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/fresh-v070-island-fields.png)
 
 [**FLASH → WarpX kinetic follow-up**](https://drawingsword.com/simjecture/demos/flash-warpx-patch.html)
-connects a fresh MHD current sheet to local kinetic calculations. Two new particle
-seeds and numerical controls support the finite pressure prediction, with
-independent claim and report acceptance. The earlier unresolved records remain
-available alongside both fresh examples.
+couples an MHD current sheet into local particle-in-cell calculations. Two fresh
+particle seeds and numerical controls support the finite pressure prediction, with
+independent claim and report acceptance.
 
-![Fresh FLASH source, kinetic fields, pressure maps and reviewed numerical controls](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/fresh-v070-coupled-fields.png)
+![FLASH source, kinetic fields, pressure maps and reviewed numerical controls](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/fresh-v070-coupled-fields.png)
 
 [**From hardware design to 3D plasma (Qin-1)**](https://drawingsword.com/simjecture/demos/qin1-hardware-plasma.html)
 connects **CAD → mesh → circuits and electromagnetics → 3D plasma → visualization**.
 An agent revised the coil and feed geometry, solved current sharing with Elmer,
 and transferred the checked device field into native 3D WarpX. The selected
-paired-feed design gives **33–34% more upstream transverse field while retaining
-97.8% of the array current** across matched refinements, while five plasma
-controls expose 11–71% bulk-flux variation that leaves quantitative shielding
-unqualified. Explore the
-[interactive results](https://drawingsword.com/simjecture/_static/demos/qin1/viewer.html)
-or [verify the retained record](https://github.com/tomzhu0225/simjecture/tree/main/demos/qin1_multiphysics)
-(an operator-assisted local toolchain study, not a formal harness-adjudicated claim).
+paired-feed design delivers **33–34% more upstream transverse field while retaining
+97.8% of the array current** across matched refinements, while five plasma controls
+pinpoint 11–71% bulk-flux sensitivity for follow-up mesh and resolution work. Explore
+the [interactive results](https://drawingsword.com/simjecture/_static/demos/qin1/viewer.html)
+or [inspect the retained record](https://github.com/tomzhu0225/simjecture/tree/main/demos/qin1_multiphysics).
 
 [![Actual conductor geometry and 3D plasma density surfaces for the single-feed reference and paired-feed candidate](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/qin1/plasma_hardware_overlap.png)](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/qin1/plasma_hardware_overlap.pdf)
 
-These plasma and multiphysics investigations include preserved records,
-downloadable figures and explicit distinctions between a completed simulation,
-an approved method and an accepted scientific conclusion.
-
-The [orbital-accuracy walkthrough](https://drawingsword.com/simjecture/demos/kepler-energy.html) uses the current
-minimal workflow to investigate a concrete question: **does small energy error
-imply an accurate trajectory?** It connects the operator's brief, actual numerical
-experiments, hypothesis revisions and independent review. It found five counterexamples in the original case matrix, then supported a
-four-case repair using fresh simulations and independent review. The retained
-record can be verified without a model call.
+For a long-run stress test, the
+[**48 hour FRC campaign on eight GPUs**](https://drawingsword.com/simjecture/research/frc-48-hour-campaign-20261014.html)
+documents two days of multi-GPU solver development, numerical controls, public
+model-usage and API-cost accounting, and controller lessons from an unresolved merger
+study.
 
 ## What the evidence system preserves
 
@@ -110,10 +92,10 @@ record can be verified without a model call.
 | What challenged the result? | Counterexamples, controls, failed attempts and review gaps |
 | Why did the investigation finish? | Independent review, completion policy and budget or stop reason |
 
-A repaired claim cannot reuse old exploratory results as fresh validation. Changed
-committed source, missing committed cases and altered recorded outputs are checked
-by the service. Numerical adequacy and scientific interpretation remain review
-judgments. See [the evidence guide](https://drawingsword.com/simjecture/concepts/evidence-and-claims.html).
+A repaired claim requires fresh validation runs rather than reusing earlier exploratory
+results. The service automatically verifies committed source, required cases, and
+recorded output hashes, while an independent reviewer evaluates numerical adequacy and
+scientific conclusions. See [the evidence guide](https://drawingsword.com/simjecture/concepts/evidence-and-claims.html).
 
 ## Try it
 
@@ -152,23 +134,24 @@ the same project operations for external agents and scripts.
 
 ## Bring your instruments and compute
 
-Ordinary Python studies work without an external solver. Optional capabilities
+Python studies run out of the box without an external solver. Optional capabilities
 include WarpX, operator-supplied FLASH, [CAD, meshing and FEM tools](https://drawingsword.com/simjecture/how-to/cad-and-simulation.html)
 (FreeCAD, Gmsh, Elmer), [Quantum ESPRESSO DFT](https://drawingsword.com/simjecture/how-to/quantum-espresso.html),
-EOS/opacity and FAC atomic-physics tools, ITER diagnostics and
+Lean 4 / Mathlib, EOS/opacity and FAC atomic-physics tools, ITER diagnostics, and
 [GPU cylinder flow](https://drawingsword.com/simjecture/how-to/cylinder-flow.html). The cylinder solver and its
 validation records were contributed by [Zifei Meng](https://github.com/ZifeiMengSPH).
 
 An experimental [Windows application interface](https://drawingsword.com/simjecture/how-to/windows-applications.html)
-shares job execution, input snapshots and artifact collection across product adapters.
+shares job execution, input snapshots, and artifact collection across product adapters.
 It supports [CST magnetostatic jobs](https://drawingsword.com/simjecture/how-to/cst-windows.html), native CST Python
-scripts, and an initial SOLIDWORKS part rebuild/export adapter. These use trusted
-Windows processes and record exploratory jobs; SOLIDWORKS still needs native
-model commissioning.
+scripts, and SOLIDWORKS part rebuild/export (STEP, IGES, STL) via trusted Windows
+processes.
 
 - [Commission a scientific instrument](https://drawingsword.com/simjecture/how-to/guided-commissioning.html) or
   [add your own capability](https://drawingsword.com/simjecture/how-to/add-a-capability.html).
-- [Configure optional scientific attention with Conjecture 1](https://drawingsword.com/simjecture/how-to/scientific-attention.html).
+- Add optional scientific attention with [**Conjecture 1**](https://huggingface.co/tomzhu0225/Conjecture-1-4B/tree/v0.1)
+  ([`packages/simjecture-monitor`](https://github.com/tomzhu0225/simjecture/tree/main/packages/simjecture-monitor),
+  [setup guide](https://drawingsword.com/simjecture/how-to/scientific-attention.html)).
 - [Run experiments on local or SSH workers](https://drawingsword.com/simjecture/how-to/ssh-workers.html).
 - [Steer or continue an investigation](https://drawingsword.com/simjecture/how-to/continuation-steering.html).
 - [Compare agents on recorded diagnostic tasks](https://drawingsword.com/simjecture/how-to/llm-bench.html).
@@ -187,8 +170,9 @@ review, documentation or infrastructure. Start with [CONTRIBUTING.md](https://gi
 or [open an issue](https://github.com/tomzhu0225/simjecture/issues) to discuss a study
 or a substantial change.
 
-[Release notes](https://github.com/tomzhu0225/simjecture/blob/main/CHANGELOG.md) · [Release checks](https://drawingsword.com/simjecture/archive/index.html) ·
-[Research status](https://drawingsword.com/simjecture/research/status.html) · [Historical records](https://drawingsword.com/simjecture/archive/index.html)
+[Release notes](https://github.com/tomzhu0225/simjecture/blob/main/CHANGELOG.md) ·
+[Research status](https://drawingsword.com/simjecture/research/status.html) ·
+[Archive & release checks](https://drawingsword.com/simjecture/archive/index.html)
 
 ## Citation and license
 

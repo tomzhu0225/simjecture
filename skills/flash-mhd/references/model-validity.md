@@ -1,7 +1,7 @@
 # Model validity
 
 Read this reference before selecting a FLASH model and again before promoting a
-run from workbench to evidence.
+run from exploration to evidence.
 
 ## Select the closure from the claim
 
@@ -19,16 +19,15 @@ run from workbench to evidence.
   physics, or electron-scale dissipation decide the claim.
 
 FLASH Hall physics adds Hall transport to magnetic and total-energy fluxes and
-accounts for Hall-induced wave speeds in timestep selection. It does not evolve
-a kinetic electron distribution or a full electron pressure tensor, and it is
-not a replacement for a two-species kinetic calculation. A Hall calculation
-still needs an applicable mechanism for magnetic-flux breaking.
+accounts for Hall wave speeds in timestep selection while remaining a fluid
+closure (without kinetic electron distributions or a full electron pressure
+tensor), so magnetic flux breaking still requires a diffusive or resistive
+mechanism.
 
-Do not enable Hall terms in an arbitrarily normalized fluid problem. The FLASH
-implementation derives electron density and transport coefficients from the
-physical state, composition, equation of state, and physical constants. Establish
-a consistent physical-unit mapping and verify the realized characteristic scales
-before interpreting Hall behavior.
+Use consistent physical units when enabling Hall terms: FLASH derives electron
+density and transport coefficients from the physical state, composition, EOS,
+and physical constants. Verify the realized characteristic scales before
+interpreting Hall effects.
 
 ## Commission the representation
 
@@ -54,10 +53,9 @@ and boundary fluxes are available. Compare explicit physical diffusion with
 numerical diffusion through controls or convergence rather than assuming that a
 configured coefficient dominates.
 
-## Escalate honestly
+## When fluid closures reach their limit
 
-If refinement moves the decisive structure toward an omitted scale, or if a
-required closure is absent, do not tune the fluid model until it reproduces an
-expected answer. Record the model wall. A later Hall, hybrid, or fully kinetic
-calculation is a new instrument path with its own prospective commissioning and
-evidence.
+If refinement drives key structures below the fluid scale or requires kinetic
+closures, document the regime limit and move to a Hall, hybrid, or kinetic
+solver (such as WarpX) as a separate method rather than tuning fluid
+parameters to fit.

@@ -33,7 +33,7 @@ def configure_parser(parser):
         "--workflow",
         dest="mode",
         choices=MODES,
-        help="Minimal is the only supported study workflow",
+        help="Study workflow (minimal)",
     )
     parser.add_argument(
         "--execution-backend",
@@ -43,17 +43,17 @@ def configure_parser(parser):
     parser.add_argument(
         "--requirements-file",
         type=Path,
-        help="Optional immutable JSON instrument/method requirements (minimal mode)",
+        help="Optional immutable JSON instrument/method requirements",
     )
     parser.add_argument(
         "--guided-commission",
         type=Path,
-        help="Validated starting package; supplied outputs are not evidence",
+        help="Starting commissioning package directory (imported as context)",
     )
     parser.add_argument(
         "--continue-from",
         type=Path,
-        help="Parent minimal study for a new phase with a fresh explicit budget",
+        help="Parent study for a new phase with a fresh budget",
     )
     parser.add_argument(
         "--inherit-file",
@@ -79,7 +79,7 @@ def configure_parser(parser):
         dest="machine_ids",
         action="append",
         default=[],
-        help="Execution worker ID; repeat to select a pool (minimal mode)",
+        help="Execution worker ID; repeat to select a pool",
     )
     parser.add_argument("--wall-seconds", type=float, default=3600)
     parser.add_argument("--turn-seconds", type=float, default=600)
@@ -127,26 +127,26 @@ def configure_parser(parser):
         dest="director_enabled",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Research director can stop experiments and request replans (minimal)",
+        help="Research director can stop experiments and request replans",
     )
     parser.add_argument("--quiet", action="store_true", help="Suppress live terminal progress")
     parser.add_argument(
         "--allow-solver-development",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Allow private experimental solver forks (new minimal studies default to allowed)",
+        help="Allow private experimental solver forks (default: allowed)",
     )
     parser.add_argument(
         "--director-storage-increases",
         action="store_true",
         default=None,
-        help="Delegate recorded storage allowance increases to the director (minimal)",
+        help="Delegate recorded storage allowance increases to the director",
     )
     parser.add_argument(
         "--director-registration-tuning",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Delegate probe deadlines/retries to the director (new minimal studies default on)",
+        help="Delegate probe deadlines/retries to the director (default: enabled)",
     )
     parser.set_defaults(handler=run)
 
@@ -180,7 +180,7 @@ def run(args):
 
             root = args.campaign.expanduser().resolve()
             if not (root / "research.json").is_file():
-                raise ValueError("Operating settings require an existing minimal study")
+                raise ValueError("Operating settings require an existing study")
             result = (
                 configure_limits(
                     root,
@@ -252,7 +252,9 @@ def _run(args):
         saved = previous.get("request", {}).get(field)
         chosen = getattr(args, field, None)
         if previous and chosen is not None and chosen != saved:
-            raise ValueError(f"{field} is part of the saved launch contract")
+            raise ValueError(
+                f"{field.replace('_', ' ').capitalize()} is part of the saved launch contract"
+            )
         setattr(args, field, chosen if chosen is not None else saved)
     saved_director = previous.get("request", {}).get("director_enabled", False)
     chosen_director = getattr(args, "director_enabled", None)

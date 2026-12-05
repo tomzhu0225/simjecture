@@ -266,7 +266,7 @@ def artifacts(job):
     result = runtime.read(root / "results.json")
     if "artifacts" not in result:
         raise ValueError(
-            "This historical job predates artifact manifests; inspect its job directory"
+            "No artifact manifest found for this job; inspect the job directory directly."
         )
     for item in result["artifacts"]:
         if runtime.sha(root / item["path"]) != item["sha256"]:

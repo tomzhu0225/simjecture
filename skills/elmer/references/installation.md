@@ -1,10 +1,9 @@
-# Install and qualify a local runtime
+# Install a local Elmer runtime
 
-The installer adopts an existing **Linux Elmer installation**
-with `bin`, `lib/elmersolver`, and `share/elmersolver`. It copies that installation
-into a managed runtime, adds pinned Python mesh/analysis packages, and records
-binaries, solver modules and resolved non-system libraries. The original is
-unchanged. It does not compile Elmer or install a local solver patch.
+The installer copies an existing **Linux Elmer installation** (`bin`,
+`lib/elmersolver`, `share/elmersolver`) into a managed runtime, installs pinned
+Python mesh/analysis packages, and records binaries, solver modules, and
+resolved non-system libraries while leaving the source directory untouched.
 
 The exercised upstream build is Elmer 26.2.1, source revision
 `a19504ac53ec222e3355e182b08f2ff280c2203a`, with MPI and Hypre enabled; computation
@@ -20,12 +19,11 @@ SIMJECTURE_BOOTSTRAP_PYTHON=/path/to/python3.12 \
 simjecture doctor --profile elmer
 ```
 
-The tool-library entry uses agent-assisted setup because the installer needs a
-prebuilt Elmer directory. Python 3.12+ is required by the pinned scientific
-packages. The packaged Python has its own standard library so the driver can
-run inside Simjecture's capability namespace. System libraries remain tied to
-the host; this is a local installation bundle, not a portable binary release.
-Preserve upstream license texts included with the supplied installation.
+The tool library uses agent-assisted setup because the installer requires a
+prebuilt Elmer directory. Python 3.12+ is required for the pinned scientific
+packages. The packaged Python carries its own standard library for isolated
+execution while linking against host system libraries. Preserve upstream
+license texts from the source Elmer installation.
 
 Standalone invocation from a source checkout:
 
@@ -37,6 +35,4 @@ export LD_LIBRARY_PATH="$SIMJECTURE_ELMER_HOME/deps"
 ```
 
 The optional `share/elmer_em.py wire-demo /tmp/rlc-control --rlc` checks
-coupled RLC equations against an independent backward-Euler solution. This
-longer control is separate from the installation preflight. No private CAD,
-reference solver data or experimental machine specification is distributed.
+coupled RLC equations against an independent backward-Euler reference solution.

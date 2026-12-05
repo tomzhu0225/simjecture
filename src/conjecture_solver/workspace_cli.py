@@ -9,7 +9,7 @@ from .workspace_projects import WorkspaceDirectory
 
 def configure(parser, kind):
     parser.add_argument("--runs-root", type=Path, default=Path("artifacts"))
-    parser.add_argument("--workspace", default="personal", help="Explicit workspace ID")
+    parser.add_argument("--workspace", default="personal", help="Workspace ID")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
     create = actions.add_parser("create")
@@ -37,7 +37,7 @@ def configure(parser, kind):
         snapshot.add_argument("--conversation", required=True)
         snapshot.add_argument("--output", type=Path, required=True)
     if kind == "conversation":
-        create.add_argument("--project", help="Optional collection ID")
+        create.add_argument("--project", help="Project ID")
         show = actions.add_parser("show")
         show.add_argument("id")
         move = actions.add_parser("move")

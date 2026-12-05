@@ -390,7 +390,7 @@
   display: flex; align-items: center; gap: 8px; letter-spacing: 0.4px;
 }
 .swarm-stage-label::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-.swarm-stage-group + .swarm-stage-group .swarm-stage-label::before { content: "↓"; font-size: 11px; }
+.swarm-stage-group + .swarm-stage-group .swarm-stage-label::before { content: "↓"; content: "↓" / ""; font-size: 11px; }
 .swarm-worker-card { position: relative; padding: 9px 11px 9px 13px; overflow: hidden; }
 .swarm-worker-card::before {
   content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--line);
@@ -412,7 +412,7 @@
 .swarm-artifact-chip .swarm-artifact-open {
   color: var(--ink); font: 500 11px ui-monospace, SFMono-Regular, Consolas, monospace;
 }
-.swarm-artifact-chip .swarm-artifact-open::before { content: "▤ "; color: var(--muted); }
+.swarm-artifact-chip .swarm-artifact-open::before { content: "▤ "; content: "▤ " / ""; color: var(--muted); }
 .swarm-artifact-chip .swarm-artifact-open:hover { color: var(--accent); text-decoration: underline; }
 .swarm-board-section { margin-top: 0; }
 .swarm-board-feed { max-height: none; min-height: 160px; }

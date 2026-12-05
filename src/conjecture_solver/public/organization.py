@@ -31,7 +31,7 @@ class Organization:
 
     def require_member(self):
         if not self.account:
-            raise PermissionError("Sign in to create workspaces, projects or use knowledge")
+            raise PermissionError("Sign in to manage workspaces, projects, and knowledge")
 
     def require_workspace(self):
         self.require_member()
@@ -70,7 +70,7 @@ class Organization:
                 ).fetchone()[0]
                 >= 30
             ):
-                raise ValueError("Workspace storage allowance reached")
+                raise ValueError("Workspace limit reached (30 max)")
             db.execute(
                 "INSERT INTO hosted_workspaces(tenant,id,name,created) VALUES(?,?,?,?)",
                 (self.tenant, identifier, name, time.time()),
@@ -134,7 +134,7 @@ class Organization:
                 ).fetchone()[0]
                 >= 100
             ):
-                raise ValueError("Project storage allowance reached")
+                raise ValueError("Project limit reached (100 max)")
             db.execute(
                 "INSERT INTO hosted_collections(id,tenant,workspace,name,description,"
                 "instructions,created) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "

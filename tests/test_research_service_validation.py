@@ -12,7 +12,7 @@ INVALID_SECONDS = [float("nan"), float("inf"), float("-inf"), 0, -1, True, "60",
 @pytest.mark.parametrize("seconds", INVALID_SECONDS)
 def test_invalid_deadline_does_not_poison_new_study_directory(tmp_path, seconds):
     root = tmp_path / "study"
-    with pytest.raises(ValueError, match="positive finite deadline"):
+    with pytest.raises(ValueError, match="positive finite wall-time budget"):
         ResearchService.create(root, "A bounded arithmetic claim.", wall_seconds=seconds)
     assert not list(root.iterdir())
     service = ResearchService.create(root, "A bounded arithmetic claim.", wall_seconds=60)

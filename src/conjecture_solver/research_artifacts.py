@@ -74,7 +74,7 @@ class ArtifactService:
             view = reference | {
                 "location": "worker",
                 "inspected": False,
-                "note": "Recorded identity is not content inspection or scientific qualification",
+                "note": "Stored on worker; contents not fetched.",
             }
             workspace = self.root / "experiments" / reference["experiment"] / "workspace"
             path = contained(workspace, reference["path"])
@@ -90,15 +90,15 @@ class ArtifactService:
                     view.update(sources=sources, source_references=references, location="cached")
                 else:
                     view["note"] = (
-                        "Remote text/code dependency is not inspected. Fetch it before relying on "
-                        "its contents for source qualification; missing inspection is a review gap."
+                        "Remote source file not yet fetched; "
+                        "fetch before reviewing its contents."
                     )
             result[destination] = view
         return result
 
     @staticmethod
     def remote_footprint(record):
-        """A logical retained footprint, not a guarantee of free physical disk space."""
+        """Compute the retained artifact footprint for an experiment."""
         inventory = sum(m["bytes"] for m in record.get("remote_artifacts", {}).values())
         recorded = (record.get("execution") or {}).get("workspace_bytes", 0)
         return max(inventory, recorded)

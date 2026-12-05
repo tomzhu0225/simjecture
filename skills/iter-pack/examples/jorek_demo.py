@@ -1,4 +1,4 @@
-"""Numerical readiness for a registered model600 build, not an instability claim."""
+"""Three-step reduced-MHD readiness demo for a registered JOREK model600 build."""
 
 import json
 import os
@@ -37,7 +37,7 @@ Path("jorek_demo.json").write_text(
             "checks": checks,
             "metrics": metrics,
             "returncode": result.returncode,
-            "scope": "Three-step reduced-MHD readiness, n=0/6; not a converged tearing-mode study",
+            "scope": "Three-step reduced-MHD readiness check (n=0,6)",
             "metadata_warnings": text.count("HDF5-DIAG"),
         },
         indent=2,

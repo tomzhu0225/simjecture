@@ -70,7 +70,7 @@
     </dialog>
     <dialog id="collection-dialog" class="organization-dialog" aria-labelledby="collection-editor-title">
       <div class="dialog-heading"><h2 id="collection-editor-title" data-i18n="ui.new-project">New project</h2><button type="button" data-close-organization="collection-dialog" aria-label="Close project settings" data-i18n-aria-label="ui.close-project-settings">×</button></div>
-      <form id="collection-form"><label for="collection-name" data-i18n="ui.name">Name</label><input id="collection-name" maxlength="160" required /><label for="collection-summary" data-i18n="ui.description">Description</label><input id="collection-summary" maxlength="2000" /><label for="collection-guidance" data-i18n="ui.shared-instructions">Shared instructions</label><textarea id="collection-guidance" rows="5" maxlength="20000" placeholder="What should an agent know when working on this project?" data-i18n-placeholder="ui.what-should-an-agent-know-when-working-on-this-project"></textarea><p class="field-help" data-i18n="workspace.collectionHelp">Conversations can have their own questions. Existing study records stay unchanged.</p><p id="collection-error" class="field-help" role="alert"></p><button class="primary" type="submit" data-i18n="ui.save-project">Save project</button></form>
+      <form id="collection-form"><label for="collection-name" data-i18n="ui.name">Name</label><input id="collection-name" maxlength="160" required /><label for="collection-summary" data-i18n="ui.description">Description</label><input id="collection-summary" maxlength="2000" /><label for="collection-guidance" data-i18n="ui.shared-instructions">Shared instructions</label><textarea id="collection-guidance" rows="5" maxlength="20000" placeholder="What should an agent know when working on this project?" data-i18n-placeholder="ui.what-should-an-agent-know-when-working-on-this-project"></textarea><p class="field-help" data-i18n="workspace.collectionHelp">Applies to conversations in this project; past studies stay unchanged.</p><p id="collection-error" class="field-help" role="alert"></p><button class="primary" type="submit" data-i18n="ui.save-project">Save project</button></form>
     </dialog>
     <div class="shell">
       <aside class="sidebar" id="workspace-sidebar">
@@ -216,21 +216,21 @@
           <div id="knowledge-sources-panel" hidden>
             <div class="knowledge-section-intro"><div><h2 data-i18n="ui.connected-sources">Connected sources</h2><p data-i18n="workspace.knowledgeRefreshHelp">Folders refresh every minute while Simjecture is running. Conversations appear after a turn finishes.</p></div><button id="knowledge-refresh" class="secondary" type="button" data-i18n="ui.refresh-now">Refresh now</button></div>
             <div id="knowledge-sources"></div>
-            <p class="field-help" data-i18n="workspace.knowledgeIndexHelp">Indexes text, code, PDF, PPTX, DOCX and notebooks. Hidden folders, dependencies, build caches and large binary outputs are skipped. Scanned PDFs need a text layer; figures are available in the original file.</p>
+            <p class="field-help" data-i18n="workspace.knowledgeIndexHelp">Indexes text, code, PDF, PPTX, DOCX, and notebooks (skips hidden folders, dependencies, and build caches).</p>
           </div>
           <div id="knowledge-access-panel" class="knowledge-access" hidden>
-            <h2 data-i18n="ui.one-library-for-your-agents">One library for your agents</h2><p data-i18n="workspace.knowledgeAgentHelp">Connect an external agent to this workspace's enabled sources. These tools can search and read; they cannot change your files or start research.</p>
+            <h2 data-i18n="ui.one-library-for-your-agents">One library for your agents</h2><p data-i18n="workspace.knowledgeAgentHelp">Give external agents read-only search access to this workspace's enabled sources.</p>
             <div class="knowledge-access-heading"><h3 data-i18n="ui.mcp-configuration">MCP configuration</h3><button id="knowledge-copy-mcp" class="quiet" type="button" data-i18n="ui.copy-configuration">Copy configuration</button></div>
             <pre id="knowledge-mcp-config"></pre>
             <h3 data-i18n="ui.search-from-a-terminal">Search from a terminal</h3><pre id="knowledge-cli"></pre>
-            <p class="field-help" data-i18n="workspace.knowledgeTerminalHelp">Run these commands on the machine that owns the folders. The browser server refreshes the index; when it is closed, refresh with:</p><pre id="knowledge-sync-cli"></pre>
+            <p class="field-help" data-i18n="workspace.knowledgeTerminalHelp">Run on the host machine to refresh the index when the web server is stopped:</p><pre id="knowledge-sync-cli"></pre>
           </div>
         </section>
         <section id="view-collection" class="view collection-view" hidden>
           <div class="collection-heading"><div><p class="eyebrow" data-i18n="ui.project">PROJECT</p><h1 id="collection-title"></h1><p id="collection-description" class="lead"></p></div><button id="edit-collection" class="quiet" type="button" data-i18n="ui.project-settings">Project settings</button></div>
           <button id="collection-new-chat" class="primary" type="button" data-i18n="ui.new-conversation-2">＋ New conversation</button>
           <div id="collection-conversations" class="collection-conversations"></div>
-          <section class="collection-context"><div class="section-line"><h2 data-i18n="ui.shared-context">Shared context</h2><label class="secondary" for="collection-upload" data-i18n="ui.add-files">Add files</label><input id="collection-upload" type="file" multiple hidden /></div><p class="field-help" data-i18n="workspace.sharedContextHelp">Available to conversations in this project. Each agent turn and study keeps its own snapshot.</p><div id="collection-files"></div><p id="collection-instructions"></p></section>
+          <section class="collection-context"><div class="section-line"><h2 data-i18n="ui.shared-context">Shared context</h2><label class="secondary" for="collection-upload" data-i18n="ui.add-files">Add files</label><input id="collection-upload" type="file" multiple hidden /></div><p class="field-help" data-i18n="workspace.sharedContextHelp">Shared across all conversations in this project.</p><div id="collection-files"></div><p id="collection-instructions"></p></section>
         </section>
         <div id="readonly" class="banner" hidden data-i18n="workspace.readonlyHelp">
           This session is read-only. You can inspect projects and results.
@@ -260,9 +260,9 @@
             <article class="mode-card" data-mode-card="interactive">
               <p class="mode-card-kicker"><span aria-hidden="true">◐</span> <span data-i18n="ui.interactive">Interactive</span></p>
               <h2 data-i18n="workspace.interactiveIntro">Explore with your agent</h2>
-              <p class="mode-card-summary" data-i18n="workspace.interactiveSummary">Chat, run code and simulations, look at plots and decide the next step together. You stay in the loop.</p>
+              <p class="mode-card-summary" data-i18n="workspace.interactiveSummary">Chat, run code and simulations, inspect plots, and iterate together.</p>
               <div class="mode-card-examples" role="group" aria-label="Interactive examples" data-i18n-aria-label="ui.interactive-examples">
-                <button class="mode-example" type="button" data-example="Simulate a double pendulum with Python and SciPy for 20 seconds. Use two 1 m links and two 1 kg masses, g=9.81 m/s², initial angles 120° and -10°, and zero initial angular velocities. Save the trajectory CSV, plot the paths of both masses, and report the numerical energy drift. Run the calculation and link the actual plots and outputs.">
+                <button class="mode-example" type="button" data-example="pendulum">
                   <span class="mode-example-text"><strong data-i18n="ui.simulate-a-double-pendulum">Simulate a double pendulum</strong><small data-i18n="ui.plot-both-paths-and-check-energy-drift-python">Plot both paths and check energy drift · Python</small></span><span class="mode-example-arrow" aria-hidden="true">↗</span>
                 </button>
                 <button id="home-example-solver" class="mode-example" type="button" data-example="">
@@ -273,9 +273,9 @@
             <article class="mode-card" data-mode-card="autonomous">
               <p class="mode-card-kicker"><span aria-hidden="true">◎</span> <span data-i18n="ui.autonomous-study-2">Autonomous study</span></p>
               <h2 data-i18n="workspace.autonomousIntro">Let a study run on its own</h2>
-              <p class="mode-card-summary" data-i18n="workspace.autonomousSummary">Give it a claim and a time budget. It runs experiments and looks for counterexamples; an independent review checks the evidence before anything counts.</p>
+              <p class="mode-card-summary" data-i18n="workspace.autonomousSummary">Set a research question and time budget. Simjecture runs experiments, tests counterexamples, and reviews the evidence independently.</p>
               <div class="mode-card-examples" role="group" aria-label="Autonomous study examples" data-i18n-aria-label="ui.autonomous-study-examples">
-                <button class="mode-example" type="button" data-example="Prepare a 10-minute autonomous research study with this hypothesis: a lossless 1 m single pendulum released from rest has a period within 1% of 2π√(L/g) for every initial angle from 5° to 120°, with g=9.81 m/s². Use Python to integrate the nonlinear equation, measure periods from the trajectory, and search for a counterexample. Require numerical tolerance controls, retained trajectories, a period-versus-angle plot and independent review. If the claim fails, propose the smallest supported refinement of its amplitude range. Save an editable study brief so I can review and launch the autonomous run.">
+                <button class="mode-example" type="button" data-example="study">
                   <span class="mode-example-text"><strong data-i18n="ui.does-a-pendulum-keep-the-same-period">Does a pendulum keep the same period?</strong><small data-i18n="ui.your-agent-drafts-a-10-minute-study-for-you-to-review-python">Your agent drafts a 10-minute study for you to review · Python</small></span><span class="mode-example-arrow" aria-hidden="true">↗</span>
                 </button>
               </div>
@@ -299,7 +299,7 @@
           <section id="machine-jobs-panel" class="machine-jobs-panel" hidden>
             <div class="machine-panel-heading"><h2 id="machine-jobs-title" data-i18n="ui.worker-jobs">Worker jobs</h2><button id="close-machine-jobs" class="quiet" type="button" aria-label="Close jobs" data-i18n-aria-label="ui.close-jobs">×</button></div>
             <div id="machine-jobs-list"></div><div id="machine-job-controls" class="tool-actions"></div>
-            <details><summary data-i18n="ui.detailed-receipts">Detailed receipts</summary><pre id="machine-jobs-report"></pre></details>
+            <details><summary data-i18n="ui.detailed-receipts">Job details</summary><pre id="machine-jobs-report"></pre></details>
           </section>
           <dialog id="machine-dialog" class="machine-dialog" aria-labelledby="machine-editor-title">
             <div class="machine-dialog-heading"><div><p class="eyebrow" data-i18n="ui.ssh-connection">SSH CONNECTION</p><h2 id="machine-editor-title" data-i18n="ui.add-a-machine">Add a machine</h2></div>
@@ -317,12 +317,12 @@
                   <label><span data-i18n="ui.connection">Connection</span><select id="machine-kind"><option value="ssh">SSH</option><option value="local" data-i18n="ui.this-computer">This computer</option></select></label>
                   <label><span data-i18n="ui.worker-directory">Worker directory</span><input id="machine-root" placeholder="Choose a persistent directory automatically"  data-i18n-placeholder="ui.choose-a-persistent-directory-automatically"/></label>
                   <div class="two-fields"><label><span data-i18n="ui.cpu-budget">CPU budget</span><input id="machine-cpus" type="number" min="1" placeholder="Detect automatically"  data-i18n-placeholder="ui.detect-automatically"/></label>
-                    <label><span data-i18n="ui.ram-budget-mib">RAM budget (MiB)</span><input id="machine-memory" type="number" min="128" placeholder="Detect automatically"  data-i18n-placeholder="ui.detect-automatically"/></label></div>
+                    <label><span data-i18n="ui.ram-budget-mib">RAM limit (MiB)</span><input id="machine-memory" type="number" min="128" placeholder="Detect automatically"  data-i18n-placeholder="ui.detect-automatically"/></label></div>
                   <div class="two-fields"><label><span data-i18n="ui.gpu-ids">GPU IDs</span><input id="machine-gpus" placeholder="Detect automatically; type none for CPU only"  data-i18n-placeholder="ui.detect-automatically-type-none-for-cpu-only"/></label>
                     <label><span data-i18n="ui.concurrent-jobs">Concurrent jobs</span><input id="machine-max-jobs" type="number" min="1" max="256" placeholder="Choose automatically"  data-i18n-placeholder="ui.choose-automatically"/></label></div>
-                  <label><span data-i18n="ui.experiment-environment">Experiment environment</span><select id="machine-execution"><option value="auto" data-i18n="ui.detect-automatically">Detect automatically</option><option value="bubblewrap" data-i18n="ui.linux-sandbox">Linux sandbox</option><option value="proot-cooperative" data-i18n="ui.cooperative-restricted-container">Cooperative · restricted container</option><option value="process-cooperative" data-i18n="ui.native-process-trusted-host">Native process · trusted host</option></select></label>
-                  <p class="field-help" data-i18n="workspace.machineCooperativeHelp">Restricted containers use a dedicated unprivileged worker with cooperative execution.</p>
-                  <label><span data-i18n="ui.instrument-descriptor-directories">Instrument descriptor directories</span><textarea id="machine-capabilities" rows="2" placeholder="Optional. Your agent can prepare scientific tools later." data-i18n-placeholder="ui.optional-your-agent-can-prepare-scientific-tools-later"></textarea></label>
+                  <label><span data-i18n="ui.experiment-environment">Experiment environment</span><select id="machine-execution"><option value="auto" data-i18n="ui.detect-automatically">Detect automatically</option><option value="bubblewrap" data-i18n="ui.linux-sandbox">Linux sandbox</option><option value="proot-cooperative" data-i18n="ui.cooperative-restricted-container">PRoot · unisolated container</option><option value="process-cooperative" data-i18n="ui.native-process-trusted-host">Native process · trusted host</option></select></label>
+                  <p class="field-help" data-i18n="workspace.machineCooperativeHelp">In restricted containers, run experiments under a dedicated unprivileged account.</p>
+                  <label><span data-i18n="ui.instrument-descriptor-directories">Scientific tool directories</span><textarea id="machine-capabilities" rows="2" placeholder="Optional. Your agent can prepare scientific tools later." data-i18n-placeholder="ui.optional-your-agent-can-prepare-scientific-tools-later"></textarea></label>
                   <div class="two-fields"><label><span data-i18n="ui.ssh-private-key-path">SSH private key path</span><input id="machine-identity" placeholder="Use your SSH agent"  data-i18n-placeholder="ui.use-your-ssh-agent"/></label>
                     <label><span data-i18n="ui.known-hosts-file">Known hosts file</span><input id="machine-known-hosts" placeholder="Managed automatically"  data-i18n-placeholder="ui.managed-automatically"/></label></div>
                   <div class="two-fields"><label><span data-i18n="ui.run-worker-as-user">Run worker as user</span><input id="machine-run-as" placeholder="Choose an unprivileged account"  data-i18n-placeholder="ui.choose-an-unprivileged-account"/></label>
@@ -400,7 +400,7 @@
           <div class="benchmark-heading">
             <div><p class="eyebrow" data-i18n="ui.simjecture-benchmark-results">SIMJECTURE BENCHMARK RESULTS</p>
               <h1 data-i18n="ui.model-leaderboard">Model leaderboard</h1>
-              <p class="lead" data-i18n="workspace.benchmarkIntro">Measured scientific coding tasks. Compare completion, time and API-equivalent cost.</p></div>
+              <p class="lead" data-i18n="workspace.benchmarkIntro">Measured scientific coding tasks. Compare completion, time, and API-equivalent cost.</p></div>
             <div class="benchmark-actions">
               <button id="benchmark-run" type="button" disabled data-i18n="ui.test-a-model">＋ Test a model</button>
               <button id="benchmark-export" class="secondary" type="button" data-i18n="ui.download-results">Download results</button>
@@ -426,10 +426,10 @@
                 <option value="score" data-i18n="ui.completion-rate">Completion rate</option><option value="time" data-i18n="ui.fastest-completion">Fastest completion</option><option value="cost" data-i18n="ui.lowest-cost-per-task">Lowest cost per task</option>
               </select></label>
               <label><span data-i18n="ui.effort">Effort</span> <select id="benchmark-effort-filter" aria-label="Filter reasoning effort" data-i18n-aria-label="ui.filter-reasoning-effort">
-                <option value="all" data-i18n="ui.all-efforts">All efforts</option><option value="low" data-i18n="ui.low">Low</option><option value="medium" data-i18n="ui.medium">Medium</option><option value="high" data-i18n="ui.high">High</option><option value="xhigh" data-i18n="ui.xhigh">Xhigh</option><option value="max" data-i18n="ui.max">Max</option><option value="ultra" data-i18n="ui.ultra">Ultra</option><option value="default" data-i18n="ui.provider-default">Provider default</option>
+                <option value="all" data-i18n="ui.all-efforts">All efforts</option><option value="low" data-i18n="ui.low">Low</option><option value="medium" data-i18n="ui.medium">Medium</option><option value="high" data-i18n="ui.high">High</option><option value="xhigh" data-i18n="ui.xhigh">Extra high</option><option value="max" data-i18n="ui.max">Max</option><option value="ultra" data-i18n="ui.ultra">Ultra</option><option value="default" data-i18n="ui.provider-default">Provider default</option>
               </select></label>
               <label><span data-i18n="ui.cost-basis">Cost basis</span> <select id="benchmark-cost-basis" aria-label="Cost basis" data-i18n-aria-label="ui.cost-basis">
-                <option value="cached" data-i18n="ui.api-equivalent-cache-adjusted">API equivalent · cache adjusted</option><option value="uncached" data-i18n="ui.api-equivalent-no-cache-discounts">API equivalent · no cache discounts</option>
+                <option value="cached" data-i18n="ui.api-equivalent-cache-adjusted">API equivalent · with cache discounts</option><option value="uncached" data-i18n="ui.api-equivalent-no-cache-discounts">API equivalent · no cache discounts</option>
               </select></label>
             </div>
             <div id="benchmark-ranked-charts" class="benchmark-rank-grid" hidden>
@@ -444,7 +444,7 @@
                 <div id="benchmark-cost-bars" class="benchmark-bar-scroll"></div>
               </section>
             </div>
-            <p id="benchmark-bar-note" class="field-help" hidden data-i18n="workspace.unfinishedBarsHelp">Red marks unfinished runs. They have no verified finish-time rank; cost bars still show recorded spending, including labelled lower bounds. Configurations without inference are omitted.</p>
+            <p id="benchmark-bar-note" class="field-help" hidden data-i18n="workspace.unfinishedBarsHelp">Red bars mark unfinished runs (excluded from finish-time ranking). Cost bars include recorded spend and labeled lower bounds.</p>
             <div class="benchmark-tradeoff-heading">
               <div><h3 id="benchmark-plot-title" data-i18n="ui.cost-time-pareto-plot">Cost–time Pareto plot</h3><p id="benchmark-chart-note" class="field-help" data-i18n="ui.upper-left-is-better-dashed-lines-connect-the-same-model-s-reasoning">Upper left is better. Dashed lines connect the same model's reasoning efforts.</p></div>
 
@@ -457,13 +457,13 @@
             <p id="benchmark-cohort-note" class="field-help" hidden></p>
           </section>
           <details class="benchmark-details" id="benchmark-pricing">
-            <summary><span data-i18n="ui.published-api-tariffs">Published API tariffs</span> <span id="benchmark-price-date"></span></summary>
+            <summary><span data-i18n="ui.published-api-tariffs">Published API pricing</span> <span id="benchmark-price-date"></span></summary>
             <p id="benchmark-price-note" class="field-help"></p>
             <div id="benchmark-price-table" class="benchmark-table-scroll"></div>
           </details>
           <details class="benchmark-details" id="benchmark-your-work">
             <summary data-i18n="ui.your-runs-community-contributions">Your runs &amp; community contributions</summary>
-            <p class="field-help" data-i18n="workspace.benchmarkCommunityHelp">Test any supported model with your installed agent or API connection. Local and imported runs appear in Community &amp; local. Official results are maintained by Simjecture.</p>
+            <p class="field-help" data-i18n="workspace.benchmarkCommunityHelp">Benchmark any supported model via your CLI agent or API; results appear under Community &amp; local.</p>
             <div class="benchmark-actions">
               <button id="benchmark-import" class="secondary" type="button" data-i18n="ui.import-grades">Import grades</button>
               <button id="benchmark-download-grades" class="secondary" type="button" data-i18n="ui.download-raw-grades">Download raw grades</button>
@@ -487,7 +487,7 @@
           <div class="tool-catalog-toolbar">
             <div class="tool-search-field">
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-              <input id="tool-search" type="search" aria-label="Search research tools" placeholder="Search tools, physics, or capabilities…" autocomplete="off"  data-i18n-placeholder="ui.search-tools-physics-or-capabilities" data-i18n-aria-label="ui.search-research-tools"/>
+              <input id="tool-search" type="search" aria-label="Search research tools" placeholder="Search tools, physics domains, or features…" autocomplete="off"  data-i18n-placeholder="ui.search-tools-physics-or-capabilities" data-i18n-aria-label="ui.search-research-tools"/>
             </div>
             <select id="tool-category" aria-label="Filter tools by category" data-i18n-aria-label="ui.filter-tools-by-category"><option value="all" data-i18n="ui.all-categories">All categories</option></select>
           </div>
@@ -506,7 +506,7 @@
           </div>
           <div id="installed-tool-section">
             <div class="inventory-heading"><h2><span id="installed-tool-label" data-i18n="ui.on-your-workbench">On your workbench</span> <span id="installed-count" class="count-badge">0</span></h2>
-              <p id="installed-tool-help" data-i18n="workspace.installedToolsHelp">Installed tools and detected local builds</p></div>
+              <p id="installed-tool-help" data-i18n="workspace.installedToolsHelp">Installed and locally detected tools</p></div>
             <div id="installed-tool-grid" class="tool-grid research-tool-grid"></div>
           </div>
           <div id="available-tool-section">
@@ -518,8 +518,7 @@
             <h2 data-i18n="ui.no-matching-tools">No matching tools</h2><p data-i18n="workspace.toolSearchHelp">Try a different keyword or category.</p>
             <button id="clear-tool-filters" type="button" class="secondary" data-i18n="ui.clear-filters">Clear filters</button>
           </div>
-          <p class="research-tools-footnote"><span data-i18n="workspace.toolsQualificationHelp">Installation and readiness checks tell you a tool can run. Each investigation still validates its scientific method.</span>
-            <span id="tools-machines-help"><span data-i18n="workspace.toolsMachinesHelp">For tools on SSH workers, use</span> <button id="tools-open-machines" class="text-button" type="button" data-i18n="ui.machines">Machines</button>.</span></p>
+          <p class="research-tools-footnote"><span id="tools-machines-help"><span data-i18n="workspace.toolsMachinesHelp">For tools on SSH workers, use</span> <button id="tools-open-machines" class="text-button" type="button" data-i18n="ui.machines">Machines</button>.</span></p>
           <dialog id="tool-details-dialog" class="tool-details-dialog" aria-labelledby="tool-detail-title">
             <div class="tool-dialog-heading"><div><p id="tool-detail-category" class="eyebrow" data-i18n="ui.research-tool">RESEARCH TOOL</p><div class="tool-detail-title-line"><h2 id="tool-detail-title" data-i18n="ui.tool-details">Tool details</h2><span id="tool-detail-state" class="tool-status"></span></div></div>
               <button id="close-tool-details" class="quiet" type="button" aria-label="Close tool details" data-i18n-aria-label="ui.close-tool-details">×</button></div>
@@ -532,10 +531,10 @@
           <dialog id="custom-tool-dialog" class="machine-dialog" aria-label="Connect a research tool" data-i18n-aria-label="ui.connect-a-research-tool">
             <div class="machine-dialog-heading"><div><p class="eyebrow" data-i18n="ui.existing-installation">EXISTING INSTALLATION</p><h2 data-i18n="ui.connect-a-research-tool">Connect a research tool</h2></div>
               <button id="close-custom-tool" class="quiet" type="button" aria-label="Close tool registration" data-i18n-aria-label="ui.close-tool-registration">×</button></div>
-            <p class="machine-dialog-intro" data-i18n="workspace.customToolHelp">Connect an existing capability directory on this computer. Your agent can help prepare the software and its descriptor.</p>
+            <p class="machine-dialog-intro" data-i18n="workspace.customToolHelp">Connect an existing tool directory on this computer. Your agent can help set up the software and descriptor.</p>
             <form id="custom-tool-form" class="machine-form">
               <label for="tool-name"><span data-i18n="ui.display-name">Display name</span><input id="tool-name" required placeholder="My research solver"  data-i18n-placeholder="ui.my-research-solver"/></label>
-              <label for="tool-path"><span data-i18n="ui.capability-directory">Capability directory</span><input id="tool-path" required placeholder="/path/to/capabilities" /></label>
+              <label for="tool-path"><span data-i18n="ui.capability-directory">Tool directory</span><input id="tool-path" required placeholder="/path/to/tools" /></label>
               <div class="machine-dialog-footer"><button id="cancel-custom-tool" class="secondary" type="button" data-i18n="ui.cancel">Cancel</button><button class="primary" type="submit" data-i18n="ui.register-tool">Register tool</button></div>
             </form>
           </dialog>
@@ -594,13 +593,7 @@
                     role="status"
                     hidden
                   >
-                    <span
-                       data-i18n="workspace.agentSwitchHelp">Changing CLI or model starts a fresh agent session. It
-                      may lose tool context and cache reuse, making the next
-                      reply slower or less consistent. Your conversation and
-                      files are kept. Any running turn continues with its
-                      original agent.</span
-                    >
+                    <span data-i18n="workspace.agentSwitchHelp">Switching CLI or model starts a fresh agent session (your conversation and files stay intact; cache reuse resets).</span>
                     <button
                       id="dismiss-agent-switch-warning"
                       type="button"
@@ -652,7 +645,7 @@
                         </select>
                       </div>
                       <div id="bulk-model-controls" hidden>
-                        <button id="apply-bulk-model" class="secondary" type="button" disabled data-i18n="workspace.applyBulkModel" data-i18n-title="workspace.applyBulkModelTitle" title="Apply the selected agent, model and reasoning effort to all conversations in this workspace. Running turns keep their original settings.">Apply to all</button>
+                        <button id="apply-bulk-model" class="secondary" type="button" disabled data-i18n="workspace.applyBulkModel" data-i18n-title="workspace.applyBulkModelTitle" title="Apply this agent, model, and reasoning effort to all conversations in this workspace. Running turns keep their current settings.">Apply to all</button>
                       </div>
                       <button
                         id="refresh-models"
@@ -691,7 +684,7 @@
                   <div class="study-explainer-head">
                     <div>
                       <h2 id="study-explainer-title" data-i18n="workspace.studyIntro">How an autonomous study works</h2>
-                      <p data-i18n="workspace.studyBackgroundHelp">It runs on its own after you approve a plan. Closing this page does not stop it.</p>
+                      <p data-i18n="workspace.studyBackgroundHelp">Runs in the background after you approve the plan; you can close this page.</p>
                     </div>
                     <button id="dismiss-study-explainer" class="quiet" type="button" data-i18n="ui.got-it">Got it</button>
                   </div>
@@ -715,10 +708,7 @@
                 <div id="study-preparation" class="panel study-preparation">
                   <p class="eyebrow" data-i18n="ui.step-1-of-2">STEP 1 OF 2</p>
                   <h2 data-i18n="workspace.preparationIntro">Plan the study with your agent</h2>
-                  <p data-i18n="workspace.preparationHelp">
-                    Your agent uses this conversation and its files to write a
-                    study brief. Nothing runs until you review and start it.
-                  </p>
+                  <p data-i18n="workspace.preparationHelp">Drafts a study brief from this conversation and its files. Nothing runs until you start it.</p>
                   <div class="preparation-options">
                     <button
                       id="grill-me"
@@ -754,10 +744,7 @@
                   <p id="prepared-heading" class="eyebrow" data-i18n="ui.step-2-of-2-review-and-start">STEP 2 OF 2 · REVIEW AND START</p>
                   <h2 id="prepared-question"></h2>
                   <div id="prepared-details"></div>
-                  <p class="field-help" data-i18n="workspace.briefAfterHelp">
-                    When the study finishes, your agent explains the report here
-                    in the conversation. Each study keeps its own results.
-                  </p>
+                  <p class="field-help" data-i18n="workspace.briefAfterHelp">When the study finishes, your agent explains the report here.</p>
                   <div class="brief-footer">
                     <button id="revise-study" class="secondary" type="button" data-i18n="ui.discuss-or-refine">
                       Discuss or refine</button
@@ -830,14 +817,13 @@
                       </div>
                     </div>
                     <label class="research-director-option"><input id="solver-development" type="checkbox" checked /><span data-i18n="ui.allow-experimental-solver-development">Allow experimental solver development</span></label>
-                    <p id="solver-development-help" class="field-help" data-i18n="workspace.solverHelp">The agent may change its own copy of a solver. Your installed solvers are never modified, and results from a changed solver are checked before they count as evidence.</p>
-                    <p class="field-help" data-i18n="workspace.installedToolsGuide">The agent can use all available installed tools and choose which ones each experiment needs.</p>
+                    <p id="solver-development-help" class="field-help" data-i18n="workspace.solverHelp">The agent edits its own copy of a solver (your installed solvers stay untouched) and verifies modified-solver results.</p>
+                    <p class="field-help" data-i18n="workspace.installedToolsGuide">Your agent picks from your installed tools for each experiment.</p>
                       <label for="study-machines" data-i18n="ui.execution-machines">Execution machines</label>
                       <select id="study-machines" multiple size="4">
-                        <option value="" selected data-i18n="ui.this-host-existing-local-launcher">This host · existing local launcher</option>
+                        <option value="" selected data-i18n="ui.this-host-existing-local-launcher">This machine (local)</option>
                       </select>
-                      <p class="field-help" data-i18n="workspace.studyMachinesHelp">Select several machines to run experiments in parallel.
-                        Add machines on the Machines page.</p>
+                      <p class="field-help" data-i18n="workspace.studyMachinesHelp">Select multiple machines to run experiments in parallel. Add machines on the Machines page.</p>
                     <details class="advanced">
                       <summary data-i18n="ui.execution-settings">Execution settings</summary>
                       <label for="study-tools" data-i18n="ui.tool-access">Tool access</label>
@@ -845,12 +831,12 @@
                         <option value="auto" data-i18n="ui.all-available-tools-default">All available tools (default)</option>
                         <option value="" data-i18n="ui.python-only-no-external-solver">Python only · no external solver</option>
                       </select>
-                      <label class="research-director-option"><input id="research-director" type="checkbox" checked /><span data-i18n="ui.research-director-may-stop-a-costly-experiment-and-change-the-plan">Research director · may stop a costly experiment and change the plan</span></label>
-                      <p class="field-help" data-i18n="workspace.directorHelp">Watches the strategy while experiments run. Data from a stopped experiment is kept. This is separate from the independent review of the final evidence.</p>
+                      <label class="research-director-option"><input id="research-director" type="checkbox" checked /><span data-i18n="ui.research-director-may-stop-a-costly-experiment-and-change-the-plan">Research director · live strategy oversight</span></label>
+                      <p class="field-help" data-i18n="workspace.directorHelp">Monitors strategy during experiments and retains data from stopped runs.</p>
                       <div id="review-agent-settings">
                       <label for="review-backend" data-i18n="ui.reviewer-and-director-agent">Reviewer and director agent</label>
                       <select id="review-backend"><option value="" data-i18n="ui.same-as-conversation-agent">Same as conversation agent</option></select>
-                      <p id="review-agent-help" class="field-help" data-i18n="workspace.reviewAgentHelp">Use another installed CLI or the API in Connections. Each review starts in a separate context.</p>
+                      <p id="review-agent-help" class="field-help" data-i18n="workspace.reviewAgentHelp">Choose another installed CLI or an API connection in Settings. Each review runs in a fresh context.</p>
                       <label for="review-model" data-i18n="ui.reviewer-and-director-model">Reviewer and director model</label>
                       <input id="review-model" placeholder="Default: conversation agent model"  data-i18n-placeholder="ui.default-conversation-agent-model"/>
                       <label for="review-effort" data-i18n="ui.reviewer-and-director-reasoning">Reviewer and director reasoning</label>
@@ -862,15 +848,10 @@
                         <option value="bubblewrap" data-i18n="ui.linux-sandbox-recommended">
                           Linux sandbox (recommended)
                         </option>
-                        <option value="proot-cooperative" data-i18n="ui.cooperative-container-execution">
-                          Cooperative container execution
-                        </option>
+                        <option value="proot-cooperative" data-i18n="ui.cooperative-container-execution">PRoot container (unisolated)</option>
                         <option value="process-cooperative" data-i18n="ui.native-process-trusted-host-2">Native process — trusted host</option>
                       </select>
-                      <p class="field-help" data-i18n="workspace.executionHelp">
-                        Cooperative execution is for a dedicated unprivileged
-                        account and does not isolate host networking.
-                      </p>
+                      <p class="field-help" data-i18n="workspace.executionHelp">PRoot container mode shares host networking and is not a security sandbox. Use a dedicated non-root account.</p>
                     </details>
                     <div class="brief-footer">
                       <button id="save-brief" type="button" class="secondary" data-i18n="ui.save-brief">
@@ -879,11 +860,7 @@
                         Start autonomous study ↗
                       </button>
                     </div>
-                    <p class="field-help" data-i18n="workspace.studyLifetimeHelp">
-                      The study keeps running if you close this page. It stops
-                      at the time budget or once the review accepts an answer,
-                      and you can pause or stop it at any time.
-                    </p>
+                    <p class="field-help" data-i18n="workspace.studyLifetimeHelp">Continues running if you close this page. Stops at the time budget or on accepted review; pause or stop anytime.</p>
                   </form>
                 </details>
                 <div hidden>
@@ -946,7 +923,7 @@
                         placeholder="Filter files…"
                         aria-label="Filter files"
                         data-i18n-placeholder="workspace.files.searchPlaceholder"
-                        data-i18n-aria-label="workspace.files.searchPlaceholder"
+                        data-i18n-aria-label="workspace.files.filterGroup"
                       />
                     </div>
                     <div id="project-files"></div>
@@ -966,9 +943,7 @@
                   <div id="swarm-empty" class="monitor-empty">
                     <span class="monitor-symbol">⟁</span>
                     <h3 data-i18n="workspace.swarm.emptyTitle">Coordinated multi-agent swarms</h3>
-                    <p data-i18n="workspace.swarm.emptyComposerHelp">
-                      Select Swarm next to Reasoning effort in the composer — your agent coordinates parallel and staged workers here automatically.
-                    </p>
+                    <p data-i18n="workspace.swarm.emptyComposerHelp">Turn on Swarm mode below or in the agent picker to coordinate parallel workers automatically.</p>
                     <div class="swarm-empty-actions">
                       <button id="swarm-enable-mode" class="primary" type="button" data-i18n="workspace.swarm.enableAutoButton">Enable Swarm mode</button>
                       <button id="swarm-empty-launch" class="secondary" type="button" data-i18n="workspace.swarm.customLaunch">Custom…</button>
@@ -1033,7 +1008,7 @@
     </dialog>
     <dialog id="knowledge-folder-dialog" class="organization-dialog" aria-labelledby="knowledge-folder-title">
       <div class="dialog-heading"><h2 id="knowledge-folder-title" data-i18n="ui.connect-a-research-folder">Connect a research folder</h2><button id="knowledge-folder-close" type="button" aria-label="Close folder dialog" data-i18n-aria-label="ui.close-folder-dialog">×</button></div>
-      <p class="field-help" data-i18n="workspace.knowledgeFolderHelp">Choose a folder on the machine running Simjecture. Its supported files will be searchable in this workspace.</p>
+      <p class="field-help" data-i18n="workspace.knowledgeFolderHelp">Choose a folder on this computer to index and search its supported files.</p>
       <form id="knowledge-folder-form">
         <label for="knowledge-folder-path" data-i18n="ui.folder-path">Folder path</label><input id="knowledge-folder-path" placeholder="/home/you/research" required />
         <label for="knowledge-folder-name"><span data-i18n="ui.display-name">Display name</span> <span class="muted" data-i18n="ui.optional-2">(optional)</span></label><input id="knowledge-folder-name" maxlength="160" placeholder="Simulation examples"  data-i18n-placeholder="ui.simulation-examples"/>
@@ -1053,7 +1028,7 @@
         <h2 id="swarm-dialog-title" data-i18n="workspace.swarm.dialogTitle">Launch multi-agent swarm</h2>
         <button id="swarm-dialog-close" class="quiet" type="button" aria-label="Close swarm launcher" data-i18n-aria-label="workspace.swarm.closeDialog">×</button>
       </div>
-      <p class="field-help" data-i18n="workspace.swarm.dialogHelp">Each worker runs in an isolated workspace with frozen inputs, validated handoffs, and a shared board.</p>
+      <p class="field-help" data-i18n="workspace.swarm.dialogHelp">Workers run in isolated workspaces and coordinate on a shared board.</p>
       <div class="swarm-preset-grid" role="group" aria-label="Swarm strategy" data-i18n-aria-label="workspace.swarm.strategyGroup">
         <button type="button" class="swarm-preset-btn" data-swarm-preset="parallel_explore" aria-pressed="true">
           <strong data-i18n="workspace.swarm.strategy.parallel_explore">Parallel exploration</strong>
@@ -1065,7 +1040,7 @@
         </button>
         <button type="button" class="swarm-preset-btn" data-swarm-preset="divide_and_conquer" aria-pressed="false">
           <strong data-i18n="workspace.swarm.strategy.divide_and_conquer">Divide &amp; conquer</strong>
-          <small data-i18n="workspace.swarm.presetDivideHelp">Sharded branches merged by synthesizer</small>
+          <small data-i18n="workspace.swarm.presetDivideHelp">Split tasks merged by synthesizer</small>
         </button>
         <button type="button" class="swarm-preset-btn" data-swarm-preset="custom" aria-pressed="false">
           <strong data-i18n="workspace.swarm.strategy.custom">Custom roster</strong>

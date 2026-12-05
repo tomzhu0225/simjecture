@@ -1,6 +1,6 @@
 {
   "capability_names": [],
-  "description": "Write human-facing scientific claims, evidence contracts, laboratory notes, and conclusions as restrained Markdown with readable equations and code identifiers",
+  "description": "Format scientific reports, study notes, equations, and conclusions in clear Markdown",
   "entrypoint": "SKILL.md",
   "name": "scientific-markdown",
   "schema_version": "0.1.0",

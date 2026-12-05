@@ -1,40 +1,33 @@
-# Plasma validation lessons
+# Coupling atomic data to plasma models
 
-When a plasma initialization is justified, it can avoid modeling the initial
-solid. Record the initialization and its consequences: an imposed plasma
-profile does not predict wire heating or ablated mass. A plasma-stage model
-still needs EOS, transport, charge evolution, emission, and absorption with
-compatible energy conventions.
-
-Validate the smallest applicable literature case before extending the state
-space. Exact configuration/transition counts check construction; agreement
-with a published charge balance checks the retained population model. Neither
-checks all omitted atomic configurations or establishes experimental accuracy.
-
-For high-Z ions, relativistic splitting and configuration interaction can
-change important spectral features. Statistical arrays can match main peaks
-while missing wings. Inspect spectral convergence before trusting averages,
-especially inverse-opacity weighting in a Rosseland mean.
-
-A normalized population distribution is not a completeness test. Report the
-populations at both charge-window edges and expand the window. Then expand
-the configurations within each ion: small edge populations do not demonstrate
-that higher shells, autoionizing states, or dense-plasma effects are negligible.
-
-An average-atom mean ionization is not a resolved charge-state distribution.
-Agreement between mean charges from two models does not establish agreement
-in line populations or spectral opacity. When comparing at fixed mass density
-and temperature, recompute each model's electron density consistently.
-
-Preserve distinction between LTE and non-LTE. Compare kinetic relaxation,
-hydrodynamic, and cooling times, and assess radiation trapping. An optically
-thin rate model and an LTE table are different closures. A narrow opacity
-comparison does not establish either closure throughout an implosion.
-
-Keep electronic/ionic energy and bound-state energy conventions explicit.
-Adding a separate ionization source to an equilibrium EOS can count binding
-energy twice. An electron-only EOS plus kinetic ions also needs the appropriate
-nonideal ionic contributions wherever they matter.
+- **Record plasma initialization assumptions.** When starting directly from a
+  plasma state rather than solid/neutral matter, document the initial profile
+  and ensure the EOS, transport, charge evolution, emission, and absorption use
+  compatible energy conventions.
+- **Benchmark against small literature cases first.** Start with a minimal
+  published test case to check configuration/transition counts and charge
+  balance before expanding the state space or configuration set.
+- **Check spectral convergence for high-Z ions.** Relativistic splitting and
+  configuration interaction can shift spectral wings even when statistical
+  arrays match main peaks. Verify wing convergence before taking inverse-opacity
+  averages such as Rosseland means.
+- **Verify charge-window and configuration completeness.** Report population
+  fractions at both ends of the charge-state window, expand the window until
+  boundary fractions are negligible, and test adding higher shells,
+  autoionizing states, and dense-plasma corrections.
+- **Reconcile electron density when comparing models.** Average-atom mean
+  ionization can match across models that differ substantially in resolved
+  charge-state distributions and spectral opacity. At fixed mass density and
+  temperature, recompute each model's electron density consistently.
+- **Check LTE versus non-LTE timescales.** Compare kinetic relaxation,
+  hydrodynamic, and radiative cooling times, and account for optical depth and
+  radiation trapping before choosing between an optically thin rate model and
+  an LTE table.
+- **Avoid double-counting binding energy.** Track electronic, ionic, and
+  bound-state energy references across modules. Adding a separate ionization
+  energy source to an equilibrium EOS can double-count binding energy, while an
+  electron-only EOS paired with kinetic ions requires nonideal ionic terms
+  where relevant.
 
 Primary method reference: M. Poirier (2018),
 <https://doi.org/10.1002/ctpp.201700070>.

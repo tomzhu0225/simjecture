@@ -13,40 +13,29 @@ Record or obtain from the capability descriptor:
 - hashes of the runtime parameter file and any workspace initialization or
   analysis programs.
 
-Do not infer compiled features from runtime parameters. FLASH setup selects
-implementations before compilation; an accepted but inactive parameter is not
-evidence that its physical term was realized.
+Verify compiled features from build metadata rather than runtime parameters:
+FLASH selects unit implementations at setup time, so an accepted parameter has
+no effect if its unit was not compiled in.
 
 ## Launching
 
 FLASH accepts a runtime parameter file through `-par_file`. Pass commands as an
-argument vector, without a shell. Use only the launcher and process topology
-qualified for the installed capability. The presence of an MPI executable on
-the host does not prove that it is compatible with the FLASH build.
+argument vector (without a shell) using the MPI launcher matched to the FLASH
+build.
 
-Run each attempt in a distinct workspace directory. Preserve standard output,
-standard error, the FLASH log, the exact parameter file, and the realized
-output inventory. Bound workbench attempts with a timeout and stop retrying an
-unchanged deterministic failure.
+Run each attempt in a distinct workspace directory, keeping stdout, stderr, the
+FLASH log, the parameter file, and the output inventory. Set a timeout on
+exploratory runs and avoid retrying unchanged deterministic failures.
 
-Before registering a long evidence command, use at least one shorter
-non-evidentiary pilot at the intended resolution and process topology. When
-startup, checkpoint, or first-output cost is significant, use two short pilot
-durations to estimate both fixed cost and marginal cost per unit simulated
-time. Check the estimate against the command timeout, campaign wall budget, and
-workspace ceiling with explicit safety margin. A pilot may qualify feasibility
-or document a resource blocker, but its measurements do not become scientific
-evidence. If the complete prospective command cannot finish within the hard
-limit, record a resource/instrument limitation rather than treating partial
-output as a physical counterexample or silently shortening the protocol after
-seeing results.
+Before launching a long evidence run, run short timing pilots at the target
+resolution and rank topology (two durations when startup or checkpoint overhead
+is significant) to estimate fixed and marginal wall time against your timeout
+and disk budget. If the full protocol exceeds resource limits, record the
+resource limit rather than cutting the protocol short silently.
 
-Use `examples/runtime_smoke.py` only through a capability that provides
-`FLASH_EXECUTABLE`, `FLASH_MPI_LAUNCHER`, `FLASH_PREFLIGHT_PARFILE`, and
-`FLASH_MPI_RANKS`. The script copies the operator-prepared parameter file into
-the writable workspace, verifies MPI process completion, and reads back fresh
-HDF5 output. Those checks are interface checks, not a physical commissioning
-contract.
+`examples/runtime_smoke.py` uses `FLASH_EXECUTABLE`, `FLASH_MPI_LAUNCHER`,
+`FLASH_PREFLIGHT_PARFILE`, and `FLASH_MPI_RANKS` to copy the test parameter
+file, verify MPI execution, and read back HDF5 output.
 
 ## Reading output
 
@@ -83,10 +72,9 @@ energy requires density weighting before volume integration. Check a same-time
 inventory against a native solver budget row; do not infer units from `r001` or
 assume every FLASH build uses the same convention.
 
-When comparing radiation yields, retain the prospectively defined window for
-each realization and also inspect a common interval. A change in a peak's width
-can change the integrated yield without a matching change in the common-window
-emission. Neither difference identifies reconnection heating by itself.
+When comparing integrated diagnostic yields across runs, compare both the
+defined per-run integration window and a common time interval so changes in
+pulse duration are separated from amplitude changes.
 
 ## Diagnostics and intentional stops
 
@@ -103,22 +91,18 @@ be converted with `tolist()` when a compact array is justified. Keep
 the failure. Write summaries atomically, and preserve raw states, logs and the
 stop reason in a finalizer even if a later analysis check fails.
 
-A failed summary writer does not establish a failed numerical evolution. Inspect
-the native log and retained states, then record the execution and analysis
-limitations separately. Corrected postprocessing is a new analysis artifact;
-the original failed receipt remains part of the history.
+If a summary writer fails after a simulation completes, inspect the native log
+and retained HDF5 states separately and run corrected postprocessing as a new
+analysis step rather than discarding valid simulation output.
 
-## Failure interpretation
+## Failure categories
 
-A clean exit proves only that the executable returned successfully. Unknown
-runtime parameters, missing compiled units, timestep collapse, positivity
-repairs, excessive divergence error, output corruption, or launcher mismatch
-can invalidate an otherwise completed run. Separate these outcomes:
+Check FLASH logs and outputs even after exit code 0 for unknown runtime
+parameters, missing compiled units, timestep collapse, positivity repairs,
+excessive divergence error, or corrupted outputs:
 
-- **interface failure:** executable, launcher, input, or output path failed;
-- **numerical failure:** the requested discretization did not produce a usable
-  solution;
-- **model limitation:** FLASH ran, but the compiled fluid model cannot decide
-  the claim;
-- **scientific result:** available only after prospective commissioning and
-  the applicable controls.
+- **Interface failure:** executable, launcher, input, or output path error.
+- **Numerical failure:** discretization did not converge or produced invalid
+  states.
+- **Model limitation:** the compiled fluid closure lacks required physics for
+  the regime.

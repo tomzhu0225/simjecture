@@ -1,7 +1,4 @@
-"""Operator-only registry templates for native public examples.
-
-Qualification is separate: this script writes installed but unqualified entries.
-"""
+"""Generate registry templates for hosted public simulation examples."""
 
 import hashlib
 import json
@@ -66,13 +63,13 @@ particle.path = reduced/
                 "template_sha256": digest(template),
                 "geometry": "RZ" if dim == "rz" else dim,
                 "name": "WarpX " + dim.upper() + " · CUDA Langmuir wave",
-                "scope": "Upstream Langmuir-wave kinetic PIC example. "
+                "scope": "Langmuir-wave kinetic PIC example ("
                 + (
-                    "Electrons/ions, absorbing radial boundary, axisymmetric RZ."
+                    "electrons/ions, absorbing radial boundary, axisymmetric RZ"
                     if dim == "rz"
-                    else "Electron/positron pair plasma, periodic Cartesian domain."
+                    else "electron/positron pair plasma, periodic Cartesian"
                 )
-                + " No radiation or reconnection model in this example.",
+                + ").",
                 "parameters": {
                     "cells": {
                         "default": 16 if dim == "3d" else 64,
@@ -188,8 +185,7 @@ sim_profFileName = "/dev/null"
                 "template_sha256": digest(template),
                 "geometry": "RZ" if dim == "rz" else dim,
                 "name": "FLASH " + dim.upper() + " · " + description,
-                "scope": description + "; ideal-gas EOS, adaptive CFL timestep. "
-                "Application-specific build; this example does not include radiation.",
+                "scope": description + " with ideal-gas EOS and adaptive CFL timestep.",
                 "parameters": {
                     "cells": {"default": 64, "choices": [32, 64, 128, 256], "integer": True},
                     "end_time": {
@@ -221,8 +217,8 @@ sim_profFileName = "/dev/null"
                 "template_sha256": digest(template),
                 "demo_source": str(demo),
                 "demo_source_sha256": digest(demo),
-                "scope": "Analytic ray tracing, free-free density scaling, synthetic bolometers "
-                "and IMAS netCDF I/O. Not a tokamak-discharge simulation.",
+                "scope": "Analytic ray tracing, free-free density scaling, synthetic bolometers, "
+                "and IMAS netCDF I/O.",
                 "parameters": {},
                 "timeout": 120,
                 "qualified": False,

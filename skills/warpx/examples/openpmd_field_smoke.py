@@ -1,4 +1,4 @@
-"""One-step 2D openPMD/HDF5 field-diagnostic smoke; never scientific evidence."""
+"""One-step 2D openPMD/HDF5 field-diagnostic runtime smoke check."""
 
 import json
 from pathlib import Path

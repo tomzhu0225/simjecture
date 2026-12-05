@@ -774,6 +774,9 @@ function renderGraph(preserveScroll) {
       transform: `translate(${point.x} ${point.y})`,
       "aria-label": SimjectureI18n.live(() => commissioningStage ? SimjectureI18n.t("ui.commissioning-stage-for", {p0: item.scientific_claim_id, p1: SimjectureI18n.label(item.status)}) : SimjectureI18n.t("ui.claim", {p0: SimjectureI18n.label(kind), p1: item.id, p2: SimjectureI18n.label(item.status), p3: scientificPreviewText(item.statement)})),
     });
+    if (commissioningStage) {
+      SimjectureI18n.attribute(group, "title", () => SimjectureI18n.t("ui.qualifies-instruments-for", {p0: item.scientific_claim_id}));
+    }
     group.append(svg("rect", {
       class: "node-body",
       width: String(point.width),
@@ -1220,7 +1223,7 @@ function renderInspector() {
 
   const metadata = element("div", "claim-metadata");
   for (const value of [detail.id, detail.kind, detail.relation]) {
-    if (value) metadata.append(element("span", "metadata-chip", value === detail.id ? value : SimjectureI18n.live(() => SimjectureI18n.label(value, value))));
+    if (value) metadata.append(element("span", "metadata-chip", value === detail.id ? value : SimjectureI18n.live(() => SimjectureI18n.label(value, String(value).replaceAll("_", " ")))));
   }
   if (Number.isInteger(detail.created_iteration)) {
     metadata.append(element("span", "metadata-chip", SimjectureI18n.live(() => SimjectureI18n.t("ui.created-iteration", {p0: detail.created_iteration}))));
@@ -1260,7 +1263,8 @@ function renderInspector() {
   if (childClaims.length) {
     const section = inspectorSection(SimjectureI18n.live(() => SimjectureI18n.t("ui.child-claims", {p0: childClaims.length})));
     for (const child of childClaims) {
-      section.append(claimLinkCard(child, SimjectureI18n.live(() => `${SimjectureI18n.label(child.kind || "unknown")} · ${SimjectureI18n.label(child.relation || "related")}`)));
+      const rel = child.relation || "related";
+      section.append(claimLinkCard(child, SimjectureI18n.live(() => `${SimjectureI18n.label(child.kind || "unknown")} · ${SimjectureI18n.label(rel, rel.replaceAll("_", " "))}`)));
     }
     container.append(section);
   }
@@ -1358,7 +1362,7 @@ function renderCommissioningInspector(container, stage) {
   if (stage.claim_ids.length) {
     for (const claimId of stage.claim_ids) {
       const claim = state.snapshot.claim_details[claimId];
-      if (claim) claimSection.append(claimLinkCard(claim, SimjectureI18n.live(() => `${SimjectureI18n.label("instrument")} · ${SimjectureI18n.label("instrument_of", "instrument_of")}`)));
+      if (claim) claimSection.append(claimLinkCard(claim, SimjectureI18n.live(() => `${SimjectureI18n.label("instrument")} · ${SimjectureI18n.t("status.instrument_of")}`)));
     }
   } else {
     claimSection.append(paragraph(
@@ -1497,7 +1501,7 @@ function renderExecutions() {
     header.append(badge);
     const metadata = () => [
       SimjectureI18n.t("ui.iteration-2", {p0: item.iteration}),
-      item.stage,
+      item.stage ? SimjectureI18n.label(item.stage, item.stage.replaceAll("_", " ")) : null,
       item.active_claim_id,
       item.machine,
       item.transport_status === "unreachable" ? SimjectureI18n.t("ui.ssh-connection-unavailable") : null,
@@ -1587,7 +1591,7 @@ function renderExecutionConsole(container, item) {
   const binding = element("p", "execution-binding");
   const bindingParts = () => [
     item.active_claim_id ? SimjectureI18n.t("ui.claim-3", {p0: item.active_claim_id}) : SimjectureI18n.t("ui.no-claim-binding"),
-    item.stage ? SimjectureI18n.t("ui.stage", {p0: item.stage}) : null,
+    item.stage ? SimjectureI18n.t("ui.stage", {p0: SimjectureI18n.label(item.stage, item.stage.replaceAll("_", " "))}) : null,
     item.model ? SimjectureI18n.t("ui.model-3", {p0: item.model}) : null,
     item.route ? SimjectureI18n.t("ui.route", {p0: item.route}) : null,
     item.returncode == null ? null : SimjectureI18n.t("ui.return-code", {p0: item.returncode}),
@@ -1624,7 +1628,14 @@ function renderResearchTrace() {
   const snapshot = state.snapshot.snapshot;
   const engine = state.snapshot.engine || {};
   const route = document.getElementById("study-route");
-  if (route) SimjectureI18n.content(route, `${engine.mode || "legacy"} · ${engine.name || "native"}${engine.model ? " / " + engine.model : ""}${engine.execution_backend ? " · " + engine.execution_backend : ""}`);
+  if (route) {
+    const parts = [
+      engine.model || (engine.name && engine.name !== "dsh" ? engine.name : null),
+      engine.execution_backend,
+    ].filter(Boolean);
+    route.hidden = !parts.length;
+    SimjectureI18n.content(route, parts.join(" · "));
+  }
   const usage = engine.name === "dsh"
     ? {
         prompt_tokens: engine.token_usage?.input_tokens,
@@ -1647,7 +1658,7 @@ function renderResearchTrace() {
   }
   if (engine.provider_attention) panel.append(element("p", "warning-list", engine.provider_attention));
   if (engine.recorded_error) panel.append(element("p", "warning-list",
-    SimjectureI18n.live(() => SimjectureI18n.t("ui.supervisor-stopped-early-recorded-status-remained-at-the-stop", {p0: engine.recorded_error, p1: engine.recorded_status, p2: formatDuration(engine.stopped_with_remaining_seconds)}))));
+    SimjectureI18n.live(() => SimjectureI18n.t("ui.supervisor-stopped-early-recorded-status-remained-at-the-stop", {p0: engine.recorded_error, p1: engine.recorded_status ? SimjectureI18n.label(engine.recorded_status, engine.recorded_status.replaceAll("_", " ")) : "", p2: formatDuration(engine.stopped_with_remaining_seconds)}))));
   if (Object.keys(engine.diagnostic_errors || {}).length) {
     const diagnostics = element("section", "research-diagnostics");
     diagnostics.append(element("h3", null, SimjectureI18n.message("ui.harness-diagnostics")),
@@ -1665,7 +1676,7 @@ function renderResearchTrace() {
     if (details.legacy_unmeasured_calls) panel.append(element("p", "field-help",
       SimjectureI18n.live(() => SimjectureI18n.t("ui.historical-calls-lacked-final-usage-receipts-before-coverage-trackin", {p0: details.legacy_unmeasured_calls}))));
     for (const [role, totals] of Object.entries(details.by_role || {})) {
-      panel.append(element("p", "field-help", SimjectureI18n.live(() => SimjectureI18n.t("ui.input-cached-uncached-output-tokens", {p0: role, p1: compactNumber(totals.input_tokens), p2: (totals.cache_usage_complete === false ? SimjectureI18n.t("status.unknown") : compactNumber(totals.cached_input_tokens)), p3: (totals.uncached_input_tokens == null ? SimjectureI18n.t("status.unknown") : compactNumber(totals.uncached_input_tokens)), p4: compactNumber(totals.output_tokens)}))));
+      panel.append(element("p", "field-help", SimjectureI18n.live(() => SimjectureI18n.t("ui.input-cached-uncached-output-tokens", {p0: SimjectureI18n.label(role, role.replaceAll("_", " ")), p1: compactNumber(totals.input_tokens), p2: (totals.cache_usage_complete === false ? SimjectureI18n.t("status.unknown") : compactNumber(totals.cached_input_tokens)), p3: (totals.uncached_input_tokens == null ? SimjectureI18n.t("status.unknown") : compactNumber(totals.uncached_input_tokens)), p4: compactNumber(totals.output_tokens)}))));
     }
   }
   if (engine.worker_wait?.status === "waiting" && engine.status === "running") {
@@ -1743,7 +1754,7 @@ function renderResearchTrace() {
     if (!engine.director_decisions?.length) director.append(element("p", "field-help", SimjectureI18n.message("ui.enabled-awaiting-the-first-strategy-review")));
     for (const d of engine.director_decisions || []) {
       const card = element("article", "trace-event"), copy = element("div", "trace-copy");
-      copy.append(element("strong", null, SimjectureI18n.live(() => SimjectureI18n.t("ui.budget-science", {p0: (d.decision === "replan" ? SimjectureI18n.t("ui.stop-replan") : SimjectureI18n.t("ui.continue-strategy")), p1: d.budget_feasibility, p2: d.scientific_feasibility}))),
+      copy.append(element("strong", null, SimjectureI18n.live(() => SimjectureI18n.t("ui.budget-science", {p0: (d.decision === "replan" ? SimjectureI18n.t("ui.stop-replan") : SimjectureI18n.t("ui.continue-strategy")), p1: SimjectureI18n.label(d.budget_feasibility, String(d.budget_feasibility ?? "").replaceAll("_", " ")), p2: SimjectureI18n.label(d.scientific_feasibility, String(d.scientific_feasibility ?? "").replaceAll("_", " "))}))),
         element("p", null, d.rationale), element("p", null, SimjectureI18n.live(() => SimjectureI18n.t("ui.next-action", {p0: d.next_action}))));
       if (d.wake_worker) copy.append(element("p", "field-help", SimjectureI18n.message("ui.worker-wake-up-requested-prepare-or-analyze-work-while-experiments-c")));
       if (d.worker_wait_action?.status === "parked") copy.append(element("p", "field-help", SimjectureI18n.message("ui.worker-parked-until-feedback-campaign-clock-and-experiments-continue")));
@@ -1759,7 +1770,7 @@ function renderResearchTrace() {
         copy.append(element("p", "field-help", SimjectureI18n.live(() => SimjectureI18n.t("ui.registration-tuning-granted-per-probe-attempt-s-worker-resumed-compu", {p0: formatDuration(grant.before.timeout_seconds), p1: formatDuration(grant.after.timeout_seconds), p2: grant.before.max_attempts, p3: grant.after.max_attempts}))), element("p", "field-help", grant.request.reason));
       } else if (d.registration_action?.status === "rejected") copy.append(element("p", "warning-list", SimjectureI18n.live(() => SimjectureI18n.t("ui.registration-tuning-rejected", {p0: d.registration_action.error}))));
       for (const action of d.control_actions || []) copy.append(element("p", "field-help", SimjectureI18n.live(() => SimjectureI18n.t("ui.stop-requested-partial-data-retained-when-available", {p0: action.experiment, p1: SimjectureI18n.label(action.status), p2: (action.cancellation_confirmed ? SimjectureI18n.t("ui.stop-confirmed") : SimjectureI18n.t("ui.awaiting-confirmation")), p3: (action.error ? SimjectureI18n.t("ui.recorded-control-error", {p0: action.error}) : "")}))));
-      copy.append(element("p", "field-help", SimjectureI18n.live(() => d.acknowledgement ? SimjectureI18n.t("ui.worker-2", {p0: d.acknowledgement.response, p1: d.acknowledgement.reason}) : (d.decision === "replan" ? SimjectureI18n.t("ui.awaiting-worker-plan-or-challenge") : SimjectureI18n.t("ui.no-replan-acknowledgement-required")))));
+      copy.append(element("p", "field-help", SimjectureI18n.live(() => d.acknowledgement ? SimjectureI18n.t("ui.worker-2", {p0: SimjectureI18n.label(d.acknowledgement.response, String(d.acknowledgement.response ?? "").replaceAll("_", " ")), p1: d.acknowledgement.reason}) : (d.decision === "replan" ? SimjectureI18n.t("ui.awaiting-worker-plan-or-challenge") : SimjectureI18n.t("ui.no-replan-acknowledgement-required")))));
       card.append(element("span", "event-mark", d.decision === "replan" ? "↻" : "✓"), copy);director.append(card);
     }
     panel.append(director);
@@ -1771,7 +1782,7 @@ function renderResearchTrace() {
     development.append(window.SimjectureI18n.text(element("p", "field-help"), "monitor.methodApprovalHelp"));
     for (const build of engine.solver_development.builds || []) {
       const card = element("article", "trace-event"), copy = element("div", "trace-copy"), change = build.development;
-      copy.append(element("strong", null, build.name), element("p", "field-help", SimjectureI18n.live(() => change ? SimjectureI18n.t("ui.change-parent", {p0: change.change_type, p1: (change.parent_capability || SimjectureI18n.t("ui.new-instrument"))}) : SimjectureI18n.t("ui.registered-instrument-development-provenance-not-declared"))));
+      copy.append(element("strong", null, build.name), element("p", "field-help", SimjectureI18n.live(() => change ? SimjectureI18n.t("ui.change-parent", {p0: SimjectureI18n.label(change.change_type, String(change.change_type ?? "").replaceAll("_", " ")), p1: (change.parent_capability || SimjectureI18n.t("ui.new-instrument"))}) : SimjectureI18n.t("ui.registered-instrument-development-provenance-not-declared"))));
       if (change) copy.append(element("p", null, change.rationale), element("p", "field-help", SimjectureI18n.live(() => SimjectureI18n.t("ui.preserved-assumptions", {p0: change.preserved_assumptions}))), element("p", "field-help", SimjectureI18n.live(() => SimjectureI18n.t("ui.validation-plan", {p0: change.validation_plan}))));
       if (!build.method_reviews?.length) copy.append(element("p", "field-help", SimjectureI18n.message("ui.qualification-pending-no-reviewed-method-for-this-build")));
       for (const review of build.method_reviews || []) copy.append(element("p", "field-help", SimjectureI18n.live(() => `${(review.scope === "instrument" ? SimjectureI18n.t("ui.instrument-readiness") : SimjectureI18n.t("ui.production-method"))} · ${(review.decision === "continue" ? SimjectureI18n.t("ui.approved-within-reviewed-scope") : (review.decision === "revise" ? SimjectureI18n.t("ui.revision-required") : SimjectureI18n.t("ui.review-pending")))} · ${review.source}`)));
@@ -1798,7 +1809,7 @@ function renderResearchTrace() {
       const copy = element("div", "trace-copy");
       copy.append(element("strong", null, SimjectureI18n.live(() => SimjectureI18n.t("ui.target", {p0: row.quantity, p1: row.value, p2: row.unit, p3: row.target, p4: row.unit}))));
       if (row.measured_wall_seconds != null) copy.append(element("p", "field-help",
-        SimjectureI18n.live(() => SimjectureI18n.t("ui.measured-execution", {p0: formatDuration(row.measured_wall_seconds), p1: (row.machine || "local")}))));
+        SimjectureI18n.live(() => SimjectureI18n.t("ui.measured-execution", {p0: formatDuration(row.measured_wall_seconds), p1: (row.machine || SimjectureI18n.t("status.local"))}))));
       const cost = (engine.execution_costs || []).find(c => c.id === row.experiment);
       if (cost?.end_to_end_seconds != null) copy.append(element("p", "field-help",
         SimjectureI18n.live(() => SimjectureI18n.t("ui.submission-to-result-includes-admission-transfer-and-result-collecti", {p0: formatDuration(cost.end_to_end_seconds)}))));
@@ -1811,7 +1822,6 @@ function renderResearchTrace() {
           if (row.exceeds_remaining_budget) parts.push(SimjectureI18n.live(() => SimjectureI18n.t("ui.exceeds-remaining-wall-budget")));
         }
         copy.append(element("p", row.exceeds_remaining_budget ? "warning-list" : "field-help", SimjectureI18n.live(() => parts.filter(Boolean).join(" · "))));
-        if (row.estimated_additional_seconds != null) copy.append(element("p", "field-help", row.estimate_note));
       }
       const link = element("a", null, SimjectureI18n.message("ui.view-recorded-metric"));
       link.href = `/api/artifact?campaign=${encodeURIComponent(state.selectedCampaign)}&path=${encodeURIComponent(`experiments/${row.experiment}/workspace/${row.output}`)}`;
@@ -1879,7 +1889,7 @@ function renderResearchTrace() {
       event.research_role ? SimjectureI18n.t("ui.event-role", {p0: SimjectureI18n.label(event.research_role)}) : null,
       event.model,
       event.route,
-      event.outcome && event.kind !== "assistant" ? event.outcome : null,
+      event.outcome && event.kind !== "assistant" ? SimjectureI18n.label(event.outcome, String(event.outcome).replaceAll("_", " ")) : null,
     ].filter(Boolean).join(" · ");
     copy.append(element("small", null, SimjectureI18n.live(metadata)));
     if (event.research_note) {
@@ -2069,7 +2079,11 @@ async function controlCampaign(action) {
     );
     showToast(SimjectureI18n.live(() => action === "assess-report" && result.request
       ? SimjectureI18n.t("ui.report-assessment-response", {p0: SimjectureI18n.label(result.request.status)})
-      : SimjectureI18n.known("ui.campaign-resumed-response", result.message)));
+      : action === "pause"
+        ? SimjectureI18n.t("ui.study-paused-toast")
+        : action === "cancel"
+          ? SimjectureI18n.t("ui.study-stopping-toast")
+          : SimjectureI18n.known("ui.campaign-resumed-response", result.message)));
     await refreshSnapshot(true);
   } catch (error) {
     showToast(error.message, true);
@@ -2421,7 +2435,7 @@ function updateLaunchRoute() {
   const backend = document.getElementById("launch-backend");
   const model = document.getElementById("launch-model");
   model.required = backend.value !== "codex-glm";
-  SimjectureI18n.attribute(model, "placeholder", () => backend.value === "codex-glm" ? SimjectureI18n.t("ui.glm-5-3-default") : SimjectureI18n.t("ui.enter-the-backend-model-id"));
+  SimjectureI18n.attribute(model, "placeholder", () => backend.value === "codex-glm" ? SimjectureI18n.t("ui.model-default", {p0: "glm-5.3"}) : SimjectureI18n.t("ui.enter-the-backend-model-id"));
 }
 document.getElementById("launch-backend").addEventListener("change", updateLaunchRoute);
 updateLaunchRoute();

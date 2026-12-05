@@ -11,5 +11,4 @@ Do not submit credentials, private provider files, transcripts, reasoning text,
 machine addresses, or submitted programs.
 
 Accepted bundles appear in the GUI automatically as **Community** comparison
-groups. These are contributor-declared executions, separate from Simjecture-owned
-tests. A passing numerical contract does not certify a physical research claim.
+groups, separate from Simjecture's official runs.

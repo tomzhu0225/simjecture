@@ -97,7 +97,7 @@ def answer(
 
     def launch(directory, prompt, **kwargs):
         assert kwargs["judge"] and kwargs["director"]
-        assert "MVP research strategy" in prompt
+        assert "research director responsible for study strategy" in prompt
         (directory / "response.json").write_text(
             json.dumps(
                 {
@@ -452,7 +452,7 @@ def test_strategy_review_runs_while_waiting_and_wakes_worker(tmp_path, monkeypat
     sup.state["last_director_at"] = time.time() - 400
     packet = sup.director_packet()
     assert packet["worker_waiting_for"] == [r["id"]]
-    assert "next_action alone" in sup.director_prompt(packet)
+    assert "`next_action`\n  alone does not wake a parked worker" in sup.director_prompt(packet)
     answer(sup, monkeypatch, [], decision=decision, wake_worker=wake)
     original = sup.launch
     worker = []
@@ -545,7 +545,7 @@ def test_flash_live_timing_is_not_claim_evidence(tmp_path):
     r = read_monitor(tmp_path, m, 100)
     assert r["value"] == pytest.approx(0.002)
     assert r["estimated_additional_seconds"] == pytest.approx(999900)
-    assert "not scientific evidence" in r["authority"]
+    assert "Live operational telemetry" in r["authority"]
     (tmp_path / "execution.log").write_text("incomplete log")
     assert not read_monitor(tmp_path, m, 100)["available"]
 

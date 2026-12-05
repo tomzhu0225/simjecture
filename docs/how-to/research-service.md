@@ -1,19 +1,16 @@
-# Minimal-mode research API
+# Research service API
 
 For the scientific workflow, start with [the research loop](../concepts/research-loop.md)
 and [evidence and claims](../concepts/evidence-and-claims.md). This guide documents
-the agent-facing operations used by that workflow.
+the agent-facing `lab` API used during autonomous studies.
 
-`simjecture study` launches minimal research. The agent chooses its plan, writes
-code and uses its tools; the service records evidence and independently reviews
-claims. `--workflow minimal` remains an alias for `--mode minimal`.
-`simjecture-supervise` and `simjecture-research` use the same launcher.
-
-The browser launches the same workflow. Native CLI backends and the built-in
-API agent (`--backend builtin` with a private `--provider-config`) remain available.
-Existing minimal studies preserve their saved contracts and deadlines. Older
-classical, DSH, structured and frontier runs remain readable but cannot be resumed;
-see [migration](minimal-migration.md). No existing evidence is silently converted.
+`simjecture study` (as well as the browser workspace, `simjecture-supervise`, and
+`simjecture-research`) launches an autonomous study: the agent plans experiments,
+writes code, and invokes tools while the service records receipts and runs
+independent reviews. Native CLI backends and the built-in API agent
+(`--backend builtin` with `--provider-config`) are both supported. For removed
+legacy workflows (classical, DSH, structured, frontier), see
+[migration](minimal-migration.md).
 
 For installation, a complete launch recipe, and monitoring/resume commands, use
 [Run a headless study](headless-studies.md). The backend uses its existing login.
@@ -42,21 +39,20 @@ request = lab.review([experiment["id"]], "The finite result supports ...",
 review = lab.review_status(request["id"])
 ```
 
-`run` returns immediately. You may keep working while jobs execute, or end the model turn; the host then waits for a recorded job to finish before resuming the agent. The service snapshots source and declared local inputs,
-records their hashes and arguments, and runs the experiment inside Simjecture's
-selected numerical execution backend (Bubblewrap by default; cooperative PRoot
-is not a security boundary). An installed capability can be selected
-with `capability=NAME`. New studies automatically expose the available installed
-tools. Use the advanced Tool access setting, or `--capabilities DIR`, to restrict
-them; `--capabilities none` selects Python only. Available tools and the tool
-actually used are separate: each receipt binds the selected runtime identity.
-Resuming a study keeps its saved registry. Native tools are
-available for exploration; execution success alone does not accept a claim.
+`run` returns immediately. You may keep working while jobs execute, or end the
+model turn so the host waits for a job to finish before resuming the agent. The
+service snapshots source and declared local inputs, records their hashes and
+arguments, and runs the experiment in the configured execution backend (Bubblewrap
+by default; see [Trust model](#trust-model)). Select an installed tool with
+`capability=NAME`. New studies expose all available installed tools by default;
+restrict them via **Tool access** or `--capabilities DIR` (`--capabilities none`
+for Python only). Each receipt binds the runtime identity used, and resumes keep
+the study's frozen tool registry.
 
 ## Request help and receive helper results
 
 In a study launched with the research director enabled (`--director`), the worker
-can request assistance explicitly:
+can request assistance:
 
 ```python
 help_request = lab.request_help(
@@ -72,109 +68,72 @@ lab.wait("Await the requested independent checks", help_requests=[help_request["
 response = lab.help_status(help_request["id"])
 ```
 
-A new request makes the director eligible immediately instead of waiting for its
-normal periodic interval. It still observes provider backoff and the study budget.
-The director can return concrete advice through `help_replies`, or assign one or
-several `helper_tasks`. Each assignment specifies its request ID, bounded task,
-completion criteria, required output filenames and timeout. The worker can keep
-doing independent work while helpers run; calling `lab.wait` is optional.
+A help request wakes the director immediately (subject to backoff and study
+budget). The director can return advice via `help_replies` or spawn `helper_tasks`
+with focused deliverables and timeouts. The worker can keep doing independent work
+while helpers run or block with `lab.wait`.
 
-Use `feedback_requirement="required"` when the worker needs the returned feedback
-before finalizing, or `"advisory"` for optional assistance. The declaration is
-stored with the frozen request and helper context. Omitting it preserves the
-existing request format and identity; changing it under the same request key is
-rejected. A study may require an explicit declaration by setting
-`helper_policy.require_feedback_requirement` in its manifest.
+Set `feedback_requirement="required"` when you need the feedback before
+finalizing, or `"advisory"` for optional help (studies can enforce supplying this
+field via `helper_policy.require_feedback_requirement` in the manifest).
 
-This field records the worker's stated dependency. Waiting still requires
-`lab.wait(..., help_requests=[...])`; the field does not introduce a new automatic
-finalization gate or change scientific review requirements.
-
-Each helper uses the study's configured worker model/backend in a new context and
-its own directory. `CONTEXT.json` contains the requesting worker's explanation,
-success criteria, original task, operator requirements, recent notes and evidence
-identities. Attached files are snapshotted with hashes under `inputs/`; the
-director also supplies recent public worker activity. This is selected context,
-not the worker's private reasoning or its entire native conversation. Attach the
-specific source, data and explanations a helper needs.
-
-Two helpers may run concurrently by default; additional assignments queue. The
-director may set `operating_limits.helper_workers` from 1 to 16; `null` restores
-the default of two. Helpers share the existing study deadline and finish before
-the protected report period. Their usage is retained separately and included in
-the supervisor's token accounting. They are local agent processes; execution
-machines for recorded production simulations retain their existing configuration.
+Each helper runs in a fresh context and private working directory using the
+study's worker backend/model. `CONTEXT.json` carries the request, criteria,
+original task, operator instructions, recent notes, and evidence IDs, and
+attached files are snapshotted with hashes under `inputs/`. Two helpers run
+concurrently by default; the director can tune `operating_limits.helper_workers`
+between 1 and 16 (`null` restores 2). Helpers share the study deadline, finish
+before the report reserve, and are tracked in supervisor token accounting.
 
 ### Completion and return
 
-The helper writes `HELPER_RESULT.json` with `status` (`completed` or `blocked`),
-`summary`, `artifacts`, `checks`, and `unresolved`. A successful process exit alone
-does not complete the assignment. The host checks the result structure, required
-deliverables, unchanged context and inputs, and actual output files, then freezes
-the returned artifacts with hashes. Failed, timed-out and cancelled jobs remain
-visible. A blocked helper may return partial artifacts with an explicit obstacle.
+Helpers write `HELPER_RESULT.json` with `status` (`completed` or `blocked`),
+`summary`, `artifacts`, `checks`, and `unresolved`. The host validates the result
+schema, required deliverables, unmodified inputs, and output hashes before
+exposing artifacts. Use `lab.wait(..., helpers=[task_id])` to wake on a single
+helper rather than the whole batch.
 
-Use `lab.wait(..., helpers=[task_id])` to resume after a particular helper rather
-than waiting for the whole group. Help arriving during a worker turn remains pending
-until a subsequent turn receives it; unrelated running simulations do not suppress
-that wakeup.
-
-A help request becomes `resolved` when advice is available or all its helper jobs
-are terminal. This means a response is ready, not that the original problem is
-solved. The parent must inspect each helper's status, evidence and limitations.
-The host checks artifact integrity; it does not mechanically prove that the
-helper fulfilled every scientific or semantic completion criterion.
-
-Returned files never overwrite the parent's working files. Import a selected
-artifact explicitly to a new destination:
+A help request becomes `resolved` once advice arrives or all helper jobs reach a
+terminal state; inspect each helper's status and checks before acting on it.
+Returned files never overwrite the parent's workspace—import selected artifacts
+to a new path:
 
 ```python
 lab.import_helper_artifact("helper_TASK_ID", "corrected_reader.py", "candidate_reader.py")
 ```
 
-The import checks the recorded hash and refuses an existing destination. Imported
-work remains unreviewed and must pass the normal execution, method and claim
-checks before being used as scientific evidence. Helpers may write code and run
-bounded local checks; recorded production simulations remain with the parent
-worker. Helpers cannot approve claims or launch further helpers through this API.
+Imports verify the recorded hash and refuse existing destination paths. Imported
+code must go through normal execution, methods review, and claim review to
+produce study evidence. Helpers run local checks only and cannot approve claims
+or spawn nested helpers.
 
-Requests and assignments are durable and replay-safe. Reusing a request key with
-different content is rejected. A controller restart recognizes running helper
-processes rather than duplicating them. A dead helper controller produces a
-failure receipt; its identified native session, including surviving child processes,
-is stopped. Helpers must keep subprocesses in that session rather than daemonizing
-or detaching them. Flushed usage counters are recovered after a controller crash;
-unavailable counters remain explicitly unknown. Pausing or stopping
-the research supervisor cancels its helpers; raw work and completed results remain
-available. Supervisor shutdown waits for bounded cleanup and final usage collection.
-Private workspaces prevent accidental edit collisions between
-cooperative same-account agents; they are not OS security sandboxes.
+Requests and assignments are replay-safe across controller restarts (reusing a
+key with different content is rejected). Keep helper subprocesses in the helper
+session without daemonizing so cancellation and shutdown clean them up reliably.
+Pausing or stopping the study cancels active helpers while preserving completed
+artifacts and flushed usage counters.
 
 ## Exploratory analysis and advisory progress
 
-`lab.run` defaults to evidence collection. New automatic-tool studies require
-methods review for instrument-backed evidence, rather than for merely having
-unused tools installed. An explicit operator methods requirement applies to all
-evidence, including postprocessing. Older studies keep their whole-study policy.
-For diagnostics,
-arithmetic validation, or reduction while method approval is pending, use:
+`lab.run` defaults to evidence collection. Studies with automatic tool access
+require methods review for instrument-backed evidence, while an operator-configured
+methods requirement applies to all evidence including postprocessing. For
+diagnostics, arithmetic checks, or reductions before method approval, use:
 
 ```python
 analysis = lab.analyze("reader.py", inputs=["recorded-data.json"],
                        outputs=["analysis.json"], parent_experiment="exp_SOURCE_ID")
 ```
 
-This snapshots source and inputs and retains an exploratory diagnostic receipt.
-It cannot authorize a claim or retrospectively promote exploratory results.
-Qualify the method and collect fresh evidence before requesting claim acceptance.
+`lab.analyze` snapshots source and inputs and records an exploratory diagnostic
+receipt; qualify the method and run fresh `stage="evidence"` experiments before
+submitting a claim review.
 
 Method proposals accept `validation_experiments` and `blocker_experiments` as
-lists of actual `exp_...` receipt IDs. The legacy `blockers` field has the same ID
-semantics. Put descriptive scientific caveats in `limitations=["..."]`.
-Incorrect types identify the failing field; unknown IDs direct the caller to
-`lab.status()`.
+lists of `exp_...` receipt IDs (legacy `blockers` is an alias). Place scientific
+caveats in `limitations=["..."]`.
 
-An optional target links planning to an actual recorded numeric result:
+An optional progress target links planning to a recorded numeric measurement:
 
 ```python
 lab.progress(experiment="exp_EVOLUTION_ID", output="result.json",
@@ -184,41 +143,38 @@ lab.progress(experiment="exp_EVOLUTION_ID", output="result.json",
              limitations=["Startup throughput may change near stagnation"])
 ```
 
-The host checks output identity and its numeric value. Quantity, unit, baseline,
-target and series remain researcher declarations. Use the actual starting time
-as the baseline for a restart, and separate grids/geometries/windows into distinct
-series. A linear throughput estimate uses this evolution's measured wall time;
-it excludes analysis/review and may change with the physics. Do not substitute
-postprocessing runtime for evolution cost. Registered targets appear under
-**Scientific coverage & cost** in the run monitor's research trace and in worker
-and reviewer context. Measured execution costs are also included automatically
-when no target has been registered. These are advisory planning signals, not
-acceptance criteria or a prescribed phase schedule.
+The host verifies the output hash and numeric value, while quantity, unit,
+baseline, target, and series are declared by the researcher. Use the actual
+starting time as the baseline for a restart, and keep distinct grids, geometries,
+or windows in separate series. Linear throughput estimates use measured evolution
+wall time (excluding analysis/review) and appear under **Scientific coverage &
+cost** in the run monitor alongside automatic execution timings.
 
-Identical requests reuse the same receipt. Change `key` for an intentional
-replicate. Changed source, inputs or arguments produce a new experiment identity.
-Result files and raw outputs remain under `experiments/ID/workspace/`; agents can
-inspect them but must not modify recorded artifacts. Review rechecks their hashes.
-The initial implementation bounds each experiment to 4 GiB and the study to
-8 GiB of recorded experiment storage with conservative reservations for active experiments. These bounds do not police arbitrary native working-folder writes.
+Identical `lab.run` requests reuse the same receipt; change `key` for an
+intentional replicate. Result files live under `experiments/ID/workspace/` and
+are hash-checked at review. Recorded experiment storage defaults to 4 GiB per
+experiment and 8 GiB per study (configurable via `--max-experiment-bytes`,
+`--max-total-bytes`, and optional director storage delegation; see
+[oversight and storage limits](minimal-oversight.md)).
 
-A review request returns a persistent receipt, independent of the caller's
-working directory. End the model turn after submitting it: the supervisor opens
-a fresh reviewer context and records the result. Codex reviewers can inspect
-relevant source, data and documentation with read-only tools; they cannot modify
-recorded evidence. Other adapters retain their configured review restrictions. Missing evidence
-returns explicit gaps. A malformed reviewer response never becomes approval.
-Each review targets one explicit claim ID and statement; the host rejects a mismatched target. Under the default CLI `repair` completion policy, approval of an original
-falsification is distinct from completion, which still requires a supported repair.
-The `answer` policy also allows an independently accepted root falsification to
-complete the study. The workspace uses `answer` for new studies; saved policies
-are retained on resume. Pending reviews survive pauses and deadlines. Scientific approval authority is
-not exposed through `lab`.
+## Independent review and hypothesis repairs
+
+A review request returns a persistent receipt. End the model turn after
+submitting it so the supervisor opens a fresh reviewer context and records the
+verdict. Reviewers inspect source, data, and documentation with read-only tools
+without modifying evidence, and return concrete gap lists when evidence is
+missing. Each review targets one claim ID and statement.
+
+Under the CLI default `repair` completion policy, a supported root claim or an
+accepted falsification followed by an independently supported repair completes
+the study. Under the `answer` policy (the web workspace default), an accepted
+root falsification also completes the study. Pending reviews survive pauses and
+deadlines.
 
 For a repair, commit the prediction and exact commands first:
 
 ```python
-plan = lab.commit("A bounded refined claim ...", source="validation.py",
+plan = lab.commit("Refined claim ...", source="validation.py",
                   cases=[["--case", "a"], ["--case", "b"]],
                   acceptance="Predeclared quantitative criteria ...", inputs=[],
                   parent="root", rationale="Smallest justified change and why ...")
@@ -227,63 +183,44 @@ fresh = lab.run("validation.py", args=["--case", "a"],
 # Execute all committed cases, then review their receipts with claim=plan["id"].
 ```
 
-New studies require evidence of active counterexample search for any supported
-claim. The `challenge` identifies the strategy, submitted experiments and outcome;
-the reviewer judges whether the tests actually challenge the claim. Boundary cases,
-failure-prone regimes or exhaustive finite-domain testing may qualify. There is
-no mandatory extra search phase or fixed number of tests.
+Supported claims require active counterexample testing via `challenge` (strategy,
+experiments, and outcome)—for example boundary cases, failure-prone regimes, or
+exhaustive finite-domain tests. Each repair names its parent (`root` or an
+earlier commitment ID) and justifies every changed assumption, creating a
+branching hypothesis tree. Every ancestor must have an accepted falsification
+before a supported descendant can close the study.
 
-A repair names its parent (`root` or an earlier commitment ID) and explains why
-each changed assumption, scope or bound is necessary. This creates a durable
-branching hypothesis tree. A repair's review includes ancestor statements and the
-accepted counterexamples' actual source/results. Every ancestor must have an
-accepted falsification before a supported descendant can close the study.
-Minimality is judged scientifically, not by text length; scope restrictions must
-explain failures rather than erase them. Experiment workspaces are immutable
-snapshots, not separate Git worktrees for every hypothesis.
+The service rejects modified committed source/arguments, retrospective relabeling
+of earlier runs, and omitted committed cases. Reviewers also check scientific
+meaningfulness (for example, testing a fitted range only on its own fitting data
+is rejected).
 
-The service rejects changed committed source/arguments, retrospective relabelling
-of earlier runs and omission of committed cases. The reviewer still must judge
-whether the repair is meaningful: a fitted range tested on its own fitting data
-is not validated research.
+Native-thread continuation prompts stay concise while full instructions remain in
+`research/RESEARCH_GUIDE.md`. Use `lab.status(compact=False)` for full receipt
+metadata, and for long solvers prefer separate recorded cases and reserve time
+for validation and synthesis.
 
-Ordinary calculations do not need a separate instrument-claim hierarchy or an
-approval before every calculation. Physical adequacy, controls and convergence
-remain scientific obligations and are checked at review. A supported original
-claim completes the study; under `repair`, a falsified original requires an
-independently supported repair. Under `answer`, a reviewed negative answer can
-complete it without that repair. Unresolved evidence and normal model exit do not complete it.
+## Trust model
 
-This is a cooperative same-account trust model. The native CLI agent is not
-adversarially isolated from host files; host-only Python methods are an interface
-boundary, not an OS security boundary. A hostile-worker deployment needs separate
-accounts or a separately authenticated service. Numerical execution retains its
-selected backend and recorded isolation limits. No existing campaign is migrated automatically.
-
-Native-thread continuation prompts are short; full instructions remain in
-`research/RESEARCH_GUIDE.md`. `lab.status()` includes remaining wall time and
-receipt/workspace paths, with full metadata available through `compact=False`.
-For long solvers prefer separately recorded cases, check a pilot's output schema,
-and reserve time for validation and synthesis.
-
-Minimal is the new-study default by operator preference, not because the benchmark
-established superiority. The workflow is evaluated against plain, structured and frontier runs;
-see [the measured results](https://github.com/tomzhu0225/simjecture/blob/main/research/evaluations/research-service-v2/RESULTS.md) and [benchmark plan](https://github.com/tomzhu0225/simjecture/blob/main/research/evaluations/research-service-v2/PLAN.md).
-
-Latest iteration: [scientific-rule and default-mode tests](https://github.com/tomzhu0225/simjecture/blob/main/research/evaluations/minimal-default/RESULTS.md).
-
+Native CLI agents and helper workspaces use a cooperative same-account trust
+model: private directories prevent accidental collisions between agents, and
+host-only Python methods form an API boundary rather than an OS security sandbox.
+For untrusted or multi-tenant isolation, run under separate OS accounts or
+containers. Recorded numerical experiments run under the study's configured
+execution backend (Bubblewrap by default; see
+[restricted hosts](restricted-containers.md) for cooperative backend limits).
 
 ## Watching and controlling a study
 
-A terminal launch prints live activity, backend/model, elapsed/remaining time and
-experiment/review counts. Redirected output gets plain periodic status lines;
-use `--quiet` to suppress them. Open `simjecture web /path/to/study` or run
-`simjecture status /path/to/study` to inspect the same evidence and hypothesis tree.
+A terminal launch prints live activity, backend/model, elapsed/remaining time,
+and experiment/review counts (redirected output uses periodic plain status lines;
+pass `--quiet` to suppress them). Open `simjecture web /path/to/study` or run
+`simjecture status /path/to/study` to inspect the evidence and hypothesis tree.
 
-Pause stops the agent at the supervisor boundary; already recorded numerical jobs
-may finish within their existing bounds. Resume retains the original wall deadline
-and mode. Cancel and deadline exhaustion terminate verified active numerical
-workers. Transient provider failures retry with backoff until the original deadline;
-authentication, permission and exhausted-quota failures pause with evidence intact; ordinary agent exit and inconclusive review do not establish completion.
-Provider usage is shown when the backend supplies completed-turn counters, with
-resumed cumulative counts deduplicated by native thread. Missing usage is not zero.
+Pause stops the agent at the supervisor boundary while allowing active numerical
+jobs to finish within their timeouts. Resume keeps the original deadline and
+policy. Cancel and deadline exhaustion stop active numerical workers. Transient
+provider failures retry with backoff until the deadline; authentication,
+permission, and exhausted-quota errors pause with evidence intact. Provider
+usage is recorded from completed-turn counters (deduplicated per native thread on
+resume), with unreported counters shown as unknown.

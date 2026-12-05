@@ -56,7 +56,7 @@ def validate(entry, parameters):
             or value < rule.get("min", -math.inf)
             or value > rule.get("max", math.inf)
         ):
-            raise ValueError(f"{name} is outside the commissioned range")
+            raise ValueError(f"{name} is outside the supported range")
         result[name] = value
     return result
 
@@ -131,7 +131,7 @@ def analyze_warpx(case):
     fig, axes = plt.subplots(1, 2, figsize=(11, 4), layout="constrained")
     axes[0].plot(time_axis, field, label="Grid field")
     axes[0].plot(time_axis, kinetic, label="Particle kinetic")
-    axes[0].plot(time_axis, total, "--", label="Sum of recorded channels")
+    axes[0].plot(time_axis, total, "--", label="Total (field + kinetic)")
     axes[0].set(xlabel="Time (s)", ylabel="Energy (J)", title=case["name"])
     axes[0].legend()
     axes[1].plot(time_axis, drift)
@@ -208,8 +208,10 @@ def analyze_flash(case):
         "maximum_density": float(density.max()),
         "density_shape": list(density.shape),
         "checks": {"finite_positive_density": True, "requested_time_reached": True},
-        "diagnostic_scope": "Execution and field-output checks; no automatic conservation "
-        "or physical claim approval. Raw plotfiles retain native CGS/code-unit definitions.",
+        "diagnostic_scope": (
+            "Checks verify finite positive density and target end time. "
+            "Raw plotfiles use native CGS/code units."
+        ),
     }
 
 

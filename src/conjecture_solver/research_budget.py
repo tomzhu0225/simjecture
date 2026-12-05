@@ -1,4 +1,4 @@
-"""Operator budget changes and agent requests; neither grants scientific acceptance."""
+"""Operator budget extensions and agent time requests."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def budget_status(root, *, manifest=None, experiments=None):
             for e in experiments
             if e.get("status") in {"queued", "running"}
         ],
-        scope="Extra campaign time does not change individual experiment limits or evidence rules.",
+        scope="Per-experiment limits unchanged.",
     )
 
 
@@ -100,7 +100,7 @@ def extend_budget(
     if request_id is not None:
         request_id = _text(request_id, "a time-request ID", 120, required=True)
     if not (Path(root) / "research.json").is_file():
-        raise ValueError("Live budget extensions require an existing minimal study")
+        raise ValueError("Extending time requires an existing study.")
     service = ResearchService(root)
     with service.lock():
         manifest = service.manifest
@@ -121,11 +121,9 @@ def extend_budget(
             or manifest["deadline"] <= now
             or state.get("status") in TERMINAL
         ):
-            raise ValueError("This study has ended; use Continue investigation with a new budget")
+            raise ValueError("This study has ended. Start a continuation with a new time budget.")
         if expected_deadline is not None and expected_deadline != manifest["deadline"]:
-            raise ValueError(
-                "The budget changed. Reopen Extend time to review the current deadline"
-            )
+            raise ValueError("The deadline changed; reopen this dialog to review it.")
         if manifest.get("hosted_runtime_policy", {}).get("unbounded"):
             raise ValueError("This study already has unlimited hosted time")
         deadline = manifest["deadline"] + seconds
@@ -155,7 +153,7 @@ def extend_budget(
             previous_deadline=previous,
             new_deadline=deadline,
             request_id=request_id,
-            scope="Operator budget authorization only; existing experiment limits are unchanged.",
+            scope="Per-experiment limits unchanged.",
         )
         manifest.setdefault("original_deadline", previous)
         manifest["deadline"] = deadline
@@ -168,7 +166,7 @@ def extend_budget(
 
 class BudgetRequests:
     def request_time(self, *, hours, reason, key=None, requested_by="worker"):
-        """Ask the operator for time; never changes or renews the deadline."""
+        """Request additional study time from the operator."""
         from .research_service import put
 
         _hours(hours)
@@ -192,7 +190,7 @@ class BudgetRequests:
                 reason=reason,
                 requested_by=requested_by,
                 request_key=key,
-                authority="Request only; the operator must authorize any additional budget.",
+                authority="Pending operator approval.",
             )
             (self.root / "budget_requests").mkdir(exist_ok=True)
             put(self.root / "budget_requests" / (record["id"] + ".json"), record)

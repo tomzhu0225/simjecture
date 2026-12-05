@@ -1,7 +1,4 @@
-"""Operator-authored phase handoffs and durable advisory steering.
-
-These records provide context, never scientific acceptance or fresh evidence.
-"""
+"""Phase handoffs and operator guidance for running studies."""
 
 from __future__ import annotations
 
@@ -51,7 +48,7 @@ def preview(parent):
     parent = Path(parent).resolve()
     manifest = read(parent / "research.json")
     if not manifest:
-        raise ValueError("Continuation currently requires a minimal study")
+        raise ValueError("This study format does not support continuation.")
     files = []
     for p in sorted((parent / "research").rglob("*")):
         name = p.relative_to(parent / "research").as_posix()
@@ -77,8 +74,8 @@ def preview(parent):
             else {}
         ),
         explanation=(
-            "Copies selected working files and a frozen record summary. Prior "
-            "results retain their original status; no approval is inherited."
+            "Copies selected working files and a summary of the previous study. "
+            "Prior results keep their original status."
         ),
     )
 
@@ -123,10 +120,7 @@ def attach(child, parent, files=()):
             steering=steering(parent),
             experiments=experiments,
             **records,
-            authority=(
-                "Historical context only. Unreviewed remains unreviewed; no "
-                "evidence, method approval or fresh validation is imported."
-            ),
+            authority="Previous study snapshot (reference context only).",
         )
         notes = [read(p) for p in sorted((parent / "notebook").glob("*.json"))]
         notes.sort(key=lambda n: n.get("created_at", 0), reverse=True)
@@ -155,8 +149,8 @@ def attach(child, parent, files=()):
         raw = json.dumps(summary, indent=2).encode()
         if len(raw) + len(brief_raw) + sum(map(len, payload.values())) > MAX_TOTAL:
             raise ValueError(
-                "Continuation snapshot exceeds 16 MiB; reduce selected files or "
-                "prepare a bounded handoff"
+                "Selected continuation files exceed the 16 MiB limit; "
+                "select fewer or smaller files."
             )
     descriptor = dict(
         parent=str(parent),
@@ -186,8 +180,8 @@ def attach(child, parent, files=()):
             "Start with ../continuation_input/brief.json. "
             "Use summary.json for full receipt references. "
             "Editable selected files are in inherited/. The frozen original is outside "
-            "this workspace. No earlier result or method is automatically accepted here. "
-            "Preserve uncertainty and collect fresh prospective validation.\n"
+            "this workspace. Prior results keep their original review status and require "
+            "fresh validation for new claims.\n"
         )
         current["continuation"] = descriptor
         if "requirements" not in current and manifest.get("requirements"):
@@ -239,9 +233,8 @@ def submit(root, message, *, key=None):
             message=message.strip(),
             request_key=key,
             scope=(
-                "Planning guidance, not evidence or a retrospective contract "
-                "change. Use the operator budget control for more time, or a continuation "
-                "phase for new requirements or a hypothesis."
+                "Planning guidance for the running study. Use Continue investigation "
+                "for a new budget, question, or requirements."
             ),
         )
         (service.root / "operator_steering/messages").mkdir(parents=True, exist_ok=True)
@@ -267,7 +260,7 @@ def deliver(service):
 def main():
     import argparse
 
-    p = argparse.ArgumentParser(description="Send recorded advisory guidance to a minimal study")
+    p = argparse.ArgumentParser(description="Send guidance to a running study")
     p.add_argument("--campaign", type=Path, required=True)
     p.add_argument("--message", required=True)
     p.add_argument("--request-key")

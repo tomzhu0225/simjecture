@@ -1,8 +1,4 @@
-"""Opt-in attention tooling for the normal research lifecycle.
-
-The optional model proposes review. Only the existing director starts assistance;
-scientific reviewers, permissions, explicit help and deadlines remain unchanged.
-"""
+"""Opt-in attention monitoring for studies."""
 
 from __future__ import annotations
 
@@ -25,7 +21,9 @@ def configure(supervisor):
         from simjecture_monitor.tool import AttentionConfig, AttentionObserver
     except ImportError as error:
         raise ValueError(
-            "Install the optional client with: uv pip install -e packages/simjecture-monitor"
+            "The optional simjecture-monitor package is not installed. "
+            "Install it (for example, 'uv pip install -e packages/simjecture-monitor' "
+            "from a source checkout) to enable attention monitoring."
         ) from error
     chosen = (
         AttentionConfig.read(path) if path is not None else AttentionConfig.model_validate(saved)

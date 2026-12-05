@@ -3,7 +3,7 @@
 A study can use different instruments for different parts of a question. A fluid
 simulation may identify a region for a kinetic follow-up; a radiation calculation
 may need a material table from another package. The worker can choose those tools
-from the advertised catalogue rather than receive a fixed sequence of commands.
+from the advertised catalog rather than receive a fixed sequence of commands.
 The resulting claim still needs a traceable chain of inputs and numerical checks.
 
 ## Expose instruments and give the physical question
@@ -18,16 +18,16 @@ Commission the execution paths actually used. Describe the question, domain and 
 brief. State an instrument requirement when it matters scientifically, but leave
 the experimental choices to the agent where possible.
 
-The minimal service's `required_capability_prefixes` is an **any-of** allowance:
-one matching family satisfies that particular instrument check. Listing FLASH and
-WarpX there does not mechanically require evidence from both. Put a two-solver
-requirement in the immutable study brief and require the reviewer to inspect both
+The study service's `required_capability_prefixes` is an **any-of** allowance:
+one matching family satisfies that instrument check. Listing FLASH and
+WarpX there does not require evidence from both. Put a two-solver
+requirement in the study brief so the reviewer inspects both
 sets of receipts and their data relationship.
 
-Installed tools and their model validity are separate facts. For example, an EOS
-interpolator cannot generate missing atomic physics, and an opacity model is not
-an EOS. A missing dependency should lead to an explicit tool/model decision, not
-an invented table or an unrelated substitute simulation.
+Each tool covers its own physics domain—for example, an EOS interpolator does
+not supply missing atomic physics, and an opacity model does not replace an EOS.
+When a dependency is missing, choose an appropriate tool or model rather than
+fabricating a table or running an unrelated substitute.
 
 ## Preserve the handoff
 
@@ -46,7 +46,7 @@ Treat conversion and interpolation as numerical methods. Test them on a case
 with independently known quantities, then inspect the realized downstream state.
 A file that loads successfully may still have swapped coordinates or the wrong
 energy normalization. The [island audit](../demos/island-coalescence-historical.md#post-run-correction-a-half-cell-error-in-the-diagnostic)
-shows a concrete failure: mixing cell-centre and boundary origins produced false
+shows a concrete failure: mixing cell-center and boundary origins produced false
 15%-threshold rejections. A known analytic potential exposed the error that the
 worker and its reviewer had missed.
 
@@ -57,18 +57,17 @@ relevant source, runtime, input identities and validation receipts with
 `lab.method`. Changed source or inputs require the applicable new review. Fresh
 evidence must match the reviewed method and any committed repair.
 
-The reviewer should distinguish what each model can establish. A collisionless
-kinetic patch initialized from a resistive-MHD snapshot is a local follow-up;
-its rate is not automatically a corrected global MHD rate. An EOS evaluation
-alone does not establish radiative transport. Compare controls that can separate
-handoff artifacts from the physical mechanism being claimed.
+Distinguish what each model measures: a collisionless kinetic patch initialized
+from a resistive-MHD snapshot is a local follow-up rather than a corrected
+global MHD rate, and an EOS evaluation does not model radiative transport.
+Include controls that separate handoff artifacts from the physical mechanism.
 
 The [recorded FLASH-to-WarpX investigation](../demos/flash-warpx-patch.md)
-provides source-controlled transfer helpers, completed kinetic controls and an
-audit of its unresolved outcome. The separate
-[radiation tool-selection proposal](https://github.com/tomzhu0225/simjecture/tree/main/research/proposals/tool-selection-radiation)
-is a prospective design, not a recorded result.
+demonstrates source-controlled transfer helpers, kinetic controls, and an
+independently reviewed conclusion supporting its local pressure-isotropy
+prediction. See also the
+[radiation tool-selection proposal](https://github.com/tomzhu0225/simjecture/tree/main/research/proposals/tool-selection-radiation).
 
 See [guided commissioning](guided-commissioning.md),
-[the minimal research API](research-service.md) and
+[the research service API](research-service.md) and
 [the evidence model](../concepts/evidence-and-claims.md).

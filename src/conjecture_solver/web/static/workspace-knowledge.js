@@ -127,7 +127,12 @@ window.WorkspaceKnowledge = (() => {
       if (serial !== request) return;
       error(""); $("knowledge-results").replaceChildren();
       const indexing = sources.some(s => s.enabled && ["pending","indexing"].includes(s.state));
-      SimjectureI18n.bindText($("knowledge-results-summary"), () => `${data.results.length}${(data.results.length === 30 ? "+" : "")} ${(query ? SimjectureI18n.t("ui.matching-sources") : SimjectureI18n.t("ui.recent-sources"))}${(indexing ? SimjectureI18n.t("ui.library-is-updating") : "")}`);
+      SimjectureI18n.bindText($("knowledge-results-summary"), () => {
+        const count = data.results.length;
+        const label = SimjectureI18n.t(query ? "ui.matching-sources" : "ui.recent-sources");
+        const noun = SimjectureI18n.getLanguage() === "en" && count === 1 ? label.replace(/s$/, "") : label;
+        return `${count}${count === 30 ? "+" : ""} ${noun}${indexing ? SimjectureI18n.t("ui.library-is-updating") : ""}`;
+      });
       for (const item of data.results) {
         const node = button("", () => preview(item), "knowledge-result");
         node.classList.toggle("selected", selected?.id === item.id);
@@ -157,7 +162,7 @@ window.WorkspaceKnowledge = (() => {
       for (const node of $("knowledge-results").children) node.classList.toggle("selected", node.dataset.document === result.id);
       const header = el("div", undefined, "knowledge-preview-header");
       header.append(el("h2", result.title), el("p", `${result.source_name} / ${result.path}`),
-        el("p", SimjectureI18n.live(() => SimjectureI18n.t("ui.indexed", {p0: result.location, p1: ago(result.indexed)}))),
+        el("p", SimjectureI18n.live(() => result.indexed ? SimjectureI18n.t("ui.indexed", {p0: result.location, p1: ago(result.indexed)}) : `${result.location} · ${SimjectureI18n.t("ui.not-indexed-yet")}`)),
         el("p", SimjectureI18n.live(() => SimjectureI18n.t("ui.revision", {p0: result.revision.slice(0,12), p1: (result.current ? "" : SimjectureI18n.t("ui.preserved-earlier-version"))}))));
       const actions = el("div", undefined, "knowledge-preview-actions");
       const discuss = button(SimjectureI18n.message("ui.discuss-this"), () => attach(result, true), "primary"); discuss.disabled = state.readonly;
@@ -202,7 +207,7 @@ window.WorkspaceKnowledge = (() => {
       card.append(header);
       if (source.excludes.length) card.append(el("p", SimjectureI18n.live(() => SimjectureI18n.t("ui.excluded-paths", {p0: source.excludes.join(", ")}))));
       const footer = el("footer");
-      footer.append(el("p", SimjectureI18n.live(() => SimjectureI18n.t("ui.indexed-items", {p0: source.documents.toLocaleString(), p1: (source.state === "indexing" ? SimjectureI18n.t("ui.items-checked", {p0: source.progress.toLocaleString()}) : SimjectureI18n.t("ui.checked", {p0: ago(source.checked)}))}))));
+      footer.append(el("p", SimjectureI18n.live(() => SimjectureI18n.t("ui.indexed-items", {p0: source.documents.toLocaleString(), p1: (source.state === "indexing" ? SimjectureI18n.t("ui.items-checked", {p0: source.progress.toLocaleString()}) : source.checked ? SimjectureI18n.t("ui.checked", {p0: ago(source.checked)}) : SimjectureI18n.t("ui.not-indexed-yet"))}))));
       const controls = el("div");
       const toggle = button(SimjectureI18n.live(() => source.enabled ? SimjectureI18n.t("ui.disable") : SimjectureI18n.t("ui.enable")), () => action(toggle, async () => {
         await api("knowledge-configure", {id:source.id, enabled:!source.enabled}); await refresh(); await search();
@@ -275,12 +280,12 @@ window.WorkspaceKnowledge = (() => {
       if (target === "home") {
         $("new-project").click();
         drafts.set("home", [reference]);
-        $("first-request").value = `Help me understand and use this source: ${result.title}`;
+        $("first-request").value = SimjectureI18n.t("ui.discuss-source-prompt", {title: result.title});
         globalThis.WorkspaceComposer?.update("first-request"); $("first-request").focus();
       } else {
         drafts.set(target, [...refs(target).filter(r => r.id !== result.id || r.chunk !== result.chunk), reference]);
         await openProject(target); mode("interactive");
-        if (!$("chat-input").value.trim()) $("chat-input").value = `Use this source in our discussion: ${result.title}`;
+        if (!$("chat-input").value.trim()) $("chat-input").value = SimjectureI18n.t("ui.use-source-prompt", {title: result.title});
         globalThis.WorkspaceComposer?.update("chat-input"); $("chat-input").focus();
       }
       renderComposer(); toast(SimjectureI18n.message("ui.source-attached-edit-your-question-and-send-when-ready"));

@@ -246,8 +246,7 @@ class MVPCapabilityManifest(StrictModel):
     preflight_resource: str | None = Field(
         default=None,
         description=(
-            "Optional executable examples/ resource from the named skill used for "
-            "a harness-managed, cached, permanently non-evidentiary health check"
+            "Optional examples/ Python script used for a cached capability health check"
         ),
     )
     preflight_result: str | None = Field(

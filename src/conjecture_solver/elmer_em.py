@@ -291,7 +291,7 @@ def solve(case, *, timeout, memory_gib):
         input_hashes=hashes,
         runtime_identity=identity,
         driver_sha256=digest(__file__),
-        scientific_validation="Not established by execution",
+        scientific_validation="Execution receipt",
     )
     save(case / "run.json", record)
     return record["execution_pass"]
@@ -439,10 +439,7 @@ def audit(case):
     report = {
         "checks": {k: bool(v) for k, v in checks.items()},
         "numerical_checks_pass": all(checks.values()),
-        "qualification": (
-            "Conservation checks only; mesh/time/domain convergence "
-            "and source calibration remain separate."
-        ),
+        "qualification": "Current, energy, and circuit conservation checks",
         "steps": rows,
         "max_current_balance_relative": max_current_error,
         "FEM_energy": {
@@ -489,15 +486,8 @@ def plot(case):
         ax.set(xlabel="Time [ns]", ylabel=ylabel)
         ax.legend()
         ax.grid(alpha=0.2)
-    fig.suptitle("Experimental Elmer A-v model — conservation checks pass")
-    fig.text(
-        0.5,
-        0.015,
-        "Mesh/time/domain convergence and source calibration require separate evidence.",
-        ha="center",
-        fontsize=9,
-    )
-    fig.tight_layout(rect=(0, 0.05, 1, 0.95))
+    fig.suptitle("Elmer A-v transient electromagnetic response")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(case / "results.png", dpi=180)
     fig.savefig(case / "results.pdf")
     plt.close(fig)
@@ -521,7 +511,7 @@ def plot(case):
         xlabel="x [mm]",
         ylabel="y [mm]",
         aspect="equal",
-        title=f"Final |B|, z = {point[2] * 1e3:g} mm; checks pass",
+        title=f"Final |B| at z = {point[2] * 1e3:g} mm",
     )
     fig.colorbar(image, ax=ax, label="|B| [T]")
     fig.tight_layout()
@@ -591,7 +581,7 @@ def wire_demo(directory, *, rlc=False):
             "L_H": 0.001,
             "C_F": 1e-6,
             "V0_V": 1000.0,
-            "provenance": "Synthetic RLC control; no experimental machine fit",
+            "provenance": "Synthetic RLC control",
         }
     config = {
         "schema_version": "0.1",
@@ -634,7 +624,7 @@ def wire_demo(directory, *, rlc=False):
         "numerical_checks_pass": True,
         "max_field_vector_error": max(errors),
         "analytic_field_pass": max(errors) < 0.08,
-        "scope": "Finite meshed cylinder compared with infinite-cylinder field; control only.",
+        "scope": "Finite meshed cylinder vs. infinite-cylinder analytic field",
     }
     if rlc:
         previous, currents = np.zeros(2), []

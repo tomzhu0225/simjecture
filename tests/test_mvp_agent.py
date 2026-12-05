@@ -508,7 +508,8 @@ def test_cross_route_retry_exhaustion_has_distinct_terminal_status(
     records = [json.loads(line) for line in (output / "transcript.jsonl").read_text().splitlines()]
     assert records[-1]["event"] == "model_completion_failed"
     assert records[-1]["failure_count"] == 4
-    assert "no provider failure is scientific evidence" in report.final_answer
+    assert "Stopped after repeated model provider failures" in report.final_answer
+    assert "Partial state was saved." in report.final_answer
 
 
 def test_messages_for_model_compacts_old_tool_payloads(tmp_path: Path) -> None:
@@ -1185,7 +1186,7 @@ def test_link_claim_evidence_rejects_missing_path(tmp_path: Path) -> None:
         "open non-root claims remain at finish: claim_pending_file" in note
         for note in report.finish_claim_notes
     )
-    assert any("completed with open claims" in note for note in report.finish_claim_notes)
+    assert any("Completed with open claims" in note for note in report.finish_claim_notes)
 
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
@@ -1656,9 +1657,9 @@ def test_claim_ledger_registers_links_closes_and_survives_in_report(
     assert len(evidence["provenance"]["sha256"]) == 64
     assert "claim_mu_bounded" in report.closed_claim_ids
     assert "claim_root" in report.open_claim_ids
-    assert any("claim_root remains open at finish" in note for note in report.finish_claim_notes)
-    assert any("closed_claim_count=1" in note for note in report.finish_claim_notes)
-    assert any("open_claim_count=1" in note for note in report.finish_claim_notes)
+    assert any("claim_root is still open" in note for note in report.finish_claim_notes)
+    assert any("Closed claims: 1" in note for note in report.finish_claim_notes)
+    assert any("Open claims: 1" in note for note in report.finish_claim_notes)
     durable = json.loads((output / "hypothesis_ledger.json").read_text())
     assert durable["claims"][-1]["id"] == "claim_mu_bounded"
     summary = (output / "claim_summary.md").read_text()
@@ -5593,8 +5594,8 @@ def test_builtin_scientific_markdown_skill_preserves_machine_readable_evidence()
     assert "scientific-markdown" in skills
     content = skills.read("scientific-markdown", None, max_chars=20_000)["content"]
     assert "$R = \\mu_1/\\mu_{20}$" in content
-    assert "never wrap that JSON object in a Markdown" in content
-    assert "validation_checks" in content
+    assert "machine-readable JSON outputs" in content
+    assert "`lab.py`" in content
     assert "never replaces exact JSON evidence metadata" in MVPAgentRunner.SYSTEM_PROMPT
 
 
@@ -5602,11 +5603,11 @@ def test_builtin_python_experiment_skill_separates_plain_python_from_capabilitie
     skills, _capabilities = discover_builtin_mvp_resources(Path(__file__).resolve().parents[1])
     assert "python-experiment" in skills
     content = skills.read("python-experiment", None, max_chars=20_000)["content"]
-    assert "There is no generic capability named `python`" in content
-    assert "omit `execution_binding`" in content
-    assert "normally omit `aspect`" in content
-    assert "only fresh evidence produced under that version" in content
-    assert "records contract compliance" in content
+    assert "standard Simjecture Python environment" in content
+    assert 'stage="exploration"' in content
+    assert 'stage="evidence"' in content
+    assert "lab.run" in content
+    assert "lab.commit" in content
     assert "python-experiment skill is available" in MVPAgentRunner.SYSTEM_PROMPT
     assert "it is not a self-issued" in MVPAgentRunner.SYSTEM_PROMPT
 
@@ -5703,11 +5704,11 @@ def test_builtin_eos_skill_states_model_limits_without_campaign_science() -> Non
     assert "demos/" not in content
     assert "eos" in skills
     entry = skills.read("eos", None, max_chars=40_000)["content"]
-    assert "single-element ion-sphere" in entry
-    assert "complete material EOS" in entry
+    assert "average-atom ion-sphere model" in entry
+    assert "total-material Helmholtz free energy" in entry
     assert r"P_e=\rho\,\bar{Z}\,k_B T/(\bar{A}\,m_p)" in entry
-    assert "not a stable electron-EOS API" in entry
-    assert "not an opacity table" in entry
+    assert "FEOS_Get_EOS_All" in entry
+    assert "when opacity tables are needed" in entry
     descriptors = {item["name"]: item for item in skills.descriptors()}
     assert descriptors["eos"]["capability_names"] == [
         "atomec-1.4.0",
@@ -5728,9 +5729,9 @@ def test_builtin_opacity_skill_states_model_limits_without_campaign_science() ->
     assert "demos/" not in content
     assert "opacity" in skills
     entry = skills.read("opacity", None, max_chars=40_000)["content"]
-    assert "solve chemical equilibrium or ionization" in entry
-    assert "hydrogen through zinc" in entry
-    assert "Atomic-structure codes" in entry
+    assert "does not solve Saha, Thomas–Fermi, or dense-plasma" in entry
+    assert "Z = 1–30" in entry
+    assert "atomic-physics" in entry
     descriptors = {item["name"]: item for item in skills.descriptors()}
     assert descriptors["opacity"]["capability_names"] == ["optab-1.3.1"]
 

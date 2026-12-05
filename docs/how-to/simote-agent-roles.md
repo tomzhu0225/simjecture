@@ -277,8 +277,6 @@ mode opt-in pending further evaluation. See the
 [measured results](https://github.com/tomzhu0225/simjecture/blob/main/research/evaluations/frontier-workflow/RESULTS.md) and
 [design notes](https://github.com/tomzhu0225/simjecture/blob/main/research/evaluations/frontier-workflow/DESIGN.md).
 
-For the smaller service with explicit experiment/review receipts and agent-owned
-planning, see [agent-owned research](research-service.md). Minimal is now the
-default for new native-agent studies; select `--mode structured` or `--mode
-frontier` for the alternatives. Existing campaigns retain their recorded mode
-and record format. The browser/TUI now select these native modes too; DSH/API remain explicit legacy choices.
+For the current study workflow with experiment/review receipts and agent-owned
+planning, see [agent-owned research](research-service.md) and the
+[migration guide](minimal-migration.md).

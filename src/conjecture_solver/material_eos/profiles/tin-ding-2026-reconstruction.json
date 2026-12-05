@@ -35,10 +35,9 @@
     "Retain the small solid-liquid switching discontinuities and record component energy offsets separately."
   ],
   "limitations": [
-    "Exact reproduction of the paper pressure curves is not established.",
-    "No solid-solid transitions, latent heat, solid-liquid coexistence, or liquid-vapor Maxwell construction.",
-    "The low-density branch is a documented reconstruction, not an author-confirmed correction.",
-    "This equilibrium EOS does not validate a nonequilibrium two-temperature split.",
-    "A new element needs its own calibration; this tin profile cannot be relabeled."
+    "Reconstructed from published parameters; verify pressure curves directly when exact paper reproduction is needed.",
+    "Single-phase equilibrium EOS without solid-solid transitions, latent heat, solid-liquid coexistence, liquid-vapor Maxwell construction, or two-temperature nonequilibrium splits.",
+    "Low-density soft-sphere branch is a parameter reconstruction.",
+    "Calibrated specifically for tin (Z=50, A=118.71); calibrate separately for other elements."
   ]
 }

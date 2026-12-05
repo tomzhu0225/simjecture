@@ -175,7 +175,7 @@ def test_campaign_cancel_cascades_to_verified_detached_job(tmp_path: Path) -> No
             forged,
             wait_interrupt_seconds=0.1,
             wait_terminate_seconds=0.1,
-        ) == "process identity does not match; no signal sent"
+        ) == "Study process is no longer running."
         assert child_process.poll() is None
 
         outcome = request_graceful_cancel(

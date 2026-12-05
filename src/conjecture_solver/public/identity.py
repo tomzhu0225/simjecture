@@ -81,7 +81,7 @@ class Identities:
                 "SELECT COUNT(*) FROM projects WHERE " + self.owner_clause(), (owner, owner)
             ).fetchone()[0]
             if count >= 100:
-                raise ValueError("Project storage allowance reached")
+                raise ValueError("Conversation limit reached (100 max)")
             db.execute(
                 "INSERT INTO projects(id,owner,name,created,workspace,collection,knowledge_sources)"
                 " VALUES(?,?,?,?,?,?,?)",

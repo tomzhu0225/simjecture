@@ -96,7 +96,7 @@ def test_report_assessment_runs_before_reserve_and_never_closes_claim(tmp_path, 
 
     def launch(directory, prompt, judge=False):
         calls.append(judge)
-        assert judge and "not a claim-approval" in prompt
+        assert judge and "separate from claim approval" in prompt
         assert (
             supervisor.launch_deadline
             <= service.manifest["finalization_policy"]["compute_deadline"]

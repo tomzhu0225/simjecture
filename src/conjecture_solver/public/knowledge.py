@@ -133,7 +133,7 @@ class HostedKnowledge:
         if set(values) != {"id", "enabled"} or values["id"] != self.source:
             raise ValueError("Choose this workspace's conversation source")
         if not isinstance(values["enabled"], bool):
-            raise ValueError("Enabled must be boolean")
+            raise ValueError("Invalid enabled value")
         with self.store.connect(write=True) as db:
             db.execute(
                 "UPDATE hosted_workspaces SET knowledge_enabled=? WHERE tenant=? AND id=?",
@@ -255,12 +255,11 @@ class HostedKnowledge:
             "chunks": len(rows),
             "current": True,
             "downloadable": False,
-            "warning": "Saved conversation context; verify claims against original evidence.",
         }
 
     def references(self, conversation, references):
         if not isinstance(references, list) or len(references) > 8:
-            raise ValueError("Choose at most eight reference passages")
+            raise ValueError("Choose at most eight reference passages.")
         passages = []
         for reference in references:
             if (
@@ -306,7 +305,7 @@ def agent_tools(store, job):
 
     @tool
     def knowledge_read(document: str, revision: str, chunk: int = 0) -> str:
-        """Read an exact cited conversation passage; this is not new scientific evidence.
+        """Read a cited conversation passage as background context (not experimental evidence).
 
         Args:
             document: Document ID returned by knowledge_search.

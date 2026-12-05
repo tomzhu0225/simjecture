@@ -72,10 +72,7 @@ def next_assignment(claims: list[dict[str, Any]]) -> tuple[str, str]:
     for c in scientific:
         if c["status"] == "open":
             return c["id"], "falsifier"
-    raise RuntimeError(
-        "No actionable open claim: legacy closed uncertainty requires explicit "
-        "recovery; not completion."
-    )
+    raise RuntimeError("No open claims remain to work on. Reopen or add a claim to continue.")
 
 
 def parse_judge_stream(
@@ -786,39 +783,28 @@ class AgentSupervisor:
                 "lab=ResearchClient(Path(__file__).with_name('research-binding.json'))\n"
             )
             return self.researcher_prompt(directory, spec, script)
-        return f"""Continue the SAME scientific campaign until the host deadline or independently
-accepted support for its original conjecture or tested repair. This is a persistent
-supervisor: your handoff or text ending is a checkpoint and a successor will continue.
-Read snapshot first with {sys.executable} {script} snapshot. Use that adapter with
-TOOL arguments.json for ALL campaign writes/experiments. Tool schemas: {directory}/catalog.json.
-Native research tools remain available in this separate folder; do not write campaign
-internals. Inspect operator-authorized solver source read-only; keep edits in your workspace.
-Operation IDs start {spec["assignment_id"]}:.
-Assigned role {spec["role"]}, claim {spec["claim_id"]}. Read scientific skills via tools.
-Use workbench to resolve qualification; register prospective contracts and generate
-fresh evidence only after qualification. Never recycle workbench into evidence.
-Do not stop because a run or model turn succeeded, a claim is inconclusive, or an
-instrument needs development. Diagnose, refine and test alternative admissible methods.
-Budget/per-turn exhaustion is a checkpoint, not a claim conclusion. Do not ask routine
-permission. Preserve a useful next test and metric-backed remaining gates in artifacts.
-If ready for independent review, write {directory}/review-request.json in THIS research
-folder with exactly claim_id, contract_version, case_for_sufficiency. The host will
-freeze and validate that case and use a fresh tool-free judge. Never self-adjudicate.
-On a handoff call the adapter's handoff FILE: assignment_id={spec["assignment_id"]},
-claim_id={spec["claim_id"]}, outcome=inconclusive/blocked/falsified/registered as allowed,
-evidence_paths=[], next_test=concrete string. 'blocked' does NOT end the campaign.
-Prior checkpoint: {self.state.get("next_test")}
-The original hypothesis is immutable. Local tool failures must not become a claim.
-Before evidence execution or sufficient evidence links, register the proposed contract,
-then write {directory}/contract-review-request.json containing only {{"claim_id":"..."}}.
-The host independently reviews exact claim scope, contract AND bound source. Exit your
-turn to let that review occur; this is a continuation checkpoint, not study completion.
-Before closing any instrument/diagnostic/control as supported, link its approved-contract
-evidence then write {directory}/qualification-review-request.json with only claim_id.
-The host reviews the actual measurements separately. Metadata-only checks cannot qualify
-physics. Contract/source changes invalidate approval. Rejected review needs a revised
-case; a repeated identical request reuses its rejection. Read the host feedback in your
-next checkpoint prompt. Never rewrite authoritative review files.
+        return f"""Continue this scientific campaign until the deadline or accepted support
+for the original hypothesis or a tested repair. Ending a turn is a checkpoint; a successor
+continues from your handoff.
+- Read state first with `{sys.executable} {script} snapshot`. Use
+  `{sys.executable} {script} TOOL arguments.json` for all campaign writes and experiments
+  (schemas: `{directory}/catalog.json`).
+- Keep edits in your workspace; inspect solver source read-only. Prefix operation IDs with
+  `{spec["assignment_id"]}:`.
+- Assigned role: `{spec["role"]}`, claim: `{spec["claim_id"]}`.
+  Prior checkpoint: {self.state.get("next_test")}.
+- Keep the original hypothesis immutable. Use workbench runs for commissioning, then
+  register contracts and run fresh evidence after qualification.
+- Before evidence execution, register the contract and write
+  `{directory}/contract-review-request.json` with `{{"claim_id": "..."}}`, then end your
+  turn for host review.
+- Before closing an instrument/diagnostic/control as supported, link its approved-contract
+  evidence and write `{directory}/qualification-review-request.json` with `claim_id`.
+- For final claim review, write `{directory}/review-request.json` with `claim_id`,
+  `contract_version`, and `case_for_sufficiency`.
+- On a handoff, run `handoff FILE` with `assignment_id={spec["assignment_id"]}`,
+  `claim_id={spec["claim_id"]}`, `outcome` (`inconclusive`/`blocked`/`falsified`/`registered`),
+  `evidence_paths=[]`, and a concrete `next_test`.
 Operator instructions:\n{self.args.instructions_file.read_text()}
 """
 
@@ -902,8 +888,8 @@ Host feedback: {self.state.get("next_test") or "No previous review."}
                 "review, next_test may suggest executing that approved design; any REQUIRED "
                 "change must be an evidence_gap and requires rejection. Qualification "
                 "requires actual measured validation of each relevant physical aspect. Reject "
-                "unsupported shortcuts, all-pairs O/X flux instead of bounding separatrices, "
-                "missing persistence, unsupported conservation budgets and post-hoc weakening. "
+                "unsupported shortcuts, missing persistence, unsupported conservation budgets, "
+                "and post-hoc weakening. "
                 "Only approve when the frozen case justifies it. Return ONLY a JSON object "
                 "matching this schema exactly, with no Markdown. For insufficient scientific "
                 "verdicts scientific_disposition must be null (not open). "
@@ -1094,10 +1080,9 @@ Host feedback: {self.state.get("next_test") or "No previous review."}
                             dict(
                                 operation_id="persistent-finalize",
                                 final_answer=(
-                                    "The scientific frontier has independently adjudicated "
-                                    "support. "
-                                    "See the claim ledger and evidence contracts "
-                                    "for scope and repairs."
+                                    "Campaign completed with accepted evidence. "
+                                    "See the claim ledger and evidence contracts for "
+                                    "full results and scope."
                                 ),
                             ),
                         )

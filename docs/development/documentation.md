@@ -25,10 +25,9 @@ Treat warnings as build failures. Keep pages in one of four roles:
 - explanation describes architecture, scientific reasoning, and limitations.
 
 Current user guides should stay in those four roles. Dated research and release
-acceptance records are retained at their existing `research/` and `testing/` paths
-and grouped in the [archive](../archive/index.md). They document what was checked
-then, not a promise that the same checks passed on the current host. Incremental
-implementation notes belong in Git history.
+acceptance records stay at their existing `research/` and `testing/` paths and are
+grouped in the [archive](../archive/index.md). Incremental implementation notes belong
+in Git history.
 
 ## Give each fact one home
 
@@ -42,24 +41,21 @@ implementation notes belong in Git history.
 - Dated archive records: validation commands, measurements, context and known limits
 
 When behavior changes, update its owning guide and link to it from entry points.
-Do not copy the release diary, test totals or the full CLI recipe into every page.
-Keep historical reports intact and attach clearly labelled corrections when needed.
-Change user guides when their instructions or claims change, rather than when
-the package number changes.
+Do not copy the release diary, test totals, or the full CLI recipe into every page.
+Keep historical reports intact and attach clearly labeled corrections when needed.
+Change user guides when their instructions or claims change, rather than when the
+package number changes.
 
-Distinguish stable instructions from preview-only features. Check CLI
-examples against the checkout's `--help` and model/API claims against source and
-tests. Build with warnings as errors and check relative links. For examples that
-need credentials, licensed source, GPU hardware or an unavailable sandbox, state
-what was not exercised. Read-only demo verification, task preparation and HTML
-export are useful no-key checks; benchmark grading still executes submitted code.
+Check CLI examples against `--help` and API claims against source and tests. Build
+with warnings as errors and run `scripts/check_docs_links.py`. When an example requires
+credentials, licensed solver source, GPU hardware, SSH workers, or Docker, state those
+prerequisites upfront.
 
-See the repository's [contributor guide](https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md)
-for coding checks, pull-request expectations and licensing.
+See [CONTRIBUTING.md](https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md)
+for backend probes, coding checks, pull-request expectations, and licensing.
 
-Examples must use placeholders for credentials and bounded output directories.
-Never paste a real key, private run URL, or unpublished third-party artifact into
-the documentation.
+Use placeholders for credentials and local output directories in examples; never paste
+real keys, private URLs, or unpublished third-party artifacts into documentation.
 
 ## Keep release maintenance small
 
@@ -77,41 +73,19 @@ constraints merely to make text look evergreen. General instructions follow the
 stable behavior; versioned records explain exactly what happened on an earlier
 checkout.
 
-## Report host-dependent and long-running checks honestly
+## Editorial guidelines
 
-Before a solver or full workspace test, run the selected execution backend's
-`simjecture doctor --execution-backend BACKEND` probe. An installed `bwrap` or
-`proot` binary does not establish that namespaces or tracing work. Some existing
-tests check only binary presence, so a restricted host can fail rather than skip
-those tests. Preserve the failure and classify it from the actual probe/log.
+- Lead entry pages with what the workflow does—framing a question, searching for
+  counterexamples, committing repairs, and independent review—using crisp, direct
+  engineering prose.
+- State model assumptions and technical scope plainly once rather than repeating
+  negative caveats at the end of every paragraph.
+- Publish new demo records with their inputs, software and model versions, recorded
+  outcomes, and a reproducible verification command, keeping credentials and private
+  session details out of committed files.
+- Keep historical demos clearly labeled with their original workflow and version so
+  readers can distinguish current walkthroughs from archived runs.
 
-For a long check, retain the command, start time, log and final exit status. A
-quiet log or polling timeout is not a pass or permission to resubmit a detached
-job. Reconcile its recorded identity before retrying. Keep blocked, skipped,
-running and failed checks separate from passed checks; never change tests to
-report success merely because the host cannot run them.
-
-Examples requiring paid model calls, credentials, licensed solver source, GPU
-hardware, SSH workers or Docker should list those prerequisites. Run them only
-in an authorized environment; otherwise report the unexercised behavior and
-continue independent no-key checks. A successful replay of historical artifacts
-does not replace a fresh numerical execution or long-job recovery test.
-
-## Present the research process
-
-Entry pages should show human framing, autonomous counterexample search, prospective
-repairs, fresh tests and independent review before listing infrastructure. Identify
-the default minimal workflow and distinguish `answer` from `repair` completion.
-Historical demos retain their original records and carry a visible workflow/version
-label. A newly rendered screenshot does not make an old investigation a current run.
-
-A fresh example should publish its operator inputs, software identity, selected
-backend, recorded outcome and verification recipe. Attribute human framing, agent
-work, independent review and later editorial plots separately. Keep credentials
-and private native-session details out of distributable records. Do not turn a
-stopped or inconclusive study into a success story.
-
-For visual changes, inspect the generated site in light/dark modes and at a narrow
-mobile width. Exercise search, sidebar navigation and the primary tutorial/demo
-links. Raw HTML landing-page links also need checking: a warning-free Sphinx build
-does not validate their destinations.
+For visual changes, inspect the generated site in light and dark modes at both desktop
+and mobile widths, exercise search and sidebar navigation, and verify any raw HTML
+landing-page links (Sphinx does not check destinations inside raw HTML blocks).

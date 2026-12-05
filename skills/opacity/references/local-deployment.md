@@ -1,40 +1,32 @@
 # Local deployment
 
-This reference is for the operator installing or repairing a local Optab
-runtime. It is not an autonomous campaign procedure.
+Use this guide to install or repair a local Optab runtime.
 
-## License boundary
+## License
 
-Optab is an optional package distributed under GPL-3.0. The installer clones
-and builds a pinned upstream revision into a Git-ignored runtime. That does not
-relicense Optab or copy it into the Simjecture source tree. Review the upstream
-license before installing. The public Simjecture skill and capability metadata
-must remain independently written.
-
-Upstream: https://github.com/nombac/optab
+Optab is distributed under GPL-3.0. The installer builds a pinned upstream
+checkout into the gitignored `.runtime/` directory. Review the upstream license
+before installing: <https://github.com/nombac/optab>.
 
 ## Install with Simjecture
 
-Click Install in Research tools. The installer provisions a compatible Fortran
-compiler, MPI-enabled HDF5, OpenMPI, Python and data-download dependencies into
-a managed environment. No system scientific libraries or sudo are needed.
-The equivalent CLI commands are:
+Click **Install** in Research tools, or run:
 
 ```bash
 uv run simjecture install optab
 uv run simjecture doctor --profile optab
 ```
 
-Repeating the command against a healthy runtime performs no installation. An
-interrupted managed installation resumes on another Install click. Unmanaged
-directories are left untouched. `--dry-run` prints the bootstrap command. `--source` may point at an
-already cloned tree whose `HEAD` matches the pinned revision.
+The installer provisions a compatible Fortran compiler, MPI-enabled HDF5,
+OpenMPI, Python, and data-download dependencies into a managed environment (no
+system scientific libraries or sudo required). Re-running on a healthy runtime
+is a no-op; interrupted managed installs resume cleanly, while unmanaged
+directories are left untouched. Pass `--dry-run` to preview the command or
+`--source DIR` to build from an existing checkout at the pinned revision.
 
 The bootstrap compiles Optab, downloads the van Hoof free-free Gaunt-factor
-table and the NIST level database used by Optab, verifies all 4,278 expected
-ion groups, and writes a one-zone
-continuum hydrogen preflight input. That preflight is an interface check, not a
-production opacity table.
+table and Optab's NIST level database, verifies all 4,278 expected ion groups,
+and prepares a one-zone continuum hydrogen preflight input for the doctor check.
 
 ## Runtime layout
 
