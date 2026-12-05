@@ -285,7 +285,7 @@ window.WorkspaceBenchmarks = (() => {
     const entries = cohort.rows.map(row => {
       const identity = node("div"), quality = node("div");
       identity.append(node("strong", row.model), node("small", SimjectureI18n.live(() => SimjectureI18n.t("benchmarks.agentVersionEffort", {agent: row.agent, version: row.agent_version, effort: SimjectureI18n.label(row.settings.reasoning_effort || "default")}))));
-      SimjectureI18n.attribute(identity, "title", () => JSON.stringify({model_version:row.model_version,settings:row.settings}));
+      SimjectureI18n.attribute(identity, "title", () => [row.model_version || row.model, row.settings?.reasoning_effort ? SimjectureI18n.label(row.settings.reasoning_effort, row.settings.reasoning_effort) : SimjectureI18n.t("ui.provider-default")].filter(Boolean).join(" · "));
       const receipts=node("details"),receiptLabel=node("summary",SimjectureI18n.message("ui.trial-measurements"));receipts.append(receiptLabel);
       const tokens=n=>n===null || n===undefined ? SimjectureI18n.t("ui.unknown") : n.toLocaleString();
       receipts.append(table([SimjectureI18n.message("ui.elapsed"),SimjectureI18n.message("ui.input-tokens"),SimjectureI18n.message("ui.cached-input"),SimjectureI18n.message("ui.output-tokens"),SimjectureI18n.message("ui.delivery")],row.receipts.map(r=>[
@@ -311,7 +311,7 @@ window.WorkspaceBenchmarks = (() => {
     form.append(node("h2",SimjectureI18n.message("ui.benchmark-your-model")),node("p",SimjectureI18n.message("ui.run-fresh-timed-trials-with-your-installed-coding-agent-or-the-api-c"),"field-help"));
     const field=(label,input)=>{const row=node("label",label);SimjectureI18n.attribute(input, "aria-label", () => label);row.append(input);form.append(row);return input;};
     const backend=field(SimjectureI18n.message("ui.coding-agent"),node("select"));
-    for(const [id,label] of [["codex","Codex"],["codex-glm","Codex / GLM"],["grok","Grok"],["agy","AGY"],["builtin",SimjectureI18n.live(() => SimjectureI18n.t("ui.api-coding-agent"))]]) {const option=node("option",label);option.value=id;backend.append(option);}
+    for(const id of ["codex","codex-glm","grok","agy","builtin"]) {const option=node("option",agentName(id));option.value=id;backend.append(option);}
     const model=field(SimjectureI18n.message("ui.model-id-suggestions-or-your-own"),node("input"));model.required=true;model.maxLength=160;model.autocomplete="off";
     const suggestions=node("datalist");suggestions.id=`benchmark-model-${crypto.randomUUID()}`;model.setAttribute("list",suggestions.id);form.append(suggestions);
     const effort=field(SimjectureI18n.message("ui.reasoning-effort"),node("select"));

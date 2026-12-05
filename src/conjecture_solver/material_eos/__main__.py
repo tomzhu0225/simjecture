@@ -1,4 +1,4 @@
-"""Material EOS builder CLI; no material or state domain is selected implicitly."""
+"""Build material equation-of-state tables and EOS-only IONMIX4 exports."""
 
 from __future__ import annotations
 

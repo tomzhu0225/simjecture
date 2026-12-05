@@ -20,7 +20,7 @@ Pass commands as an argument vector, without a shell. Run each attempt in a
 distinct workspace directory. Preserve standard output, standard error, the
 exact input, and the realized output inventory.
 
-The capability smokes are interface checks, not physical commissioning:
+Built-in runtime smoke scripts verify wiring and query execution:
 
 - `atomec-1.4.0` (`examples/atomec_runtime_smoke.py`) uses the runtime interpreter and imports `atoMEC`.
 - `singularity-eos-1.12.1` (`examples/singularity_runtime_smoke.py`) uses `SINGULARITY_EOS_QUERY` when set, otherwise the
@@ -67,26 +67,22 @@ eos-query IdealGas RHO_G_CM3 TEMPERATURE_K GM1 CV OUTPUT.json
 eos-query IdealElectrons RHO_G_CM3 TEMPERATURE_K ABAR ZBAR OUTPUT.json
 ```
 
-`IdealElectrons` still requires \(\bar{Z}\) as an input. A successful query
-proves only that the named closure evaluated.
+`IdealElectrons` takes \(\bar{Z}\) as an input parameter.
 
 ## M-ANEOS query driver
 
-When `MANEOS_QUERY` is set, the operator-built driver accepts:
+When `MANEOS_QUERY` is set, the driver accepts:
 
 ```text
 maneos-query RHO_G_CM3 TEMPERATURE_EV OUTPUT.json
 ```
 
-It reads `ANEOS.INPUT` from the current working directory. Initialization
-output is not scientific evidence.
+It reads `ANEOS.INPUT` from the current working directory.
 
-## Failure interpretation
+## Failure categories
 
-Separate these outcomes:
-
-- **interface failure:** executable, input, or output path failed;
-- **numerical failure:** SCF, table lookup, or phase logic did not produce a
-  usable state;
-- **model limitation:** the named closure cannot decide the claim;
-- **scientific result:** available only after prospective commissioning.
+- **Interface failure:** executable, input deck, or output path error.
+- **Numerical failure:** SCF, table lookup, or phase logic did not converge or
+  returned non-finite values.
+- **Model limitation:** the selected closure lacks required physics for the
+  target regime.

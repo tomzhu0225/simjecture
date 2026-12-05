@@ -24,10 +24,10 @@ def catalogue_card():
         state="installed" if installed else "available",
         readiness="unchecked",
         documentation_url=DOCUMENTATION,
-        description="Optional scientific attention coprocessor. Record suggested wakeups in shadow "
-        "mode or explicitly enable bounded director requests for a study. Connect a separately "
-        "managed model service; ordinary studies do not load or run the model. Experimental: "
-        "a repeatable workflow advantage has not been established.",
+        description=(
+            "Scientific attention coprocessor with shadow logging and optional director alerts "
+            "(experimental)."
+        ),
     )
 
 
@@ -55,7 +55,7 @@ def run(args):
         ).model_dump()
     else:
         if args.config is None:
-            raise ValueError("Specify --config for the separately managed attention service")
+            raise ValueError("Specify --config for the attention service")
         config = AttentionConfig.read(args.config)
         client = AttentionClient(config)
         if args.operation == "check":

@@ -173,8 +173,8 @@ def launch(project, payload):
             put(root / "process.json", identity.model_dump(mode="json"))
         threading.Thread(target=process.wait, daemon=True).start()
         (root / "README.md").write_text(
-            f"# {name}\n\nInteractive exploration; not independently accepted evidence.\n\n"
-            f"Command:\n```sh\n{command}\n```\n\n"
+            f"# {name}\n\n"
+            f"Command:\n```sh\n{request['command']}\n```\n\n"
             "- [Live output](output.log)\n- [Run state](state.json)\n"
             + (
                 "- [Inputs and outputs](workspace/)\n"
@@ -331,7 +331,7 @@ def cancel(project, identifier):
     if state.get("status") in TERMINAL:
         return {"message": "Simulation already finished"}
     if not is_live(read(root / "process.json")):
-        raise ValueError("No verified running simulation; no signal sent")
+        raise ValueError("Simulation is not currently running.")
     put(root / "control.json", dict(command="cancel"))
     return {"message": "Simulation stop requested"}
 

@@ -5,10 +5,10 @@ an argument list and a finite timeout to call `os.environ["FAC_SFAC"]`,
 `FAC_SCRM`, or `FAC_SPOL`. Write a separate log and input file per calculation.
 Each process has its own working directory. The default `OMP_NUM_THREADS=1`
 can be changed for a commissioned run; record it.
-To activate FAC's OpenMP work sharing, also call `InitializeMPI(thread_count)`
-as the first SFAC command and `FinalizeMPI()` at the end. Setting the environment
-alone does not establish that FAC initialized parallel execution. Validate a
-small serial/parallel comparison before relying on a new parallel procedure.
+To activate FAC's OpenMP work sharing, call `InitializeMPI(thread_count)` as
+the first SFAC command and `FinalizeMPI()` at the end (`OMP_NUM_THREADS` alone
+does not enable OpenMP in FAC). Run a small serial/parallel check before
+scaling up a new parallel workflow.
 
 FAC's installed reference manual and source are under `src/fac` in the
 runtime. In a capability sandbox the runtime is mounted at
@@ -50,9 +50,6 @@ photon window. UTA widths are standard deviations, not FWHM.
 The `.npz` output contains `energy_edges_eV`, `e1_cm2_g`, `m1_cm2_g`, and
 `net_bound_bound_cm2_g`, with opacity values averaged over bins. The `.json`
 output records populations, mean charge, inferred density, transition counts,
-input/helper/output hashes, omitted physics, the summed population at the
-charge-window boundaries, and captured spectral areas. These checks verify
-representation properties only. They do not label the model predictive.
-
-No Rosseland mean, complete material table, or radiation-hydrodynamics export
-is supplied: spectral gaps and omitted processes must be resolved first.
+input/helper/output hashes, omitted physics, charge-window boundary fractions,
+and captured spectral areas. The helper produces bound-bound line spectra only
+(no Rosseland mean or radiation-hydrodynamics table export).

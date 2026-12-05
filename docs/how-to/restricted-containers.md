@@ -1,71 +1,59 @@
 # Running inside a restricted container
 
-The minimal scientific workflow is independent of the
-experiment execution backend. Bubblewrap remains the default. Simjecture never
-silently switches to weaker isolation when namespace creation fails.
+The study workflow is independent of the numerical execution backend. Bubblewrap
+is the default, and Simjecture never silently downgrades isolation when namespace
+creation fails.
 
-The conversation workspace and runtime installer provide a checked fallback: prefer Bubblewrap; when it cannot run, select PRoot only if
-its probe succeeds under a non-root account. A sidebar warning explains that
-this is cooperative execution without filesystem/network security isolation.
-It can be dismissed; the mode indicator remains available to reopen it.
-The workspace extra includes the process monitor. The installer can install
-PRoot on Debian/Ubuntu. When invoked as root on a namespace-restricted host,
-the installer creates a dedicated `simjecture` account and installs by default
-under `/srv/simjecture`, with a root-owned launcher that drops privileges on
-subsequent starts. The account's home is `/var/lib/simjecture`; no permissions on
-`/root` or host namespace restrictions are relaxed. A custom installation path
-must be accessible to that account. Existing installations without this account
-marker are left untouched rather than silently migrated.
-PRoot also requires host support for tracing child processes. A container can block
-both user namespaces and ptrace, so installing PRoot is not a guaranteed workaround.
-If both probes fail, use a supported host, a configured SSH execution worker, or
-explicitly select trusted native process execution as described below. The GUI,
-recorded-demo replay and benchmark
-task preparation can still be used; grading executes code and requires a working
-backend. Do not relax host security settings merely to make a probe pass.
+## Automatic fallback and host setup
 
-Root execution itself never qualifies for this fallback. Explicit backend requests and
-existing studies are not silently changed.
+When launching the workspace or running the installer:
 
-Check the actual host before launching:
+- **Preferred backend:** Bubblewrap is probed first. If user namespaces are
+  blocked, the workspace falls back to PRoot only when its probe succeeds under a
+  non-root account, displaying a sidebar indicator for cooperative mode.
+- **Root installer on restricted hosts:** On Debian/Ubuntu hosts without user
+  namespaces, running the installer as root installs PRoot, creates a dedicated
+  `simjecture` user (`/var/lib/simjecture`), installs under `/srv/simjecture`,
+  and provides a launcher that drops privileges on startup. Existing
+  installations are never silently migrated.
+- **Containers blocking both namespaces and `ptrace`:** PRoot requires `ptrace`
+  for child processes. If both probes fail, run on a supported host, use an SSH
+  execution worker, or select `process-cooperative` on a trusted host (below).
+  The GUI, demo replay, and benchmark preparation still work without a local
+  sandbox, while code execution and grading require a working backend.
+
+Root execution never qualifies for fallback, and an existing study's backend
+choice is never changed automatically.
+
+Check the host before launching:
 
 ```sh
 simjecture doctor --execution-backend bubblewrap
 ```
 
-If the host cannot permit namespaces, install PRoot through the OS package
-manager and `simjecture[process]`, then run under a dedicated **non-root** account:
+If the host cannot permit namespaces, install PRoot through your OS package
+manager along with `simjecture[process]`, then run under a dedicated **non-root**
+account:
 
 ```sh
 simjecture doctor --execution-backend proot-cooperative
 simjecture study --campaign studies/example \
   --hypothesis-file hypothesis.txt --instructions-file instructions.txt \
-  --backend codex --model mimo-v2.6-pro --executable codex-mimo \
+  --backend codex --model MODEL_ID \
   --execution-backend proot-cooperative --capabilities /path/to/capabilities
 ```
 
-The model/provider name above is an example; use your configured agent and a
-credential plan that permits your intended use. The execution backend does not
-change the provider's usage terms.
+`proot-cooperative` provides path remapping, a clean child environment, private
+temporary directories, hash-checked input copies, output collection, wall-time
+and file-size limits, and a sampled aggregate RSS watchdog. Every receipt records
+its execution backend, and the study keeps that selection across resumes.
 
-The cooperative backend provides path remapping, a clean child environment,
-private temporary directories, copied and hash-checked declared inputs,
-output collection, wall-time limits, file-size limits, and a sampled aggregate
-resident-memory watchdog. Every execution receipt names its isolation backend.
-The study persists the choice; changing it requires a new study. Existing
-records without the field continue to mean Bubblewrap.
+## Trusted native processes
 
-## Explicit trusted native processes
-
-Select this backend explicitly for a trusted host when it is appropriate.
-
-PRoot can pass a basic probe while failing a larger MPI launch. On the audited P40
-host, the same 16-rank collective completed natively but hung under PRoot, including
-TCP and disabled-seccomp variants. Changing the declared slot count alone did not
-repair that failure.
-
-`process-cooperative` runs trusted experiments directly under a dedicated non-root
-account, without PRoot or namespaces:
+PRoot can pass a basic probe yet hang on multi-rank MPI collectives. On a trusted
+host where PRoot breaks MPI or `ptrace` is unavailable, use `process-cooperative`
+to run experiments directly under a dedicated non-root account without PRoot or
+namespaces:
 
 ```sh
 simjecture doctor --execution-backend process-cooperative
@@ -74,61 +62,43 @@ simjecture study --campaign studies/example \
   --backend codex --execution-backend process-cooperative
 ```
 
-The browser offers **Native process · trusted host** in the study execution selector
-and machine advanced settings. Automatic
-selection still probes Bubblewrap then PRoot and never silently selects native
-execution. A study freezes its choice. SSH workers still drop privileges before
-execution; root is refused.
+In the browser, select **Native process · trusted host** in study execution
+settings or machine advanced settings. Automatic selection never chooses native
+execution on its own, and SSH workers still drop privileges and refuse root.
 
-The native runner copies and checks declared inputs, clears the child environment,
-uses a private temporary directory, monitors aggregate RSS and cleans up recorded
-descendants on cancellation or parent death. It translates registered virtual paths
-in command arguments and environment variables to host paths. Programs should use
-workspace-relative inputs and provided runtime environment variables such as
-`FLASH_ROOT`; hard-coded `/opt/acs-*` paths inside source text are not rewritten.
-Declared input copies have write bits removed and are checked after execution.
-The worker account can change those bits: this detects cooperative mutations, not
-hostile code. Runtime/source immutability depends on host filesystem permissions.
+The native runner copies and hash-checks declared inputs, clears the child
+environment, uses a private temporary directory, monitors aggregate RSS, cleans
+up descendants on cancellation or parent exit, and translates registered virtual
+paths in command arguments and environment variables (such as `FLASH_ROOT`).
+Programs should use workspace-relative inputs and runtime environment variables
+rather than hard-coded `/opt/acs-*` paths.
 
-The process has the account's host file and network access. CPU reservations are
-admission accounting, not affinity or cgroup quotas. RSS checks are sampled, and
-GPU VRAM is not bounded. Use this only when that trust boundary is acceptable.
-Native research agents retain their existing tools regardless of experiment backend.
+## Trust boundary for cooperative backends
 
-**It is not a security sandbox.** Host networking is shared; PRoot is not a
-kernel permission boundary, read-only bindings are not OS-enforced, and a
-malicious program could escape the path view or inspect same-user processes.
-Run only trusted/cooperative experiment code on a dedicated account, without
-unrelated sensitive files. Native research agents retain their own tools.
+:::{warning}
+**`proot-cooperative` and `process-cooperative` are not security sandboxes.**
+Host networking is shared, filesystem permissions are not OS-enforced by a
+kernel namespace, and a malicious program could access same-user files or
+processes. Run only trusted experiment code under a dedicated non-root account
+without unrelated sensitive data.
+:::
 
-CUDA reserves large virtual address ranges. Cooperative execution uses a large
-address-space ceiling plus an RSS watchdog instead of treating GPU virtual
-reservation as resident RAM. The watchdog is sampled and can overshoot; it is
-not a cgroup hard memory guarantee. GPU VRAM has no independent harness limit.
+Operational resource notes for cooperative backends:
 
-CLI and browser native studies support this selection. A browser host may
-explicitly set `SIMJECTURE_DEFAULT_EXECUTION_BACKEND=proot-cooperative`; the UI
-shows that default, and it is stored in the launch contract. An explicit environment
-setting takes precedence over automatic workspace selection and is checked before use. Browser host
-setup can similarly set `SIMJECTURE_DEFAULT_BACKEND`, `SIMJECTURE_DEFAULT_MODEL`,
-and `SIMJECTURE_DEFAULT_CAPABILITIES`. Minimal studies support this backend; removed legacy routes are described in the
-[migration guide](minimal-migration.md).
+- **Memory and GPU VRAM:** Because CUDA reserves large virtual address ranges,
+  cooperative backends use a high virtual-address ceiling with a sampled
+  aggregate RSS watchdog rather than a hard cgroup limit. The watchdog can
+  briefly overshoot, and GPU VRAM is not capped by the harness.
+- **CPU slots and input protection:** CPU reservations perform admission
+  accounting rather than cgroup/affinity pinning, and write-bit removal on input
+  copies detects accidental mutations rather than hostile writes.
+- **Native agents:** Native CLI agents run with their own host tools outside the
+  numerical execution backend.
 
-## Provider interruptions
+## Environment defaults for browser hosts
 
-Native supervision reconnects after transient provider exits, stream failures,
-rate limits, and service overloads until the **original absolute deadline**.
-Backoff grows from two seconds to a sixty-second cap; pause, cancellation, and
-the deadline remain active during waiting. Codex sessions retain their thread
-cursor; other adapters retain their durable files and experiment receipts.
-Retries do not recreate the study or reset its experiment ledger.
-
-Confirmed authentication, permission, model-configuration, and exhausted-credit
-errors pause for operator attention. Malformed scientific reviews and harness
-errors retain a bounded retry policy; they are not mistaken for network outages.
-
-State records distinguish retry count, time spent in backoff, and elapsed time
-in failed provider turns. These are measured operational counters, not an exact
-measurement of all provider downtime or billing. The current budget is wall
-clock: outages count toward it. An active-work budget would be a separate future
-policy and must retain an absolute deadline; this change does not introduce it.
+Browser hosts can pre-select defaults via environment variables:
+`SIMJECTURE_DEFAULT_EXECUTION_BACKEND` (for example `proot-cooperative`),
+`SIMJECTURE_DEFAULT_BACKEND`, `SIMJECTURE_DEFAULT_MODEL`, and
+`SIMJECTURE_DEFAULT_CAPABILITIES`. An environment setting overrides automatic
+fallback selection and is probed before use.

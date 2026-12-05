@@ -622,7 +622,7 @@ function renderProject(force = false) {
         ? SimjectureI18n.t("ui.allowed-on-the-agent-s-own-solver-copies-results-from-a-changed-solv")
         : SimjectureI18n.t("ui.use-supplied-solver-implementations-experiment-and-analysis-scripts-"))],
       [
-        SimjectureI18n.message("ui.completion"),
+        SimjectureI18n.message("ui.completion-criteria"),
         SimjectureI18n.live(() => b.completion_policy === "answer"
           ? SimjectureI18n.t("ui.an-independently-reviewed-answer-including-a-negative-result")
           : SimjectureI18n.t("ui.a-supported-claim-or-independently-tested-repair")),
@@ -924,7 +924,7 @@ const toolSetupGuides = {
   feos: {skill: "eos", read: ["references/local-deployment.md", "references/feos.md"], focus: "Use the documented FEOS installer, which builds a checksummed source."},
   "material-eos": {skill: "eos", read: ["references/local-deployment.md", "references/material-models.md"], focus: "Use the documented material EOS builder installer."},
   optab: {skill: "opacity", read: ["references/local-deployment.md"], focus: "Use the documented Optab installer; it needs a Fortran compiler, HDF5 tools and data downloads."},
-  fac: {skill: "atomic-physics", read: ["references/local-deployment.md"], focus: "Use the documented FAC installer and its pinned source revision. The hydrogen readiness check verifies execution, not a complete opacity or EOS model."},
+  fac: {skill: "atomic-physics", read: ["references/local-deployment.md"], focus: "Use the documented FAC installer and its pinned source revision, then run the hydrogen readiness check."},
   cst: {skill: "cst", read: [], focus: "Check the Windows CST installation and compatible Windows Python from WSL (`simjecture cst check`)."},
 };
 function setupGuideText(tool) {
@@ -962,11 +962,11 @@ ${JSON.stringify({failure: toolFailure(tool).slice(-6000), log_path: tool.operat
 
 ${setupGuideText(tool)}
 
-${steps}
-
-A passing readiness check shows the tool runs; it is not scientific validation.${diagnostics}`;
-  const project = await api("projects", { name: `${diagnose ? "Repair" : "Install"} ${tool.name}` });
+${steps}${diagnostics}`;
   // i18n-technical-end
+  const project = await api("projects", {
+    name: SimjectureI18n.t(diagnose ? "ui.repair-tool-title" : "ui.install-tool-title", { p0: tool.name }),
+  });
   await reloadProjects();
   mode("interactive");
   if (!(await openProject(project.id))) return;
@@ -979,11 +979,11 @@ A passing readiness check shows the tool runs; it is not scientific validation.$
 }
 
 async function prepareToolStudy(tool) {
-  const project = await api("projects", { name: `${tool.name} · custom study` });
+  const project = await api("projects", { name: SimjectureI18n.t("ui.custom-study-title", { p0: tool.name }) });
   await reloadProjects();
   mode("interactive");
   if (!(await openProject(project.id))) return;
-  $("chat-input").value = `Help me prepare a custom study with ${tool.name}. Ask me about the physics, geometry, initial conditions and diagnostics I want, then inspect the installed tools and sources to choose a suitable setup. Use the starter presets where they fit, and prepare custom inputs or a private application build where needed.`;
+  $("chat-input").value = `Help me set up a custom ${tool.name} study. Ask about the physics, geometry, initial conditions, and diagnostics I need, then choose or prepare a suitable configuration.`;
   $("chat-input").dispatchEvent(new Event("input"));
   $("chat-input").focus();
   toast(SimjectureI18n.message("ui.study-conversation-ready-describe-your-problem-and-send-the-request"));
@@ -1189,7 +1189,7 @@ async function refreshBenchmarks() {
       await reloadProjects();
       if (!(await openProject(project.id))) return;
       mode("interactive");
-      $("chat-input").value = "Complete the benchmark in ./benchmark under your current working directory. Read benchmark/TASK.md, preserve the inputs, implement the reducer and deliver the requested files in benchmark/. Record progress before a handoff. Do not inspect verifier or oracle implementations. Report limitations honestly.";
+      $("chat-input").value = "Complete the benchmark in ./benchmark. Read benchmark/TASK.md, keep the input files unchanged, and deliver the requested outputs in benchmark/. Do not inspect external grading or verifier implementations.";
       $("chat-input").dispatchEvent(new Event("input"));
       $("chat-input").focus();
       toast(SimjectureI18n.message("ui.task-prepared-choose-your-agent-and-send-the-request"));
@@ -1413,7 +1413,18 @@ function updateToolRun(region, tool) {
   SimjectureI18n.attribute(bar, "aria-valuetext", () => estimate ? null : stageText);
   const meta = region.querySelector(".tool-run-meta");
   if (meta) {
-    const timing = SimjectureI18n.live(() => estimate ? (elapsed < estimate ? SimjectureI18n.t("ui.about-left-usually", {p0: roughDuration(estimate - elapsed, false), p1: roughDuration(estimate)}) : SimjectureI18n.t("ui.taking-longer-than-the-usual", {p0: roughDuration(estimate, false)})) : SimjectureI18n.t("ui.first-timed-run-on-this-machine-duration-depends-on-network-and-cpu"));
+    const timing = SimjectureI18n.live(() => {
+      if (!estimate) return SimjectureI18n.t("ui.first-timed-run-on-this-machine-duration-depends-on-network-and-cpu");
+      if (elapsed < estimate) {
+        const left = estimate - elapsed;
+        return left < 60
+          ? SimjectureI18n.t("ui.under-a-minute-left-usually", {p0: roughDuration(estimate)})
+          : SimjectureI18n.t("ui.about-left-usually", {p0: roughDuration(left, false), p1: roughDuration(estimate)});
+      }
+      return estimate < 60
+        ? SimjectureI18n.t("ui.taking-longer-than-usual")
+        : SimjectureI18n.t("ui.taking-longer-than-the-usual", {p0: roughDuration(estimate, false)});
+    });
     SimjectureI18n.bindText(meta, () => operation.log_bytes ? SimjectureI18n.t("ui.of-output", {p0: timing, p1: bytes(operation.log_bytes)}) : timing);
   }
   const activity = region.querySelector(".tool-run-activity");
@@ -1792,16 +1803,20 @@ function renderToolsView() {
 }
 // The second interactive example uses FLASH only when it is ready here;
 // otherwise it offers a Python-only example that every installation can run.
+const homeExamplePrompts = {
+  pendulum: () => SimjectureI18n.t("ui.home-example-pendulum-prompt"),
+  study: () => SimjectureI18n.t("ui.home-example-study-prompt"),
+  flash: () => SimjectureI18n.t("ui.home-example-flash-prompt"),
+  python: () => SimjectureI18n.t("ui.home-example-lorenz-prompt"),
+};
 const homeSolverExamples = {
   flash: {
     title: SimjectureI18n.message("ui.explore-reconnecting-magnetic-islands"),
     detail: SimjectureI18n.message("ui.plot-the-field-lines-and-track-magnetic-and-kinetic-energy-flash"),
-    prompt: "Run a 2D magnetic-island coalescence simulation with the installed FLASH resistive-MHD application. Start with its 64×64 normalized setup, resistivity 0.001 and end time 0.05. Preserve the actual inputs and HDF5 fields. Plot magnetic-field lines and field magnitude, compare magnetic and kinetic energy over time, and explain what this run can tell us about reconnection. Use the island-coalescence application rather than an unrelated vortex or shock example. Inspect available binaries and read-only sources to prepare the appropriate application if needed.",
   },
   python: {
     title: SimjectureI18n.message("ui.watch-chaos-appear"),
     detail: SimjectureI18n.message("ui.two-almost-identical-starts-in-the-lorenz-system-python"),
-    prompt: "Integrate the Lorenz system (σ=10, ρ=28, β=8/3) with Python and SciPy for 40 time units from two starting points that differ by 1e-8 in x. Plot both trajectories in 3D and their separation on a log scale, estimate the largest Lyapunov exponent from the initial exponential growth, and save the trajectories as CSV. Run the calculation and link the actual plots and outputs.",
   },
 };
 function renderHomeExamples() {
@@ -1809,9 +1824,10 @@ function renderHomeExamples() {
   if (!slot) return;
   const flash = state.tools?.find(tool => tool.id === "flash");
   const ready = !!flash?.installed && flash.registered !== false && !toolNeedsDiagnosis(flash);
-  const example = homeSolverExamples[ready ? "flash" : "python"];
-  slot.dataset.example = example.prompt;
-  slot.dataset.solver = ready ? "flash" : "python";
+  const solver = ready ? "flash" : "python";
+  const example = homeSolverExamples[solver];
+  slot.dataset.example = solver;
+  slot.dataset.solver = solver;
   SimjectureI18n.content(slot.querySelector("strong"), example.title);
   SimjectureI18n.content(slot.querySelector("small"), example.detail);
 }
@@ -2049,7 +2065,12 @@ async function renderStudies() {
               `/api/campaigns/${study.campaign}/control/${verb}`,
               {},
             );
-            toast(SimjectureI18n.live(() => SimjectureI18n.known("ui.campaign-resumed-response", result.message)));
+            toast(SimjectureI18n.live(() =>
+              verb === "pause"
+                ? SimjectureI18n.t("ui.study-paused-toast")
+                : verb === "cancel"
+                  ? SimjectureI18n.t("ui.study-stopping-toast")
+                  : SimjectureI18n.known("ui.campaign-resumed-response", result.message)));
             state.studyRevision = "";
             await renderStudies();
           });
@@ -2203,7 +2224,7 @@ async function boot() {
       ["proot-cooperative", "process-cooperative"].includes(execution?.backend) ||
       ["proot-cooperative", "process-cooperative"].includes($("execution-backend").value);
     const blocked = execution && !execution.available;
-    const warningText = () => (cooperative ? (execution?.warning || SimjectureI18n.t("ui.cooperative-execution-is-not-a-security-sandbox-it-does-not-isolate-")) : (blocked ? SimjectureI18n.t("ui.isolated-experiments-cannot-run-on-this-host-cooperative-mode-needs-") : ""));
+    const warningText = () => (cooperative ? (execution?.warning ? SimjectureI18n.known("ui.cooperative-execution-is-not-a-security-sandbox-it-does-not-isolate-", execution.warning) : SimjectureI18n.t("ui.cooperative-execution-is-not-a-security-sandbox-it-does-not-isolate-")) : (blocked ? SimjectureI18n.t("ui.isolated-experiments-cannot-run-on-this-host-cooperative-mode-needs-") : ""));
     const warning = warningText();
     executionNoticeKey = JSON.stringify([
       data.settings.machine,
@@ -2295,7 +2316,7 @@ $("apply-bulk-model").onclick = async () => {
   button.disabled = true;
   try {
     await saveConversationAgent("conversation", {updateAll: true});
-    toast(SimjectureI18n.t("workspace.bulkModelSaved"));
+    toast(SimjectureI18n.message("workspace.bulkModelSaved"));
   } catch (error) {
     toast(error.message, true);
   } finally {
@@ -2410,7 +2431,8 @@ $("quick-start").onsubmit = (e) => {
 };
 for (const b of document.querySelectorAll("[data-example]"))
   b.onclick = () => {
-    $("first-request").value = b.dataset.example;
+    const example = homeExamplePrompts[b.dataset.example];
+    $("first-request").value = example ? example() : b.dataset.example;
     globalThis.WorkspaceComposer?.update("first-request");
     $("first-request").focus();
   };
@@ -2457,7 +2479,8 @@ for (const [input, form] of [
 }
 $("stop-agent").onclick = () =>
   action($("stop-agent"), async () => {
-    toast((await api("stop", { project: state.project.id })).message);
+    await api("stop", { project: state.project.id });
+    toast(SimjectureI18n.message("ui.stopping-agent"));
   });
 $("interactive-mode").onclick = () => mode("interactive");
 $("autonomous-mode").onclick = () => mode("autonomous");
@@ -2496,7 +2519,8 @@ $("continuation-chat").onclick = () =>
   action($("continuation-chat"), () => prepareStudy("continuation"));
 $("revise-study").onclick = () => {
   mode("interactive");
-  $("chat-input").value = "I'd like to refine the proposed study: ";
+  $("chat-input").value = SimjectureI18n.t("ui.revise-study-prefix");
+  globalThis.WorkspaceComposer?.update("chat-input");
   $("chat-input").focus();
 };
 $("brief-form").oninput = () => {
@@ -2642,9 +2666,9 @@ setInterval(() => {
       0,
       Math.floor(Date.now() / 1000 - Number(element.dataset.elapsed)),
     );
-    SimjectureI18n.content(element, seconds < 60
-        ? `${seconds}s`
-        : `${Math.floor(seconds / 60)}m ${seconds % 60}s`);
+    SimjectureI18n.bindText(element, () => seconds < 60
+        ? SimjectureI18n.t("ui.live-elapsed-s", {p0: seconds})
+        : SimjectureI18n.t("ui.live-elapsed-m-s", {p0: Math.floor(seconds / 60), p1: seconds % 60}));
   }
 }, 1000);
 const narrow = matchMedia("(max-width: 1000px)");

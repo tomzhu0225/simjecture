@@ -161,7 +161,7 @@ def prepare_runtime_environment(profile: str, prefix: Path) -> None:
         runtime_lock = Path(__file__).resolve().parent / "builtin_skills" / resource
     if profile == "quantum-espresso":
         if platform.system() != "Linux" or platform.machine() != "x86_64":
-            raise ValueError("The qualified QE dependency lock supports Linux x86_64 only")
+            raise ValueError("Automated Quantum ESPRESSO setup supports Linux x86_64 only.")
         packages = runtime_lock.read_text().splitlines()
     marker = prefix.parent / "install-state" / f"{prefix.name}.json"
     if prefix.exists() and not marker.is_file():
@@ -182,9 +182,7 @@ def prepare_runtime_environment(profile: str, prefix: Path) -> None:
     marker.write_text(json.dumps({"profile": profile, "packages": packages}, indent=2))
     environment = os.environ.copy()
     environment["MAMBA_ROOT_PREFIX"] = str(prefix.parent / "package-cache")
-    print(
-        f"Installing {profile} prerequisites into {prefix} (no administrator required)…", flush=True
-    )
+    print(f"Installing {profile} prerequisites into {prefix}…", flush=True)
     subprocess.run(
         [
             manager,

@@ -1,4 +1,4 @@
-"""Availability/version smoke; scientific commissioning is separate."""
+"""Runtime smoke check for Quantum ESPRESSO (PW/PP binaries and version)."""
 
 import json
 import os

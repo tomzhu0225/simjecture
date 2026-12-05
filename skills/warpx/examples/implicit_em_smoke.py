@@ -1,7 +1,7 @@
-"""One-step WarpX theta-implicit EM interface smoke; never scientific evidence.
+"""One-step 2D WarpX theta-implicit EM wiring smoke check.
 
-Uses a tiny 2D grid so the same program runs under both the multi-dimension
-CPU capability and the 2D-only CUDA/openPMD capability.
+Uses a tiny 2D grid so the same program runs under both the CPU capability and
+the 2D CUDA/openPMD capability.
 """
 
 import json

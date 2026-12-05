@@ -43,5 +43,5 @@ def read_workspace_image(workspace: Path, relative: str) -> dict[str, Any]:
         "bytes": len(encoded),
         "sha256": hashlib.sha256(encoded).hexdigest(),
         "data": base64.b64encode(encoded).decode("ascii"),
-        "note": "Visual inspection only; reading an image does not accept scientific evidence.",
+        "note": "Visual inspection only.",
     }

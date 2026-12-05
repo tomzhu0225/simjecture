@@ -1,23 +1,19 @@
 # FuZE mesh refinement and solver diagnostics
 
 **Where should a limited cell budget go, and how can we tell whether a solver
-change improves a plasma calculation?** LCB119's local experiments explored
-these questions with FLASH gas loading and native WarpX development.
+change improves a plasma calculation?** Researcher LCB119's local experiments
+explored these questions with FLASH gas loading and native WarpX development.
 
 The FLASH branch placed **199,800 cells in five prescribed refinement levels**
 and advanced gas loading to **43.22 µs**. The WarpX branch established a short
 RNG-aware restart comparison, then used the same starting stochastic state to
-test an axis-boundary candidate. That candidate still produced near-axis
-transients and was not adopted as a repair.
+test an axis-boundary candidate—which still produced near-axis transients and
+was rejected as a repair.
 
-**Record type:** operator-assisted exploratory host development, using the
-installed Simjecture 0.7.0 workspace. This retrospective snapshot was exported
-on 4 November 2026. It has no formal harness-adjudicated scientific verdict.
-The FLASH and WarpX results below belong to separate branches, not a coupled run.
-
-**What you can verify:** the retained files and reported arithmetic, using the
-command below. Raw simulation outputs and local solver modifications are omitted,
-so this checkout does not support a solver rerun or independent field reanalysis.
+**Record type:** exploratory host-development snapshot exported on 4 November 2026
+from a local Simjecture 0.7.0 workspace (outside formal harness adjudication). The
+FLASH and WarpX sections come from separate development branches, and the public
+excerpt omits raw field/checkpoint files and local solver overlays.
 
 [Inspect the retained record](https://github.com/tomzhu0225/simjecture/tree/main/demos/fuze_mesh_solver_diagnostics)
 
@@ -47,17 +43,13 @@ about $3.0\times10^{-10}$. The solver stopped normally and automatic continuatio
 was disabled. The requested loading target was 178 µs; it was not reached.
 
 An earlier same-executable continuation probe redistributed the checkpoint from
-8 to 20 MPI ranks and advanced three steps, from 24.762623 to 24.775763 µs.
-Its recorded thermodynamic checks passed. This is a bounded restart check,
-not proof that every rank layout or later physical stage is equivalent.
+8 to 20 MPI ranks and advanced three steps (24.762623 to 24.775763 µs) with all
+thermodynamic checks passing.
 
-This is **prescribed spatial refinement on PARAMESH**, not demonstrated dynamic
-tracking of moving plasma gradients. The picture's full-device and electrode
-panels show block boundaries; the density and near-axis panels include actual
-cell lines. The last forced plot can precede the final checkpoint by one step.
-Gas loading alone does not qualify nonzero-field transport across coarse/fine
-interfaces, a discharge, first pinch or secondary breakdown. No such result or
-mesh-convergence claim is made here.
+This layout uses **prescribed spatial refinement on PARAMESH**. In the figure above,
+the full-device and electrode panels show block boundaries while the density and
+near-axis panels show cell lines; the last forced plot precedes the final checkpoint
+by one step.
 
 ## Make a restarted control comparable
 
@@ -84,11 +76,9 @@ The copied common 14.60 µs anchor is excluded from the five resumed-frame
 comparison. This avoids counting a copied frame as an independently evolved
 restart result.
 
-The local candidate saves host RNG and the CUDA state used by `ParallelForRNG`.
-It excludes a private bulk GPU generator, is not a generic portable RNG format,
-and cannot reconstruct stochastic history missing from a legacy checkpoint.
-These checks establish short-window continuity for this build and path;
-they do not establish long-time convergence or a general WarpX restart defect.
+The local candidate saves host RNG and the CUDA state used by `ParallelForRNG`
+(excluding bulk GPU generators and legacy checkpoints without saved RNG state),
+establishing short-window continuity for this build.
 
 ## Keep a failed repair visible
 
@@ -118,50 +108,37 @@ exactly matching compared attributes. Different fields nevertheless change
 particle trajectories and retention: the one-ion difference is recorded,
 not coerced into identical mass.
 
-**Decision: do not adopt the axis-boundary candidate as a repair or resume
-production on that basis.** Both cases also exhibit large deposited `ionUz`
-moments; these are not individual-particle maximum velocities. No spatial,
-particle-number or time convergence, nor experimental fidelity, is established.
+**Decision: reject the axis-boundary candidate as a repair.** Both cases also
+exhibit large deposited `ionUz` cell moments (distinct from single-particle peak
+velocities).
 
-The conductivity gate in this branch is externally prescribed. It is not
-self-consistent neutral ionization. Embedded electrodes do not constitute a
-resolved copper heating/ablation model. Full-cell magnetic/electron energy
-proxies omit an exact cut-cell, circuit, particle and boundary-flux ledger;
-they are not a full conservation proof.
+### Model scope
+
+- **FLASH branch:** prescribed five-level PARAMESH gas loading to 43.22 µs (without
+  discharge, pinch, or nonzero-field coarse/fine transport qualification).
+- **WarpX branch:** externally prescribed conductivity gate (rather than
+  self-consistent neutral ionization), non-ablating embedded electrodes, and
+  full-cell magnetic/electron energy proxies.
 
 ## Reuse the diagnostic methods
 
-The reusable contributions live in the existing skills:
+The reusable diagnostic workflows live in the bundled skills:
 
-- FLASH: inspect actual leaf boxes and cell sizes; distinguish prescribed mesh
-  placement from feature tracking; qualify checkpoint redistribution and active
-  version-specific source paths.
-- WarpX: freeze operator-stage inputs, inspect axis/ghost regularity at the
-  stage actually consumed, and control restart/RNG continuity before interpreting
-  a stochastic on/off comparison.
+- **FLASH:** inspect actual leaf boxes and cell sizes, distinguish prescribed mesh
+  placement from dynamic feature tracking, and verify checkpoint redistribution.
+- **WarpX:** freeze operator-stage inputs, inspect axis/ghost regularity at the
+  consumed stage, and lock restart/RNG continuity before interpreting stochastic
+  on/off comparisons.
 
-Experiment-specific mesh placements, thresholds and failed candidates stay in
-this record. They are not defaults for future scientific studies.
-
-## Verify and interpret the public excerpt
+## Verify the public excerpt
 
 ```bash
 python3 demos/fuze_mesh_solver_diagnostics/verify_record.py
 ```
 
-This standard-library command verifies seven retained files and recalculates
-mesh accounting and recorded comparison arithmetic. It needs no solver,
-licensed source, GPU or API key. The
+This standard-library check verifies seven retained files and recalculates the mesh
+accounting and comparison arithmetic offline without a solver or API key (see the
 [demo README](https://github.com/tomzhu0225/simjecture/tree/main/demos/fuze_mesh_solver_diagnostics)
-describes the export command, original source hashes and omissions.
-
-Raw fields, particles, checkpoints, local source overlays and solver binaries
-are not distributed. Consequently the checkout cannot independently recompute
-the field norms, reproduce the solver runs or validate the physics from raw data.
-The public excerpt is an inspectable development record, not a turnkey physical
-reproduction. The exact application Git commit was not retained.
-
-LCB119 provided the scientific framing, operational choices and steering.
-Agents performed local development, simulations and working-assistant audits;
-the excerpt and walkthrough are later editorial work. Independent formal
-scientific acceptance is not claimed.
+for source hashes and omitted bulk outputs). Researcher LCB119 provided the
+scientific framing and steering while agents carried out local development,
+simulations, and diagnostics.

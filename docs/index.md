@@ -25,7 +25,7 @@ hide-toc: true
   <li><strong>Collect fresh evidence</strong><span>Run the committed tests and challenge the revised prediction.</span></li>
   <li><strong>Review the conclusion</strong><span>A separate context examines the claim, source, results and numerical controls.</span></li>
 </ol>
-<p class="sj-loop-note">Review gaps return the agent to investigation. Human steering can change the next experiment. The selected completion policy determines whether a falsification finishes the study or starts a repair; the deadline can leave it incomplete.</p>
+<p class="sj-loop-note">Review gaps return the agent to investigation, and human steering can redirect the next experiment. The selected completion policy determines whether a falsification finishes the study or starts a repair.</p>
 ```
 
 [Understand the loop](concepts/research-loop.md) ·
@@ -35,32 +35,31 @@ hide-toc: true
 
 ## See the process in a real record
 
-The [48 hour FRC campaign on eight GPUs](research/frc-48-hour-campaign-20261014.md)
-records two days of solver development and numerical controls. It ended with the
-merger hypothesis unresolved; its public accounting includes model usage, GPU
-allocations and API pricing scenarios.
+For a quick, fully inspectable walkthrough, the
+[orbital-accuracy investigation](demos/kepler-energy.md) found five counterexamples
+and supported a narrower claim with fresh numerical tests and independent review.
+Standard CPU Python is enough to reproduce its experiments.
 
-The fresh v0.7.0 [FLASH island-coalescence study](demos/island-coalescence.md)
-falsifies a specified reconnection-rate slope band after numerical qualification
-and independent review. Its proposed repair remains unvalidated.
+The [FLASH island-coalescence study](demos/island-coalescence.md) falsifies a
+reconnection-rate slope band using MHD simulations, numerical qualification, and
+independent review.
 
-![Fresh FLASH fields and the accepted scaling contrast](_static/demos/fresh-v070-island-fields.png)
+![FLASH fields and the accepted scaling contrast](_static/demos/fresh-v070-island-fields.png)
 
-The fresh [FLASH-to-WarpX investigation](demos/flash-warpx-patch.md) connects an MHD
-current sheet to local kinetic calculations. Two prospective particle seeds and
-numerical controls support the finite pressure prediction. Its independent claim
-and report reviews are accepted; historical records retain their original outcomes.
+The [FLASH-to-WarpX investigation](demos/flash-warpx-patch.md) connects an MHD
+current sheet to local kinetic calculations. Two fresh particle seeds and
+numerical controls support the finite pressure prediction, with accepted claim and
+report reviews.
 
 The [Qin-1 hardware-to-plasma study](demos/qin1-hardware-plasma.md) follows CAD
 and feed redesign through coupled circuit/EM calculations into native 3D plasma
 dynamics. Its interactive results show both the stronger cold-conductor field
-and the numerical limits on predicted leakage. This is a local toolchain study,
-with its execution mode and qualification limits stated explicitly.
+and the flux-sensitivity controls guiding further refinement.
 
-For a short, fully inspectable example, the
-[orbital-accuracy investigation](demos/kepler-energy.md) found five counterexamples
-and supported a narrower claim with fresh numerical tests and independent review.
-Ordinary CPU Python is enough to reproduce its experiments.
+For a multi-day stress test, the
+[48 hour FRC campaign on eight GPUs](research/frc-48-hour-campaign-20261014.md)
+documents two days of solver development, numerical controls, and public model-usage,
+GPU-allocation, and API-cost accounting from an unresolved merger investigation.
 
 ```{raw} html
 <div class="sj-cards">
@@ -75,14 +74,13 @@ Ordinary CPU Python is enough to reproduce its experiments.
 
 Use [the hosted workspace](https://simjecture.com) with supplied inference and
 compute within usage limits, or [install locally](getting-started/installation.md)
-and choose your own API or native CLI agent. You can run ordinary Python studies,
+and choose your own API or native CLI agent. You can run Python studies out of the box,
 add scientific capabilities, and use [SSH workers](how-to/ssh-workers.md) for
 numerical experiments. [Server mode](how-to/public-trials.md) supports an operated
 service with per-visitor allowances.
 
-The sidebar identifies the documentation build version. Current walkthroughs and
-historical records are labelled separately. See [research status](research/status.md),
-[release checks](archive/index.md), or
+See [research status](research/status.md),
+[archive and release checks](archive/index.md), or
 [contribute a tool or study](https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md).
 
 ```{toctree}
@@ -125,7 +123,6 @@ research/status
 how-to/headless-studies
 how-to/projects-and-workspaces
 how-to/research-service
-how-to/minimal-migration
 how-to/continuation-steering
 how-to/extend-study
 how-to/minimal-oversight
@@ -167,6 +164,7 @@ reference/repository-map
 development/contributing
 development/documentation
 development/releasing
+how-to/minimal-migration
 archive/index
 ```
 

@@ -1,7 +1,6 @@
-"""Export a completed v0.7 investigation without bulk states or provider streams.
+"""Export a completed study record without bulk solver states or provider streams.
 
-The original receipt bytes remain authoritative. An omission ledger records every
-excluded declared artifact; this export is not a substitute for full solver data.
+Original receipt bytes are preserved and excluded artifacts are listed in the omission ledger.
 """
 
 from __future__ import annotations
@@ -209,17 +208,13 @@ def export(source, target, *, version, commit):
         experiments=dict(Counter(r["status"] for r in records)),
         usage_by_scope_and_role=usage,
         usage_incomplete_turns=sum(s.get("usage_incomplete_turns", 0) for _, s in usage_states),
-        usage_note="Native reported counters; incomplete turns remain explicit. Not an invoice.",
-        timing_note=(
-            "Investigation duration on shared hardware; not a controlled performance benchmark."
-        ),
+        usage_note="Provider-reported token counters (incomplete turns tracked separately).",
+        timing_note="Wall-clock duration on shared hardware.",
         original_supervisor_state_sha256=digest(source / "supervisor/state.json"),
         post_run_review=post,
         scope=(
-            "Original numerical receipts, sources, methods, claim/report reviews and compact "
-            "artifacts. Bulk solver states, licensed solver implementations and private provider "
-            "streams are excluded. Integrity verification is not numerical replay or scientific "
-            "endorsement."
+            "Receipts, sources, methods, claim/report reviews, and compact artifacts "
+            "(bulk solver states, licensed solver binaries, and provider streams excluded)."
         ),
         omitted_declared_files=omitted,
         omitted_other_files=other_omissions,

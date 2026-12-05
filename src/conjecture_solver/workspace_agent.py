@@ -38,13 +38,13 @@ def _save_brief_with_inherited_fallback(workspace, project_id, payload):
         brief = workspace.save_brief(project_id, fallback)
         if workspace.project(project_id).get("continuation_draft"):
             note = (
-                "Simjecture saved the revised study brief and kept the previous "
-                f"inherited file selection. The proposed selection could not be used: {error}"
+                "Saved the updated study brief and kept the previous inherited files "
+                f"(the proposed selection could not be used: {error})."
             )
         else:
             note = (
-                "Simjecture saved the revised study brief without inherited_files because this "
-                f"conversation has no parent continuation ({error})."
+                "Saved the updated study brief without inherited files because this "
+                f"conversation is not continuing a prior study ({error})."
             )
         return brief, note
 
@@ -59,7 +59,10 @@ def read_provider(path, *, api_only=False):
         raise ValueError("Choose an agent and model in the conversation before starting")
     config = json.loads(Path(path).read_text())
     if api_only and config.get("backend", "builtin") != "builtin":
-        raise ValueError("An API reviewer requires an API profile; select its CLI backend instead")
+        raise ValueError(
+            "An API reviewer requires an API profile; choose an API model profile or "
+            "switch to a CLI reviewer backend."
+        )
     if not config.get("model") or not config.get("base_url"):
         raise ValueError(
             "Choose a model in the conversation and configure its API endpoint if needed"
@@ -262,9 +265,8 @@ def model_for(
                     emit("progress", text=str(response.content))
                 if attempt == 3:
                     raise RuntimeError(
-                        "The provider repeatedly returned text without taking a tool action "
-                        "or explicitly finishing the turn. Work is saved; "
-                        "this turn did not complete."
+                        "The model did not complete this turn after several retries. "
+                        "Your saved files are intact—try sending your message again."
                     )
                 messages = [
                     *messages,
@@ -461,8 +463,7 @@ def agent_tools(
     @tool
     def terminal(command: str, timeout_seconds: int = 120) -> str:
         """Run a shell command on the execution machine in the project directory.
-        Use it for analysis, environment setup and invoking the existing lab client.
-        Temporary calculations are exploration, not accepted scientific evidence.
+        Use it for analysis, environment setup, and invoking the lab client.
 
         Args:
             command: Shell command to execute.
@@ -656,7 +657,6 @@ def agent_tools(
             Returns immediately. The browser opens a side monitor with live logs and outputs.
             Save run-specific figures in the returned work_directory; keep cross-run reports
             in the conversation files directory. Copied project inputs are not run outputs.
-            This is exploration, not independently accepted scientific evidence.
 
             Args:
                 name: Short human-readable simulation name.
@@ -699,8 +699,7 @@ def agent_tools(
             capability_directory: str | None = None,
         ) -> str:
             """Prepare an editable autonomous study brief for the user to launch.
-            Preserve their objective. Ask about consequential missing information.
-            Never claim that preparing this brief starts or completes research.
+            Preserve their objective and ask about consequential missing information.
 
             Args:
                 question: Precise claim to test, grounded in the user's objective.
@@ -714,7 +713,7 @@ def agent_tools(
                     Omit to preserve the existing selection.
                 machine_ids: Prepared execution worker IDs. Omit to preserve the current selection.
                 allow_solver_development: Allow private solver forks; defaults true for new studies.
-                    Omit to preserve the user's current setting. Readiness is not evidence approval.
+                    Omit to preserve the user's current setting.
                 capability_directory: auto exposes all available installed tools (the default).
                     Use a descriptor file/directory to restrict access, or an empty string for
                     Python only. Omit to preserve the current access setting.
@@ -749,14 +748,12 @@ def agent_tools(
 
         @tool
         def research_tools(action: str = "list", name: str = "", path: str = "") -> str:
-            """List, install, check or register scientific software on this machine.
+            """List, install, check, or register scientific software on this machine.
             Install only software requested by the user. Use terminal for custom setup,
-            then register its existing capability-directory path here. Registration
-            records availability; each study still needs scientific validation.
-            After registering, check the returned catalogue ID. Check/install are
-            asynchronous: use list to follow their state and report. Do not claim
-            readiness until the selected capability check reports passed. A host
-            shell test or a relocated copy does not replace this backend check.
+            then register its existing tool directory path here. After registering, check
+            the returned catalogue ID. Check and install run asynchronously: use list to
+            follow their state and report. Wait until the capability check passes before
+            reporting a tool as ready.
 
             Args:
                 action: list, install, check or register.
@@ -798,12 +795,12 @@ def agent_tools(
 
         @tool
         def execution_machine_command(machine: str, command: str, timeout_seconds: int = 60) -> str:
-            """Run an operator-authorized SSH setup command; never scientific evidence.
+            """Run an authorized SSH setup command on a registered execution machine.
 
             Args:
                 machine: Registered worker ID. Credentials remain on the coordinator.
                 command: Shell command to inspect or prepare that machine's software.
-                timeout_seconds: Bounded wait, 1-7200 seconds. Output and receipt are retained.
+                timeout_seconds: Timeout in seconds (1-7200). Output and logs are saved.
             """
             return json.dumps(workspace.machine_command(machine, command, timeout_seconds))
 
@@ -857,7 +854,7 @@ def agent_tools(
             input_files: list[str] | None = None,
             wait: bool = True,
         ) -> str:
-            """Run a bounded, self-contained autonomous verification study within this turn.
+            """Run a self-contained autonomous verification study within this turn.
             Exports a summary ledger file into the conversation files directory and returns
             the study status, recorded experiments, and study:<campaign> link.
 
@@ -1248,7 +1245,7 @@ def run_agent(
                 return response.content
             attempt += 1
         raise ValueError(
-            "Independent reviewer returned empty or truncated output after two bounded attempts"
+            "Independent reviewer returned empty or truncated output after two attempts"
         )
     from .workspace_protocol import ProviderRequestFailure, agent_type, step_messages
 
@@ -1309,7 +1306,7 @@ def run_agent(
             "For interactive simulations, prefer run_simulation so the user can follow live "
             "progress while continuing the conversation. Files belong to this conversation; "
             "never place research results in /tmp. Use Markdown with LaTeX equations and "
-            "fenced, language-labelled code. Link figures using relative project paths, e.g. "
+            "fenced, language-labeled code. Link figures using relative project paths, e.g. "
             "![Description](figure.png), or simulation:<run-id>/figure.png for run outputs. "
             "For installation requests, read the relevant skill and deployment guide, inspect "
             "the required user source/hardware, then attempt the documented setup/build. "
@@ -1387,9 +1384,12 @@ def run_agent(
                     ),
                 )
         if result.state != "success":
+            output = str(result.output)
+            if output.startswith("Action limit reached"):
+                return output
             return (
-                "This turn reached its action limit. Work so far is saved; "
-                "continue from the project files.\n\n" + str(result.output)
+                "Action limit reached; this turn is incomplete. Saved files are preserved—"
+                f"send a follow-up to continue.\n\n{output}"
             )
         return str(result.output)
 
@@ -1459,16 +1459,14 @@ def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=Non
             "install it with your native tools, create a Simjecture capability descriptor, "
             "then w.register_tool({'name':'Tool name','path':'/capability/directory'}). "
             "Registered tools appear in the browser catalogue. "
-            "Installation is not scientific validation."
-            " For registered SSH machines, w.machines() lists saved connections and hardware; "
+            "For registered SSH machines, w.machines() lists saved connections and hardware; "
             "w.prepare_machine('id') installs the headless worker; w.check_machine('id') "
             "checks readiness. w.machine_command('id','shell command',timeout_seconds=60) "
-            "runs a bounded operator-authorized setup command over its saved connection, "
+            "runs an authorized setup command over its saved connection, "
             "returning a recorded result; credentials stay on the coordinator. "
             "w.configure_machine('id',{'config':{'capabilities':['/remote/descriptors']}}) "
             "registers that worker's instrument directories. "
-            "Reprepare after changing configuration. "
-            "These commands prepare machines; their outputs are not research evidence."
+            "Reprepare after changing configuration."
         )
         bridge += (
             "\nDuring extended work share public progress with w.progress_update("
@@ -1491,7 +1489,7 @@ def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=Non
             f"w.swarm_message({root.parent.name!r}, {{'swarm':'swarm-id','recipient':'all',"
             "'message':'...'}) and w.swarm_import("
             f"{root.parent.name!r}, {{'swarm':'swarm-id','worker':'member-name'}}). "
-            "For a self-contained bounded autonomous study inside a turn use w.run_micro_study("
+            "For a self-contained autonomous study inside a turn use w.run_micro_study("
             f"{root.parent.name!r}, {{'question':'Is mass conserved?',"
             "'success_criteria':'Measure mass drift.','minutes':15,'wait':True}), "
             f"or independently review files with w.review_work({root.parent.name!r}, "
@@ -1501,7 +1499,7 @@ def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=Non
             "Save run-specific analysis and figures in that run's returned work_directory; "
             "keep cross-run reports and comparisons in the shared project files directory. "
             "Copied project inputs are not outputs of the new run. "
-            "Use Markdown, LaTeX equations, language-labelled code fences, and image links "
+            "Use Markdown, LaTeX equations, language-labeled code fences, and image links "
             "to saved relative file paths or simulation:<run-id>/figure.png. "
             "All numerical attempts, including smoke tests, belong in project files and "
             "must launch through start_simulation so their logs and outputs appear in the "
@@ -1509,7 +1507,7 @@ def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=Non
             "is sufficient; inspect host implementation only after a concrete API error. "
             "Interactive work has no default time limit. Save a brief PROGRESS.md during "
             "long preparation or analysis and use progress_update to explain your current "
-            "stage, findings and next action periodically. Launch bounded simulation jobs "
+            "stage, findings and next action periodically. Launch simulation jobs "
             "so the user can follow them; return control once the requested work is ready. "
             "Numerical runs must keep kind='simulation'. For large legacy projects use "
             "input_files=['relative/input.par'] or input_files=[] in start_simulation; "
@@ -1592,30 +1590,38 @@ def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=Non
             f"{config['backend']} exited with code {rc}. Check its login and model settings. "
             + (output / "stderr.log").read_text()[-1000:]
         )
-    return "\n\n".join(messages) or "The CLI turn ended. Inspect the project files for its output."
+    return (
+        "\n\n".join(messages)
+        or (
+            "The agent finished without a text reply. "
+            "Check your conversation files for saved output."
+        )
+    )
 
 
 def interrupted_turn_summary(directory, turn, seconds, *, timed_out):
-    """Describe observed saved work, without inventing a scientific result."""
+    """Summarize saved conversation files and active simulations after an interruption."""
     from .web.jobs import list_jobs
 
     reason = (
-        f"The agent reached its {(seconds or 0) / 60:g}-minute conversation-turn limit."
+        f"The agent reached its {(seconds or 0) / 60:g}-minute turn limit."
         if timed_out
         else "The agent turn was stopped."
     )
     jobs = [j for j in list_jobs(directory) if j.get("source_turn") == turn.name]
     files = [p for p in (directory / "files").rglob("*") if p.is_file() and not p.is_symlink()]
-    lines = [reason, "This is an agent interruption, not a verdict that the simulation failed."]
+    file_label = "1 file" if len(files) == 1 else f"{len(files)} files"
     if jobs:
-        lines += [f"- {j['name']}: {j['status']}." for j in jobs]
-    else:
-        lines.append("No simulation was registered with this turn's workspace monitor.")
-    lines.append(f"Conversation files remain in {directory / 'files'} ({len(files)} files).")
-    lines.append(
-        "Ask to continue from the saved work; running managed simulations keep their own deadlines."
+        bullets = "\n".join(f"- {j['name']}: {j['status']}" for j in jobs)
+        return (
+            f"{reason} Running simulations continue on their own schedules:\n\n"
+            f"{bullets}\n\n"
+            f"Saved {file_label} in conversation files. Send a message to continue."
+        )
+    return (
+        f"{reason} Your saved conversation files are intact ({file_label}). "
+        "Send a message to continue."
     )
-    return "\n\n".join(lines)
 
 
 def main(argv=None):

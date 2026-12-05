@@ -37,16 +37,14 @@ Zenodo then archives each new GitHub Release and assigns a version DOI.
 5. Verify the GitHub workflow, installer assets/checksums, PyPI files, and Zenodo deposit before announcing
    the release.
 
-Publishing the GitHub Release is intentionally last: it triggers both external
-publication paths and cannot be treated as a rehearsal.
+Publish the GitHub Release last, since it immediately triggers both PyPI and Zenodo.
 
 ## Preview policy
 
-Ship user-facing changes first as explicit release candidates (`X.Y.Zrc1`,
-`X.Y.Zrc2`, …). Use matching GitHub tags (`vX.Y.Zrc1`) and mark the GitHub release
-**prerelease**, without moving the stable/latest release. PyPI receives the PEP
-440 prerelease version; ordinary stable installs do not automatically select it.
-If a matching npm bundle is released, use SemVer spelling (`X.Y.Z-rc.1`).
+Ship user-facing changes first as release candidates (`X.Y.Zrc1`, `X.Y.Zrc2`, …).
+Use matching GitHub tags (`vX.Y.Zrc1`) and mark the GitHub release as **prerelease**
+so the stable `latest` release stays unchanged. PyPI receives the PEP 440 prerelease
+version, which stable installs skip by default.
 
 Use the versioned installer URL in that candidate's release notes so preview
 checks can be repeated. Never replace an already published release's artifacts
@@ -57,5 +55,4 @@ exact candidate. The installer keeps versioned program folders and stable
 research-data folders; retain old versions during the preview period. After user
 testing and release checks pass, publish the approved final version as stable.
 General guides continue using the latest-stable installer; no per-page link sweep
-is needed. A preview does not establish scientific qualification for solver
-applications.
+is needed.

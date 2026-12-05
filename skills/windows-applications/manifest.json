@@ -3,6 +3,6 @@
   "name": "windows-applications",
   "version": "0.1.0",
   "entrypoint": "SKILL.md",
-  "description": "Discover and operate the common Windows application job interface for installed CST and experimental SOLIDWORKS adapters through authorized host tools",
+  "description": "Control installed Windows CST and experimental SOLIDWORKS applications from WSL via the shared Simjecture job protocol",
   "capability_names": []
 }

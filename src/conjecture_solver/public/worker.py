@@ -126,7 +126,7 @@ def check_running(store, job):
     if not state or state["cancel_requested"]:
         raise LimitReached("Investigation cancelled")
     if state["deadline"] is not None and time.time() >= state["deadline"]:
-        raise LimitReached("Execution time reached")
+        raise LimitReached("Time limit reached")
 
 
 def run_case(store, job, service, values, *, commitment=None):
@@ -166,7 +166,7 @@ def run_case(store, job, service, values, *, commitment=None):
             "experiment_failed",
             {
                 "experiment": record["id"],
-                "message": "Numerical execution failed; inspect the recorded receipt.",
+                "message": "Simulation failed. Check the run log for details.",
             },
         )
         return {"experiment": record["id"], "status": record["status"]}
@@ -225,7 +225,7 @@ def budget_model(store, job, config, role):
                 request["extra_body"] = dict(request.get("extra_body", {})) | extra
             limit = 4000000 if store.job(job).get("privileged") else 240000
             if len(json.dumps(request).encode()) > limit:
-                raise LimitReached("Trial context limit reached")
+                raise LimitReached("Request context limit reached.")
             return request
 
         def generate(self, messages, *args, **kwargs):
@@ -612,7 +612,7 @@ def native_instructions(store):
             "explicit diagnostic definitions and return links to actual plots. "
         )
     if not rows:
-        return "No additional native solver is commissioned on this host. "
+        return "No additional native solvers are installed on this host. "
     return (
         "Additional native examples are available: "
         + ", ".join(row["id"] for row in rows)
@@ -728,7 +728,7 @@ def research(store, job, service, config):
                 job,
                 "review_incomplete",
                 {
-                    "message": "Reviewer output reached its limit; no verdict was accepted.",
+                    "message": "Review response hit the length limit before completing.",
                 },
             )
             return json.dumps(
@@ -762,7 +762,7 @@ def research(store, job, service, config):
         verbosity_level=-1,
         max_tool_threads=1,
         instructions=(
-            "You are Simjecture's public trial researcher. Test the supplied hypothesis "
+            "You are Simjecture's research agent. Test the supplied hypothesis "
             "using real recorded simulations and submit evidence for independent review. "
             "Look for a counterexample, then check numerical fidelity and limitations. "
             f"{native_instructions(store)}"
@@ -796,7 +796,7 @@ def research(store, job, service, config):
         store.event(
             job,
             "unresolved",
-            {"message": "The trial ended without an independently accepted claim."},
+            {"message": "Run finished without a verified conclusion."},
         )
     return str(result.output), bool(accepted)
 
@@ -922,8 +922,8 @@ def interactive(store, job, service, config):
             f"{native_instructions(store)}"
             f"{simulation_budget}"
             "Use the smallest sufficient set. "
-            "Interactive findings are exploratory; independent scientific approval is supplied "
-            "by an autoresearch campaign. Include plot links returned by simulate "
+            "When the user wants formal independent review of a claim, offer to prepare "
+            "an autonomous study brief. Include plot links returned by simulate "
             "as Markdown images. Use the figures returned by run_command. "
             "For study preparation, call prepare_study only when the user asks to prepare a "
             "study brief and the question is concrete; ask concise questions if essential "
@@ -957,7 +957,10 @@ def interactive(store, job, service, config):
            + json.dumps(job["reference_context"]) if job.get("reference_context") else "")
     )
     if result.state != "success":
-        raise LimitReached("Interactive action allowance reached; recorded evidence is preserved")
+        raise LimitReached(
+            "Step limit reached for this turn. Your files and results are saved—"
+            "send another message to continue."
+        )
     return str(result.output)
 
 
@@ -994,10 +997,17 @@ def execute(root, identifier):
 
         threading.Thread(target=renew_lease, daemon=True).start()
     # Public execution is safe by admission of fixed code, not by this cooperative backend.
+    settings_path = store.root / "settings.json"
+    settings_data = json.loads(settings_path.read_text()) if settings_path.exists() else {}
+    protocol_intro = (
+        "Hosted workspace study. Report model scope, units, diagnostic definitions, "
+        "and convergence; leave unsupported claims unresolved."
+        if settings_data.get("executor_qualified")
+        else "Hosted preset study using installed numerical examples. Report model scope, "
+        "units, diagnostic definitions, and convergence; leave unsupported claims unresolved."
+    )
     service.freeze_protocol(
-        "Public trusted-template trial. Execute only host-commissioned numerical examples. "
-        "Report actual model scope, units, diagnostic definitions and convergence. "
-        "Keep unsupported scientific questions unresolved."
+        protocol_intro
         + (
             "\nFrozen study brief:\n" + json.dumps(job["study_brief"])
             if job.get("study_brief")
@@ -1036,17 +1046,14 @@ def execute(root, identifier):
             if result["status"] != "succeeded":
                 raise RuntimeError("Recorded simulation did not succeed")
             summary = (
-                "Native example completed with fresh numerical output.\n\n"
-                f"![Recorded simulation]({result['figure']})\n\n"
+                f"{result.get('name', 'Simulation')} finished.\n\n"
+                f"![{result.get('name', 'Simulation')}]({result['figure']})\n\n"
                 + result["scope"]
-                + "\n\nThis is a numerical demonstration; "
-                "no independent AI review was requested."
                 if native_demo
-                else "Numerical reproduction completed. Matched moments: "
-                + str(result["moments_match"])
-                + ". The benchmark counterexample flag is "
-                + str(result["hypothesis_falsified_in_registered_benchmark"])
-                + ". This is a numerical demonstration; no independent AI review was requested."
+                else "PIC benchmark finished. "
+                f"Initial moments matched: {'yes' if result['moments_match'] else 'no'}. "
+                "Counterexample found: "
+                f"{'yes' if result['hypothesis_falsified_in_registered_benchmark'] else 'no'}."
             )
         else:
             config = json.loads((store.root / "provider.json").read_text())
@@ -1075,7 +1082,10 @@ def execute(root, identifier):
             )
             summary = str(cause)
         else:
-            status, summary = "failed", "Trial failed; saved experiments remain available."
+            status, summary = (
+                "failed",
+                "Run failed. Completed experiments and files are still saved.",
+            )
         store.event(identifier, "error", {"message": summary, "error_type": type(error).__name__})
     finally:
         lease_stop.set()

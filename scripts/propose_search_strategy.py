@@ -1,4 +1,4 @@
-"""Opt-in live blinded candidate selection; no physics evaluator is called."""
+"""Generate a blinded candidate search strategy using a configured live model."""
 
 from __future__ import annotations
 

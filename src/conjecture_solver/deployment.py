@@ -179,7 +179,7 @@ _PROFILE_BY_CAPABILITY = {
 }
 _MISSING_RUNTIME_REMEDY = {
     LEAN_CAPABILITY: "Run `simjecture install lean`.",
-    QE_CAPABILITY: "Run simjecture install quantum-espresso.",
+    QE_CAPABILITY: "Run `simjecture install quantum-espresso`.",
     FREECAD_CAPABILITY: "Run `simjecture install freecad`.",
     GMSH_CAPABILITY: "Run `simjecture install gmsh`.",
     ELMER_CAPABILITY: "Run `simjecture install elmer --source /path/to/elmer-install`.",
@@ -189,40 +189,21 @@ _MISSING_RUNTIME_REMEDY = {
     FEOS_CAPABILITY: (
         "Run `simjecture install feos` to build the checksummed Frankfurt FEOS source."
     ),
-    FAC_CAPABILITY: (
-        "Run `simjecture install fac` to provision the pinned FAC runtime "
-        "described by `skills/atomic-physics/references/local-deployment.md`."
-    ),
+    FAC_CAPABILITY: "Run `simjecture install fac`.",
     ITER_PACK_CAPABILITY: "Run `simjecture install iter-pack` for diagnostics and IMAS support.",
     FLASH_MHD_CAPABILITY: (
-        "Obtain FLASH from the official FLASH Center under its license, "
-        "register the local runtime described by "
-        "`skills/flash-mhd/references/local-deployment.md`, or add a private "
-        "overlay bootstrap as described by "
-        "`skills/flash-mhd/references/private-install.md`, then rerun "
-        "`simjecture doctor --profile flash`."
+        "Obtain FLASH from the official FLASH Center, then run "
+        "`simjecture install flash --source /path/to/flash` "
+        "(or configure a private bootstrap overlay)."
     ),
-    ATOMEC_CAPABILITY: (
-        "Run `simjecture install atomec` to provision the pinned atoMEC runtime "
-        "described by `skills/eos/references/local-deployment.md`."
-    ),
-    SINGULARITY_EOS_CAPABILITY: (
-        "Run `simjecture install singularity-eos` to provision the pinned "
-        "Singularity-EOS runtime described by "
-        "`skills/eos/references/local-deployment.md`."
-    ),
-    M_ANEOS_CAPABILITY: (
-        "Run `simjecture install m-aneos` to provision the pinned M-ANEOS "
-        "runtime described by `skills/eos/references/local-deployment.md`."
-    ),
-    OPTAB_CAPABILITY: (
-        "Run `simjecture install optab` to provision the pinned Optab runtime "
-        "described by `skills/opacity/references/local-deployment.md`."
-    ),
+    ATOMEC_CAPABILITY: "Run `simjecture install atomec`.",
+    SINGULARITY_EOS_CAPABILITY: "Run `simjecture install singularity-eos`.",
+    M_ANEOS_CAPABILITY: "Run `simjecture install m-aneos`.",
+    OPTAB_CAPABILITY: "Run `simjecture install optab`.",
 }
 _PREFLIGHT_REMEDY = {
     LEAN_CAPABILITY: "Inspect proof audit logs; rerun `simjecture install lean --repair`.",
-    QE_CAPABILITY: "Inspect QE logs; rerun simjecture install quantum-espresso --repair.",
+    QE_CAPABILITY: "Inspect QE logs; rerun `simjecture install quantum-espresso --repair`.",
     FREECAD_CAPABILITY: "Inspect STEP checks; rerun `simjecture install freecad --repair`.",
     GMSH_CAPABILITY: "Inspect the mesh check; rerun `simjecture install gmsh --repair`.",
     ELMER_CAPABILITY: "Inspect the Elmer runtime check and the supplied build.",
@@ -236,13 +217,10 @@ _PREFLIGHT_REMEDY = {
         "Inspect the runtime and rerun the CPU profile installer with --repair."
     ),
     WARPX_CUDA_CAPABILITY: (
-        "Preserve or move the CUDA runtime and dependency roots, then perform "
-        "a fresh audited installation."
+        "Move or remove the existing CUDA runtime directories, then run "
+        "`simjecture install warpx-cuda`."
     ),
-    FLASH_MHD_CAPABILITY: (
-        "Preserve the operator-supplied FLASH runtime, inspect its build "
-        "record and preflight input, and follow the flash-mhd deployment guide."
-    ),
+    FLASH_MHD_CAPABILITY: "Check the FLASH build record and preflight logs.",
     ATOMEC_CAPABILITY: (
         "Inspect the atoMEC runtime and rerun `simjecture install atomec --repair`."
     ),
@@ -510,7 +488,7 @@ class DeploymentManager:
                 "core.platform",
                 DeploymentCheckStatus.PASS if linux else DeploymentCheckStatus.FAIL,
                 f"platform={sys.platform}",
-                remedy="The Bubblewrap MVP currently requires Linux." if not linux else None,
+                remedy="Sandboxed execution requires Linux." if not linux else None,
             )
         )
         lock_path = self.project_root / "uv.lock"
@@ -604,7 +582,7 @@ class DeploymentManager:
                 DeploymentCheckStatus.PASS if bubblewrap else DeploymentCheckStatus.FAIL,
                 f"bubblewrap={bubblewrap}" if bubblewrap else "bubblewrap is unavailable",
                 remedy=(
-                    "Install the Bubblewrap operating-system package before autonomous runs."
+                    "Install `bwrap` (bubblewrap) to enable isolated runs."
                     if not bubblewrap
                     else None
                 ),
@@ -796,10 +774,7 @@ class DeploymentManager:
             except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError) as error:
                 remedy = _PREFLIGHT_REMEDY.get(
                     capability,
-                    (
-                        "Inspect the operator-supplied runtime, its build record, and the "
-                        "matching skill deployment guide."
-                    ),
+                    "Check the runtime build record and preflight logs.",
                 )
                 checks.append(
                     _check(
@@ -1002,7 +977,7 @@ class DeploymentManager:
                     "install.warpx-cpu.command",
                     DeploymentCheckStatus.FAIL,
                     detail or "environment manager failed without diagnostic output",
-                    remedy="Review the Conda solver output; the existing prefix was not deleted.",
+                    remedy="Review the Conda solver output.",
                 )
             )
             return DeploymentReport(
@@ -1038,7 +1013,7 @@ class DeploymentManager:
                 check_name,
                 DeploymentCheckStatus.FAIL,
                 f"git is unavailable, so the {label} source revision cannot be verified",
-                remedy=f"Install Git and use the audited {label} source checkout.",
+                remedy=f"Install Git and check out {label} revision {expected}.",
             )
         result = subprocess.run(
             (git, "-C", str(source), "rev-parse", "HEAD"),
@@ -1052,7 +1027,7 @@ class DeploymentManager:
                 check_name,
                 DeploymentCheckStatus.FAIL,
                 f"observed source revision={observed or 'unavailable'}",
-                remedy=f"Use the audited {label} revision {expected}.",
+                remedy=f"Check out {label} revision {expected}.",
             )
         return _check(
             check_name,
@@ -1142,8 +1117,8 @@ class DeploymentManager:
                     DeploymentCheckStatus.FAIL,
                     f"--source is required for {spec.source_label}",
                     remedy=(
-                        f"Supply a {spec.source_label} tree you obtained under "
-                        "its upstream license. Simjecture will not download it."
+                        f"Pass `--source /path/to/install` pointing to an existing "
+                        f"{spec.source_label}."
                     ),
                 )
             )
@@ -1230,7 +1205,7 @@ class DeploymentManager:
                     f"{check_prefix}.command",
                     DeploymentCheckStatus.FAIL,
                     detail or "bootstrap failed without diagnostic output",
-                    remedy="Preserve the build log and inspect the skill deployment guide.",
+                    remedy="Check the build log for errors.",
                 )
             )
             return DeploymentReport(
@@ -1276,12 +1251,12 @@ class DeploymentManager:
                     "install.warpx-cuda.existing_runtime",
                     DeploymentCheckStatus.FAIL,
                     (
-                        "existing but unhealthy CUDA deployment roots were left unchanged: "
+                        "existing unhealthy CUDA runtime directories found: "
                         + ", ".join(str(path) for path in existing_roots)
                     ),
                     remedy=(
-                        "Move the runtime and its project-local dependency prefixes aside, "
-                        "then run a fresh audited installation."
+                        "Move or remove the existing CUDA runtime directories, then run "
+                        "`simjecture install warpx-cuda`."
                     ),
                 )
             )
@@ -1359,7 +1334,7 @@ class DeploymentManager:
                     "install.warpx-cuda.command",
                     DeploymentCheckStatus.FAIL,
                     detail or "CUDA bootstrap failed without diagnostic output",
-                    remedy="Preserve the build log and inspect the documented failure signatures.",
+                    remedy="Check the build log for errors.",
                 )
             )
             return DeploymentReport(
@@ -1447,10 +1422,10 @@ class DeploymentManager:
                 _check(
                     "install.warpx-cuda.repair",
                     DeploymentCheckStatus.FAIL,
-                    "automatic in-place CUDA repair is intentionally unavailable",
+                    "In-place repair is not supported for WarpX CUDA.",
                     remedy=(
-                        "Preserve or move the existing instrument and dependency roots, "
-                        "then perform a fresh audited build."
+                        "Move or remove the existing CUDA runtime directories, then run "
+                        "`simjecture install warpx-cuda`."
                     ),
                 )
             )

@@ -145,7 +145,7 @@ def test_native_continuation_keeps_revised_brief_when_an_inherited_file_is_too_l
     assert project["brief"]["success_criteria"] == new_brief["success_criteria"][0]
     assert project["continuation_draft"]["files"] == ["setup.py"]
     answer = project["messages"][-1]["content"]
-    assert "paper.pdf" in answer and "kept the previous inherited file selection" in answer
+    assert "paper.pdf" in answer and "kept the previous inherited files" in answer
     assert project["messages"][-1]["status"] == "complete"
 
     monkeypatch.setattr("conjecture_solver.mvp_launch.start_managed_campaign", Mock())
@@ -187,7 +187,10 @@ def test_native_non_continuation_saves_brief_without_inherited_files(tmp_path, m
     project = app.workspace.project(project_id)
     assert project["brief"]["question"] == new_brief["question"]
     answer = project["messages"][-1]["content"]
-    assert "without inherited_files because this conversation has no parent continuation" in answer
+    assert (
+        "without inherited files because this conversation is not continuing a prior study"
+        in answer
+    )
     assert project["messages"][-1]["status"] == "complete"
 
 
@@ -239,7 +242,7 @@ def test_draft_study_keeps_revised_brief_when_inherited_files_fail_and_checks_to
         constraints="Preserve reference geometry.",
         inherited_files=["setup.py", "paper.pdf"],
     )
-    assert "paper.pdf" in output and "kept the previous inherited file selection" in output
+    assert "paper.pdf" in output and "kept the previous inherited files" in output
     project = app.workspace.project(project_id)
     assert project["brief"]["question"].startswith("Does sustained inflow")
     assert project["continuation_draft"]["files"] == ["setup.py"]

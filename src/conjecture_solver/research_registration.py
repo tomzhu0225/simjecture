@@ -81,7 +81,7 @@ class RegistrationService:
                 id=identifier, sequence=len(self._all("registration_adjustments")) + 1,
                 created_at=time.time(), director_decision=director_decision, request=request,
                 before=before, after={k: request[k] for k in before},
-                scope="Future registration probes; frozen identities and study deadline unchanged",
+                scope="Applies to future registration probes.",
             )
             path.parent.mkdir(exist_ok=True)
             put(path, record)
@@ -140,8 +140,6 @@ class RegistrationService:
             if attempt == limits["max_attempts"]:
                 raise WorkerUnavailable(
                     f"Registration probe for {name} on {machine} "
-                    f"failed after {attempt} attempt(s): "
-                    f"{error}. See registration.recent_attempts in lab.status(); ask the director "
-                    "to tune registration limits if delegated. Frozen identities remain required."
+                    f"failed after {attempt} attempt(s): {error}."
                 ) from error
             time.sleep(min(5.0, attempt, max(0, self.registration_deadline() - time.time())))

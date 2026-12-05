@@ -51,7 +51,7 @@ def test_slow_registration_recovers_after_director_tuning(remote_study, tmp_path
         return original(self, method, **kwargs)
 
     monkeypatch.setattr(Transport, "call", slow)
-    with pytest.raises(WorkerUnavailable, match="ask the director"):
+    with pytest.raises(WorkerUnavailable, match="Registration probe for slow-instrument"):
         service.register_capability("slow-instrument", machine="native")
     attempt = service.registration_status()["recent_attempts"][0]
     assert attempt["status"] == "unavailable"

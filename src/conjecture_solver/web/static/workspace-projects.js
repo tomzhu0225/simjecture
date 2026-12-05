@@ -214,7 +214,7 @@ window.WorkspaceProjects = (() => {
         }
         await reloadProjects();
         if (state.view === "collection") select(selected, false);
-        toast(SimjectureI18n.t("ui.conversation-moved"));
+        toast(SimjectureI18n.message(collection ? "ui.conversation-moved" : "ui.conversation-removed-from-project"));
       } catch (error) { toast(error.message, true); }
       finally { moving = false; dragging = null; }
     };
@@ -418,7 +418,7 @@ window.WorkspaceProjects = (() => {
     $("edit-collection").disabled = state.readonly;
     $("collection-upload").disabled = state.readonly || (hosted && !state.hosting?.permissions?.project_files);
     document.querySelector('label[for="collection-upload"]').hidden = hosted && !state.hosting?.permissions?.project_files;
-    if (hosted) SimjectureI18n.attribute($("collection-upload"), "title", () => SimjectureI18n.t("ui.add-scientific-files-within-a-conversation"));
+    if (hosted && !state.hosting?.permissions?.project_files) SimjectureI18n.attribute($("collection-upload"), "title", () => SimjectureI18n.t("ui.add-scientific-files-within-a-conversation"));
     $("collection-new-chat").disabled = state.readonly;
     render(); return true;
   }

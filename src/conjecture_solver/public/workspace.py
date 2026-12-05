@@ -155,7 +155,7 @@ class HostedWorkspace:
                     "command": request.get(
                         "command", result.get("tool", "Installed numerical tool")
                     ),
-                    "work_directory": "Recorded experiment workspace",
+                    "work_directory": "Hosted experiment",
                     "file_provenance": "verified",
                     "inputs": [],
                     "native": False,
@@ -170,7 +170,7 @@ class HostedWorkspace:
                 "campaign": j["id"],
                 "campaign_id": j["id"][:12],
                 "question": j["hypothesis"],
-                "path": "Private recorded study",
+                "path": "Hosted study",
                 "explain_on_finish": False,
                 "report_turn": next(
                     (
@@ -201,11 +201,11 @@ class HostedWorkspace:
         if running:
             events = self.store.events(running["id"])
             labels = {
-                "thinking": "Agent working",
+                "thinking": "Thinking",
                 "experiment_started": "Simulation running",
                 "experiment_finished": "Simulation completed",
                 "review": "Independent review",
-                "usage": "Model response received",
+                "usage": "Response received",
                 "brief_prepared": "Study brief prepared",
                 "provider_error": "Reconnecting to the model",
             }
@@ -261,7 +261,7 @@ class HostedWorkspace:
             "running": bool(running),
             "activity": running["status"] if running else "",
             "files": self.project_files(p["id"]),
-            "files_directory": "Private hosted project files",
+            "files_directory": "Hosted project files",
             "simulations": [r for j in p["jobs"] for r in self.simulations(j)],
             "hosting": self.hosting(owner),
         }
@@ -372,23 +372,21 @@ class HostedWorkspace:
         general = bool(self.settings().get("executor_qualified"))
         descriptions = {
             "lbm": (
-                "2D cylinder wakes, drag and lift with NVIDIA Warp MRT-LBM. "
-                "Contributed by Zifei Meng; prepare custom flow studies with the installed "
-                "source and guide."
+                "2D GPU fluid dynamics (cylinder wakes, drag, and lift) with NVIDIA Warp MRT-LBM. "
+                "Contributed by Zifei Meng."
             ),
-            "flash": "Hydrodynamics and MHD. Change inputs or build custom applications "
-            "from installed read-only FLASH source.",
-            "warpx": "GPU particle-in-cell simulations. Prepare custom input files and "
-            "analyze fields and particles with Python.",
-            "iter": "Fusion data and synthetic diagnostics with IMAS, Raysect and CHERAB. "
-            "Prepare custom Python studies.",
-            "freecad": "Create parametric CAD, check solids and export STEP or STL with FreeCAD.",
-            "gmsh": "Build Gmsh geometry and meshes, including physical groups and refinement.",
-            "elmer": "Run Elmer finite-element models and convert meshes with ElmerGrid.",
-            "feos": "Query Frankfurt FEOS electron and ion QEOS thermodynamics with explicit "
-            "material inputs. Material accuracy requires separate validation.",
-            "material-eos": "Build explicit material EOS profiles and export thermodynamic "
-            "tables for FLASH. No opacity or automatic material qualification is implied.",
+            "flash": (
+                "Hydrodynamics and MHD with custom inputs and custom applications in FLASH 4.8."
+            ),
+            "warpx": "GPU particle-in-cell plasma simulations with Python diagnostics.",
+            "iter": "Fusion data and synthetic diagnostics with IMAS, Raysect, and CHERAB.",
+            "freecad": "Parametric CAD, solid checks, and STEP/STL export with FreeCAD.",
+            "gmsh": "Geometry preparation and finite-element meshing with Gmsh.",
+            "elmer": "Finite-element models and mesh conversion with Elmer and ElmerGrid.",
+            "feos": "Electron and ion QEOS thermodynamics with Frankfurt FEOS.",
+            "material-eos": (
+                "Build material EOS profiles and export thermodynamic tables for FLASH."
+            ),
         }
         for family, identifier, name in (
             ("lbm", "warp-lbm", "Cylinder flow · Warp-LBM"),
@@ -409,8 +407,7 @@ class HostedWorkspace:
                 r.get("features", {}).get("collisional_photons_qualified") for r in rows
             ):
                 description = (
-                    "GPU particle-in-cell with verified bremsstrahlung photon emission and "
-                    "absorption. Prepare custom inputs and Python diagnostics."
+                    "GPU particle-in-cell with bremsstrahlung photon emission and absorption."
                 )
             tools.append(
                 {
@@ -498,7 +495,7 @@ class HostedWorkspace:
 
     def brief(self, p, values):
         if values.get("allow_solver_development") not in (None, False):
-            raise PermissionError("Hosted solver development is managed by the host")
+            raise PermissionError("Solver editing is not available in hosted workspaces.")
         question = str(
             values.get("question")
             or ("Formulate and test a scientific hypothesis using recorded numerical evidence.")
@@ -517,8 +514,10 @@ class HostedWorkspace:
             or (hours == 0 and not owner)
         ):
             raise ValueError("Choose a positive time budget")
-        if not owner and hours * 3600 > self.settings().get("wall_seconds", 600) + 0.001:
-            raise ValueError("Hosted research currently allows up to 10 minutes")
+        max_seconds = self.settings().get("wall_seconds", 600)
+        if not owner and hours * 3600 > max_seconds + 0.001:
+            max_minutes = max(1, round(max_seconds / 60))
+            raise ValueError(f"Hosted studies are limited to {max_minutes} minutes")
         for key in ("success_criteria", "constraints"):
             if not isinstance(values.get(key, ""), str) or len(values.get(key, "")) > 4000:
                 raise ValueError("Brief text is too long")
@@ -528,7 +527,7 @@ class HostedWorkspace:
             "hosted-pic",
             "hosted-tools",
         ) or values.get("machine_ids"):
-            raise PermissionError("Compute and tools are provided by the host")
+            raise PermissionError("Compute and tool settings are fixed in hosted workspaces.")
         brief = {
             "question": question,
             "success_criteria": values.get(
@@ -689,7 +688,7 @@ class HostedWorkspace:
             return {"swarms": []}
         if name == "study":
             return self.study(identifier, owner)
-        raise PermissionError("This operation is managed by the host")
+        raise PermissionError("This action is not available in hosted workspaces.")
 
     def post(self, name, values, owner, space="personal"):
         from .organization import Organization
@@ -739,7 +738,7 @@ class HostedWorkspace:
             from .deletion import ProjectDeletion
 
             if set(values) != {"project", "confirm"} or values["confirm"] != values["project"]:
-                raise ValueError("Confirm the conversation identifier before deletion")
+                raise ValueError("Confirm the conversation before deleting it")
             self.require_project(values["project"], owner)
             return ProjectDeletion(self.store).request(values["project"], owner)
         if name == "upload":
@@ -754,7 +753,7 @@ class HostedWorkspace:
             if len(name.parts) != 1:
                 raise ValueError("Upload a filename, not a directory path")
             if not isinstance(values["data"], str) or len(values["data"]) > 90 * 1024**2:
-                raise ValueError("File exceeds the upload allowance")
+                raise ValueError("File exceeds 64 MiB")
             content = base64.b64decode(values["data"], validate=True)
             if len(content) > 64 * 1024**2:
                 raise ValueError("File exceeds 64 MiB")
@@ -774,7 +773,7 @@ class HostedWorkspace:
                     sum(f["size"] for f in self.project_files(p["id"])) - existing + len(content)
                     > 512 * 1024**2
                 ):
-                    raise ValueError("Project file storage allowance reached")
+                    raise ValueError("Project storage limit reached (512 MiB max)")
                 fd, temporary = tempfile.mkstemp(prefix=".executor-upload-", dir=root)
                 try:
                     with os.fdopen(fd, "wb") as stream:
@@ -788,27 +787,27 @@ class HostedWorkspace:
                 raise ValueError("Choose an installed example")
             entry = next((r for r in registry(self.store.root) if r["id"] == values["name"]), None)
             if not entry or entry.get("runtime_only"):
-                raise ValueError("This native example is not qualified")
+                raise ValueError("Starter preset not available")
             p = self.store.create_project(owner, entry["name"], workspace=space)
             job = self.enqueue(
                 owner,
                 "reproduce",
-                "Run the qualified " + entry["name"] + " example.",
+                f"Run the {entry['name']} starter preset.",
                 p["id"],
                 action="native:" + entry["id"],
             )
             return {"project": p["id"], "job": job["id"]}
         if name == "models":
             if values.get("backend", "builtin") != "builtin":
-                raise PermissionError("The agent is assigned by the host")
+                raise PermissionError("Agent and model settings are fixed in hosted workspaces.")
             return {
                 "models": [{"id": self.agent()["model"], "name": self.agent()["model"]}],
                 "default": self.agent()["model"],
-                "note": "Provided by Simjecture · model settings managed by the host",
+                "note": "Hosted by Simjecture · model settings fixed",
             }
         if name == "agent":
             if any(values.get(k, v) != v for k, v in self.agent().items()):
-                raise PermissionError("Model settings are managed by the host")
+                raise PermissionError("Agent and model settings are fixed in hosted workspaces.")
             return self.agent()
         if name == "projects":
             if set(values) - {"name", "agent", "collection", "knowledge_sources"}:
@@ -857,7 +856,7 @@ class HostedWorkspace:
             "stop-simulation": {"project", "simulation"},
         }
         if name not in allowed:
-            raise PermissionError("This operation is managed by the host")
+            raise PermissionError("This action is not available in hosted workspaces.")
         if set(values) - allowed[name]:
             raise ValueError("Unsupported operation field")
         p = self.require_project(values.get("project"), owner)
@@ -888,20 +887,20 @@ class HostedWorkspace:
             return {"message": "Ready to prepare another study"}
         if name == "launch":
             if values.get("allow_solver_development") not in (None, False):
-                raise PermissionError("Hosted solver development is managed by the host")
+                raise PermissionError("Solver editing is not available in hosted workspaces.")
             if values.get("capability_directory") not in (
                 None,
                 "",
                 "hosted-pic",
                 "hosted-tools",
             ) or values.get("execution_backend") not in (None, "", "trusted-template"):
-                raise PermissionError("Execution is provided by the host")
+                raise PermissionError("Compute and tool settings are fixed in hosted workspaces.")
             if values.get("judge_backend") not in (None, "") or values.get("judge_model") not in (
                 None,
                 "",
                 self.provider().get("reviewer_model"),
             ) or values.get("judge_reasoning_effort"):
-                raise PermissionError("Reviewer settings are managed by the host")
+                raise PermissionError("Reviewer settings are fixed in hosted workspaces.")
             if not p["brief"]:
                 raise ValueError("Prepare a study brief first")
             # Idempotent launch: repeat clicks return this already launched draft.
@@ -970,7 +969,7 @@ class HostedWorkspace:
                 "hypothesis": j["hypothesis"],
                 "execution_status": j["status"],
                 "campaign_id": j["id"][:12],
-                "path": "Private recorded study",
+                "path": "Hosted study",
             }
             for j in self.store.jobs(owner)
             if j["mode"] == "research"
@@ -1032,4 +1031,4 @@ class HostedWorkspace:
             path = service.root / relative
             if path.is_file() and not path.is_symlink():
                 return path
-        raise LookupError("Verified artifact not found")
+        raise LookupError("Artifact not found")

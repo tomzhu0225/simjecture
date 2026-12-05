@@ -298,9 +298,9 @@ def test_interruption_report_distinguishes_agent_timeout_from_simulation_failure
     turn.mkdir(parents=True)
     report = interrupted_turn_summary(tmp_path, turn, 900, timed_out=True)
     assert "15-minute" in report
-    assert "not a verdict that the simulation failed" in report
-    assert "No simulation was registered" in report
-    assert "1 files" in report
+    assert "saved conversation files are intact" in report
+    assert "1 file" in report
+    assert "Send a message to continue." in report
     assert (
         "time" not in interrupted_turn_summary(tmp_path, turn, 900, timed_out=False).splitlines()[0]
     )

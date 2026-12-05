@@ -9,6 +9,9 @@
 | `environments/` | Release-pinned operator provisioning specifications |
 | `schemas/` | Public, committed JSON Schemas |
 | `demos/` | Recorded autonomous runs, compact audit records, and reproduction inputs |
+| `research/` | Campaign specifications, study proposals, and research inputs |
+| `packaging/` | Release installer scripts and distribution packaging assets |
+| `media/` | Media assets used across documentation and releases |
 | `scripts/` | Deployment, qualification, audit, and maintenance utilities |
 | `tests/` | Deterministic, integration, replay, and scientific regression tests |
 | `docs/` | Curated documentation |

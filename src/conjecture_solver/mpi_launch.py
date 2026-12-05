@@ -1,9 +1,4 @@
-"""Dependency-free single-node Open MPI launcher using an explicit CPU reservation.
-
-This file is also mounted as a standalone helper inside numerical runtimes.
-No SSH or other hosts are launched by this helper. A CPU slot is an allocated
-logical CPU, not an assertion about physical-core topology or solver scaling.
-"""
+"""Single-node Open MPI launcher constrained to the job's allocated logical CPU slots."""
 
 from __future__ import annotations
 

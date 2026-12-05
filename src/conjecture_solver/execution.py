@@ -10,7 +10,7 @@ import sys
 
 BACKENDS = ("bubblewrap", "proot-cooperative", "process-cooperative")
 COOPERATIVE_WARNING = (
-    "Cooperative execution (PRoot) is not a security sandbox: it does not isolate "
+    "PRoot container mode is not a security sandbox: it does not isolate "
     "host files or networking. Use only trusted code under a dedicated non-root account."
 )
 
@@ -31,9 +31,8 @@ def select_execution_backend(preference="auto") -> dict:
         report["warning"] = COOPERATIVE_WARNING
         if report["backend"] == "process-cooperative":
             report["warning"] = (
-                "Native process execution is not a security sandbox. It runs trusted code "
-                "with host filesystem/network access under an unprivileged account; "
-                "inputs, resources and receipts are monitored."
+                "Native process execution is not a security sandbox: code runs "
+                "with host filesystem and network access under an unprivileged account."
             )
     return report
 

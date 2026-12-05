@@ -1,10 +1,4 @@
-"""Permanently non-evidentiary health check for a local FLASH capability.
-
-The capability supplies a FLASH executable, MPI launcher, rank count, and an
-operator-prepared parameter file through environment variables. This script
-checks process wiring and HDF5 readback only; it does not validate a physical
-model or scientific result.
-"""
+"""Runtime smoke check for a local FLASH MPI/HDF5 capability."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Opt-in live generation of a typed proposal; no simulation is submitted."""
+"""Generate a typed hypothesis proposal using a configured live model."""
 
 from __future__ import annotations
 

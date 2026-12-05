@@ -117,7 +117,7 @@ def test_tool_panel_isolates_expansion_preserves_logs_and_scopes_missing_runtime
             page.locator('[data-key="diagnostics-warpx-cpu"] summary').click()
             assert missing in page.locator(".tool-failure").inner_text()
             assert (
-                "does not test these detected builds"
+                "Local builds detected. Connect a tool directory"
                 in page.locator("#tool-details-body").inner_text()
             )
             assert installations == []
@@ -218,13 +218,17 @@ def test_catalog_search_filters_keyboard_and_setup_permissions(tmp_path, monkeyp
             playwright.expect(visible).to_have_count(1)
             playwright.expect(visible).to_have_attribute("data-tool", "feos")
             visible.click()
-            playwright.expect(page.locator("#tool-details-dialog")).to_contain_text("no opacity")
+            playwright.expect(page.locator("#tool-details-dialog")).to_contain_text(
+                "QEOS thermodynamics"
+            )
             page.keyboard.press("Escape")
             search.fill("material eos builder")
             playwright.expect(visible).to_have_count(1)
             playwright.expect(visible).to_have_attribute("data-tool", "material-eos")
             visible.click()
-            playwright.expect(page.locator("#tool-details-dialog")).to_contain_text("no opacity")
+            playwright.expect(page.locator("#tool-details-dialog")).to_contain_text(
+                "FLASH thermodynamic tables"
+            )
             page.keyboard.press("Escape")
             search.fill("")
             page.get_by_role("button", name="Installed", exact=True).click()

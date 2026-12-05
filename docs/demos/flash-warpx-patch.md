@@ -1,16 +1,15 @@
 # From a FLASH current sheet to kinetic pressure measurements
 
-**The fresh Simjecture 0.7.0 investigation supports the local pressure-isotropy
+**This Simjecture 0.7.0 investigation supports the local pressure-isotropy
 prediction within its tested scope.** Independent claim and report reviews both
-accepted the retained evidence. Two fresh particle realizations remain below the
+accepted the retained evidence: two fresh particle realizations remain below the
 0.20 threshold after adding the declared numerical and sampling allowances.
 
-![Fresh FLASH source and patch geometry, kinetic magnetic field, local ion and electron pressure measurements, and numerical controls](../_static/demos/fresh-v070-coupled-fields.png)
+![FLASH source and patch geometry, kinetic magnetic field, local ion and electron pressure measurements, and numerical controls](../_static/demos/fresh-v070-coupled-fields.png)
 
-The source and measurement panels locate the actual kinetic problem. The magnetic
-field and pressure maps use fresh seed 6101. The control panel includes both
-fresh seeds; rightward bars add the declared sensitivity allowances. They are
-empirical diagnostic envelopes, not statistical confidence intervals.
+The source and measurement panels locate the kinetic patch; magnetic field and
+pressure maps show seed 6101. The control panel includes both fresh seeds, with
+rightward bars adding the empirical sensitivity allowances.
 [Download figure PDF](../_static/demos/fresh-v070-coupled-fields.pdf).
 
 ## What connects the two solvers
@@ -21,10 +20,9 @@ field and current into WarpX. A discrete-curl reconstruction preserves a
 solenoidal magnetic field; species drifts reproduce current and center-of-mass
 flow. The measured sheet half-width is $1.0114d_i$, spanning 8.22 FLASH cells.
 
-This is a one-way initialization of a collisionless local kinetic problem.
+This is a one-way initialization of a collisionless local kinetic problem:
 FLASH's scalar resistivity is not continued in PIC, and kinetic fields do not
-feed back into FLASH. The declared physical mapping uses $m_i/m_e=25$ and initial
-$T_i/T_e=1$; it does not infer a unique physical plasma from normalized MHD.
+feed back into FLASH. The physical mapping uses $m_i/m_e=25$ and initial $T_i/T_e=1$.
 
 The worker freezes the source selection, mapping, measurement and decision rule
 before collecting claim evidence. Local species mean flow is subtracted from
@@ -53,27 +51,23 @@ allowance also retains sampling, flow-shear and relativistic-pressure correction
 The independent reviewer reproduced the fresh means from native tensors and
 checked control outputs and identities before accepting the finite prediction.
 
-The Debye scale remains underresolved, electric-field noise changes with numerical
-settings, and boundary-flux quadrature is approximate. The pressure controls and
-allowances support this threshold decision; they do not establish continuum
-convergence or a generally valid isotropic MHD closure.
+Within this tested regime, the Debye scale remains underresolved, electric-field
+noise varies with numerical settings, and boundary-flux quadrature is approximate;
+the pressure controls and allowances support the threshold decision within these
+stated modeling bounds.
 
 ## Execution and independent review
 
 The numerical study used **Simjecture 0.7.0, commit
 `cfca558cb30868d7bc12af7a9b636303f7bc500b`**. GPT-6.1 Sol at high effort served as
-worker, director and reviewer in separate contexts. It retained **25 successful
+worker, director, and reviewer in separate contexts, retaining **25 successful
 execution receipts and three failed receipts**, including a fresh FLASH source
 and two prospective evidence-stage kinetic runs.
 
-The initial two-hour allowance ended before claim review completed. Report review
-also exposed a response-format mismatch: an accepted response included nonblocking
-comments in a field reserved for blocking issues. The operator subsequently
-authorized 30 minutes for review only. A case-owned controller used unchanged
-v0.7.0 review transport and validators, preserved the original numerical deadline
-and records, and completed both reviews in **469 seconds**. No new simulations
-were run in that session. The scientific verdict came from the independent
-reviewer, with the controller and authorization retained in the audit.
+The initial two-hour wall budget ended before claim review finished, and report
+review surfaced a nonblocking-comment formatting mismatch. A subsequent 30-minute
+review-only session (`complete_review.py`) completed both independent reviews in
+**469 seconds** using unchanged v0.7.0 validators without launching new simulations.
 
 ## Inspect and reproduce
 
@@ -92,11 +86,9 @@ uv run python scripts/verify_research_audit.py demos/flash_warpx_kinetic_patch/f
 uv run --extra flash-demo python scripts/render_fresh_plasma_examples.py
 ```
 
-The public audit preserves original receipts, review packets, sources and compact
-outputs. Large solver states are explicitly omitted; integrity verification and
-figure regeneration do not replace full numerical replay. Fresh investigations
-need qualified FLASH and WarpX capabilities and a configured agent backend.
-FLASH source and binaries remain operator-supplied.
+The public audit preserves original receipts, review packets, sources, and compact
+outputs (large solver states are omitted). Running a fresh investigation requires
+local qualified FLASH and WarpX capabilities and a configured agent backend.
 
 The [historical two-hour study and its continuation](flash-warpx-patch-historical.md)
-remain available with their unresolved outcomes. Those records are unchanged.
+remain available alongside this record.

@@ -1,4 +1,4 @@
-"""Small, source-bound methods checkpoint for instrument-backed minimal studies."""
+"""Source-bound methods review for instrument-backed studies."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class StudyRequirements(BaseModel):
 
 
 def instrument_requirement(manifest, *, capability=None, available=()):
-    """Evaluate the existing any-of contract; availability is not qualification."""
+    """Evaluate the instrument family requirement against available or selected capabilities."""
     prefixes = manifest.get("requirements", {}).get("required_capability_prefixes", [])
     candidates = [capability] if capability is not None else list(available)
     matching = [c for c in candidates if any(c.startswith(p) for p in prefixes)]
@@ -48,10 +48,7 @@ def instrument_requirement(manifest, *, capability=None, available=()):
         scope="selected_method" if capability is not None else "available_instruments",
         matching_capabilities=matching,
         satisfied=not prefixes or bool(matching),
-        interpretation=(
-            "One matching instrument family is sufficient; other listed families are alternatives. "
-            "This checks instrument identity only, not scientific suitability or method approval."
-        ),
+        interpretation="Any one listed instrument family satisfies this requirement.",
     )
 
 
@@ -131,9 +128,7 @@ class MethodService(RegistrationService):
         if not descriptor or not re.fullmatch(
             r"[a-f0-9]{64}", descriptor.get("contract_sha256", "")
         ):
-            raise ValueError(
-                "New instrument is not available in the worker's configured capability directory"
-            )
+            raise ValueError("Instrument not found on this worker.")
         return f"{name}--at-{machine}", dict(
             machine=machine,
             worker_capability=name,
@@ -151,7 +146,7 @@ class MethodService(RegistrationService):
             pool = self.execution_pool()
             if machine is None:
                 if not pool:
-                    raise ValueError("Study has no operator-configured capability directory")
+                    raise ValueError("No tool directory configured for this study.")
                 if len(pool["workers"]) != 1:
                     raise ValueError("Specify machine for remote capability registration")
                 machine = next(iter(pool["workers"]))
@@ -174,7 +169,7 @@ class MethodService(RegistrationService):
                 return dict(name=name, runtime_sha256=prior)
             if self.solver_development_policy()["allowed"] is False:
                 raise ValueError(
-                    "Solver development is disabled: use the supplied instrument implementations"
+                    "Solver development is disabled for this study; use an installed instrument."
                 )
             if time.time() >= self.registration_deadline():
                 raise ValueError("Registration compute budget exhausted")
@@ -207,7 +202,10 @@ class MethodService(RegistrationService):
             if record["binding"] != self.method_binding(binding):
                 raise ValueError("Method source/runtime changed; submit the revised method")
             if stage == "evidence" and record.get("scope", "production") != "production":
-                raise ValueError("Instrument readiness does not authorize hypothesis evidence")
+                raise ValueError(
+                    "Instrument readiness alone does not approve production evidence; "
+                    "submit a production method review."
+                )
             if stage == "evidence" and (
                 record.get("verdict", {}).get("decision") != "continue"
                 or record.get("verdict", {}).get("prerequisites")

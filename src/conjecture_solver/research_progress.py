@@ -1,9 +1,4 @@
-"""Receipt-backed advisory targets and empirical cost estimates.
-
-Metric definitions, units, baselines and targets are researcher declarations.
-Artifact identity and values are checked by the host. None of this approves a
-scientific claim, changes a deadline, or prescribes an experiment schedule.
-"""
+"""Receipt-backed progress targets and linear completion estimates."""
 
 from __future__ import annotations
 
@@ -48,7 +43,7 @@ class ProgressService:
             measured_wall_seconds=record.get("execution", {}).get("wall_seconds"),
             machine=record.get("machine", "local"),
             capability=record["binding"].get("capability"),
-            authority="Verified receipt value; scientific meaning and target are unreviewed",
+            authority="Verified from experiment output.",
         )
         if body["estimate_rate"] and body["target"] <= body["baseline"]:
             raise ValueError("A throughput target must be greater than its declared baseline")
@@ -98,9 +93,7 @@ class ProgressService:
                     target_reached=valid and r["value"] >= r["target"],
                     estimated_additional_seconds=estimate,
                     exceeds_remaining_budget=estimate is not None and estimate > remaining_seconds,
-                    estimate_note="Linear extrapolation from this experiment only, "
-                    "assuming similar throughput; excludes analysis/review and may fail "
-                    "as physics or resolution changes.",
+                    estimate_note="Linear estimate from this run's throughput.",
                 )
             )
         return rows[-32:]

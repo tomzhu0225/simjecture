@@ -11,7 +11,7 @@ multibyte titles fit safely in generated filenames. This only shortens the
 folder name, not the displayed title. Existing conversation folders stay in
 place and can continue to receive messages.
 
-A **project** groups conversations around a question, device or programme. Its
+A **project** groups conversations around a question, device, or program. Its
 shared instructions and files provide context for those conversations. Each
 conversation can still have its own interactive work and autonomous studies.
 
@@ -35,30 +35,25 @@ To move out, drag a conversation from the project overview onto the sidebar's
 deleting messages or files. The sidebar continues to list all conversations.
 The selector remains available for touch and keyboard use.
 
-Right-click a conversation in the sidebar or project overview for **Rename
-conversation** and **Delete conversation**. Renaming saves a trimmed, single-line
-name of up to 200 characters without another confirmation; its ID, storage path,
-messages and study records stay the same. Deletion still opens a confirmation
-that includes the conversation name and files. These actions have no permanent
-inline buttons. With a conversation focused, use **Shift+F10** or the keyboard's
-Menu key to open the menu, arrow keys to select, and **Esc** to dismiss it.
+Right-click a conversation in the sidebar or project overview (or press
+**Shift+F10** / the Menu key while focused) to **Rename conversation** or
+**Delete conversation**. Renaming updates the display name (up to 200 characters)
+while keeping the conversation ID, storage path, messages, and study records
+intact; deletion prompts for confirmation before removing files.
 
 ![Conversation context menu on desktop](../_static/conversation-management/desktop.png)
 
 ![Conversation context menu in a narrow viewport](../_static/conversation-management/narrow.png)
 
-Shared files are explicit uploads, not an automatic scan of your computer. Each
-upload is limited to 20 MB. Larger files may be placed directly in the project's
-`files/` directory shown by the CLI. The complete shared input set is limited to
-1024 files and 512 MB, and symbolic links are rejected. Select reference inputs
-and compact evidence indexes rather than copying entire output archives.
+Uploaded shared files are limited to 20 MB each (up to 1,024 files and 512 MB
+total per project; symbolic links are rejected). Place larger files directly in
+the project's `files/` directory shown by the CLI, keeping reference inputs and
+compact indexes rather than copying full raw archives.
 
-Every interactive turn and autonomous launch freezes the current shared files,
-instructions and their hashes. The agent gets instructions and a manifest location;
-it reads relevant files on demand. Changing a shared file affects subsequent work,
-not the bytes recorded for a previous turn or study. These snapshots are context,
-not automatically accepted scientific evidence. A study still uses the existing
-experiment contracts and independent review.
+Every interactive turn and autonomous launch snapshots the current shared files,
+instructions, and their hashes as starting context for the agent. Updating a
+shared file applies to subsequent turns and launches without altering prior
+snapshots.
 
 Project membership does not move conversation directories or rewrite historical
 study records. Moving is blocked while the interactive agent is working. A running
@@ -96,9 +91,8 @@ simjecture conversation --runs-root artifacts --workspace lab move \
 ```
 
 `project update` accepts `--name`, `--description` and `--instructions-file`.
-`conversation move` without `--project` removes the membership. Omit `--workspace`
-for Personal; selection is explicit per command and is never saved as a global
-current directory or account switch.
+`conversation move` without `--project` removes membership. Omit `--workspace`
+for Personal; each CLI command selects its workspace independently.
 
 External agents can export a frozen context into a new directory:
 
@@ -107,15 +101,14 @@ simjecture project --runs-root artifacts --workspace lab snapshot \
   --conversation CONVERSATION_ID --output ./selected-context
 ```
 
-The JSON response includes the context revision, file hashes and
-`evidence_status: context_only`. If the conversation has no project, the response
-is `null` and no directory is created. Existing output directories are never
-overwritten. A standalone `simjecture study` remains independent: deliberately
-include the selected context in its preparation, or launch through the conversation
-bridge to get the automatic snapshot.
+The JSON response includes the context revision, file hashes, and
+`evidence_status: context_only` (or `null` if the conversation has no project).
+Existing output directories are never overwritten. For standalone
+`simjecture study` launches, pass the exported context directly, or launch
+through the workspace conversation to attach the snapshot automatically.
 
-For interactive work and autonomous handoff, `workspace call` exposes the existing
-operations: `message`, `brief`, `launch`, `status` and `stop`.
+For interactive work and autonomous handoff, `workspace call` exposes
+`message`, `brief`, `launch`, `status`, and `stop`:
 
 ```bash
 simjecture workspace --runs-root artifacts --workspace lab call message \
@@ -124,54 +117,32 @@ simjecture workspace --runs-root artifacts --workspace lab call status \
   --conversation CONVERSATION_ID
 ```
 
-A message payload is `{"message":"Inspect the reference inputs and prepare a study."}`.
-Sending it starts the configured agent and can consume provider credit. `brief`
-accepts `question`, `success_criteria`, `constraints`, `hours` and
-`completion_policy`. `question` must be a text string. `success_criteria` and
-`constraints` accept either text strings or lists of text strings; list items
-are joined with blank lines and saved as text. Each of these three fields is
-limited to 20,000 characters, including separators added when joining a list.
-The same format applies to a native agent's `STUDY_BRIEF.json`. Nested objects,
-non-text list items and oversized fields are rejected without replacing the
-saved brief. Importing a brief does not launch research.
+`message` takes `{"message": "..."}` and runs the configured interactive agent.
+`brief` (and a native agent's `STUDY_BRIEF.json`) accepts:
 
-New studies default to **All available tools**. The agent can choose among the
-installed, registered tools on its execution machines for each experiment.
-The host records the available runtime identities at launch and the tool actually
-used in each receipt. Availability does not establish scientific qualification.
+| Field | Format and behavior |
+| --- | --- |
+| `question` | String (max 20,000 chars). |
+| `success_criteria`, `constraints` | String or list of strings (joined with blank lines; max 20,000 chars each). |
+| `hours`, `completion_policy` | Study wall budget and completion policy (`answer` or `repair`). |
+| `instrument` | Optional catalog tool or variant ID required for the study (verified against available runtimes at launch; does not hide other tools). |
+| `capability_directory` | `"auto"` for all available tools (default), a tool directory path to restrict tools, or `""` for Python only. |
+| `machine_ids` | Prepared worker IDs for remote execution pools (their tool inventories are frozen with the pool). |
 
-Use `instrument` with an installed catalogue tool or variant ID when a particular
-solver is a scientific requirement. This does not restrict other available tools.
-Under **Execution settings → Tool access**, an operator can restrict the study
-to a registered descriptor file/directory or choose Python only. Native agents
-use the same fields in `STUDY_BRIEF.json`: `capability_directory: "auto"` for all
-available tools, a path for a restricted registry, or `""` for Python only.
-Use `machine_ids` for prepared remote workers, whose configured tool inventories
-are frozen with the pool. Unrelated coordinator tools are not required for a remote study.
+Invalid or oversized payloads are rejected without replacing the saved brief.
+Redrafting without `instrument` or `capability_directory` preserves the previous
+tool selection, and each study freezes its own tool bindings on launch. Under
+**Execution settings → Tool access** in the browser, you can configure the same
+tool restrictions.
 
-Redrafting without tool fields preserves the saved selection, including after a
-restart. An empty `instrument` also preserves it. Explicitly setting
-`capability_directory` to `""` selects ordinary Python; choosing a different path
-replaces the selection. Launch checks that a declared `instrument` is included
-in the available runtime identities. Mentioning a solver only in the question
-does not create a machine-checked solver requirement. Each automatic launch gets
-its own registry; preparing another study cannot change it. Existing studies
-retain their frozen tool bindings and methods policy when resumed.
+`launch` requires a unique `request_key` and starts the autonomous study from the
+saved brief and model settings. `stop` stops the active interactive turn.
 
-`launch` requires a unique `request_key` and uses the saved
-brief and model configuration, exactly as the browser does. It starts a real
-autonomous run. `stop` stops the interactive turn; study cancellation uses the
-existing study controls.
-
-The local HTTP counterparts are under `/api/workspace/`. Append
-`?workspace=WORKSPACE_ID` to every scoped request. `GET bootstrap` returns spaces,
-collections and conversations; `GET collection?id=PROJECT_ID` returns shared
-context. `POST workspaces`, `collections`, `delete-collection`, `assign-collection`,
-`rename-conversation` and `collection-file` create spaces, create/update/delete
-projects, change conversation membership or display names, and upload
-base64-encoded files. Existing conversation APIs keep
-their historical `project` names for compatibility. Mutations require the local
-control token, and read-only servers reject them.
+The local HTTP counterparts live under `/api/workspace/` with `?workspace=WORKSPACE_ID`:
+`GET bootstrap` returns spaces, collections, and conversations; `GET collection?id=PROJECT_ID`
+returns shared context; `POST workspaces`, `collections`, `delete-collection`,
+`assign-collection`, `rename-conversation`, and `collection-file` handle mutations
+(requiring the local control token and disabled on read-only servers).
 
 ## Interactive simulation history
 
@@ -195,28 +166,20 @@ Conversation links and figures can open saved files beyond the file pane's
 200-entry index.
 
 If an earlier solver run was launched as a command, open its monitor and choose
-**Move to Simulations**. **Move to Commands** reverses that classification. This
-changes where the job appears; its original request, files, execution status and
-file provenance remain intact. Shared project files remain labelled as shared,
-and moving a job does not establish scientific qualification.
+**Move to Simulations** (**Move to Commands** reverses it). This changes where
+the job is displayed while keeping its request, files, execution status, and
+provenance intact. Shared project files stay labeled as shared.
 
 ## Storage and deployment scope
 
-Personal retains the existing `artifacts/.workspace` and `artifacts/projects`
-locations. Additional workspaces live under `artifacts/workspaces/WORKSPACE_ID/`.
-Project metadata and shared files live in `.workspace/collections/PROJECT_ID/`.
-New workspaces start with separate settings; credentials are not copied from
-Personal. Installed software and native CLI logins can still be shared by the
-same operating-system account.
+Personal uses `artifacts/.workspace` and `artifacts/projects`; additional
+workspaces live under `artifacts/workspaces/WORKSPACE_ID/`. Project metadata and
+shared files live in `.workspace/collections/PROJECT_ID/`. New workspaces start
+with separate settings and do not copy credentials from Personal, though
+installed software and native CLI logins can be shared under the same OS account.
 
-Local workspaces organise trusted research; they are not security boundaries
-between mutually untrusted companies or agents. Use separate installations and
-OS/container identities where that boundary is required. The hosted service adds
-account-owned workspaces and projects with server-side ownership checks. Signed-in
-users can organize conversations and retrieve completed turns within each workspace;
-these are private to the account. Hosted shared project files are not enabled: upload
-scientific files in an individual conversation. See [hosted research](public-trials.md).
-
-Private device assets belong in these user-data locations or a private repository,
-not in a package example. The distributed examples and automated fixtures use
-generic inputs. Creating a workspace does not publish or upload its contents.
+Local workspaces organize trusted research and are not multi-tenant security
+boundaries; use separate OS or container accounts where isolation is required.
+The hosted service provides account-owned workspaces and projects with
+server-side access checks (upload files inside individual conversations on the
+hosted service). See [hosted research](public-trials.md).

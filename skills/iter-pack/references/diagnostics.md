@@ -10,10 +10,9 @@ simjecture doctor --profile iter-pack
 ```
 
 The GUI provides **Research tools → ITER pack · diagnostics & data → Install**.
-Installation is deterministic operator tooling, independent of the chosen LLM.
-The readiness check runs in the selected execution backend and retains plots and
-JSON beneath `.runtime/deployment/preflights/iter-pack-1.0/`. The **Run demo** GUI
-button repeats it. The selected DeepSeek Flash agent can then prepare studies.
+The readiness check runs in the configured execution backend and saves plots and
+JSON under `.runtime/deployment/preflights/iter-pack-1.0/`. Use the **Run demo**
+button to re-run it; any configured agent can then prepare studies.
 
 Prerequisites: Linux, git, and a C compiler for the two pinned CHERAB extensions.
 System Python 3.11/3.12 with venv/pip is used when available; otherwise the
@@ -34,30 +33,29 @@ To run manually on the host, change to a fresh output directory and execute:
 /path/to/.runtime/iter-pack-1.0/bin/python /path/to/skills/iter-pack/examples/diagnostics_demo.py
 ```
 
-## Interfaces and known boundaries
+## Interfaces and usage notes
 
-- CHERAB represents distributions, emitting plasma, atomic models and observers.
-  Raysect traces light through geometry. A density/temperature array alone is not
-  a camera signal: supply spatial interpolation, emission physics and optics.
+- CHERAB models distributions, emitting plasma, atomic models, and observers;
+  Raysect traces rays through geometry. Building a synthetic camera signal
+  requires spatial interpolation, emission physics, and optics in addition to
+  density and temperature arrays.
 - The offline continuum example uses CHERAB's free-free model. Line radiation,
-  charge exchange and other ADAS-dependent models require the relevant atomic
-  data. Fetch and record them during preparation; do not assume a network-enabled
-  research sandbox or silently replace missing line emission by continuum.
-- `imas.IDSFactory('3.39.0')` builds DD3 structures; open **both** writer and reader
-  `imas.DBEntry(..., dd_version='3.39.0')` with that version. DD4 defaults do not
-  automatically convert DD3 data across the major version boundary.
-- CHERAB-IMAS bolometer geometry needs DD4.1+. `datasets.bolometer_moc()` creates
-  upstream mock data offline; `load_bolometers(path, parent=world)` constructs its
-  three five-channel cameras. This is not ITER's actual instrument geometry.
-- CHERAB-ITER has compiled JOREK geometry functions. `py_fourier_mode` accepts
-  **degrees**, unlike many NumPy trigonometric functions. Its database examples
-  default to `/work/imas/shared/...` or UDA: public source does not grant database
-  access. Use explicitly available datasets and geometry.
-- IMAS structural validation does not certify physics. `imas-validator` supports
-  configurable validation rules; use only rules relevant to the chosen IDS/model.
-- For stochastic camera/tomography work, vary ray samples and report uncertainty;
-  preserve the observation matrix and reconstruction regularization. A visually
-  convincing reconstruction is not evidence of uniqueness.
+  charge exchange, and other ADAS-dependent models require the matching atomic
+  data files staged locally before running offline.
+- `imas.IDSFactory('3.39.0')` builds DD3 structures; open **both** writer and
+  reader with `imas.DBEntry(..., dd_version='3.39.0')`, since DD4 defaults do
+  not automatically convert DD3 data.
+- CHERAB-IMAS bolometer geometry requires DD4.1+. `datasets.bolometer_moc()`
+  generates upstream mock data offline (three five-channel cameras via
+  `load_bolometers(path, parent=world)`) rather than full ITER hardware geometry.
+- CHERAB-ITER's compiled JOREK geometry function `py_fourier_mode` accepts
+  **degrees** rather than radians. Its upstream database examples default to
+  `/work/imas/shared/...` or UDA; point scripts to locally available datasets.
+- `imas-validator` checks IMAS schema structure with configurable rule sets
+  tailored to your target IDS.
+- For Monte Carlo camera and tomography workflows, vary ray sample counts,
+  report sampling uncertainty, and record the observation matrix and
+  regularization settings.
 
 ## Upstream material
 
@@ -68,8 +66,7 @@ To run manually on the host, change to a fresh output directory and execute:
 - https://github.com/iterorganization/IMAS-Python
 - https://github.com/iterorganization/IMAS-Validator
 
-CHERAB-IMAS exposes public sample datasets through `datasets.iter_solps()`,
-`iter_jorek()`, and `iter_jintrac()`. These fetch files from Zenodo and cache them;
-check size and provenance first. Analysing these files does not mean we ran their
-originating solvers. Upstream public APIs, docstrings and examples are the agent
-interface; no dedicated solver-agent MCP integration was found in this inspection.
+CHERAB-IMAS provides public sample datasets (`datasets.iter_solps()`,
+`iter_jorek()`, and `iter_jintrac()`) fetched from Zenodo and cached locally
+(check archive sizes and provenance before downloading). Work with these tools
+directly through their upstream Python APIs, docstrings, and examples.

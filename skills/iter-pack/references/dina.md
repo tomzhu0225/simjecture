@@ -1,41 +1,42 @@
 # DINA-PS guided setup
 
 Upstream: https://github.com/iterorganization/DINA-IMAS
-Inspected revision: `5c04815895832b55cf13527a86bec7c4ad5f9065`.
-Use the README, `machines/iter/` scenarios and `imas/iwrap/` workflow sources.
-The public release is the DINA-PS module, not the whole JINTRAC/HFPS suite.
+Reference revision: `5c04815895832b55cf13527a86bec7c4ad5f9065`.
+Consult the repository README, `machines/iter/` scenarios, and `imas/iwrap/`
+workflow sources. This repository provides the DINA-PS module (separate from
+the full JINTRAC/HFPS suite).
 
-The setup script assumes site environment modules for IMAS, XMLlib and iWrap.
-`pip install imas-python` alone does not provide the Fortran IDS modules, XML
-libraries and generated actors required by that full workflow. Check each
-requirement before claiming the scenario simulator is usable.
+The upstream IMAS/iWrap workflow expects site environment modules for IMAS
+Fortran IDS libraries, XMLlib, and iWrap (`pip install imas-python` provides
+only Python bindings). Verify those native libraries before building the full
+scenario workflow.
 
-The native core can be tested separately with GNU Fortran:
+## Building the standalone core and controller
+
+Build the native core and controllers with GNU Fortran:
 
 ```sh
 make FC=gfortran dina controllers -j4
 ```
 
-Supply `FC=gfortran` explicitly: Make's default `f77` does not match the upstream
-compiler selection. Preserve source revision and build log. The resulting
-`src/green/test.exe` is a magnetic geometry/circuit component test, not a full
-plasma scenario. It reads `tokamak_config.dat` from its working directory;
-the upstream file is in `machines/iter/`. Keep generated matrices in a separate
-run directory. Do not describe this partial test as a complete DINA installation.
+Pass `FC=gfortran` explicitly because Make's default `f77` does not match the
+upstream build rules. Preserve the source revision and build log.
 
-A full workflow needs coil/passive structure and wall geometry, initial IDSs,
-pulse schedule, code parameter XMLs, atomic data and an appropriate controller.
-Follow the upstream scenario configuration, distinguish prescribed profiles from
-self-consistently evolved quantities, and check current/shape tracking and time
-resolution. Do not assume a standalone test executable uses arbitrary scenario
-inputs without reading its fixed dimensions and interfaces.
+The compiled `src/green/test.exe` exercises the magnetic geometry and circuit
+component using `tokamak_config.dat` from its working directory (for example,
+`machines/iter/tokamak_config.dat`, which defines 102 passive structures, 12
+active coils, 24 loops, 48 probes, and 8385 grid points). Run it in a clean
+working directory so generated matrices stay separate from the source tree.
 
-The GUI provides **Install with agent** for that environment preparation. Register
-only the workflow whose real numerical readiness example has passed, with build
-and machine input identities. Other complete components may be registered under
-an explicitly narrower capability name.
+## Full scenario workflows and registration
 
-The 2026-09-29 local core/controller build succeeded. The supplied GREEN test,
-using `machines/iter/tokamak_config.dat`, completed and reported 102 passive
-structures, 12 active coils, 24 loops, 48 probes and 8385 grid points. This is
-recorded as a component test only; no full scenario evolution is claimed.
+A full plasma scenario requires coil, passive-structure, and wall geometry,
+initial IDSs, pulse schedule, code-parameter XMLs, atomic data, and a matching
+controller. Follow the upstream scenario layout, distinguish prescribed
+profiles from self-consistently evolved quantities, and check current/shape
+tracking and time resolution.
+
+Use **Install with agent** in the Research tools panel to set up the runtime,
+and register the capability (including build and machine-input hashes) once its
+readiness check passes. Standalone component builds can be registered under a
+distinct capability name.

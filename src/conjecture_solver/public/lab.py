@@ -47,7 +47,7 @@ with zipfile.ZipFile(io.BytesIO(data)) as z:
                       "bytes":target.stat().st_size})
 metrics={k:response[k] for k in ("returncode","stop_reason","seconds","stdout","stderr","missing")}
 result={"tool":"project-command","name":request["name"],"kind":request["kind"],"parameters":{},
-        "scope":"Agent-authored command and analysis; independent review is separate.",
+        "scope":"Custom workspace command",
         "metrics":metrics,"files":files,
         "confinement":{"uid":response["uid"],"landlock_abi":response["landlock_abi"],
                        "executor_revision":response.get("executor_revision")}}
@@ -84,7 +84,7 @@ class HostedLab:
 
     def read(self, name, start_line=1, lines=200):
         if not start_line >= 1 or not 1 <= lines <= 400:
-            raise ValueError("Read a bounded line range")
+            raise ValueError("start_line must be >= 1 and lines must be 1–400")
         if Path(name).is_absolute():
             path = Path(name).resolve()
             roots = [Path(r).resolve() for r in self.settings.get("source_roots", [])]
@@ -116,7 +116,7 @@ class HostedLab:
         ) >= self.settings.get("experiments_per_job", 6):
             return {"status": "simulation_allowance_reached", "remaining_experiments": 0}
         if not isinstance(command, str) or not 1 <= len(command) <= 12000:
-            raise ValueError("Use a bounded command")
+            raise ValueError("Command must be 1–12,000 characters")
         if (
             not isinstance(timeout, (int, float))
             or isinstance(timeout, bool)
@@ -137,7 +137,7 @@ class HostedLab:
             ]
         )
         if not isinstance(names, list) or len(names) > 4096:
-            raise ValueError("Use a bounded list of input files")
+            raise ValueError("At most 4,096 input files are allowed")
         for filename in names:
             source = self.path(filename)
             if not source.is_file():
@@ -204,11 +204,7 @@ class HostedLab:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
         result["experiment"] = record["id"]
-        result["workspace_note"] = (
-            "Each command starts in a fresh scratch directory populated from project inputs. "
-            "Only declared outputs return to the persistent project. Combine unpacking and "
-            "analysis in one command, or declare extracted files as outputs to use them later."
-        )
+        result["workspace_note"] = "Fresh scratch directory; only declared outputs persist."
         result["status"] = (
             "succeeded"
             if result["metrics"]["returncode"] == 0

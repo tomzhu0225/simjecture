@@ -1,10 +1,11 @@
 # Build material EOS tables
 
-Simjecture exposes two complementary Research tools. **Frankfurt FEOS** evaluates
-native electron/ion thermodynamics. **Material EOS builder** constructs a table
-from an explicit model profile and exports an EOS-only FLASH IONMIX4 file. The
-EOS skill guides model selection, parameter provenance and validation for both.
-Neither tool calculates opacity.
+Simjecture provides two EOS tools in **Research tools**: **Frankfurt FEOS**
+evaluates electron and ion QEOS thermodynamics directly, and **Material EOS
+builder** constructs tables from a model profile and exports FLASH IONMIX4
+thermodynamic files (pair with Optab or another opacity tool when radiative
+opacity is needed). The EOS skill guides model selection, parameter provenance,
+and validation for both.
 
 ## Install and inspect the profiles
 
@@ -19,28 +20,25 @@ uv run simjecture doctor --profile material-eos
 
 The builder has an independent managed runtime containing FEOS 16.7, NumPy,
 SciPy and the model code. Installation verifies the upstream archive and runs
-an aluminium interface probe through the execution sandbox. This establishes
-that the interface works, not that a material model is physically qualified.
-The separate direct-query tool remains available as `simjecture install feos`.
+an aluminium smoke test to verify the runtime interface. Direct FEOS queries
+remain available via `simjecture install feos`.
 
-Two profiles are initially included:
+Two profiles are included:
 
-| Profile | Model and status |
+| Profile | Model and notes |
 | --- | --- |
-| `native-feos` | Native FEOS QEOS, using an explicitly supplied material database and ID. Material validity depends on those inputs and the chosen state domain. |
-| `tin-ding-2026-reconstruction` | Research reconstruction of the tin paper, with raw FEOS Thomas–Fermi electrons and separately implemented ionic and bonding terms. Reference calibration repairs the inconsistent low-density parameters; it is not an exact reproduction of the printed coefficients. |
+| `native-feos` | Native FEOS QEOS using a supplied material database and material ID. |
+| `tin-ding-2026-reconstruction` | Research reconstruction of the tin paper using FEOS Thomas–Fermi electrons with separate ionic and bonding terms, calibrated to resolve inconsistent low-density parameters. |
 
 The tin recipe records the [source paper](https://doi.org/10.1063/5.0350372),
-all parameters, reconstruction choices and limitations. Paper-specific data
-live in versioned profiles outside the general skill. The code does not include
-the paper PDF or third-party FEOS source/data in the source distribution.
+parameters, reconstruction choices, and limitations. Paper-specific data live in
+versioned profiles outside the general skill.
 
 ## Choose inputs and build
 
 Provide a JSON grid containing strictly increasing positive arrays
-`density_g_cm3` and `temperature_K`, with at least two values in each.
-Select its range and resolution for the intended simulation. The builder
-does not choose a scientific domain automatically.
+`density_g_cm3` and `temperature_K`, with at least two values in each, sized for
+the target simulation.
 
 For the native model, supply a material database and a four-digit material ID:
 
@@ -51,10 +49,9 @@ For the native model, supply a material database and a four-digit material ID:
   --grid grid.json --output native-eos-output
 ```
 
-Here `1234` is a placeholder for an entry in your database, not an included
-material prescription. The exporter checks the selected entry and currently
-supports pure elements only. Keep material inputs and their parameter sources
-with the experiment record.
+Replace `1234` with an entry ID from your database. The exporter validates the
+selected entry and currently supports pure elements only. Keep material inputs
+and their parameter sources with the experiment record.
 
 For the tin reconstruction:
 
@@ -90,22 +87,18 @@ profile uses thermal TF electron increments relative to the same-density
 zero-temperature state and assigns the cold remainder to ions. The metadata
 records this distinction. Constant component energy shifts make the exported
 energies positive; account for these shifts when initializing by energy.
-This component partition does not independently qualify two-temperature physics.
 
 The default rejects nonfinite quantities, invalid ionization, nonpositive bulk
 modulus or component heat capacity, negative component pressure, and energy
-nonmonotonicity. An explicit `--allow-unstable` permits a research export with
-recorded domain failures, but cannot bypass finite-value or ionization checks.
-This option does not establish that FLASH can evolve those states physically.
+nonmonotonicity. Pass `--allow-unstable` to export tables with recorded
+thermodynamic-domain warnings for diagnostic inspection while still rejecting
+nonfinite values or invalid ionization.
 
 IONMIX4's finite precision can flatten adjacent energy values. The optional
 `--coarsen-temperature-grid` removes temperature columns only when the model's
 energies already increase strictly; it preserves endpoints and records every
-removed temperature. It cannot repair physical energy nonmonotonicity.
+removed temperature.
 
-Generation and format readback are distinct from FLASH validation. Test the
-actual target FLASH reader, interpolation, energy-to-temperature inversion and
-solver over the required domain. The parameter fragment must use a species
-compiled into your application, and the table supplies no radiative opacity.
-Compare the selected model against independent material data before using it
-for scientific conclusions.
+Before production runs, test the exported table in your target FLASH build
+(species name, interpolation, and energy-to-temperature inversion) and validate
+the EOS model against reference material data.

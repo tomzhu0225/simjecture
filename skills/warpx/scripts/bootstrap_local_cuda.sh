@@ -3,8 +3,8 @@ set -euo pipefail
 export PYTHONNOUSERSITE=1
 
 # Reproduce the non-MPI 2D CUDA + openPMD WarpX runtime on a Linux/WSL host.
-# The source tree is intentionally supplied by the caller: deployments must
-# pin and audit the WarpX release rather than downloading an implicit branch.
+# Automatically fetches the pinned WarpX 26.07 commit unless --source is given
+# (which must match the same pinned commit).
 
 usage() {
     echo "usage: $0 [--source WARPX_SOURCE] [--jobs N] [--arch N]" >&2

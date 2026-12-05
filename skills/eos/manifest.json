@@ -6,7 +6,7 @@
     "feos-16.7",
     "material-eos-0.1"
   ],
-  "description": "Commission user-installed equation-of-state generators and evaluators; record model identity and validity limits",
+  "description": "Run and evaluate EOS models (atoMEC, Singularity-EOS, M-ANEOS, Frankfurt FEOS, and material EOS table builder)",
   "entrypoint": "SKILL.md",
   "name": "eos",
   "schema_version": "0.1.0",

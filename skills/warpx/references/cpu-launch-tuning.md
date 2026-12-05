@@ -1,36 +1,30 @@
 # Local CPU launch tuning
 
-Use this resource only to tune execution of an already authored program. It
-must not supply physical parameters, expected outcomes, acceptance thresholds,
-or a benchmark problem. Benchmark the exact frozen program and argument list
-selected within the active campaign.
+Use this guide to benchmark OpenMP thread counts and affinity for a frozen
+WarpX PICMI program and argument list.
 
 ## Guard MPI first
 
-Query the loaded AMReX library:
+Query the loaded AMReX library before launching under MPI:
 
 ```bash
 python -c "import amrex.space2d as a; print(a.Config.have_mpi, a.Config.have_omp)"
 ```
 
-Use `mpiexec` only when `have_mpi` is true. The presence of an MPI launcher or
-MPI environment variables is insufficient. With a non-MPI AMReX wheel,
-`mpiexec -n N python run.py` starts independent simulations that can waste
-resources and overwrite the same files.
+Use `mpiexec` only when `have_mpi` is `True`. On a non-MPI AMReX wheel,
+`mpiexec -n N` launches independent duplicate runs that overwrite the same
+files.
 
-## Benchmark contract
+## Benchmark procedure
 
-- Pass the candidate program's complete argument list after `--`. The harness
-  forwards it unchanged and varies only the OpenMP environment.
-- Require at least one nonempty, program-produced completion or validation
-  artifact with `--required-path`. Choose that artifact in the active campaign;
-  the tuning harness does not define scientific success.
-- Use enough work to make initialization a small fraction of elapsed time.
-- Hold program source, arguments, random-seed policy, output cadence, and input
-  data fixed across thread cases.
-- Set math-library threads to one to prevent nested oversubscription.
-- Treat a zero exit status as necessary but not sufficient; inspect the
-  required validation artifacts before adopting a launch configuration.
+- Pass the program's exact argument list after `--` (the harness varies only
+  the OpenMP environment) and require at least one nonempty completion artifact
+  via `--required-path`.
+- Size the workload so initialization is a small share of elapsed time, hold
+  source, arguments, random-seed policy, output cadence, and inputs fixed, and
+  set BLAS/OpenBLAS threads to 1 to avoid nested oversubscription.
+- Inspect the required validation artifacts alongside wall time before adopting
+  a thread setting.
 
 Run from the repository root with a fresh output directory:
 
@@ -44,11 +38,6 @@ Run from the repository root with a fresh output directory:
   -- <exact candidate-program arguments>
 ```
 
-Everything after `--` belongs to the candidate program. The harness writes
-per-run logs, `runs.csv`, and `summary.json`, including the exact argv and
-required-path checks.
-
-There is no portable default thread count, affinity, or AMReX block size.
-Rebenchmark after changing the executable, program, arguments, grid,
-distributions, interactions, diagnostics, host, or runtime build. Prefer the
-fastest case that preserves the candidate program's own validation results.
+The harness writes per-run logs, `runs.csv`, and `summary.json`. Rebenchmark
+when changing the executable, program, grid, distributions, interactions,
+diagnostics, or host.

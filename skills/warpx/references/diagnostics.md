@@ -64,13 +64,11 @@ can yield uninitialized values without a useful exception.
 
 ## Strict 2D XZ coordinate and periodicity contract
 
-For every 2D XZ scientific analyzer, materialize
-`examples/openpmd_xz_reader.py` or implement and test the same invariants. Do
-not infer array order from a component name or expected grid shape. In the
-pinned runtime, WarpX normally writes native mesh arrays in record-declared
-`["z", "x"]` order, so an array with shape `(nz, nx)` must be indexed as
-`field[iz, ix]`. A transposed or differently labelled record must be permuted
-from `mesh_record.axis_labels` into the explicit target convention `(z, x)`.
+For every 2D XZ analyzer, reuse `examples/openpmd_xz_reader.py` (or enforce
+the same invariants). In WarpX 26.07, native mesh arrays are written in
+record-declared `["z", "x"]` order (`shape == (nz, nx)`, indexed as
+`field[iz, ix]`). Permute any differently labeled record using
+`mesh_record.axis_labels` into `(z, x)`.
 
 Grid metadata belongs to the mesh record; staggering and units belong to the
 record component. For each native axis `a`, construct SI coordinates as
@@ -106,31 +104,14 @@ Before commissioning an analyzer, test at least:
 - a synthetic multi-island or noisy field that challenges the declared
   topology filter.
 
-`finite`, `grid_consistent`, and `xpoint_located` booleans are insufficient if
-they merely restate that code returned values. Evidence-stage analyzer
-contracts should validate numeric coordinate bounds, native axis labels,
-component positions, the synthetic root locations, and at least one audited
-estimator value from a commissioning field.
+Record numeric coordinate bounds, native axis labels, component positions,
+synthetic root locations, and audited estimator values alongside boolean flags
+in your JSON summary.
 
-Choose outputs prospectively from the observable and falsifier. Record units,
-component names, spatial selection, mode projection, time window, filtering,
-normalization, and uncertainty calculation. A visually plausible plot is not a
-defined estimator. When practical, derive the same physical quantity through
-two genuinely different diagnostic paths and test their agreement.
-
-For a reconnected-flux rate, freeze the flux orientation and expected physical
-growth direction as part of that contract. Retain the signed fitted slope and
-require it to have the predeclared transfer direction before reporting its magnitude.
-Do not apply `abs` to an unconstrained slope: decay of previously reconnected
-flux, resistive relaxation, or island collapse would otherwise be relabelled as
-positive flux transfer. Report the signed slope, direction check, fit residual,
-and the independent electric-field estimate together.
-
-Output completeness, finite values, expected iteration indices, and nonempty
-particle/mesh records are execution-health checks. Conservation, convergence,
-statistical reproducibility, and agreement with an analytic limit are
-scientific commissioning checks. Neither category should be inferred from a
-zero process exit code.
+For signed flux-transfer rates, fix the flux orientation and expected growth
+direction upfront and check the signed slope rather than taking `abs(...)`
+(which can mask decay or relaxation as positive transfer), reporting slope,
+fit residual, and an independent electric-field estimate together.
 
 ## Reduced energy accounting
 
@@ -142,13 +123,11 @@ per-species totals and then mean-energy columns. Do not sum the species totals
 again with `total(J)`, and do not mistake a decline in field energy alone for
 loss of total energy.
 
-For the pinned single-level schema, materialize
-`scripts/reduced_energy_budget.py` and run it with the field and particle files
-instead of reimplementing column selection. The script selects totals by exact
-realized header labels, verifies aligned step/time rows and finite values, and
-fails on an unknown schema. Never replace its selection with slices such as
-`field[:, 2:].sum(...)` or `particle[:, 2:].sum(...)`; those silently add total
-columns to the components they already contain.
+For the single-level schema, copy `scripts/reduced_energy_budget.py` into your
+workspace and run it on the field and particle files instead of slicing columns
+manually (it selects totals by exact header label, verifies step/time alignment
+and finite values, and rejects unknown schemas so `field[:, 2:].sum(...)`
+cannot double-count totals with component columns).
 
 For a closed, source-free calculation, first assert that the field and particle
 rows have identical step/time coordinates, then form the budget explicitly:
@@ -162,16 +141,10 @@ total = field[:, 2] + particle[:, 2]
 relative_drift = (total[-1] - total[0]) / abs(total[0])
 ```
 
-Report the field, particle, and combined histories together so energy transfer
-cannot be confused with non-conservation. If the model has absorbing or open
-boundaries, external fields or sources, collisions, radiation, particle
-injection/removal, or another energy channel, add the corresponding boundary
-flux/work/source terms before calling the result a total-energy balance. For
-AMR or a different diagnostic schema, derive the non-overlapping total from the
-realized headers and documented semantics instead of assuming column 2 has the
-same meaning. The bundled script intentionally rejects those schemas until their
-non-overlap semantics are explicit. Preserve the analysis program and its
-component table; a prose claim of conservation is not a commissioning check.
+Report field, particle, and combined histories together, adding boundary
+fluxes, external work, collisions, radiation, or particle sources for open
+systems. For AMR or custom schemas, verify non-overlapping totals from the
+actual file headers before summing.
 
 For in-situ access in the pinned runtime, `simulation.fields` exposes the
 MultiFab registry. Fetch vector fields by registry name, physical component

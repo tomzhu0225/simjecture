@@ -34,7 +34,7 @@ def main() -> int:
     parser.add_argument(
         "--offline-ai-fixture",
         action="store_true",
-        help="use the deterministic exact-scope CI batch; this is not a live model result",
+        help="Use the deterministic offline fixture strategy instead of a strategy file",
     )
     parser.add_argument(
         "--warpx-python",

@@ -76,7 +76,7 @@ class GitHubLogin:
 
     def authorization(self, owner):
         if not self.ready():
-            raise ValueError("GitHub sign-in is being configured")
+            raise ValueError("GitHub sign-in is not configured")
         if self.store.account(owner):
             raise ValueError("Sign out before changing accounts")
         state, verifier = self.store.oauth_start(owner)

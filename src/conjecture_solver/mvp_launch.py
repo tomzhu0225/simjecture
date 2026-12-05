@@ -39,9 +39,9 @@ DSH_SESSION_ID_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
 # Historical engine values remain readable in archived launch records.
 ReasoningEngine = Literal["native", "dsh"]
 REMOVED_WORKFLOW_MESSAGE = (
-    "Classical/MVP, DSH, structured and frontier workflows have been removed. "
-    "Start a new minimal study with 'simjecture study' or the workspace. "
-    "Existing records remain readable; resume older workflows with their original version."
+    "Legacy workflow formats have been removed. "
+    "Start a new study with 'simjecture study' or in the workspace; "
+    "existing records remain readable."
 )
 
 
@@ -476,7 +476,7 @@ def request_verified_pause(
         return control_native(run_directory, "pause")
     record = load_supervisor_record(run_directory)
     if record is None or not process_identity_matches(record):
-        return "no verified running process; nothing to pause"
+        return "No running study to pause."
     write_control(run_directory, ControlCommand.PAUSE, source=source)
     return "pause requested at the next action boundary"
 
@@ -508,7 +508,7 @@ def request_graceful_cancel(
     """
 
     if not process_identity_matches(identity):
-        return "process identity does not match; no signal sent"
+        return "Study process is no longer running."
     _cancel_active_campaign_jobs(
         identity,
         wait_interrupt_seconds=wait_interrupt_seconds,
@@ -520,13 +520,13 @@ def request_graceful_cancel(
     elif _wait_for_exit(identity, wait_interrupt_seconds, sleep=sleep):
         result = "interrupted"
     elif not process_identity_matches(identity):
-        result = "process identity changed after interrupt; no further signal sent"
+        result = "Study process exited after interrupt."
     elif not _signal_verified(identity, signal.SIGTERM):
         result = "interrupted"
     elif _wait_for_exit(identity, wait_terminate_seconds, sleep=sleep):
         result = "terminated"
     else:
-        result = "cancel requested; process still running"
+        result = "Cancel requested; waiting for process to stop."
     # Close the small race in which a worker handshake became durable between
     # the first job scan and the supervisor signal.
     _cancel_active_campaign_jobs(

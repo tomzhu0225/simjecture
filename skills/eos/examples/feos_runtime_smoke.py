@@ -1,4 +1,4 @@
-"""Permanently non-evidentiary interface check using FEOS's upstream aluminium deck."""
+"""Runtime smoke check for Frankfurt FEOS using the upstream aluminum deck."""
 
 from __future__ import annotations
 

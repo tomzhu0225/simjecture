@@ -49,21 +49,18 @@ that supports an exact zero-temperature reference. Do not approximate that
 reference by sending zero through this positive-temperature native query API,
 or add native corrected-electron bonding a second time.
 
-The independently authored adapter calls `FEOS_Get_EOS_All` exclusively. In the
-16.7 source, the task-selecting `FEOS_Get_EOS` switch lacks `break` statements,
-so it must not be used to retrieve a component. Some upstream errors call
-`exit(0)`. An exit guard changes premature termination into a nonzero failure;
-finite-value and composition checks also run before successful completion.
+The adapter calls `FEOS_Get_EOS_All` exclusively because `FEOS_Get_EOS` in
+FEOS 16.7 omits `break` statements in its task-selection switch. An exit guard
+converts premature upstream `exit(0)` error paths into nonzero failures and
+verifies finite values and component sums before exiting.
 
-This adapter does not enable Maxwell construction or the optional soft-sphere
-cold-curve replacement. Expanded low-temperature states can therefore be
-metastable or unstable. Preserve negative pressures and numerical failures in
-diagnostics; exclude them from any material domain that requires stable states.
-Positive heat capacity alone does not establish physical validity.
+Maxwell construction and soft-sphere cold-curve replacement are disabled, so
+expanded low-temperature states can be metastable or return negative pressures;
+preserve those diagnostics and filter them out when a stable-state domain is
+required.
 
 Source: Faik, Tauschwitz and Iosilevskiy, *Computer Physics Communications* 227
 (2018), 117–125, [doi:10.1016/j.cpc.2018.01.008](https://doi.org/10.1016/j.cpc.2018.01.008).
-The source archive includes the 16.7 manual. Its original design range is
-`1e-7 <= rho/rho_ref <= 1e6` and `1e-4 <= T_eV <= 1e6`; these are not a
-material-specific accuracy guarantee. Lower numerical floors in the code do
-not justify extrapolation beyond the assessed physical domain.
+The FEOS 16.7 manual specifies a nominal design range of
+`1e-7 <= rho/rho_ref <= 1e6` and `1e-4 <= T_eV <= 1e6`; verify material-specific
+accuracy within your target regime before extrapolating.

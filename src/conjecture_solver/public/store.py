@@ -260,7 +260,7 @@ class Store(Identities):
         reference_context=None,
     ):
         if not self.capacity_available():
-            raise CapacityUnavailable("Trial storage is temporarily full")
+            raise CapacityUnavailable("Hosted storage is temporarily full")
         identifier = secrets.token_hex(16)
         with self.connect(write=True) as db:
             visitor = db.execute("SELECT * FROM visitors WHERE id=?", (owner,)).fetchone()
@@ -307,9 +307,9 @@ class Store(Identities):
             if active:
                 raise LimitReached("Finish or cancel your current investigation first")
             if daily_jobs is not None and daily >= daily_jobs:
-                raise LimitReached("Daily free investigation allowance reached")
+                raise LimitReached("Daily investigation limit reached")
             if queued >= max_queue:
-                raise LimitReached("The trial queue is full; please return later")
+                raise LimitReached("The queue is full; please try again later")
             db.execute(
                 "INSERT INTO jobs(id,owner,mode,hypothesis,status,created,wall_seconds"
                 ",project,quota_key,action,privileged,study_brief,reference_context) "
@@ -392,7 +392,7 @@ class Store(Identities):
                 "UPDATE jobs SET status='running',started=?,deadline=? WHERE id=?",
                 (now, now + row["wall_seconds"] if row["wall_seconds"] else None, row["id"]),
             )
-        self.event(row["id"], "started", {"message": "Execution budget starts now"})
+        self.event(row["id"], "started", {"message": "Run started"})
         return self.job(row["id"])
 
     def update(self, identifier, *, expected_status=None, **fields):
@@ -466,20 +466,20 @@ class Store(Identities):
             if not job or job["cancel_requested"] or job["status"] != "running":
                 raise LimitReached("Investigation stopped")
             if job["deadline"] is not None and now >= job["deadline"]:
-                raise LimitReached("Execution time reached")
+                raise LimitReached("Time limit reached")
             used = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(input_tokens+output_tokens),0) "
                 "FROM requests WHERE job=?",
                 (identifier,),
             ).fetchone()
             if not job["privileged"] and (used[0] >= per_job or used[1] >= token_limit):
-                raise LimitReached("Investigation model budget reached")
+                raise LimitReached("Model budget reached for this run")
             if (
                 db.execute("SELECT COUNT(*) FROM requests WHERE created>=?", (day,)).fetchone()[0]
                 >= daily
                 and not job["privileged"]
             ):
-                raise LimitReached("Shared daily model allowance reached")
+                raise LimitReached("Shared daily model limit reached")
             if (
                 db.execute("SELECT COUNT(*) FROM requests WHERE created>?", (now - 60,)).fetchone()[
                     0

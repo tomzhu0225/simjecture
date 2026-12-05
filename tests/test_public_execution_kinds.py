@@ -156,10 +156,12 @@ def test_browser_custom_setup_and_isolated_command_outputs(app):
             page.goto(origin)
             page.locator("[data-example]").nth(2).click()
             playwright.expect(page.locator("#first-request")).to_have_value(
-                re.compile(r"10-minute autonomous research.*within 1%")
+                re.compile(r"10-minute autonomous research.*stiff oscillator")
             )
             playwright.expect(page.locator(".home-modes")).to_contain_text("Interactive")
-            playwright.expect(page.locator(".home-modes")).to_contain_text("independent review")
+            playwright.expect(page.locator(".home-modes")).to_contain_text(
+                "reviews the evidence independently"
+            )
             assert page.locator(".setup-strip").count() == 0
             page.locator('[data-view="benchmarks"]').click()
             page.locator("#benchmark-leaderboard tbody tr").first.wait_for()
@@ -202,7 +204,9 @@ def test_browser_custom_setup_and_isolated_command_outputs(app):
             choice.select_option("custom-study")
             dialog.get_by_role("button", name="Prepare in chat", exact=True).click()
             playwright.expect(dialog).not_to_be_visible()
-            playwright.expect(page.locator("#chat-input")).to_have_value(re.compile("custom study"))
+            playwright.expect(page.locator("#chat-input")).to_have_value(
+                re.compile(r"custom .*study")
+            )
             playwright.expect(page.locator('#study-navigation [aria-current="page"]')).to_have_text(
                 "Conversation"
             )

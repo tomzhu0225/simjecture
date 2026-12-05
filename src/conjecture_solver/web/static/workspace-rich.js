@@ -79,7 +79,7 @@ window.WorkspaceRich = (() => {
     link.append(img);
     node.append(link);
     const label = document.createElement("figcaption");
-    SimjectureI18n.content(label, caption || source);
+    SimjectureI18n.content(label, caption || source.split("?")[0].split("/").pop() || source);
     node.append(label);
     return node;
   }

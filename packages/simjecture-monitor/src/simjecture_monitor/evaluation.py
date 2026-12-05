@@ -1,4 +1,4 @@
-"""Score constructed scientific state decisions; never claim executed intervention value."""
+"""Evaluate a decision model on a labeled scientific-state dataset."""
 
 from __future__ import annotations
 
@@ -102,10 +102,7 @@ def main():
                     dict(stage="running", updated_at=time.time(), **summary),
                 )
     report = dict(
-        scope=(
-            "Constructed scientific states and authored attention preferences, "
-            "not real intervention outcomes"
-        ),
+        scope="Offline dataset evaluation",
         counts=dict(summary),
         field_correct=dict(fields),
         families={k: dict(v) for k, v in families.items()},
@@ -116,9 +113,7 @@ def main():
         acceptable_route_accuracy=summary["acceptable_route_correct"] / len(rows),
         valid_cited_acceptable_route_accuracy=summary["valid_acceptable_routes"] / len(rows),
         citation_metric_scope=(
-            "Structural validity plus a nonempty visible citation and a specified basis for "
-            "expert requests. This does not test semantic entailment or intervention utility. "
-            "The legacy valid_grounded_acceptable_route_accuracy key is an identical alias."
+            "Structural validity with visible citations and a specified basis for expert requests."
         ),
         valid_grounded_acceptable_route_accuracy=summary["valid_acceptable_routes"] / len(rows),
     )

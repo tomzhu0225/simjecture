@@ -7,7 +7,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
-    throw "Missing WSL. Follow docs/getting-started/installation.md to configure WSL2 and a Linux x86_64 distribution, then retry; this wrapper does not install WSL."
+    throw "Missing WSL. Configure WSL2 and a Linux x86_64 distribution (see docs/getting-started/installation.md), then retry."
 }
 $distributionKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
 if (-not (Test-Path -LiteralPath $distributionKey)) {
@@ -24,7 +24,7 @@ if (-not $distributionRecord) {
     throw "Selected WSL distribution not found. Run wsl --list --verbose and retry with -Distribution <existing-name>. Configure WSL2 first if none exist."
 }
 if ($distributionRecord.Version -ne 2) {
-    throw "QE setup requires an existing WSL2 distribution. Check wsl --list --verbose, configure WSL2 separately, then retry; this wrapper does not convert distributions."
+    throw "QE setup requires an existing WSL2 distribution. Run 'wsl --list --verbose' to check available distributions, then retry with -Distribution <name>."
 }
 $backingPath = $distributionRecord.BasePath
 if ($backingPath.StartsWith('\\?\')) { $backingPath = $backingPath.Substring(4) }

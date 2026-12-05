@@ -17,9 +17,9 @@ Common request, snapshot, supervisor and artifact protocol
 
 The shared protocol handles discovery, complete input snapshots, a frozen runner
 bundle, asynchronous execution, deadlines, cancellation, application process
-ownership and output hashes. Adapters supply model staging, operation validation
+ownership, and output hashes. Adapters supply model staging, operation validation,
 and native API calls. Product-specific geometry selections, parameter meanings,
-units and solver settings remain explicit.
+units, and solver settings are specified directly per operation.
 
 ## Discover and submit operations
 
@@ -31,9 +31,9 @@ simjecture windows describe --application cst
 simjecture windows describe --application solidworks
 ```
 
-Each adapter lists its operations, argument meanings, project types, runtime
-requirements and qualification limits. `check` loads an installed interface; it
-does not start a model or qualify a numerical result:
+Each adapter lists its operations, argument schemas, project types, and runtime
+requirements. `check` verifies that the installed application interface imports
+cleanly without starting a model:
 
 ```bash
 simjecture windows check --application cst \
@@ -41,9 +41,8 @@ simjecture windows check --application cst \
   --python '/mnt/c/Program Files (x86)/CST Studio Suite 2024/Opera/code/bin/python.exe'
 ```
 
-Native agents can read the `windows-applications` skill. API agents can discover
-and read it with `read_skill(name="windows-applications")`; this supplies interface
-guidance and does not grant Windows host execution permissions.
+Native agents can read the `windows-applications` skill, and API agents can load
+it with `read_skill(name="windows-applications")`.
 
 The common submission form selects an application and an operation. Arguments
 are a JSON object validated by that adapter before a job is allocated:
@@ -80,10 +79,10 @@ file hash before returning the list.
 
 ## Native CST scripts
 
-The `project.python` operation opens a copied CST project and executes an explicitly
+The `project.python` operation opens a copied CST project and executes a
 supplied trusted Python script using the installed CST APIs. This reaches modeling
-features beyond the structured magnetostatic recipe. It does not automatically
-launch a solver.
+features beyond the structured magnetostatic recipe and does not launch a solver
+unless your script calls one.
 
 The script receives `project`, `environment`, `work_directory`, `parameters`, and
 an initially empty `result` dictionary. Leave JSON-serializable observations in
@@ -148,87 +147,39 @@ simjecture windows submit --application solidworks \
 ```
 
 Dimension names must come from the actual part. Values are native API SI values:
-metres for lengths and radians for angles, irrespective of the model display
+meters for lengths and radians for angles, irrespective of the model display
 units. The adapter checks the rebuilt values and clears selections before export
 to avoid exporting only selected faces or bodies.
 
-Batch submission starts the selected `SLDWORKS.exe`, verifies its creation time
-and executable, and claims it in the supervisor's Windows Job Object before
-opening a model. The adapter waits for that PID's `SolidWorks_PID_<pid>` entry in
-the Windows Running Object Table. Generic COM activation can reuse an existing
-desktop session even with `DispatchEx`; the batch adapter never uses that route.
-Unreadable entries belonging to other COM objects are skipped. Temporary failures
-binding the owned process are retried within the startup deadline. Cancellation
-or failure terminates only the owned job.
-The adapter releases COM objects on their initialized thread. Read-only inspection
-connects to an existing session without taking process ownership or closing it.
+Batch submission launches a dedicated `SLDWORKS.exe` instance inside the
+supervisor's Windows Job Object and binds to that PID rather than attaching to an
+existing desktop session. Cancellation or timeout terminates only the owned batch
+process, leaving interactive desktop sessions untouched. Read-only `inspect`
+connects to an existing session without closing or taking ownership of it.
 
-Exports use `.step`, `.igs` and `.stl`; SOLIDWORKS may capitalize the STL suffix.
-The export list records the actual filenames, matching the hashed artifact
-inventory. Export failures include the native error and warning codes. See the
-vendor's [SaveAs reference](https://help.solidworks.com/2026/English/api/sldworksapi/SOLIDWORKS.Interop.sldworks~SOLIDWORKS.Interop.sldworks.IModelDocExtension~SaveAs.html)
-for conversion formats, active-document requirements and selection handling.
+Exports use `.step`, `.igs`, and `.stl` (SOLIDWORKS may capitalize `.STL`), and
+the export list records actual filenames matching the hashed artifact inventory.
+Export failures include native error and warning codes. See the vendor's
+[SaveAs reference](https://help.solidworks.com/2026/English/api/sldworksapi/SOLIDWORKS.Interop.sldworks~SOLIDWORKS.Interop.sldworks.IModelDocExtension~SaveAs.html)
+for conversion formats, active-document requirements, and selection handling.
 
-### Native commissioning
+Supported SOLIDWORKS scope covers self-contained `.sldprt` rebuilds and exports
+on desktop SOLIDWORKS; assembly staging and SOLIDWORKS Simulation are not yet
+supported.
 
-On 2026-10-19, the shared WSL client, detached Windows supervisor and frozen worker
-bundle were exercised with SOLIDWORKS 2025 revision 33.5.0, Windows Python 3.14.2
-and pywin32 312. Read-only inspection connected to an existing desktop session.
-A copied vendor `samples/tutorial/api/cube.sldprt` rebuilt and exported nonempty
-STEP, IGES and STL files in a distinct owned process, while the original desktop
-process remained open. Input and artifact hashes were checked through the common
-job protocol. Native models and desktop metadata remain in local commissioning
-records.
-
-This establishes native orchestration and part export. Geometric equivalence and
-numerical accuracy need separate validation. Contract tests cover SI dimension
-changes and failure cleanup; the native export commissioning used `dimensions_si: {}`. Validate the
-specific model, dimensions and exported geometry before relying on them. Assembly
-staging, SOLIDWORKS Simulation and other releases remain unqualified.
-
-## Adapter and protocol contract
-
-Each built-in adapter implements:
-
-- `describe()`: supported operations, units, project types and requirements;
-- `check(installation)`: load the native interface without starting a model;
-- `input_sources(project, script)`: map source files/directories to snapshot paths;
-- `validate(operation, arguments, inputs)`: reject unsupported or ambiguous tasks;
-- `execute(job, request, context)`: operate on `job/work`, close the owned
-  application and return a JSON object. Use `context["begin_external_activation"]`
-  before activating an external COM server and `context["claim_process"]` to adopt
-  its new PID before model access.
-
-Keep discovery, staging and validation importable on Linux without vendor packages.
-Native modules use Python 3.9-compatible stdlib code and import optional vendor/COM
-libraries only when needed. Register a new adapter in `windows_runtime.ADAPTERS`;
-its source then joins the complete per-job runtime bundle. A future COMSOL adapter
-can use its Java API or batch interface behind this contract. COMSOL execution is
-not implemented or advertised by the current registry.
+## Protocol and scope
 
 Requests use protocol `simjecture-windows/1` and bind the application, operation,
-arguments, input file inventory, complete native source bundle, selected Windows
-Python executable hash, creation time and timeout. The worker rejects added,
-removed or changed input/runtime files and verifies its writable copy before any
-application call. Terminal receipts bind `results.json`; that file contains the
-working output inventory and hashes. Historical CST terminal records remain
-readable through the lifecycle commands.
+arguments, input file inventory, frozen runner bundle, selected Windows Python
+hash, creation time, and timeout. The worker rejects modified input or runtime
+files before launching the application, and terminal receipts hash `results.json`
+and every output artifact. Historical CST records remain readable through the
+lifecycle commands.
 
-The native runner can be invoked directly by Windows Python; it does not import
-the Linux Simjecture package. The current client uses local WSL interoperability
-and Windows-drive job directories. Remote Windows transport, a governed
-`lab.run` execution pool, Windows CPU/RAM quotas and a persistent session API are
-outside this iteration. All jobs remain exploratory with `evidence_eligible=false`.
-
-## Validation
-
-`pytest tests/test_windows_applications.py tests/test_cst.py` covers the common
-protocol, complete input inventories, working-copy integrity, native-script
-dispatch, cancellation exit codes and mocked SOLIDWORKS operations.
-
-`python scripts/check_cst_windows.py` runs the shared native Windows process tests
-without vendor applications or additional packages. It includes a frozen-bundle
-fixture adapter executed through the real detached supervisor and worker. The
-fixture establishes orchestration behavior, not vendor API or solver accuracy.
-`--runner PATH` can select a packaged runner; the original `cst_windows.py`
-entrypoint remains covered separately for compatibility.
+The native runner executes directly under Windows Python without importing the
+Linux Simjecture package. Jobs run locally via WSL and Windows-drive job
+directories as exploratory runs (`evidence_eligible=false`); remote Windows
+hosts, `lab.run` execution pools, Windows CPU/RAM quotas, and persistent session
+APIs are not currently supported. To add a custom adapter, register it in
+`windows_runtime.ADAPTERS` implementing `describe`, `check`, `input_sources`,
+`validate`, and `execute`.

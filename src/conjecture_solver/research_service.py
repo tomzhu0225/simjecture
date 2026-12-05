@@ -1,8 +1,6 @@
-"""Experimental small evidence service for agent-owned investigations.
+"""Local evidence service for running sandboxed experiments, recording receipts, and reviews."""
 
-Native tools remain available. Recorded experiments use the existing numerical
-sandbox. This local API assumes cooperative same-account agents, not hostile ones.
-"""
+# This local API assumes cooperative same-account agents, not hostile ones.
 
 from __future__ import annotations
 
@@ -221,11 +219,11 @@ class ResearchService(
         if execution_backend not in {"bubblewrap", "proot-cooperative", "process-cooperative"}:
             raise ValueError("Unknown execution backend")
         if any(root.iterdir()):
-            raise ValueError(
-                "New minimal study requires an empty directory; never convert a campaign"
-            )
+            raise ValueError("A new study requires an empty directory; choose an unused path.")
         if not hypothesis.strip() or not _positive_finite_seconds(wall_seconds):
-            raise ValueError("Require a hypothesis and positive finite deadline")
+            raise ValueError(
+                "Provide a non-empty hypothesis and a positive finite wall-time budget."
+            )
         if report_reserve_seconds is not None and (
             not _positive_finite_seconds(report_reserve_seconds)
             or report_reserve_seconds >= wall_seconds

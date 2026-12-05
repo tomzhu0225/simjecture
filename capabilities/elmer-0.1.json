@@ -30,7 +30,7 @@
     "version": "0.1",
     "skill": "elmer",
     "executable_kind": "python-elmer",
-    "description": "Elmer FEM runtime for user-authored models, with ElmerGrid and optional conductor examples",
+    "description": "Elmer finite-element and multiphysics solver runtime with ElmerGrid",
     "preflight_resource": "examples/health_check.py",
     "preflight_result": "elmer_health.json",
     "preflight_checks": [

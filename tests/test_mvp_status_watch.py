@@ -51,7 +51,7 @@ def test_status_json_and_human_output(tmp_path: Path, capsys) -> None:
     human_args = build_parser().parse_args(["status", str(root)])
     assert human_args.handler(human_args) == 0
     text = capsys.readouterr().out
-    assert "incomplete (no terminal report)" in text
+    assert "incomplete" in text
     assert "Listing ." in text
     assert hypothesis in text
 
@@ -123,7 +123,7 @@ def test_status_does_not_modify_run_directory(tmp_path: Path, capsys) -> None:
 def test_pause_without_live_process_does_not_signal(tmp_path: Path, capsys) -> None:
     args = build_parser().parse_args(["pause", str(tmp_path / "missing")])
     assert args.handler(args) == 1
-    assert "no verified running process" in capsys.readouterr().out
+    assert "No running study to pause." in capsys.readouterr().out
 
 
 def test_resume_without_launch_record_explains_the_contract(tmp_path: Path, capsys) -> None:
@@ -131,7 +131,7 @@ def test_resume_without_launch_record_explains_the_contract(tmp_path: Path, caps
     root.mkdir()
     args = build_parser().parse_args(["resume", str(root)])
     assert args.handler(args) == 2
-    assert "new minimal study" in capsys.readouterr().err
+    assert "Start a new study" in capsys.readouterr().err
 
 
 def test_launch_record_cannot_read_a_hypothesis_outside_the_run(tmp_path: Path) -> None:

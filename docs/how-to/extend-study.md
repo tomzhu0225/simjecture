@@ -8,8 +8,9 @@ An extension adds wall time and can consume more model credit and compute. It
 keeps the investigation, agent context, evidence and original scientific scope.
 The running supervisor observes the new clock without a restart and notifies the
 director to update its plan. The protected report reserve stays the same length.
-If report writing has already started, that bounded pass can finish; research
-resumes under the new clock and the extended study gets a fresh closing report.
+If report writing is already underway, the current report pass finishes before
+research resumes under the new deadline, and the extended study gets a fresh
+closing report.
 
 ## From a terminal or external agent
 
@@ -37,9 +38,8 @@ Content-Type: application/json
 ```
 
 Browser requests also send `expected_deadline`, so a concurrent change requires
-reviewing the updated preview. Read-only sessions cannot grant extensions. Hosted
-trial allowances remain controlled by the host; this local operator endpoint does
-not provide a way around public usage limits.
+reviewing the updated preview. Read-only sessions cannot grant extensions, and hosted trial limits remain
+enforced by the host.
 
 `research.json` is the authoritative campaign clock. Its `budget_extensions` array
 preserves each grant, previous and new deadlines, operator identity, reason and
@@ -68,6 +68,5 @@ and use retained checkpoints for a new recorded experiment when needed.
 
 Ended, cancelled and expired studies use **Continue investigation** with a new
 budget. Extensions do not revive a terminal study or change an accepted result.
-Existing supervisors from releases without live budget support need one ordinary
-pause/resume using updated code; installing a package does not modify a running
-Python process.
+Studies started on an older release gain live budget support after a pause and
+resume on the updated version.

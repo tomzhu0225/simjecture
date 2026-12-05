@@ -1,52 +1,44 @@
 # Execution and output
 
-Read this reference when constructing an Optab run or interpreting its files.
+Read this reference when setting up an Optab run or reading its HDF5 outputs.
 
 ## Before execution
 
-Record or obtain from the capability descriptor:
+Record from the capability descriptor and workspace:
 
-- the Optab revision and executable digest;
-- MPI launcher, rank count, and compiler/HDF5 identity from the build record;
+- the Optab revision, executable digest, MPI launcher, rank count, and
+  compiler/HDF5 build metadata;
 - hashes of `input/fort.5`, the abundance table `input/eos.h5`, species lists,
-  and every atomic or Gaunt-factor database the switches require.
+  and all atomic or Gaunt-factor databases enabled by your switches.
 
-Optab reads `input/` relative to the process working directory. Missing files
-are interface failures, not zero opacity.
+Optab reads `input/` relative to the process working directory; missing input
+files cause an interface failure.
 
 ## Launching
 
-Use only the launcher and rank count declared by the capability. Pass argv
-without a shell. The smoke copies the operator-prepared preflight tree to
-workspace `input/`, creates `output/`, and invokes the MPI launcher.
+Use the launcher and rank count configured in the capability without a shell.
+`examples/optab_runtime_smoke.py` copies the preflight input tree into
+`input/`, creates `output/`, runs Optab, and verifies HDF5 readback.
 
-Required environment:
+Environment variables:
 
 - `OPTAB_EXECUTABLE`
 - `OPTAB_MPI_LAUNCHER`
 - `OPTAB_MPI_RANKS`
 - `OPTAB_PREFLIGHT_INPUT`
 
-`examples/optab_runtime_smoke.py` is permanently non-evidentiary.
-
 ## Reading output
 
-Optab writes monochromatic and mean **volume coefficients** (cm\(^{-1}\)) plus
-density. Mass opacity is coefficient divided by mass density. Typical HDF5
-fields include wavenumber grid, absorption, scattering, line, Planck mean, and
-Rosseland mean. Decode names and units from the file; do not assume a group
-structure used by another radiation code.
+Optab outputs monochromatic and mean **volume coefficients** (cm\(^{-1}\))
+alongside mass density; divide by mass density for mass opacity (cm\(^2\)/g).
+Typical HDF5 fields include the wavenumber grid, absorption, scattering, line
+opacity, Planck mean, and Rosseland mean. Read dataset names and units directly
+from the HDF5 file, and retain the abundance table `input/eos.h5` alongside
+the opacity table.
 
-Preserve the abundance table with the run. An opacity result is undefined
-without the exact number densities that produced it.
+## Failure categories
 
-## Failure interpretation
-
-Separate these outcomes:
-
-- **interface failure:** executable, launcher, input tree, or HDF5 path failed;
-- **numerical failure:** the frequency grid, means, or I/O did not produce a
-  usable table;
-- **model limitation:** enabled processes or atomic range cannot decide the
-  claim;
-- **scientific result:** available only after prospective commissioning.
+- **Interface failure:** executable, launcher, input tree, or HDF5 path error.
+- **Numerical failure:** frequency grid, mean integration, or I/O error.
+- **Model limitation:** enabled processes or atomic coverage (H–Zn) do not
+  cover the target regime.

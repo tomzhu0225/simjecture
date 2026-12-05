@@ -1,4 +1,4 @@
 interface:
   display_name: "Scientific Markdown"
-  short_description: "Format claims, contracts, notes, and conclusions"
-  default_prompt: "Use $scientific-markdown to write mathematically clear scientific records without weakening their machine-readable evidence contracts."
+  short_description: "Format reports, notes, equations, and conclusions"
+  default_prompt: "Use $scientific-markdown to format scientific reports, notes, and equations clearly while keeping numerical metrics in machine-readable artifacts."

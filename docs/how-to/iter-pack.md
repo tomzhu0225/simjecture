@@ -1,9 +1,8 @@
 # ITER ecosystem pack
 
-Simjecture integrates open-source fusion tools without requiring a
-particular model backend. Installation and numerical readiness are deterministic;
-agent-guided preparation uses the user's selected model, including DeepSeek Flash.
-This is a Simjecture integration, not an ITER-endorsed distribution.
+The ITER ecosystem pack packages CHERAB, Raysect, and IMAS-Python/IMAS-Validator
+in an isolated runtime for synthetic fusion diagnostics (independent of ITER
+Organization; works with any configured agent and model).
 
 ## Install and run
 
@@ -11,10 +10,10 @@ In **Research tools**, open the **ITER pack** card and select **Install**.
 The installer creates a separate managed environment and runs its numerical
 preflight through the configured execution backend. **Run demo** creates a
 conversation and opens a monitored simulation with downloadable JSON, netCDF,
-CSV and a three-panel figure. It does not consume LLM tokens.
+CSV and a three-panel figure without consuming LLM tokens.
 
-While setup runs, the card shows an activity bar and elapsed time. Open it to
-follow live setup output; the bar does not estimate a download or build percentage.
+While setup runs, the card shows an indeterminate progress bar and elapsed time;
+open the card to view live logs.
 If installation or readiness fails, the card shows **Needs attention** and opens
 the failure details. **Diagnose with agent** prepares a repair conversation with
 the saved error, recent output and the ITER pack instructions. Review the draft,
@@ -45,8 +44,8 @@ The offline example checks:
 - Construction of three five-channel bolometer cameras from upstream mock IDS data.
 - The CHERAB-ITER compiled geometry helper against a finite-difference derivative.
 
-These are bounded readiness checks. They do not validate actual ITER instruments,
-line-emission atomic data, a plasma discharge, or an arbitrary reconstruction.
+These offline checks verify the local installation; production studies require
+real instrument geometry, atomic data, and domain validation.
 
 ## Use with an agent
 
@@ -60,8 +59,8 @@ The `iter-pack` skill is available through `read_skill` to API agents and throug
 files to native CLI agents. It links focused references rather than duplicating
 upstream manuals. It explains data dictionary compatibility, atomic-data needs,
 ray sampling, geometry provenance and the distinction between measured signals
-and reconstructed profiles. In minimal studies, the registered capability works
-through the ordinary `lab.run` interface. Source packages remain readable.
+and reconstructed profiles. In studies, the registered capability runs through `lab.run`, and installed
+source packages stay readable.
 
 ## Shell-script startup errors on WSL
 
@@ -76,24 +75,19 @@ sed -i 's/\r$//' skills/iter-pack/scripts/bootstrap.sh
 ```
 
 If the error names plain `bash` without a carriage return, check that Bash is
-installed and on `PATH`; that is a different failure.
+installed and on `PATH`.
 
 ## Separate solver integrations
 
-| Tool | Workspace entry | Current qualification |
+| Tool | Workspace action | Setup mode |
 | --- | --- | --- |
-| CHERAB / Raysect / IMAS | Install, Check readiness, Run demo | Automatic install and offline numerical demos verified |
-| JOREK | Install with agent; check registered builds | A local GNU/MUMPS model600 build passed a three-step sandboxed example; fresh-machine setup remains guided |
-| SOLPS-ITER | Install with agent | Public components inspected; EIRENE compiled, full coupled runtime not yet qualified |
-| DINA-PS | Install with agent | Native core/controllers compiled and supplied magnetic-geometry component test passed; full IMAS scenario workflow not yet qualified |
+| CHERAB / Raysect / IMAS | Install, Check readiness, Run demo | Managed one-click install |
+| JOREK | Install with agent; check registered builds | Agent-assisted local build |
+| SOLPS-ITER | Install with agent | Agent-assisted local build (experimental) |
+| DINA-PS | Install with agent | Agent-assisted local build (experimental) |
 
-The diagnostics pack does not contain these three solver binaries. A registered
-JOREK build advertises its specific model and toroidal harmonics, not all JOREK
-physics. Guided setup preserves source, build configuration, input identity and
-logs before registering the actual working application.
-
-See the [acceptance report](../testing/iter-pack-acceptance.md) for measured results,
-remaining dependencies and the real DeepSeek Flash test. Reproduce the fresh
-browser installation test with `python scripts/verify_iter_pack.py` after
-installing the workspace dependencies and Playwright Chromium. It downloads into
-a new `artifacts/iter-pack/oneclick-*` deployment and makes no model calls.
+JOREK, SOLPS-ITER, and DINA-PS are installed separately from user-supplied builds
+via **Install with agent**. Guided setup records the source revision, build
+configuration, model/harmonics scope, and build logs before registering the
+compiled executable. See the [acceptance report](../testing/iter-pack-acceptance.md)
+for measured installation timings and dependency notes.

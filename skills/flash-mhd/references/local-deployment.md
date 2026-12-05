@@ -1,24 +1,18 @@
 # Local deployment
 
-This reference is for the operator installing or repairing a local FLASH
-runtime. It is not an autonomous campaign procedure.
+Use this guide to build and register a local FLASH runtime from your licensed
+source tree.
 
-## License boundary
+## License terms
 
-FLASH is publicly available after registration, but its license restricts
+FLASH is available after registration under a license that restricts
 redistribution. Obtain it from the
 [official code-request page](https://flash.rochester.edu/site/flashcode/coderequest.html)
-and review the current license before use. Do not commit or publish FLASH source,
-binaries, modified source, or simulation units derived from FLASH. Commercial
-use requires the upstream permission described by the current license.
-
-The public Simjecture skill and capability metadata must remain independently
-written. Keep the acquired source and built runtime outside version control.
-Configure source access according to the operator's authorization, including use
-through the selected model provider. Authorized agents can inspect a read-only
-reference tree and full compiler diagnostics while writing problem files separately.
-Enforce reference permissions at the filesystem, and record source/build provenance.
-This does not authorize publication or redistribution of the acquired source.
+and review the license before use (commercial use requires upstream
+permission). Keep FLASH source, binaries, modified source, and derived
+simulation units outside version control and out of public repositories.
+Configure read-only filesystem permissions on the reference source tree and
+write custom problem files in a separate workspace.
 
 ## Agent-assisted preparation on a fresh machine
 
@@ -48,12 +42,10 @@ make. Run long builds with the `run_command` tool (foreground shell command),
 then poll `simulation_status`. Do not use `nohup ... &` inside `terminal`: the
 command monitor cleans up descendant processes when the shell finishes.
 
-A single binary is application-specific. Build and register the requested unit,
-not a claim that all FLASH modules or dimensions are installed. Place the actual
-runtime and its custom descriptor in persistent folders. Verify the descriptor
-with the same execution backend the user will use; a host-shell-only run is not
-a completed installation. Use `research_tools(action="register", ...)` to make
-that capability appear in the catalogue.
+Each FLASH binary is compiled for a specific simulation unit and dimension.
+Place the built runtime and its descriptor in persistent directories, verify it
+under the configured execution backend, and register it with
+`research_tools(action="register", ...)` so it appears in the tool library.
 
 ## Known installation smoke case: 2D ideal-MHD Orszag–Tang
 
@@ -91,14 +83,10 @@ build copy. Record the full setup command and compiler flags.
 5. Run a small MPI/HDF5 write-and-read round trip with the exact launcher that
    the capability will use. Verify that all ranks terminate and that the output
    metadata can be read independently.
-6. Benchmark a representative non-evidentiary problem at several process
-   topologies. Start with one rank and several counts no larger than the
-   available physical cores. If simultaneous multithreading is available, test
-   higher logical-thread counts separately; use them only when measured
-   end-to-end wall time improves. Record MPI rank count, process grid, OpenMP
-   thread count, CPU binding, elapsed time, and peak workspace growth. A host
-   advertising 20 logical threads does not establish that a 20-rank FLASH run
-   is faster or even launcher-valid.
+6. Benchmark a representative problem across several MPI rank counts up to the
+   physical core count (testing SMT/logical threads separately only if measured
+   wall time improves), recording rank count, process grid, OpenMP threads, CPU
+   binding, elapsed time, and disk growth.
 7. Expose the runtime to Simjecture only through a local capability descriptor
    that identifies this skill, pins the executable and relevant identity files,
    declares required mounts and environment, and has no network or credentials.
@@ -111,16 +99,12 @@ uv run simjecture install flash --repository git@github.com:<you>/<private-flash
 ```
 
 Set `FLASH_SETUP_ARGS`, `FLASH_OBJDIR`, and `FLASH_PREFLIGHT_PARFILE` in the
-environment. For a reusable local default, attach an overlay as described in
-[private-install.md](private-install.md). Simjecture still has no built-in
-FLASH download.
+environment, or configure a reusable local overlay as described in
+[private-install.md](private-install.md).
 
-Do not make a generic capability claim for a binary whose initialization is
-compiled for one fixed problem. Name such a capability after what it can
-actually execute. Rebuild and requalify after compiler, MPI, HDF5, FLASH source,
-setup-unit, or relevant source changes. Keep machine-specific rank and binding
-choices in local deployment records or capability metadata, not in the
-scientific skill or hypothesis.
+Name each registered capability after the compiled application it runs, rebuild
+after compiler, MPI, HDF5, or unit changes, and keep machine-specific rank and
+binding settings in local capability metadata.
 
 Official references:
 
@@ -131,13 +115,11 @@ Official references:
 ## Complete the browser handoff
 
 After registering the descriptor, call `research_tools(action="check", name=ID)`
-with the returned catalogue ID, then `research_tools(action="list")` until that
-check completes. Verify the actual selected descriptor under the configured
-execution backend. A manual host-shell run or relocated copy is insufficient.
-If readiness is failed, inspect the reported error, repair and rerun this check.
-Do not call it a stale UI error or report success while the card is failed.
-The CLI's generic `doctor flash` refers to its pinned application, so a custom
-application should be checked through its own registered catalogue ID.
+with the returned ID, then poll `research_tools(action="list")` until the check
+finishes under the configured execution backend. If readiness fails, inspect
+the reported error, fix the setup, and re-run the check. Because the CLI's
+`doctor --profile flash` targets the default application, verify custom
+applications by their registered ID.
 
 ## Descriptor path mapping
 

@@ -74,7 +74,7 @@ def test_hosted_reviewer_backend_is_managed_by_the_host(app):
         "project": p["id"], "judge_backend": "codex", "judge_model": "operator-model",
     })
     assert response.status_code == 403
-    assert "managed by the host" in response.text
+    assert "fixed in hosted workspaces" in response.text
     assert client.get(f"/api/workspace/project?id={p['id']}").json()["studies"] == []
 
 

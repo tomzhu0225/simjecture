@@ -3,6 +3,6 @@
   "name": "cst-geometry",
   "version": "0.1.0",
   "entrypoint": "SKILL.md",
-  "description": "Inspect and edit CST CAD geometry on copies with recorded history and complete profile verification using authorized Windows host tools",
+  "description": "Inspect and edit CST CAD geometry on copies with recorded history and full cross-section verification",
   "capability_names": []
 }

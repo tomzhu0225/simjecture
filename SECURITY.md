@@ -2,21 +2,17 @@
 
 ## Supported versions
 
-This is a research project, not a hardened multi-tenant service. Report issues
-against the exact package version and Git commit, and identify the execution
-backend. Stable releases and previews can have different security-relevant
-features. The repository does not promise a long-term security-maintenance window
-for older releases. Check current release notes and maintainer guidance before
+Security fixes apply to the latest release on `main`. Report issues against the exact
+package version, Git commit, and execution backend. Check current release notes before
 deploying sensitive workloads.
 
 ## Reporting a vulnerability
 
-Do not open a public issue for credential exposure, sandbox escape, arbitrary
-host execution, or another security-sensitive defect. Use a private contact
-method published by the repository maintainer, or GitHub's **Report a vulnerability**
-option if the repository offers it. If neither is available, request a private
-reporting channel without including vulnerability details. In the private report,
-include a minimal reproduction, affected commit, and impact assessment when possible.
+Do not open a public issue for credential exposure, sandbox escape, arbitrary host
+execution, or other security-sensitive defects. Report vulnerabilities privately via
+GitHub's [Security Advisory form](https://github.com/tomzhu0225/simjecture/security/advisories/new)
+or contact the maintainer privately using the email listed in package metadata. Include
+a minimal reproduction, affected commit, and impact assessment when possible.
 
 ## Credentials and execution boundaries
 
@@ -34,8 +30,6 @@ hostile same-account code. Native execution has direct host filesystem access;
 reference runtime/source protection depends on host permissions. Run cooperative code only on a
 dedicated non-root account without unrelated sensitive files. See
 [restricted hosts](docs/how-to/restricted-containers.md) for probe requirements.
-Do not treat either a successful benchmark or an execution receipt as a security
-certification for hostile code.
 
 ## Local web boundary
 
@@ -48,9 +42,8 @@ review record contents for private data before sharing them.
 
 ## Optional hosted service
 
-`simjecture serve` is a separate, quota-controlled tenant service introduced in
-0.6.0. It shares presentation assets with the operator workspace, not its API or
-control token. Projects, uploads, jobs and verified artifact downloads check
+`simjecture serve` is a separate, quota-controlled tenant service. It shares
+presentation assets with the operator workspace, not its API or control token. Projects, uploads, jobs and verified artifact downloads check
 visitor/account ownership. Model and installation settings remain operator-owned.
 GitHub identity is verified server-side; owner privileges require an explicitly
 configured immutable account ID. OAuth client credentials remain in RAM and must
@@ -64,9 +57,8 @@ symbolic/hard links and reads console output through its original descriptors.
 Never expose the gateway's trusted client-address path over a localhost TCP port
 that scientific jobs can access.
 
-This namespace-independent profile is not a network namespace, a hardware GPU
-partition or an external security certification. Protect other network services
-on the dedicated host. Keep application/configuration code operator-owned, and
+This namespace-independent profile does not provide a network namespace or hardware GPU
+partitioning. Protect other network services on the dedicated host. Keep application/configuration code operator-owned, and
 exclude credentials and unrelated personal data from allowed scientific source
 roots. See [server deployment](docs/how-to/public-trials.md) for configuration,
 guest cleanup, identity, budgets and qualification requirements.

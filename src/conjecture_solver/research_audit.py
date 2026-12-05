@@ -1,4 +1,4 @@
-"""Evidence inspection and host-written reports; no scientific verdicts inferred."""
+"""Evidence inspection and study report generation."""
 
 from __future__ import annotations
 
@@ -45,9 +45,8 @@ def output_findings(workspace, outputs):
                     dict(
                         path=name,
                         kind="eligibility_annotation",
-                        detail="Output declares non-evidence. Resolve this annotation against the "
-                        "host-recorded stage and actual limitations during independent review; "
-                        "do not rerun a solver merely to remove metadata.",
+                        detail="Output marked non-evidentiary; verify its recorded stage and "
+                        "limitations during review instead of rerunning to clear the flag.",
                     )
                 )
             failed = (
@@ -167,14 +166,13 @@ def study_findings(snapshot, manifest):
     budget_warning = None
     if snapshot["remaining_seconds"] < review_reserve + (estimate_total or 0):
         budget_warning = (
-            "Remaining budget may not cover the outstanding committed cases plus analysis/review. "
-            "Prioritize required validation and independent review; do not weaken the claim."
+            "Remaining budget may not cover outstanding committed cases plus analysis and review. "
+            "Prioritize required validation and independent review."
         )
     if any(r.get("exceeds_remaining_budget") for r in snapshot.get("progress", [])):
         budget_warning = (
-            "A registered scientific target exceeds the remaining budget at measured throughput. "
-            "Reconsider the experiment strategy or report conditional coverage; targets and "
-            "linear forecasts are advisory, not scientific acceptance or a fixed schedule."
+            "A scientific target exceeds remaining time at current throughput. "
+            "Adjust the experiment strategy or report partial coverage."
         )
     return dict(
         recommended_review_reserve_seconds=review_reserve,
@@ -185,7 +183,7 @@ def study_findings(snapshot, manifest):
         else "unresolved",
         coverage=coverage,
         estimated_serial_validation_seconds=estimate_total,
-        estimate_note="Heuristic from completed jobs, excluding analysis/review; not a guarantee.",
+        estimate_note="Estimate from completed runs; excludes analysis and review.",
         flagged_experiments=[
             dict(id=e["id"], findings=e["output_findings"])
             for e in experiments
@@ -250,8 +248,8 @@ def _write_navigation(service, state, snapshot):
         "",
         service.manifest["hypothesis"],
         "",
-        f"Execution: {state['status']}. "
-        f"Scientific status: {snapshot['audit']['scientific_status']}.",
+        f"Execution: {state['status'].replace('_', ' ')}. "
+        f"Scientific status: {snapshot['audit']['scientific_status'].replace('_', ' ')}.",
         "",
         "- [Scientific narrative](research/RESULTS.md)",
         "- [Evidence ledger](STUDY_LEDGER.md)",
@@ -268,7 +266,8 @@ def _write_navigation(service, state, snapshot):
             "",
         ]
     if finishing:
-        index += [f"Report assessment: {finishing.get('report_status', 'not_started')}.", ""]
+        report_state = finishing.get("report_status", "not_started").replace("_", " ")
+        index += [f"Report assessment: {report_state}.", ""]
         if finishing.get("report"):
             index += [f"- [Frozen report]({quote(finishing['report'])})", ""]
     for number, experiment in enumerate(
@@ -286,12 +285,10 @@ def _write_navigation(service, state, snapshot):
     temporary.write_text("\n".join(index))
     temporary.replace(destination)
     rows = [
-        "# Host-generated study ledger",
+        "# Evidence ledger",
         "",
-        f"Execution status: {state['status']}. "
-        f"Scientific status: {snapshot['audit']['scientific_status']}.",
-        "",
-        "Execution success is not scientific acceptance. Worker notes are separate.",
+        f"Execution status: {state['status'].replace('_', ' ')}. "
+        f"Scientific status: {snapshot['audit']['scientific_status'].replace('_', ' ')}.",
         "",
         "| Experiment | Purpose | Parent | Stage | Execution | Method |",
         "|---|---|---|---|---|---|",
@@ -312,8 +309,7 @@ def _write_navigation(service, state, snapshot):
         f"Independent claim reviews: {len(snapshot['reviews'])}.",
         f"Methods reviews: {len(snapshot['methods'])}.",
         "",
-        "See research_report.json for receipt links, findings and review outcomes; "
-        "the original receipts preserve complete provenance.",
+        "Full receipts and review outcomes are in research_report.json.",
     ]
     path = service.root / "STUDY_LEDGER.md"
     temp = path.with_suffix(".tmp")

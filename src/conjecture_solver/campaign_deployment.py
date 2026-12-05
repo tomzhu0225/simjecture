@@ -167,10 +167,9 @@ class CampaignDeploymentReport(DeploymentRecord):
     study_created: Literal[False] = False
     unchecked: list[str] = Field(
         default_factory=lambda: [
-            "Model-provider authentication, model availability, and model inference",
-            "Scientific solver execution, numerical convergence, and claim acceptance",
-            "Attention warm-up, lease, restart recovery, and service supervision",
-            "Future resource availability and authorization to launch a study",
+            "provider auth and inference",
+            "solver execution",
+            "attention warm-up",
         ]
     )
 
@@ -243,12 +242,12 @@ def deployment_report(path, *, check=False, timeout_seconds=120):
                 if missing_optional
                 else "File identity matches"
                 if matches
-                else "File missing, unreadable, changing, or different from its expected identity",
+                else "File missing or SHA-256 mismatch",
                 required=not missing_optional,
                 observed=actual,
                 next_action=None
                 if matches or missing_optional
-                else "Verify this file; review identity changes before updating the plan.",
+                else "Verify this file before updating the manifest.",
             )
 
     if not check:
@@ -263,7 +262,7 @@ def deployment_report(path, *, check=False, timeout_seconds=120):
                 add(
                     "capability:" + worker.id + ":" + capability.name,
                     "planned",
-                    "Check registered instrument identity, not scientific qualification",
+                    "Verify registered capability contract hash",
                 )
         for item in manifest.files:
             add("file:" + item.id, "planned", "Verify file SHA256", required=item.required)
@@ -350,7 +349,7 @@ def deployment_report(path, *, check=False, timeout_seconds=120):
                     observed=observed,
                     next_action=None
                     if matches
-                    else "Review the worker configuration; do not reconfigure active studies.",
+                    else "Review the worker configuration before starting new studies.",
                 )
                 actual = transport.run(
                     [machine.python, "-c", Path(deployment_probe.__file__).read_text()],
@@ -375,7 +374,10 @@ def deployment_report(path, *, check=False, timeout_seconds=120):
                     },
                     next_action=None
                     if same_code
-                    else "Prepare a matching worker generation after draining affected studies.",
+                    else (
+                        "Update the worker to match the coordinator version "
+                        "after active studies finish."
+                    ),
                 )
                 free = actual["storage"].get("free_bytes")
                 enough_space = type(free) is int and free >= worker.minimum_free_bytes
@@ -386,7 +388,7 @@ def deployment_report(path, *, check=False, timeout_seconds=120):
                     observed=actual["storage"],
                     next_action=None
                     if enough_space
-                    else "Provision space if needed; this check reserves no storage.",
+                    else "Free or provision disk space on this worker.",
                 )
                 file_results(items, actual["files"])
                 for capability in worker.capabilities:
@@ -403,7 +405,9 @@ def deployment_report(path, *, check=False, timeout_seconds=120):
                     assess(
                         "capability:" + worker.id + ":" + capability.name,
                         matches,
-                        "Registered instrument identity; scientific qualification is not assessed",
+                        "Registered capability contract matches manifest"
+                        if matches
+                        else "Registered capability contract missing or mismatched",
                         observed={"contract_sha256": identity},
                         next_action=None
                         if matches
@@ -502,7 +506,7 @@ def configure_parser(parser):
         "--timeout-seconds",
         type=float,
         default=120,
-        help="Per-worker file/source inspection timeout; registry checks retain their own timeout",
+        help="Per-worker inspection timeout in seconds (default: 120).",
     )
     parser.set_defaults(handler=run)
 
@@ -510,7 +514,7 @@ def configure_parser(parser):
 def run(args):
     # Refuse accidental overwrite before doing any potentially expensive checks.
     if args.output and args.output.exists():
-        raise ValueError("Choose a new report path; previous preparation receipts are preserved")
+        raise ValueError("Output file already exists; choose a new report path.")
     if args.output and not args.output.parent.is_dir():
         raise ValueError("Create the report's parent directory before running checks")
     report = deployment_report(

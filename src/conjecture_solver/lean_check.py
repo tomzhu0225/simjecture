@@ -1,7 +1,6 @@
-"""Bounded Lean checks with frozen sources and an explicit theorem axiom audit.
+"""Check named Lean theorems and audit their transitive axioms.
 
-This driver runs inside Simjecture's capability sandbox. Direct host invocation
-is cooperative execution, not a sandbox for hostile Lean metaprograms.
+Run inside Simjecture's sandbox for untrusted files; direct host invocation is unsandboxed.
 """
 
 from __future__ import annotations
@@ -66,7 +65,7 @@ def check(source, theorems, *, output="lean-result", timeout=60, memory_mb=2048)
         "timeout_seconds": timeout,
         "memory_mb": memory_mb,
         "threads": 1,
-        "scope": "Named Lean propositions only; no implementation or PDE convergence claim.",
+        "scope": "Checks declared Lean theorems and their axiom dependencies.",
         "execution_boundary": "Use the Simjecture capability sandbox for untrusted source.",
     }
     record = root / "share/build-record.json"

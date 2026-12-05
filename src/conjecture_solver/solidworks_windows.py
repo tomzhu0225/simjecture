@@ -45,15 +45,15 @@ def describe():
                     },
                 },
                 "arguments": {
-                    "dimensions_si": "dimension names and finite SI values (metres/radians)",
+                    "dimensions_si": "dimension names and finite SI values (meters/radians)",
                     "exports": "one or more of step, iges, stl",
                 },
             },
         },
         "requirements": ["registered SOLIDWORKS COM server", "Windows Python with pywin32"],
         "qualification": (
-            "experimental adapter; part rebuild/export commissioned on SOLIDWORKS 2025; "
-            "assemblies and SOLIDWORKS Simulation are not qualified"
+            "Single-part (.sldprt) rebuild and STEP/IGES/STL export "
+            "(experimental adapter, tested on SOLIDWORKS 2025)."
         ),
     }
 

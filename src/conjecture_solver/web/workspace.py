@@ -36,7 +36,7 @@ CATALOGUE = [
     (
         "elmer",
         "Elmer",
-        "Finite-element and multiphysics simulation · guided setup",
+        "Finite-element and multiphysics simulation",
         "agent",
     ),
     (
@@ -51,20 +51,20 @@ CATALOGUE = [
         "CHERAB / Raysect and IMAS · verified demos",
         "install",
     ),
-    ("solps", "SOLPS-ITER", "Tokamak edge and neutrals · guided setup", "agent"),
-    ("jorek", "JOREK", "Nonlinear MHD · guided setup", "agent"),
-    ("dina", "DINA-PS", "Tokamak scenarios and control · guided setup", "agent"),
+    ("solps", "SOLPS-ITER", "Tokamak edge and neutrals", "agent"),
+    ("jorek", "JOREK", "Nonlinear MHD", "agent"),
+    ("dina", "DINA-PS", "Tokamak scenarios and control", "agent"),
     ("warpx-cpu", "WarpX · CPU", "Particle-in-cell plasma simulations", "install"),
-    ("warpx-cuda", "WarpX · CUDA", "GPU plasma simulations · agent-assisted setup", "agent"),
-    ("flash", "FLASH", "Hydrodynamics and MHD · agent-assisted setup", "agent"),
+    ("warpx-cuda", "WarpX · CUDA", "GPU particle-in-cell plasma simulations", "agent"),
+    ("flash", "FLASH", "Hydrodynamics and MHD", "agent"),
     ("atomec", "atoMEC", "Average-atom equation of state", "install"),
     ("singularity-eos", "Singularity-EOS", "Equation-of-state library", "install"),
     ("m-aneos", "M-ANEOS", "Multiphase equation of state", "install"),
-    ("feos", "Frankfurt FEOS", "Electron/ion QEOS thermodynamics; no opacity", "install"),
+    ("feos", "Frankfurt FEOS", "Electron and ion QEOS thermodynamics", "install"),
     (
         "material-eos",
         "Material EOS builder",
-        "Model profiles and FLASH tables; no opacity",
+        "Material EOS profiles and FLASH thermodynamic tables",
         "install",
     ),
     ("optab", "Optab", "Opacity tables", "install"),
@@ -127,8 +127,7 @@ def swarm_coordination_prompt(mode: str) -> str:
         "You are the Swarm Coordinator. Use launch_swarm (or the CLI swarm commands) to run "
         "specialized workers in isolated workspaces with explicit outputs and depends_on stages, "
         "track progress with swarm_status, guide workers via swarm_message on the shared board, "
-        "import verified deliverables with swarm_import, and synthesize the final answer. "
-        "All swarm outputs remain exploratory until independently reviewed.\n"
+        "import verified deliverables with swarm_import, and synthesize the final answer.\n"
     )
     guidance = {
         "auto": (
@@ -367,8 +366,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
         return dict(
             models=models,
             default=default or (models[0]["id"] if models else ""),
-            note="Local suggestions; availability depends on your CLI login. "
-            "You can enter another model ID.",
+            note="Suggested models depend on your CLI login, or enter any model ID.",
         )
 
     def models(self, backend):
@@ -404,8 +402,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 result = self.local_models(backend)
                 result["note"] = (
-                    "Could not read AGY's model list. Run agy models to check its login. "
-                    "Choose an AGY model rather than a Grok model."
+                    "Could not read AGY's model list. Run agy models to check your login, "
+                    "or enter a model ID."
                 )
                 result["warning"] = True
                 return result
@@ -418,7 +416,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
             return dict(
                 models=[],
                 default="",
-                note="Add an optional API endpoint in Settings, or choose an installed CLI.",
+                note="Add an API endpoint in Settings, or choose an installed CLI.",
                 warning=True,
             )
         try:
@@ -547,7 +545,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
         if agent["backend"] == "builtin":
             config = self.api_config()
             if not config.get("base_url"):
-                raise ValueError("Add your API endpoint in Connections, or choose an installed CLI")
+                raise ValueError("Add an API endpoint in Settings, or choose an installed CLI")
         else:
             if not shutil.which(agent["backend"]):
                 raise ValueError(f"{agent['backend']} is not installed on this machine")
@@ -663,7 +661,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 )
                 if result.returncode:
                     raise ValueError("The CLI could not start. Check its installation.")
-                message = "CLI detected. Your first message will verify its existing login."
+                message = "CLI detected. Login is checked on your first message."
         except Exception as error:
             raise ValueError(public_error(error, config)) from None
         with self.lock():
@@ -765,13 +763,13 @@ class Workspace(MachineWorkspace, ProjectCollections):
                     suffix = path.stem[len(identifier) + 1 :]
                     if suffix.isdigit():
                         path.unlink(missing_ok=True)
-        return {"deleted": identifier, "message": "Conversation and its saved folders deleted"}
+        return {"deleted": identifier, "message": "Conversation and saved files deleted"}
 
     def create(self, payload):
         name = text(payload, "name", 160) or "Untitled research"
         collection = payload.get("collection")
         if collection is not None and not isinstance(collection, str):
-            raise ValueError("Supply a project ID or null")
+            raise ValueError("Provide a project ID, or leave blank to unassign")
         if collection:
             self.collection_path(collection)
         knowledge_sources = payload.get("knowledge_sources")
@@ -939,7 +937,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
             raise ValueError("Choose 1-20 repetitions and 1-8 parallel trials")
         config = {"id": "custom", "backend": backend, "model": model, "effort": effort or None}
         if backend == "builtin" and not self.api_config().get("base_url"):
-            raise ValueError("Add your API endpoint in Connections before running API trials")
+            raise ValueError("Add an API endpoint in Settings before running API trials")
         with self.lock():
             identifier = uuid.uuid4().hex
             directory = self.root / "benchmark-campaigns" / identifier
@@ -998,7 +996,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 put(self.root / "benchmark-reports" / f"{key}.json", report)
         return {
             "imported": len(validated),
-            "note": "One final grade per trial; imports replace earlier grades of that trial.",
+            "note": "Existing grades for the same trial are replaced.",
         }
 
     def prepare_benchmark(self, payload):
@@ -1254,7 +1252,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
         lines = [
             f"# {project['name']}",
             "",
-            "This is a permanent Simjecture project.",
+            "Simjecture project workspace.",
             "",
             "- [Project files and uploaded inputs](files/)",
             "- [Conversation](CONVERSATION.md)",
@@ -1430,9 +1428,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
                     "yourself as soon as it is clear. Do not give the user a blank form. "
                     "For simple questions answer briefly and proportionately. Use the current "
                     "inventory below for availability questions; do not audit source code, "
-                    "hash binaries, inspect old chats or rerun readiness checks unless asked "
-                    "or the inventory is insufficient. Installed does not imply scientifically "
-                    "qualified. Mention unchecked readiness briefly when relevant.\n"
+                    "hash binaries, inspect old chats, or rerun readiness checks unless asked "
+                    "or the inventory is insufficient.\n"
                     f"{skill_context()}\n"
                     f"Project: {project['name']}\nFiles: {directory / 'files'}\n"
                     f"CURRENT HOST PATH RELOCATIONS (metadata): "
@@ -1481,8 +1478,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 prompt += (
                     "\nCONTINUATION PREPARATION (operator-selected parent; preserve this link):\n"
                     + json.dumps(project["continuation_draft"])
-                    + "\nUse draft_study when ready. Prior outputs are not fresh evidence. "
-                    "Preparing a brief does not authorize launching an autonomous study."
+                    + "\nUse draft_study when ready. Preparing a brief does not launch "
+                    "an autonomous study."
                 )
             if swarm_mode != "off" and not getattr(self, "hosted", False):
                 prompt += "\n" + swarm_coordination_prompt(swarm_mode)
@@ -1550,8 +1547,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 ),
                 guidance=continuation.get("guidance", ""),
                 authority=(
-                    "Historical context. Worker notes are unreviewed. "
-                    "Inspect receipts before making claims; never edit or resume the parent."
+                    "Historical context. Worker notes are unreviewed; inspect original receipts "
+                    "before citing results and do not modify the parent study."
                 ),
             )
             name = "continuation-context-" + uuid.uuid4().hex[:12] + ".json"
@@ -1564,9 +1561,9 @@ class Workspace(MachineWorkspace, ProjectCollections):
             dict(
                 message="Help me prepare the next phase of this investigation in chat.",
                 preparation=(
-                    f"Read {name} first. The parent question, limitations, selected files and "
-                    "review status are context, not accepted findings. Read parent sources "
-                    "and receipts if needed, without modifying them. Discuss useful follow-up "
+                    f"Read {name} first as background context from the parent study. Read parent "
+                    "sources and receipts if needed, without modifying them. Discuss useful "
+                    "follow-up "
                     "directions with me and ask only consequential missing questions, at most "
                     "three at a time. Retain the proposed budget unless I change it. As the plan "
                     "becomes clear, call draft_study to fill the continuation brief yourself; "
@@ -1642,9 +1639,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 brief={
                     "question": info["hypothesis"],
                     "success_criteria": (
-                        "Resolve the stated follow-up with fresh prospective tests, "
-                        "counterexamples and independent review. Preserve prior result "
-                        "limitations."
+                        "Verify the follow-up findings with new tests, counterexamples, "
+                        "and independent review."
                     ),
                     "constraints": guidance,
                     "hours": hours,
@@ -1668,19 +1664,21 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 return {
                     "project": identifier,
                     "view": "interactive",
-                    "message": "Your agent is preparing the continuation in chat.",
+                    "message": "Your agent is preparing the follow-up study in chat.",
                 }
             except (ValueError, OSError) as error:
                 return {
                     "project": identifier,
                     "view": "interactive",
-                    "message": "Parent attached. Choose a model, then Prepare with agent.",
+                    "message": (
+                        "Previous study linked. Choose a model, then click Prepare with agent."
+                    ),
                     "preparation_error": str(error),
                 }
         return {
             "project": identifier,
             "view": "autonomous",
-            "message": "Draft ready. Review the brief, model and budget before launch.",
+            "message": "Draft ready. Review the brief, model, and budget before launching.",
         }
 
     def new_study(self, identifier):
@@ -1806,8 +1804,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
             )
         if not selected or not selected.get("installed") or not selected.get("path"):
             raise ValueError(
-                "The requested instrument needs a registered research capability. "
-                "Resolve setup before proposing the study."
+                "The requested tool needs a registered research capability. "
+                "Set it up in Research tools first."
             )
         return str(Path(selected["path"]).expanduser().resolve())
 
@@ -1987,8 +1985,10 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 recovery_after = (self.root / "tools" / name / "job.json").stat().st_mtime
                 latest = dict(
                     ready=False,
-                    error="Setup stopped before recording a result. Diagnose the saved output "
-                    "with an agent or retry the operation.",
+                    error=(
+                        "Setup stopped before recording a result. Retry or diagnose the saved log "
+                        "with an agent."
+                    ),
                 )
             if descriptor and not latest.get("ready"):
                 # Agent-installed variants may be checked by their registered
@@ -2421,8 +2421,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 )
             if brief.get("instrument") and not capability_directory:
                 raise ValueError(
-                    "Select tools containing the declared instrument before launching. "
-                    "To use ordinary Python, explicitly clear the tool selection in the brief."
+                    "Select tools that include the declared instrument before launching, "
+                    "or clear it in the brief to use Python only."
                 )
             if capability_directory:
                 capability_directory = str(Path(capability_directory).expanduser().resolve())
@@ -2445,7 +2445,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
                     capability_directory = str(inventory)
                 registry = MVPCapabilityRegistry.discover(capability_directory)
                 if not registry.hashes and not automatic_tools:
-                    raise ValueError("Selected capability directory contains no instruments")
+                    raise ValueError("Selected tool directory contains no tools")
                 if brief.get("instrument"):
                     required = Path(self._instrument_path(brief["instrument"]))
                     if required.is_file():
@@ -2455,7 +2455,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
                         expected = MVPCapabilityRegistry.discover(required).hashes
                     if not expected or not expected.items() <= registry.hashes.items():
                         raise ValueError(
-                            "Selected tools do not include the declared instrument. "
+                            "The selected tools do not include the declared instrument. "
                             "Update the brief's tool selection before launching."
                         )
             # Human-readable study folders; receipt IDs remain internal to the evidence service.
@@ -2477,7 +2477,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
             if review_backend == "builtin":
                 review_config = config if config["backend"] == "builtin" else self.api_config()
                 if not review_config.get("base_url"):
-                    raise ValueError("Add an API endpoint in Connections for the reviewer")
+                    raise ValueError("Add an API endpoint in Settings for the reviewer")
                 review_config = review_config | dict(
                     backend="builtin", model=judge_model,
                     reasoning_effort=payload.get("judge_reasoning_effort")
@@ -2491,9 +2491,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 f"Project objective: {project['name']}\n"
                 f"Evidence and acceptance: {brief['success_criteria']}\n"
                 f"Constraints: {brief['constraints']}\n"
-                "Project input files are in project_inputs/. "
-                "They are preparation, not accepted evidence. "
-                "Keep conclusions bounded to the agreed question and tested domain."
+                "Project input files are in project_inputs/ (background inputs). "
+                "Keep conclusions focused on the agreed question and tested domain."
             )
             if brief.get("instrument"):
                 instruction += (
@@ -2910,7 +2909,7 @@ def main():
                 else [args.descriptor]
             )
             if not descriptors:
-                raise ValueError("The registered capability directory is empty")
+                raise ValueError("The registered tool directory is empty")
             details = []
             for descriptor in descriptors:
                 installation = MVPCapabilityInstallation.read(descriptor)

@@ -45,13 +45,10 @@
       <main id="main-content" tabindex="-1">
         <section class="empty-state" id="empty-state" hidden>
           <div class="empty-orbit" aria-hidden="true"><i></i><i></i><i></i></div>
-          <p class="eyebrow" data-i18n="ui.no-campaign-selected">No campaign selected</p>
+          <p class="eyebrow" data-i18n="ui.no-campaign-selected">No study selected</p>
           <h1 data-i18n="monitor.emptyIntro">Begin with a falsifiable hypothesis.</h1>
-          <p data-i18n="monitor.emptyHelp">
-            Simjecture tests hypotheses, searches for counterexamples, and preserves
-            every scientific branch as durable evidence.
-          </p>
-          <button class="button primary large" id="empty-new-run" type="button" disabled data-i18n="ui.start-a-campaign">Start a campaign</button>
+          <p data-i18n="monitor.emptyHelp">Simjecture tests hypotheses, searches for counterexamples, and records every branch of evidence.</p>
+          <button class="button primary large" id="empty-new-run" type="button" disabled data-i18n="ui.start-a-campaign">Start a study</button>
         </section>
 
         <nav id="study-navigation" class="study-navigation" aria-label="Research navigation" hidden data-i18n-aria-label="ui.research-navigation"></nav>
@@ -63,26 +60,26 @@
                 <span id="campaign-id">—</span>
                 <span class="status-badge" id="study-route">—</span>
               </div>
-              <h1 id="root-hypothesis" data-i18n="ui.loading-campaign">Loading campaign…</h1>
-              <details id="guidance-details"><summary data-i18n="ui.operational-guidance">Operational guidance</summary><p id="campaign-instruction" hidden></p></details>
+              <h1 id="root-hypothesis" data-i18n="ui.loading-campaign">Loading study…</h1>
+              <details id="guidance-details"><summary data-i18n="ui.operational-guidance">Run instructions</summary><p id="campaign-instruction" hidden></p></details>
             </div>
             <div class="current-action" id="current-action">
               <span class="action-symbol" aria-hidden="true">◇</span>
               <div>
                 <small data-i18n="ui.current-action-2">Current action</small>
-                <strong data-i18n="ui.reading-durable-state">Reading durable state</strong>
+                <strong data-i18n="ui.reading-durable-state">Loading study state</strong>
               </div>
             </div>
           </div>
 
-          <div class="metric-strip" aria-label="Campaign summary" data-i18n-aria-label="ui.campaign-summary">
+          <div class="metric-strip" aria-label="Study summary" data-i18n-aria-label="ui.campaign-summary">
             <article>
               <span data-i18n="ui.claims">Claims</span>
               <strong id="metric-claims">—</strong>
               <small id="metric-claims-detail">—</small>
             </article>
             <article>
-              <span data-i18n="ui.campaign-time">Campaign time</span>
+              <span data-i18n="ui.campaign-time">Study duration</span>
               <strong id="metric-elapsed">—</strong>
               <small id="metric-iterations">—</small>
             </article>
@@ -124,9 +121,9 @@
                 <span><i class="open"></i><span data-i18n="ui.open-2">Open</span></span>
                 <span><i class="qualified"></i><span data-i18n="ui.qualified-limited">Qualified / limited</span></span>
               </div>
-              <div class="graph-viewport" id="graph-viewport" tabindex="0" data-i18n-title="monitor.graphControlsHelp" title="Drag empty canvas to pan; drag nodes to arrange them; scroll to zoom at the cursor">
-                <svg id="claim-graph" role="img" aria-label="Typed claim relationship graph" data-i18n-aria-label="ui.typed-claim-relationship-graph"></svg>
-                <p class="panel-placeholder" id="graph-placeholder" data-i18n="monitor.noClaims">No claims have been registered.</p>
+              <div class="graph-viewport" id="graph-viewport" tabindex="0" data-i18n-title="monitor.graphControlsHelp" title="Drag canvas to pan · Drag nodes to move · Scroll to zoom">
+                <svg id="claim-graph" role="img" aria-label="Claim relationship graph" data-i18n-aria-label="ui.typed-claim-relationship-graph"></svg>
+                <p class="panel-placeholder" id="graph-placeholder" data-i18n="monitor.noClaims">No claims yet.</p>
               </div>
             </section>
 
@@ -139,7 +136,7 @@
                 <span class="status-badge" id="claim-status">—</span>
               </header>
               <div id="claim-inspector" class="claim-inspector">
-                <p class="panel-placeholder" data-i18n="monitor.selectRecord">Select a claim or workflow stage to inspect it.</p>
+                <p class="panel-placeholder" data-i18n="monitor.selectRecord">Select a claim or stage to inspect.</p>
               </div>
             </aside>
           </div>
@@ -155,7 +152,7 @@
               <div class="execution-layout">
                 <div class="execution-list" id="execution-list" role="listbox" aria-label="Recent simulations and calculations" data-i18n-aria-label="ui.recent-simulations-and-calculations"></div>
                 <div class="execution-console" id="execution-console">
-                  <div class="console-empty" data-i18n="monitor.noSimulation">No simulation or calculation has been recorded.</div>
+                  <div class="console-empty" data-i18n="monitor.noSimulation">No simulations or calculations yet.</div>
                 </div>
               </div>
             </section>
@@ -164,7 +161,7 @@
               <header class="panel-heading">
                 <div>
                   <h2 id="trace-title" data-i18n="ui.research-trace">Research trace</h2>
-                  <p class="panel-description" data-i18n="monitor.traceHelp">Typed decisions, laboratory notes, tool outcomes, and provider usage—not private hidden chain-of-thought.</p>
+                  <p class="panel-description" data-i18n="monitor.traceHelp">Decisions, lab notes, tool results, and model usage.</p>
                 </div>
               </header>
               <div id="loop-progress" class="loop-progress" aria-live="polite" aria-label="Research loop progress" data-i18n-aria-label="ui.research-loop-progress"></div>
@@ -178,7 +175,7 @@
               <div>
                 <h2 id="record-title" data-i18n="ui.evidence-and-conclusion">Evidence and conclusion</h2>
               </div>
-              <div class="tabs" role="tablist" aria-label="Campaign record views" data-i18n-aria-label="ui.campaign-record-views">
+              <div class="tabs" role="tablist" aria-label="Study sections" data-i18n-aria-label="ui.campaign-record-views">
                 <button role="tab" aria-selected="true" data-tab="artifacts" type="button" data-i18n="ui.artifacts">Artifacts</button>
                 <button role="tab" aria-selected="false" data-tab="conclusion" type="button" data-i18n="ui.conclusion">Conclusion</button>
               </div>
@@ -194,7 +191,7 @@
       <form id="new-run-form">
         <header>
           <div>
-            <p class="eyebrow" data-i18n="ui.new-campaign">New campaign</p>
+            <p class="eyebrow" data-i18n="ui.new-campaign">New study</p>
             <h2 id="new-run-title" data-i18n="ui.give-simjecture-a-hypothesis">Give Simjecture a hypothesis</h2>
           </div>
           <button class="icon-button" id="close-dialog" type="button" aria-label="Close" data-i18n-aria-label="ui.close">×</button>
@@ -204,33 +201,33 @@
           <option value="codex-glm">Codex GLM</option><option value="codex">Codex</option>
           <option value="grok">Grok</option><option value="agy">AGY</option>
         </select></label>
-        <label><span><span data-i18n="ui.model">Model</span> <em data-i18n="monitor.backendHelp">Uses your existing backend login</em></span>
+        <label><span><span data-i18n="ui.model">Model</span> <em data-i18n="monitor.backendHelp">Uses your existing login</em></span>
           <input name="model" id="launch-model" placeholder="glm-5.3 (Codex GLM default)" data-i18n-placeholder="ui.glm-5-3-codex-glm-default">
         </label>
         <label><span data-i18n="ui.experiment-execution">Experiment execution</span>
           <select name="execution_backend" id="launch-execution-backend">
             <option value="bubblewrap" data-i18n="ui.bubblewrap-kernel-isolation">Bubblewrap — kernel isolation</option>
-            <option value="proot-cooperative" data-i18n="ui.cooperative-proot-restricted-containers">Cooperative PRoot — restricted containers</option>
+            <option value="proot-cooperative" data-i18n="ui.cooperative-proot-restricted-containers">PRoot — unisolated container</option>
             <option value="process-cooperative" data-i18n="ui.native-process-trusted-host-2">Native process — trusted host</option>
           </select>
-          <small data-i18n="monitor.cooperativeHelp">The cooperative backend shares host networking and is not a security sandbox.</small>
+          <small data-i18n="monitor.cooperativeHelp">PRoot container mode shares host networking and is not a security sandbox.</small>
         </label>
-        <p class="panel-description" id="launch-route-note" data-i18n="monitor.routeHelp">Minimal keeps native tools available and records experiments and independent reviews.</p>
+        <p class="panel-description" id="launch-route-note" data-i18n="monitor.routeHelp">Runs native tools, logs every experiment, and runs an independent review.</p>
         <label>
           <span><span data-i18n="ui.root-hypothesis">Root hypothesis</span> <b data-i18n="ui.required">Required</b></span>
           <textarea name="hypothesis" rows="7" required maxlength="20000" placeholder="State one falsifiable scientific hypothesis…" data-i18n-placeholder="ui.state-one-falsifiable-scientific-hypothesis"></textarea>
         </label>
         <label>
-          <span><span data-i18n="ui.operational-guidance">Operational guidance</span> <em data-i18n="ui.optional">Optional</em></span>
-          <textarea name="instruction" rows="3" maxlength="20000" placeholder="Constraints, preferred tools, or commissioning material…" data-i18n-placeholder="ui.constraints-preferred-tools-or-commissioning-material"></textarea>
+          <span><span data-i18n="ui.operational-guidance">Run instructions</span> <em data-i18n="ui.optional">Optional</em></span>
+          <textarea name="instruction" rows="3" maxlength="20000" placeholder="Constraints, preferred tools, or setup notes…" data-i18n-placeholder="ui.constraints-preferred-tools-or-commissioning-material"></textarea>
         </label>
         <div class="form-row">
           <label>
-            <span><span data-i18n="ui.campaign-id">Campaign ID</span> <em data-i18n="ui.optional">Optional</em></span>
+            <span><span data-i18n="ui.campaign-id">Study ID</span> <em data-i18n="ui.optional">Optional</em></span>
             <input name="campaign_id" maxlength="128" placeholder="Generated automatically" data-i18n-placeholder="ui.generated-automatically">
           </label>
           <label>
-            <span data-i18n="ui.wall-time-envelope">Wall-time envelope</span>
+            <span data-i18n="ui.wall-time-envelope">Time limit</span>
             <select name="max_wall_seconds">
               <option value="1800" data-i18n="ui.30-minutes">30 minutes</option>
               <option value="7200" data-i18n="ui.2-hours">2 hours</option>
@@ -242,20 +239,20 @@
         </div>
         <label><span data-i18n="ui.solver-development">Solver development</span>
           <select id="launch-solver-development">
-            <option value="allow" selected data-i18n="ui.allow-experimental-source-forks">Allow experimental source forks</option>
-            <option value="readonly" data-i18n="ui.use-supplied-solver-implementations">Use supplied solver implementations</option>
+            <option value="allow" selected data-i18n="ui.allow-experimental-source-forks">Allow isolated solver modifications</option>
+            <option value="readonly" data-i18n="ui.use-supplied-solver-implementations">Use existing solvers only</option>
           </select>
-          <small data-i18n="monitor.solverHelp">Minimal mode: protect reference installations and qualify changed methods independently.</small>
+          <small data-i18n="monitor.solverHelp">Protects installed solvers and verifies any modified solver independently.</small>
         </label>
-        <label><span><span data-i18n="ui.numerical-instrument-registry">Numerical instrument registry</span> <em data-i18n="ui.optional">Optional</em></span>
-          <input name="capability_directory" placeholder="Directory containing installed capability manifests" data-i18n-placeholder="ui.directory-containing-installed-capability-manifests">
-          <small data-i18n="monitor.registryHelp">Leave blank to use available tools, enter a registry to restrict access, or none for Python only.</small>
+        <label><span><span data-i18n="ui.numerical-instrument-registry">Tool directory</span> <em data-i18n="ui.optional">Optional</em></span>
+          <input name="capability_directory" placeholder="Directory containing installed tool descriptors" data-i18n-placeholder="ui.directory-containing-installed-capability-manifests">
+          <small data-i18n="monitor.registryHelp">Leave blank for all installed tools, enter a tool directory path to restrict access, or type "none" for Python only.</small>
         </label>
         <details>
           <summary data-i18n="ui.execution-limits">Execution limits</summary>
           <div class="form-row advanced-fields">
             <label>
-              <span data-i18n="ui.agent-watchdog-seconds">Agent watchdog (seconds)</span>
+              <span data-i18n="ui.agent-watchdog-seconds">Command timeout (seconds)</span>
               <input name="max_command_seconds" type="number" min="1" max="86400" value="600">
             </label>
           </div>
@@ -263,7 +260,7 @@
         <p class="form-error" id="new-run-error" role="alert" hidden></p>
         <footer>
           <button class="button quiet" id="cancel-dialog" type="button" data-i18n="ui.cancel">Cancel</button>
-          <button class="button primary" id="launch-button" type="submit" data-i18n="ui.launch-campaign">Launch campaign</button>
+          <button class="button primary" id="launch-button" type="submit" data-i18n="ui.launch-campaign">Launch study</button>
         </footer>
       </form>
     </dialog>

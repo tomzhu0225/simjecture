@@ -25,7 +25,7 @@
 }
 .message .turn-activity > summary::-webkit-details-marker { display: none; }
 .message .turn-activity > summary::before {
-  content: "›"; display: inline-block; font-size: 14px; line-height: 1;
+  content: "›"; content: "›" / ""; display: inline-block; font-size: 14px; line-height: 1;
   transition: transform 140ms ease;
 }
 .message .turn-activity[open] > summary::before { transform: rotate(90deg); }

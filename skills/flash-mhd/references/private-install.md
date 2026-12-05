@@ -13,10 +13,11 @@ uv run simjecture install flash \
   --git-ref <tag-or-commit>
 ```
 
-`--repository` is supplied by the operator. Simjecture clones it with the
-operator's Git credentials and builds it. Hosting FLASH on GitHub, including a
-private repository, can still violate the FLASH license; only licensed holders
-should have access.
+`--repository` clones your remote using your local Git credentials and builds
+it. Note that the FLASH license restricts redistribution of original or
+modified source (including hosting on third-party Git services accessible to
+unlicensed accounts); prefer `--source` with a local checkout unless your
+private remote complies with your license terms.
 
 A **private overlay** is optional. Use it to keep setup arguments and a default
 remote out of the shell history. Never commit FLASH source, binaries, object
@@ -51,28 +52,17 @@ descriptor (`bin/flash-python`, `bin/flash4`, and a preflight parameter file).
 
 ## Optional private Git remote
 
-A private Git hosting of FLASH is **not** a Simjecture feature and is not a
-substitute for a FLASH Center license. The FLASH terms restrict redistribution
-of original or modified source. A private GitHub repository still copies FLASH
-onto GitHub's servers and to every account with access.
-
-If you still keep a licensed working copy on a private remote that only
-licensed holders can read, configure it in the overlay, for example:
+If your license permits using a private Git remote, configure it in the local
+overlay rather than any tracked file:
 
 ```bash
 FLASH_GIT_URL="git@github.com:<owner>/<private-repo>.git"
 FLASH_GIT_REF="<tag-or-commit>"
 ```
 
-Then:
-
-```bash
-uv run simjecture install flash
-```
-
-clones through your Git credentials and builds. `--source` remains available
-and skips the clone. Do not put `FLASH_GIT_URL` in `skills/`, `capabilities/`,
-or any other tracked path.
+Then run `uv run simjecture install flash` (or pass `--source` to build from a
+local directory without cloning). Never put `FLASH_GIT_URL` in `skills/`,
+`capabilities/`, or any tracked path.
 
 ## Suggested overlay layout
 
@@ -97,5 +87,4 @@ After a successful overlay install:
 uv run simjecture doctor --profile flash
 ```
 
-The probe remains permanently non-evidentiary. Rebuild after compiler, MPI,
-HDF5, FLASH source, or setup-unit changes.
+Rebuild after compiler, MPI, HDF5, FLASH source, or setup-unit changes.

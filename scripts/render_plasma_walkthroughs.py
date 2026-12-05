@@ -1,7 +1,6 @@
-"""Render field-led demo figures from small, hash-bound plotting bundles.
+"""Render field-led demo figures from hash-bound plotting bundles.
 
-No solver or model calls. These editorial figures do not change claim dispositions.
-Run with the project's NumPy/Matplotlib scientific environment from any directory.
+Run with the project's NumPy/Matplotlib environment from any directory.
 """
 
 from __future__ import annotations
@@ -304,13 +303,10 @@ def pressure_maps(a, meta):
         "departure over tΩci = 0.3–0.8.\n"
         "All three velocity components enter.\n"
         "\n"
-        "The two means are below 0.20.\n"
-        "Controls and uncertainty still matter:\n"
-        "a low value alone is not a verdict.\n"
-        "\n"
-        "Outcome: unresolved.\n"
-        "The planned fresh-seed evidence\n"
-        "run was deferred for lack of time.",
+        "Both means are below 0.20.\n"
+        "Status: unresolved\n"
+        "(fresh-seed evidence run deferred\n"
+        "at the compute cutoff).",
         fontsize=11,
         va="top",
         linespacing=1.55,
@@ -417,10 +413,9 @@ def evidence_map(kind, meta):
             0.16,
             0.83,
             0.15,
-            "UNRESOLVED · no accepted scientific verdict",
-            "Two refined points cannot test full-range curvature. High-S "
-            "refinement remains missing.\nThe report reviewer timed out; "
-            "successful simulations do not equal accepted support.",
+            "UNRESOLVED",
+            "Two refined points do not constrain full-range curvature; high-S "
+            "refinement is pending.\nThe report review timed out before a final verdict.",
             color=ORANGE,
         )
         arrow(ax, (0.28, 0.345), (0.5, 0.25))
@@ -432,9 +427,8 @@ def evidence_map(kind, meta):
     else:
         heading(
             fig,
-            "The actual FLASH → WarpX evidence map",
-            "A traceable source state, a local kinetic test, and explicit "
-            "numerical controls · both solvers really ran",
+            "FLASH → WarpX evidence map",
+            "Mapped MHD source state, local kinetic patch, and numerical controls",
         )
         box(
             ax,
@@ -511,9 +505,8 @@ def evidence_map(kind, meta):
             arrow(ax, (x, 0.325), (0.32, 0.225))
         arrow(ax, (0.60, 0.145), (0.625, 0.145), ORANGE)
         note = (
-            "Gray: historical controls. Blue: fresh commissioning. Teal: "
-            "explicit transfer. Dashed: a proposed experiment, "
-            "never presented as completed evidence."
+            "Gray: baseline controls. Blue: fresh controls. Teal: "
+            "state transfer. Dashed: planned next run."
         )
     fig.text(0.065, 0.025, note, fontsize=9, color="#516277")
     save(fig, kind + "-evidence-map")

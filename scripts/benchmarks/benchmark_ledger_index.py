@@ -1,12 +1,10 @@
-"""Compare indexed campaign-head and incremental-replay queries.
+"""Benchmark indexed campaign-head and incremental-replay SQLite queries.
 
-Run from an installed checkout, for example:
+Run from an installed checkout:
     .venv/bin/python scripts/benchmarks/benchmark_ledger_index.py
 
-This is a synthetic in-memory SQLite query benchmark, not an end-to-end
-simulation speedup. Fixture rows intentionally omit a real cryptographic chain;
-correctness of event creation is covered by tests/test_ledger.py. Timings exclude
-fixture construction and index creation; the index costs storage and insert work.
+Uses a synthetic in-memory SQLite fixture (timings exclude fixture and index
+construction).
 """
 
 from __future__ import annotations

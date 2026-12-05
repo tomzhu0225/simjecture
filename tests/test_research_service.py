@@ -275,7 +275,7 @@ def test_repair_review_targets_repair_and_rejects_other_claim_id(tmp_path):
     assert packet["target_claim"]["statement"] == c["statement"]
     prompt = research_review_prompt(packet)
     assert "not the final study-completion check" in prompt
-    assert "repair can be supported while the original hypothesis is falsified" in prompt
+    assert "repair can be supported" in prompt and "original hypothesis is falsified" in prompt
     with pytest.raises(ValueError, match="different claim"):
         s.record_verdict(
             request["id"],
@@ -375,7 +375,7 @@ def test_create_cannot_convert_existing_campaign(tmp_path):
     root = tmp_path / "existing"
     root.mkdir()
     (root / "mvp_manifest.json").write_text("{}")
-    with pytest.raises(ValueError, match="never convert"):
+    with pytest.raises(ValueError, match="empty directory"):
         ResearchService.create(root, "A new hypothesis")
 
 

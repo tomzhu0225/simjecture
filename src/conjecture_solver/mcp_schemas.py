@@ -482,81 +482,68 @@ for _tool_name in TOOL_SCHEMAS:
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "snapshot": (
-        "Read the durable campaign state. The default summary is compact; use "
-        "view=instruction when its campaign_instruction_truncated flag is true, "
-        "or view=full only for bounded diagnosis."
+        "Read campaign state. The default summary is compact; use "
+        "view=instruction when campaign_instruction_truncated is true, "
+        "or view=full for full diagnostics."
     ),
     "claims": (
-        "Read a bounded claim-ledger projection. The default summary is paged; "
-        "use view=role with explicit claim_ids for executable contracts and "
-        "evidence, or view=full only for bounded diagnosis. Claims are not "
-        "evidence until linked artifacts satisfy a contract."
+        "Read the claim ledger. The default summary is paged; use view=role "
+        "with claim_ids for contracts and evidence, or view=full for full details."
     ),
-    "register_claim": "Register a stable scientific, instrument, diagnostic, or control claim.",
+    "register_claim": "Register a scientific, instrument, diagnostic, or control claim.",
     "register_evidence_contract": (
-        "Register a prospective claim_decision or terminal_record evidence contract "
+        "Register a claim_decision or terminal_record evidence contract "
         "before linking an observation."
     ),
     "link_claim_evidence": (
-        "Link one workspace artifact to a claim and record sufficiency/provenance."
+        "Link a workspace artifact to a claim and record sufficiency and provenance."
     ),
     "close_claim": "Close a claim with an explicit disposition and reason.",
-    "list_skills": "List immutable host-installed scientific skills.",
-    "read_skill": "Read bounded immutable guidance from one installed skill.",
-    "materialize_skill": (
-        "Copy an immutable skill resource into the workspace as non-evidence guidance."
-    ),
-    "search_literature": (
-        "Search public literature metadata; search results are never campaign evidence."
-    ),
+    "list_skills": "List installed scientific skills.",
+    "read_skill": "Read documentation from an installed skill.",
+    "materialize_skill": "Copy a skill resource into the workspace.",
+    "search_literature": "Search public literature metadata (reference context only).",
     "read_workspace_image": (
-        "Inspect a PNG, JPEG or WebP image from the campaign workspace. "
-        "Returns image content for vision-capable models plus its hash and dimensions. "
-        "Maximum 4 MiB and 16 megapixels; inspection does not accept evidence."
+        "Inspect a PNG, JPEG, or WebP image from the campaign workspace. "
+        "Returns image content for vision-capable models plus its hash and dimensions "
+        "(max 4 MiB and 16 MP)."
     ),
     "read_workspace_file": (
-        "Read one bounded text file or a start_line/line_count window from the "
-        "campaign workspace. Use this instead of executing code merely to print files."
+        "Read a text file or a start_line/line_count window from the campaign workspace."
     ),
-    "write_workspace_file": "Write one bounded text file in the campaign workspace.",
-    "list_workspace_files": (
-        "List bounded workspace paths without exposing a generic filesystem tool."
-    ),
+    "write_workspace_file": "Write a text file in the campaign workspace.",
+    "list_workspace_files": "List files in the campaign workspace.",
     "run_python": (
-        "Start one sandboxed Python job under a caller-chosen operation id and "
-        "return its durable job id. Declare every pre-existing data input by path "
-        "and SHA-256, or [] only when self-contained. Reuse replays; conflicting "
-        "reuse is rejected."
+        "Start a sandboxed Python job under a caller-chosen operation id and "
+        "return its job id. Declare every pre-existing data input by path "
+        "and SHA-256 (or [] when self-contained). Matching retries replay; "
+        "conflicting reuse is rejected."
     ),
     "run_workbench_capability": (
-        "Start one non-evidentiary capability workbench job under a unique operation id, "
+        "Start an exploratory capability workbench job under a unique operation id, "
         "with every pre-existing data input declared by path and SHA-256."
     ),
     "run_evidence_capability": (
-        "Start one prospectively contracted evidence capability job under a unique operation "
-        "id, with every pre-existing data input declared by path and SHA-256."
+        "Start a contracted evidence capability job under a unique operation id, "
+        "with every pre-existing data input declared by path and SHA-256."
     ),
     "job_status": (
-        "Read one scientific job. Omit report (or set it true) for bounded "
-        "terminal diagnostics; harness pollers may set report=false for the "
-        "small lifecycle state."
+        "Read one scientific job. Omit report (or set it true) for terminal "
+        "diagnostics; set report=false for compact lifecycle state."
     ),
     "record_terminal_observation": (
-        "Materialize a fresh kernel-authenticated terminal observation from durable "
-        "job receipts already linked to the same scientific claim. Use only after "
-        "registering a terminal_record contract. Researcher-supplied feasibility "
-        "claims are labelled separately from kernel-verified receipt facts."
+        "Record a verified terminal observation from job receipts linked to the "
+        "same scientific claim after registering a terminal_record contract. "
+        "Researcher feasibility notes are labeled separately from receipt facts."
     ),
     "cancel_job": "Request cancellation of one scientific job.",
     "prepare_adjudication": (
-        "Internal DSH endpoint: freeze a bounded prospective evidence case for an isolated judge."
+        "Internal endpoint: freeze an evidence case for an isolated reviewer."
     ),
     "record_adjudication": (
-        "Internal DSH endpoint: commit the structured verdict returned by the isolated judge."
+        "Internal endpoint: commit the structured verdict returned by the isolated reviewer."
     ),
-    "finalize_campaign": (
-        "Write the terminal auditable report after every scientific finish gate passes."
-    ),
+    "finalize_campaign": "Write the final campaign report after all finish gates pass.",
 }
 
 

@@ -17,7 +17,7 @@
     "share/preflight/flash.par"
   ],
   "manifest": {
-    "description": "Operator-supplied FLASH 4.8 MPI/HDF5 runtime compiled for a 2D compressible resistive-MHD island-coalescence application",
+    "description": "User-built FLASH 4.8 MPI/HDF5 runtime for 2D compressible resistive-MHD island coalescence",
     "executable_kind": "python-flash-application-mpi-hdf5",
     "name": "flash-island-coalescence-resistive-mhd-4.8",
     "preflight_checks": [

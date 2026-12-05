@@ -10,7 +10,7 @@
   },
   "executable": "bin/python",
   "manifest": {
-    "description": "Release-pinned eight-thread OpenMP CPU WarpX/PICMI Python runtime",
+    "description": "WarpX 26.07 PICMI CPU runtime (8-thread OpenMP)",
     "executable_kind": "python-picmi",
     "name": "warpx-cpu-26.07",
     "preflight_checks": [

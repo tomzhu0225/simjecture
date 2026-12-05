@@ -208,7 +208,7 @@ class Worker:
     def stage(self, identifier, name, offset, data, final=False):
         raw = base64.b64decode(data, validate=True)
         if len(raw) > CHUNK_BYTES or not isinstance(offset, int) or offset < 0:
-            raise ValueError("Invalid bounded input chunk")
+            raise ValueError("Invalid input chunk size or offset")
         directory = self.directory(identifier)
         spec = Experiment.model_validate(load(directory / "request.json"))
         if name not in spec.binding["inputs"]:
@@ -646,7 +646,7 @@ class Worker:
 
     def fetch(self, identifier, name, offset=0, length=CHUNK_BYTES):
         if not isinstance(offset, int) or offset < 0 or not 0 < length <= CHUNK_BYTES:
-            raise ValueError("Invalid bounded artifact range")
+            raise ValueError("Invalid artifact byte range")
         state = self.status(identifier)
         if state["status"] not in TERMINAL:
             raise ValueError("Fetch artifacts after the worker writes its terminal receipt")
@@ -668,7 +668,7 @@ class Worker:
 
     def read_instrument(self, capability, root="runtime", path=".", max_bytes=16000, offset=0):
         if not isinstance(max_bytes, int) or not 0 < max_bytes <= 65536:
-            raise ValueError("Use a bounded source excerpt")
+            raise ValueError("Excerpt exceeds maximum byte limit")
         if type(offset) is not int or offset < 0:
             raise ValueError("Use a nonnegative byte or directory-entry offset")
         installed = self.registry().get(capability)

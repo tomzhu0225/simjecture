@@ -1,4 +1,4 @@
-"""Offline numerical readiness demo; synthetic data, not an ITER discharge.
+"""Offline CHERAB/Raysect/IMAS synthetic diagnostics readiness demo.
 
 CHERAB's upstream bremsstrahlung example informed the API choices:
 https://github.com/cherab/core/blob/v1.5.0/demos/emission_models/bremsstrahlung.py

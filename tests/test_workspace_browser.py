@@ -140,7 +140,7 @@ def test_browser_setup_chat_files_and_autonomous_handoff(tmp_path, provider):
             assert page.locator("#model").count() == 0
             page.get_by_role("button", name="Save API connection").click()
             page.get_by_text(
-                "API connection saved. Choose its model in a conversation.", exact=True
+                "API connection saved. Select its model in a conversation.", exact=True
             ).first.wait_for()
             assert page.locator("#api-key").input_value() == ""
             page.locator("#new-project").click()

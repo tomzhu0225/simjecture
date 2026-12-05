@@ -13,7 +13,7 @@
     "bin/sfac", "bin/scrm", "bin/spol", "share/fac_lte.py", "share/build-record.json"
   ],
   "manifest": {
-    "description": "FAC relativistic atomic structure and rates with a restricted LTE line diagnostic",
+    "description": "FAC relativistic atomic structure, collision rates, and E1/M1 LTE line-spectrum diagnostic",
     "executable_kind": "python-fac-command-line",
     "name": "fac-1.1.5",
     "preflight_checks": [

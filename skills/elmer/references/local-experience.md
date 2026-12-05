@@ -1,63 +1,51 @@
-# Lessons from the local conductor study
+# Elmer EM and circuit diagnostics
 
-These observations come from a fixed-geometry A-v/circuit study using Elmer
-26.2.1. They are useful diagnostics and model choices, not universal Elmer rules.
+Practical diagnostics for coupled A-v electromagnetic and circuit simulations
+in Elmer (tested with Elmer 26.2.1):
 
-- A zero exit code did not always mean the iterative solve succeeded. BiCGStabL
-  printed `Iteration halted due to problem in algorithm` after negative squared
-  residual or Gram norms, then continued to normal program termination. Keep the
-  log and inspect these markers. An echoed option named `Linear System Abort
-  Not Converged` is not itself a solver failure. The optional launcher flags them; raw native
-  execution remains available for diagnosis.
-- An isolated residual-vector-norm patch fixed one cancellation path, but a
-  separate Gram-norm breakdown remained in a smaller-time-step run. Record the
-  actual loaded core and solver modules when comparing builds. This package
-  applies no patch automatically.
-- Current integrals through independent straight conductor sections exposed a
-  bad solution that field plots alone looked plausible enough to hide. For a
-  constant-length section without side leakage, integrate J along the section
-  direction over volume and divide by axial length. Check orientation and units.
-- Circuit KVL and capacitor charge checks could pass while the FEM current and
-  field-energy checks failed. Coupled systems need checks on both subsystems.
-- Backward Euler has numerical energy dissipation. Include it in a discrete
-  energy balance, then study time-step sensitivity separately; conservation
-  does not guarantee an accurate pulse peak.
-- Mesh cost was dominated by lower hardware and unnecessary fine air. Retaining
-  the load and connected feed/return stubs reduced the mesh substantially. A cut
-  plane with magnetic insulation is an approximation; vary cut location and
-  outer air size. Removing hardware may change circuit inductance/resistance.
-- A source fit to a short-circuit fixture includes fixture impedance. De-embed
-  retained geometry before assigning that entire fit upstream of a CAD cut.
-  Two pulse metrics do not uniquely identify R, L and C; declare assumptions.
-- A timeout during assembly was not an out-of-memory event. Record elapsed time,
-  observed RSS and imposed address-space limits separately before diagnosing RAM.
+- **Check solver logs for BiCGStabL breakdowns.** BiCGStabL can print
+  `Iteration halted due to problem in algorithm` after negative squared
+  residual or Gram norms and still exit with code 0. Retain logs and check for
+  these markers (note that echoing the input option `Linear System Abort Not
+  Converged` is normal). `$SIMJECTURE_ELMER_DRIVER` automatically flags
+  algorithm halts; record loaded core and solver module versions when comparing
+  builds.
+- **Integrate current across straight conductor sections.** Field plots can
+  appear plausible even when current conservation fails. For a constant-length
+  section without side leakage, integrate **J** along the section axis over
+  volume and divide by axial length, verifying orientation and units.
+- **Check both circuit and FEM balances.** Circuit KVL and capacitor-charge
+  equations can balance even when FEM current or magnetic-energy balances fail.
+  Audit both subsystems.
+- **Account for backward-Euler dissipation.** Include numerical dissipation in
+  discrete energy checks and run a separate time-step sensitivity study for
+  pulse peaks.
+- **Control air-mesh cost and domain cuts.** Restrict fine meshing to active
+  conductors and nearby regions, and test sensitivity to cut-plane placement
+  and outer air-box size. De-embed fixture impedance when fitting a source
+  model to a short-circuit measurement, and state R/L/C assumptions.
+- **Separate timeouts from out-of-memory failures.** Record elapsed time,
+  observed RSS, and `RLIMIT_AS` limits independently when diagnosing assembly
+  or solver stops.
 
-The optional conductor example uses W potential, a massive conductor component,
-A-v fields and an implicit circuit. `Export Lagrange Multiplier = True` mattered
-for that formulation. Its use of a fixed BiCGStabL/Hypre recipe is an example;
-other Elmer models can use different equations, solvers and preconditioners.
+The optional conductor driver (`$SIMJECTURE_ELMER_CONDUCTOR_DRIVER`) uses W
+potential, a massive conductor component, A-v fields, `Export Lagrange
+Multiplier = True`, and an implicit circuit with Hypre (for W) and BiCGStabL
+(for A-v). General SIF models can choose any equations, solvers, and
+preconditioners.
 
-## Design changes and downstream field use
+## Feed redesign and downstream field export
 
-The later Qin-1 extension compared actual winding and feed geometries with the
-same provisional source. Changing a feed path changed the current split as well
-as the field direction. Re-solve the coupled circuit and conductors after such a
-change; mirrored field arithmetic does not represent the redistributed current.
-Compare the original and candidate at matched mesh/time settings, and keep the
-source/load assumptions fixed unless changing them is the intended control.
-
-Deleting a remote conductor and replacing its impedance with R/L does not retain
-its spatial magnetic field. Decide separately which current paths must remain in
-the field model. A field decomposition from element currents can help identify
-them, provided its sum is checked against the FEM field before interpreting parts.
-
-Recovered nodal vector potential did not reproduce the required curl in this
-study's Cartesian transfer. A source-space plot or small circuit residual did not
-qualify the imported field. Check the receiving solver's discrete curl, averaging,
-coordinate rotation and inference region. The WarpX skill's `references/external-fem-fields.md` (`skills/warpx/references/external-fem-fields.md`, or `read_skill(name="warpx", path="references/external-fem-fields.md")` for API agents) covers that receiving-side workflow when a plasma follow-up is wanted.
-For another receiving solver, use its own discretization and checks.
-
-The extended study used a separately recorded residual-Gram stability patch and
-retained the earlier failed run. The general Elmer capability still does not
-apply that patch automatically. A successful patched build requires its own
-numerical controls; do not hide a failure by relaxing a current-balance criterion.
+- **Re-solve after changing current paths.** Altering a winding or feed
+  geometry changes both current sharing and magnetic-field orientation. Re-run
+  the coupled circuit-FEM solve at matched mesh and time-step settings rather
+  than relying on mirrored-field arithmetic.
+- **Keep field-producing conductors in the mesh.** Replacing a remote conductor
+  with a lumped R/L element drops its spatial magnetic field. Use an element-
+  current field decomposition (verified against the total FEM field) to decide
+  which conductors must remain modeled spatially.
+- **Verify exported fields in the receiving solver.** Check discrete curl,
+  nodal-to-cell averaging, coordinate rotation, and sampling bounds in the
+  downstream solver rather than relying on source-space plots alone. For WarpX
+  field imports, see `skills/warpx/references/external-fem-fields.md`
+  (`read_skill(name="warpx", path="references/external-fem-fields.md")`).

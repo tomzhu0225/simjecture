@@ -7,7 +7,7 @@ window.StudyBudget = (() => {
     if (cls) result.className = cls;
     return result;
   };
-  const date = (seconds) => new Date(seconds * 1000).toLocaleString();
+  const date = (seconds) => new Date(seconds * 1000).toLocaleString(SimjectureI18n.getLanguage());
   const hours = (seconds) => Number((seconds / 3600).toFixed(2));
 
   function editLimits(options) {
@@ -61,7 +61,7 @@ window.StudyBudget = (() => {
     label.append(amount); form.append(label);
     const presets = node("div", undefined, "study-budget-presets");
     for (const value of [1, 6, 12]) {
-      const button = node("button", `+${value} h`, "secondary"); button.type = "button";
+      const button = node("button", SimjectureI18n.message("ui.plus-hours", {p0: value}), "secondary"); button.type = "button";
       button.onclick = () => { amount.value = String(value); preview(); };
       presets.append(button);
     }
@@ -95,7 +95,7 @@ window.StudyBudget = (() => {
       const valid = value > 0 && Number.isFinite(new Date((budget.deadline + value * 3600) * 1000).getTime());
       SimjectureI18n.bindText(next, () => valid ? date(budget.deadline + value * 3600) : SimjectureI18n.t("ui.choose-additional-time"));
       confirm.disabled = !valid;
-      SimjectureI18n.bindText(confirm, () => SimjectureI18n.t("ui.add-hours", {p0: (value > 0 ? value : "")}));
+      SimjectureI18n.bindText(confirm, () => !valid ? SimjectureI18n.t("ui.extend-time-cta") : (value === 1 ? SimjectureI18n.t("ui.add-hour") : SimjectureI18n.t("ui.add-hours", {p0: value})));
     }
     amount.oninput = preview; preview();
     const key = crypto.randomUUID();

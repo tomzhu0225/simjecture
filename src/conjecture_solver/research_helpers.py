@@ -153,7 +153,7 @@ class HelpService:
                             -32:
                         ]
                     ],
-                    authority="Unreviewed worker context; original scientific requirements apply",
+                    authority="Worker context",
                 ),
             )
             record = dict(
@@ -604,7 +604,7 @@ Time remaining: {max(0, record["deadline"] - time.time()):.0f} seconds.
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Execute one queued research helper task.")
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--execute", required=True)
     arguments = parser.parse_args()

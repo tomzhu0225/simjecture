@@ -9,7 +9,7 @@
     "share/build-record.json"
   ],
   "manifest": {
-    "description": "Operator-supplied atoMEC 1.4 finite-temperature Kohn-Sham average-atom runtime",
+    "description": "atoMEC 1.4 finite-temperature Kohn-Sham average-atom EOS runtime",
     "executable_kind": "python-atomec",
     "name": "atomec-1.4.0",
     "preflight_checks": [

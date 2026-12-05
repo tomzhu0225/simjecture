@@ -12,9 +12,9 @@ Example arguments for the copied `run_cylinder.py`:
 ```
 
 `--height` is the full domain height, `--length` the total streamwise length,
-and `--inlet` the upstream distance from the cylinder centre, all in D. Outlet
-distance is length minus inlet. `--nd` is cells per cylinder diameter, not the
-total radial or axial cell count. The example has 2560×2560 cells and 160,000 steps.
+and `--inlet` the upstream distance from the cylinder center, all in D. Outlet
+distance is length minus inlet. `--nd` is cells per cylinder diameter (the
+example uses 2560×2560 cells and 160,000 steps).
 
 Useful options: `--wall far|slip|noslip|periodic`, `--psm nt|linear`,
 `--interface-width` in lattice cells, `--rotation` in U/R,
@@ -22,7 +22,7 @@ Useful options: `--wall far|slip|noslip|periodic`, `--psm nt|linear`,
 `--angle` in degrees, `--fp64`, and `--solver-source` for a project-owned modified
 copy. `--steps` overrides the requested integration count for commissioning.
 `--max-cells` defaults to 50 million as a per-launch allocation guard and can be
-chosen explicitly for a resource-qualified larger study.
+raised for larger GPU/CPU runs.
 
 The driver disables LES by default. The contributor's direct Python/CLI interface
 also offers Smagorinsky and surface-jet options; inspect its source before using

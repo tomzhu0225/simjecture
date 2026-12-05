@@ -1,9 +1,4 @@
-"""Permanently non-evidentiary health check for a local M-ANEOS capability.
-
-Copies the operator-prepared ANEOS input and runs the query driver at one
-density-temperature point. This is an interface check, not a material
-qualification.
-"""
+"""Runtime smoke check for the M-ANEOS capability using the upstream example deck."""
 
 from __future__ import annotations
 
