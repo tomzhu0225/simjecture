@@ -88,6 +88,11 @@ STATIC_ASSETS = frozenset(
         "workspace-steering.css",
         "workspace-swarm.js",
         "workspace-swarm.css",
+        "workspace-plugins.js",
+        "workspace-refs.js",
+        "workspace-refs.css",
+        "workspace-writing.js",
+        "workspace-writing.css",
         "workspace-refresh.css",
         "vendor/highlight-11.11.1.min.js",
         "vendor/highlight-github-dark.css",
@@ -226,7 +231,7 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             self._static(parsed.path)
         except WebApplicationError as error:
             self.close_connection = True
-            self._error(error.status, str(error))
+            self._error(error.status, str(error), error.payload)
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception:
@@ -253,7 +258,7 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             raise WebApplicationError("API endpoint not found", status=404)
         except WebApplicationError as error:
             self.close_connection = True
-            self._error(error.status, str(error))
+            self._error(error.status, str(error), error.payload)
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception:
@@ -286,7 +291,15 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             96 * 1024**2
             if endpoint in {"/api/workspace/upload", "/api/workspace/collection-file"}
             else 4 * 1024**2
-            if endpoint == "/api/workspace/import-benchmark-reports"
+            if endpoint
+            in {
+                "/api/workspace/import-benchmark-reports",
+                "/api/workspace/writing/file",
+                "/api/workspace/writing/comments",
+                "/api/workspace/message",
+                "/api/workspace/send",
+                "/api/workspace/btw/create",
+            }
             else MAX_REQUEST_BYTES
         )
         if length <= 0 or length > maximum:
@@ -340,7 +353,11 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         try:
             space = self._one_value(query, "workspace") if "workspace" in query else "personal"
             workspace = self.server.application.workspaces.open(space)
-            if endpoint == "bootstrap":
+            if endpoint.startswith("writing/"):
+                from .writing_api import handle_writing_get
+
+                handle_writing_get(self, workspace, space, endpoint, query)
+            elif endpoint == "bootstrap":
                 self._json(
                     dict(
                         settings=workspace.settings(),
@@ -353,6 +370,32 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                         knowledge_available=True,
                     )
                 )
+            elif endpoint == "folders":
+                cid = self._one_value(query, "collection_id")
+                self._json(workspace.folders(cid))
+            elif endpoint == "conversation-folders":
+                pid = (
+                    self._one_value(query, "project_id")
+                    if "project_id" in query
+                    else self._one_value(query, "id")
+                )
+                self._json(workspace.conversation_folders(pid))
+            elif endpoint == "refs/candidates":
+                pid = (
+                    self._one_value(query, "project_id")
+                    if "project_id" in query
+                    else self._one_value(query, "id")
+                )
+                q = query.get("q", [""])[0]
+                self._json(workspace.ref_candidates(pid, query=q))
+            elif endpoint == "btw/list":
+                pid = (
+                    self._one_value(query, "project_id")
+                    if "project_id" in query
+                    else self._one_value(query, "id")
+                )
+                include_archived = query.get("include_archived", [""])[0] in {"1", "true", "yes"}
+                self._json(workspace.btw_list(pid, include_archived=include_archived))
             elif endpoint == "collections":
                 self._json(workspace.collections())
             elif endpoint == "knowledge-status":
@@ -435,6 +478,9 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                         source=query.get("source", ["files"])[0],
                         simulation=query.get("simulation", [None])[0],
                         workspace_space=space,
+                        against=query.get("against", [None])[0] or None,
+                        root=query.get("root", [None])[0] or None,
+                        compiled=query.get("compiled", [""])[0] in {"1", "true"},
                     )
                 )
             elif endpoint == "swarms":
@@ -507,15 +553,20 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                     )
                 )
             elif endpoint in {"file", "preview", "simulation-file", "collection-download"}:
+                from ..linked_folders import resolve_conversation_root
                 from ..workspace_agent import contained
+                from ..writing_engine import get_compiled_pdf_path
+                from .file_viewer import resolve_safe_file
 
+                target_id = self._one_value(query, "id")
                 project = (
-                    workspace.collection_path(self._one_value(query, "id"))
+                    workspace.collection_path(target_id)
                     if endpoint == "collection-download"
-                    else workspace.directory(self._one_value(query, "id"))
+                    else workspace.directory(target_id)
                 )
-                root = project / "files"
                 requested_path = self._one_value(query, "path")
+                root_param = query.get("root", [None])[0] or None
+                want_compiled = query.get("compiled", [""])[0] in {"1", "true"}
                 if endpoint == "simulation-file":
                     from .jobs import read, resolve
 
@@ -532,9 +583,29 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                         ):
                             raise ValueError("Unknown console archive")
                         root, requested_path = job, name
-                if root.is_symlink() or not root.resolve().is_relative_to(project.resolve()):
-                    raise ValueError("Invalid artifact directory")
-                path = contained(root, requested_path)
+                    if root.is_symlink() or not root.resolve().is_relative_to(project.resolve()):
+                        raise ValueError("Invalid artifact directory")
+                    path = contained(root, requested_path)
+                elif endpoint == "collection-download":
+                    root = project / "files"
+                    if root.is_symlink() or not root.resolve().is_relative_to(project.resolve()):
+                        raise ValueError("Invalid artifact directory")
+                    path = contained(root, requested_path)
+                else:
+                    resolved_root = resolve_conversation_root(workspace, target_id, root_param)
+                    compiled_path = (
+                        get_compiled_pdf_path(
+                            resolved_root.base_dir,
+                            requested_path,
+                            state_root=resolved_root.state_root,
+                        )
+                        if want_compiled and requested_path.lower().endswith(".pdf")
+                        else None
+                    )
+                    if compiled_path is not None:
+                        path = compiled_path
+                    else:
+                        path, _ = resolve_safe_file(resolved_root.base_dir, requested_path)
                 if not path.is_file():
                     raise ValueError("File is missing")
                 size = path.stat().st_size
@@ -582,7 +653,11 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             query = parse_qs(parsed.query)
             space = self._one_value(query, "workspace") if "workspace" in query else "personal"
             workspace = self.server.application.workspaces.open(space)
-            if endpoint == "workspaces":
+            if endpoint.startswith("writing/"):
+                from .writing_api import handle_writing_post
+
+                result = handle_writing_post(workspace, space, endpoint, payload)
+            elif endpoint == "workspaces":
                 result = self.server.application.workspaces.create(payload)
             elif endpoint == "knowledge-source":
                 result = workspace.knowledge.add(payload)
@@ -594,6 +669,16 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                 result = workspace.knowledge.set_selection(
                     payload.get("project"), payload.get("sources")
                 )
+            elif endpoint == "folders":
+                result = workspace.add_folder(payload)
+            elif endpoint == "folders/update":
+                result = workspace.update_folder(payload)
+            elif endpoint == "folders/remove":
+                result = workspace.remove_folder(payload)
+            elif endpoint == "folders/defaults":
+                result = workspace.set_folder_defaults(payload)
+            elif endpoint == "conversation-folders":
+                result = workspace.set_conversation_folders(payload)
             elif endpoint == "collections":
                 result = workspace.save_collection(payload)
             elif endpoint == "delete-collection":
@@ -678,8 +763,15 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                 result = ResearchService(root).fetch_remote(
                     payload.get("experiment"), payload.get("path")
                 )
-            elif endpoint == "message":
-                result = workspace.send(payload.get("project"), payload)
+            elif endpoint in {"message", "send"}:
+                pid = payload.get("project") or payload.get("project_id")
+                result = workspace.send(pid, payload)
+            elif endpoint == "refs/promote":
+                result = workspace.promote_ref(payload)
+            elif endpoint == "btw/create":
+                result = workspace.btw_create(payload)
+            elif endpoint == "btw/close":
+                result = workspace.btw_close(payload)
             elif endpoint == "steering-settings":
                 result = workspace.save_steering_settings(payload)
             elif endpoint == "steer":
@@ -749,8 +841,13 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         self._begin(status, "application/json; charset=utf-8", len(body), cache="no-store")
         self.wfile.write(body)
 
-    def _error(self, status: int, message: str) -> None:
-        self._json({"error": message, "status": status}, status=status)
+    def _error(
+        self, status: int, message: str, payload: dict[str, Any] | None = None
+    ) -> None:
+        body: dict[str, Any] = {"error": message, "status": status}
+        if payload:
+            body.update(payload)
+        self._json(body, status=status)
 
     def _begin(self, status: int, content_type: str, length: int, *, cache: str) -> None:
         self.send_response(status)

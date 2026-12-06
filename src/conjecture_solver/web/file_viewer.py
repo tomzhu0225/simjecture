@@ -27,6 +27,7 @@ MAX_CSV_COLS = 50
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"})
 MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
 TABLE_SUFFIXES = frozenset({".csv", ".tsv"})
+WRITING_EDITABLE_SUFFIXES = frozenset({".tex", ".bib", ".sty", ".cls", ".bst", ".md", ".markdown"})
 LANGUAGE_BY_SUFFIX = {
     ".py": "python",
     ".pyi": "python",
@@ -152,61 +153,87 @@ def resolve_safe_file(root: Path, requested: str) -> tuple[Path, str]:
     return resolved, relative.as_posix()
 
 
-def capture_file_baseline(project_dir: Path, turn_dir: Path) -> dict[str, Any]:
-    """Record content hashes and text snapshots of ``files/`` before a turn begins."""
+def _capture_dir_baseline(
+    root_dir: Path,
+    snapshots_root: Path,
+    *,
+    limit: int = 400,
+    ignore_build_artifacts: bool = False,
+) -> dict[str, dict[str, Any]]:
+    from ..linked_folders import iter_workspace_files
+
+    manifest: dict[str, dict[str, Any]] = {}
+    if not root_dir.is_dir() or root_dir.is_symlink():
+        return manifest
+    for path, rel in iter_workspace_files(
+        root_dir, limit=limit, ignore_build_artifacts=ignore_build_artifacts
+    ):
+        try:
+            stat = path.stat()
+            digest = _file_sha256(path)
+            entry: dict[str, Any] = {
+                "sha256": digest,
+                "bytes": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+            }
+            if stat.st_size <= MAX_BASELINE_BYTES:
+                raw = path.read_bytes()
+                if not _is_binary_bytes(raw):
+                    snap = snapshots_root / digest
+                    if not snap.exists():
+                        snap.write_bytes(raw)
+                    entry["snapshot"] = digest
+            manifest[rel.as_posix()] = entry
+        except OSError:
+            continue
+    return manifest
+
+
+def capture_file_baseline(
+    project_dir: Path, turn_dir: Path, linked_roots: list[Any] | None = None
+) -> dict[str, Any]:
+    """Record content hashes and text snapshots of ``files/`` and attached roots before a turn."""
     files_root = project_dir / "files"
     snapshots_root = project_dir / "file_snapshots"
     snapshots_root.mkdir(parents=True, exist_ok=True)
-    manifest: dict[str, dict[str, Any]] = {}
-    if files_root.is_dir() and not files_root.is_symlink():
-        resolved_root = files_root.resolve()
-        for path in sorted(files_root.rglob("*")):
-            if len(manifest) >= 400:
-                break
-            rel = path.relative_to(files_root)
-            if (
-                path.is_symlink()
-                or any(part.startswith(".") for part in rel.parts)
-                or not path.is_file()
-            ):
-                continue
-            try:
-                if not path.resolve().is_relative_to(resolved_root):
-                    continue
-                stat = path.stat()
-                digest = _file_sha256(path)
-                entry: dict[str, Any] = {
-                    "sha256": digest,
-                    "bytes": stat.st_size,
-                    "mtime_ns": stat.st_mtime_ns,
-                }
-                if stat.st_size <= MAX_BASELINE_BYTES:
-                    raw = path.read_bytes()
-                    if not _is_binary_bytes(raw):
-                        snap = snapshots_root / digest
-                        if not snap.exists():
-                            snap.write_bytes(raw)
-                        entry["snapshot"] = digest
-                manifest[rel.as_posix()] = entry
-            except OSError:
-                continue
-    payload = {"captured_at": time.time(), "files": manifest}
+    manifest = _capture_dir_baseline(
+        files_root, snapshots_root, limit=400, ignore_build_artifacts=False
+    )
+    roots_manifest: dict[str, dict[str, dict[str, Any]]] = {}
+    for lr in linked_roots or []:
+        if not getattr(lr, "is_linked", False) or not getattr(lr, "exists", False):
+            continue
+        roots_manifest[lr.root_id] = _capture_dir_baseline(
+            lr.base_dir, snapshots_root, limit=400, ignore_build_artifacts=True
+        )
+    payload: dict[str, Any] = {"captured_at": time.time(), "files": manifest}
+    if roots_manifest:
+        payload["roots"] = roots_manifest
     put(turn_dir / "file_baseline.json", payload)
     return payload
 
 
-def _latest_baseline(project_dir: Path) -> tuple[dict[str, dict[str, Any]], float]:
+def _latest_baseline(
+    project_dir: Path, root_id: str = "conversation"
+) -> tuple[dict[str, dict[str, Any]], float, bool]:
     turns_dir = project_dir / "turns"
     if not turns_dir.is_dir():
-        return {}, 0.0
+        return {}, 0.0, False
     for turn in sorted(turns_dir.iterdir(), reverse=True):
         baseline_file = turn / "file_baseline.json"
         if baseline_file.is_file() and not baseline_file.is_symlink():
             data = _load_json(baseline_file)
-            files = data.get("files") if isinstance(data, dict) else None
-            if isinstance(files, dict):
-                return files, float(data.get("captured_at") or 0.0)
-    return {}, 0.0
+            if not isinstance(data, dict):
+                continue
+            if root_id == "conversation":
+                files = data.get("files")
+                if isinstance(files, dict):
+                    return files, float(data.get("captured_at") or 0.0), True
+            else:
+                roots = data.get("roots")
+                if isinstance(roots, dict) and isinstance(roots.get(root_id), dict):
+                    return roots[root_id], float(data.get("captured_at") or 0.0), True
+    return {}, 0.0, False
 
 
 def _snapshot_text(project_dir: Path, digest: str | None) -> str | None:
@@ -291,32 +318,28 @@ def _structured_diff(old_text: str, new_text: str, rel_path: str) -> dict[str, A
     }
 
 
-def describe_project_files(project_dir: Path, *, limit: int = 200) -> tuple[list[dict], list[dict]]:
-    """Return enriched conversation file entries and a newest-first edited-files summary."""
-    files_root = project_dir / "files"
-    baseline, _ = _latest_baseline(project_dir)
-    has_baseline = bool(baseline) or (
-        (project_dir / "turns").is_dir()
-        and any((t / "file_baseline.json").is_file() for t in (project_dir / "turns").iterdir())
-    )
+def _describe_single_root(
+    project_dir: Path,
+    base_dir: Path,
+    *,
+    root_id: str,
+    root_label: str,
+    mode: str,
+    is_git: bool,
+    is_linked: bool,
+    limit: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    from ..linked_folders import iter_workspace_files
+
+    baseline, _, has_baseline = _latest_baseline(project_dir, root_id)
     entries: list[dict[str, Any]] = []
     edited: list[dict[str, Any]] = []
-    if not files_root.is_dir() or files_root.is_symlink():
+    if not base_dir.is_dir() or base_dir.is_symlink():
         return entries, edited
-    resolved_root = files_root.resolve()
-    for path in sorted(files_root.rglob("*")):
-        if len(entries) >= limit:
-            break
-        rel = path.relative_to(files_root)
-        if (
-            path.is_symlink()
-            or any(part.startswith(".") for part in rel.parts)
-            or not path.is_file()
-        ):
-            continue
+    for path, rel in iter_workspace_files(
+        base_dir, limit=limit, ignore_build_artifacts=is_linked
+    ):
         try:
-            if not path.resolve().is_relative_to(resolved_root):
-                continue
             stat = path.stat()
         except OSError:
             continue
@@ -375,6 +398,10 @@ def describe_project_files(project_dir: Path, *, limit: int = 200) -> tuple[list
                         added_lines, removed_lines = cached
         record = {
             "name": name,
+            "root": root_id,
+            "root_label": root_label,
+            "mode": mode,
+            "is_git": is_git,
             "bytes": stat.st_size,
             "mtime": stat.st_mtime,
             "change": change,
@@ -382,12 +409,53 @@ def describe_project_files(project_dir: Path, *, limit: int = 200) -> tuple[list
             "removed_lines": removed_lines,
             "category": file_category(path.suffix),
             "language": file_language(name),
+            "editable": mode == "rw" and path.suffix.lower() in WRITING_EDITABLE_SUFFIXES,
         }
         entries.append(record)
         if change != "unchanged":
             edited.append(record)
-    edited.sort(key=lambda item: (item["mtime"], item["name"]), reverse=True)
     return entries, edited
+
+
+def describe_project_files(
+    project_dir: Path,
+    *,
+    limit: int = 200,
+    linked_roots: list[Any] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """Return enriched file entries (across attached roots + scratch) and edited-files summary."""
+    if not linked_roots:
+        entries, edited = _describe_single_root(
+            project_dir,
+            project_dir / "files",
+            root_id="conversation",
+            root_label="Conversation files",
+            mode="rw",
+            is_git=False,
+            is_linked=False,
+            limit=limit,
+        )
+        edited.sort(key=lambda item: (item["mtime"], item["name"]), reverse=True)
+        return entries, edited
+    all_entries: list[dict[str, Any]] = []
+    all_edited: list[dict[str, Any]] = []
+    for lr in linked_roots:
+        if not getattr(lr, "exists", False):
+            continue
+        r_entries, r_edited = _describe_single_root(
+            project_dir,
+            lr.base_dir,
+            root_id=lr.root_id,
+            root_label=lr.label,
+            mode=lr.mode,
+            is_git=lr.is_git,
+            is_linked=lr.is_linked,
+            limit=limit,
+        )
+        all_entries.extend(r_entries)
+        all_edited.extend(r_edited)
+    all_edited.sort(key=lambda item: (item["mtime"], item["name"]), reverse=True)
+    return all_entries, all_edited
 
 
 def _parse_table(text_content: str, delimiter: str) -> dict[str, Any]:
@@ -410,6 +478,124 @@ def _parse_table(text_content: str, delimiter: str) -> dict[str, Any]:
     }
 
 
+def _read_pdf_view(
+    project_dir: Path,
+    project_id: str,
+    resolved: Path,
+    clean_path: str,
+    base_info: dict[str, Any],
+    *,
+    source: str,
+    simulation: str | None,
+    workspace_space: str | None,
+    root_id: str = "conversation",
+    base_dir: Path | None = None,
+    state_root: Path | None = None,
+    prefer_compiled: bool = False,
+) -> dict[str, Any]:
+    """Return CSP-safe inline PNG page metadata for a workspace, linked, or simulation PDF."""
+    from ..writing_engine import _render_pdf_file_cached, render_pdf_pages
+
+    files_root = base_dir if base_dir is not None else (project_dir / "files")
+    if state_root is None:
+        files_root.mkdir(parents=True, exist_ok=True)
+    try:
+        if source == "files":
+            meta = render_pdf_pages(
+                files_root,
+                clean_path,
+                state_root=state_root,
+                prefer_compiled=prefer_compiled,
+            )
+        else:
+            meta = _render_pdf_file_cached(files_root, resolved, state_root=state_root)
+    except (OSError, ValueError, RuntimeError) as error:
+        meta = {"ok": False, "error": str(error)}
+
+    sha = meta.get("sha256")
+    if not sha and resolved.is_file() and resolved.stat().st_size <= 32 * 1024 * 1024:
+        sha = _file_sha256(resolved)
+    if not meta.get("ok"):
+        return base_info | {
+            "kind": "pdf",
+            "sha256": sha,
+            "page_count": 0,
+            "total_pages": 0,
+            "pages": [],
+            "truncated": False,
+            "render_error": str(meta.get("error") or "PDF renderer unavailable"),
+        }
+
+    pages: list[dict[str, Any]] = []
+    for entry in meta.get("pages") or []:
+        page_num = int(entry["page"])
+        params: dict[str, str] = {"project_id": project_id, "page": str(page_num)}
+        if root_id and root_id != "conversation":
+            params["root"] = root_id
+        rkey = str(entry.get("render_key") or sha or "").strip()
+        if rkey:
+            params["render_key"] = rkey
+        else:
+            params["path"] = clean_path
+            if source == "simulation" and simulation:
+                params["source"] = "simulation"
+                params["simulation"] = simulation
+        if workspace_space and workspace_space != "personal":
+            params["workspace"] = workspace_space
+        pages.append(
+            dict(entry) | {"url": f"/api/workspace/writing/pdf-page?{urlencode(params)}"}
+        )
+    return base_info | {
+        "kind": "pdf",
+        "sha256": sha,
+        "page_count": int(meta.get("page_count") or len(pages)),
+        "total_pages": int(meta.get("total_pages") or len(pages)),
+        "dpi": int(meta.get("dpi") or 150),
+        "renderer": meta.get("backend"),
+        "pages": pages,
+        "truncated": bool(meta.get("truncated")),
+    }
+
+
+def _read_snapshot_version_text(
+    files_root: Path,
+    snapshot_name: str,
+    clean_path: str,
+    *,
+    state_root: Path | None = None,
+) -> tuple[str, str | None, bool]:
+    """Read ``clean_path`` from a named writing snapshot without following symlinks."""
+    from ..writing_engine import WRITING_STATE_DIR, _validate_snapshot_name
+
+    clean_name = _validate_snapshot_name(snapshot_name)
+    snaps_root = (
+        (state_root / "snapshots")
+        if state_root is not None
+        else (files_root / WRITING_STATE_DIR / "snapshots")
+    )
+    snap_dir = snaps_root / clean_name
+    if snap_dir.is_symlink() or not (snap_dir / "manifest.json").is_file():
+        raise ValueError(f"Snapshot not found: {clean_name}")
+    snap_files = snap_dir / "files"
+    if snap_files.is_symlink() or not snap_files.is_dir():
+        return clean_name, None, False
+    candidate = snap_files
+    for part in Path(clean_path).parts:
+        candidate = candidate / part
+        if candidate.is_symlink():
+            raise ValueError("Symlinked snapshot entry is not allowed")
+    resolved_root = snap_files.resolve()
+    resolved_target = candidate.resolve()
+    if not resolved_target.is_relative_to(resolved_root):
+        raise ValueError("Invalid snapshot file path")
+    if not resolved_target.is_file():
+        return clean_name, None, False
+    raw = resolved_target.read_bytes()[:MAX_BASELINE_BYTES]
+    if _is_binary_bytes(raw):
+        return clean_name, None, True
+    return clean_name, raw.decode("utf-8", errors="replace"), True
+
+
 def read_file_view(
     project_dir: Path,
     project_id: str,
@@ -418,8 +604,17 @@ def read_file_view(
     source: str = "files",
     simulation: str | None = None,
     workspace_space: str | None = None,
+    against: str | None = None,
+    resolved_root: Any = None,
+    compiled: bool = False,
 ) -> dict[str, Any]:
     """Return a safe, structured inline view (content, table, image URL, and diff)."""
+    root_id = "conversation"
+    mode = "rw"
+    is_git = False
+    is_linked = False
+    also_editing: list[dict[str, str]] = []
+    state_root: Path | None = None
     if source == "simulation":
         from .jobs import read as read_job
         from .jobs import resolve as resolve_job
@@ -435,16 +630,49 @@ def read_file_view(
         )
         source_label = job_req.get("name") or simulation
     elif source == "files":
-        root = project_dir / "files"
-        source_label = "Conversation files"
+        if resolved_root is not None:
+            root = resolved_root.base_dir
+            root_id = resolved_root.root_id
+            source_label = resolved_root.label
+            mode = resolved_root.mode
+            is_git = bool(resolved_root.is_git)
+            is_linked = bool(resolved_root.is_linked)
+            also_editing = list(resolved_root.also_editing)
+            state_root = resolved_root.state_root
+        else:
+            root = project_dir / "files"
+            source_label = "Conversation files"
     else:
         raise ValueError("Unsupported file source")
 
-    resolved, clean_path = resolve_safe_file(root, rel_path)
+    prefer_compiled = bool(compiled)
+    if source == "files" and state_root is not None and rel_path.lower().endswith(".pdf"):
+        from ..writing_engine import get_compiled_pdf_path
+
+        comp_pdf = get_compiled_pdf_path(root, rel_path, state_root=state_root)
+        if prefer_compiled and comp_pdf is not None:
+            resolved = comp_pdf
+            clean_path = rel_path.strip().replace("\\", "/").lstrip("./")
+        else:
+            try:
+                resolved, clean_path = resolve_safe_file(root, rel_path)
+            except ValueError:
+                if comp_pdf is not None:
+                    resolved = comp_pdf
+                    clean_path = rel_path.strip().replace("\\", "/").lstrip("./")
+                    prefer_compiled = True
+                else:
+                    raise
+    else:
+        resolved, clean_path = resolve_safe_file(root, rel_path)
     stat = resolved.stat()
     suffix = resolved.suffix.lower()
     mime = mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
     query_params: dict[str, str] = {"id": project_id, "path": clean_path}
+    if source == "files" and root_id != "conversation":
+        query_params["root"] = root_id
+    if prefer_compiled:
+        query_params["compiled"] = "1"
     if workspace_space and workspace_space != "personal":
         query_params["workspace"] = workspace_space
     if source == "simulation" and simulation:
@@ -458,6 +686,12 @@ def read_file_view(
     base_info: dict[str, Any] = {
         "path": clean_path,
         "name": resolved.name,
+        "root": root_id,
+        "root_label": source_label,
+        "mode": mode,
+        "is_git": is_git,
+        "is_linked": is_linked,
+        "also_editing": also_editing,
         "source": source,
         "source_label": source_label,
         "simulation": simulation,
@@ -466,6 +700,9 @@ def read_file_view(
         "mime_type": mime,
         "language": file_language(clean_path),
         "category": file_category(suffix),
+        "editable": source == "files" and mode == "rw" and suffix in WRITING_EDITABLE_SUFFIXES,
+        "can_open_in_writer": source == "files"
+        and (suffix in WRITING_EDITABLE_SUFFIXES or suffix == ".pdf"),
         "download_url": download_url,
         "change": "unchanged",
         "diff": {"has_diff": False, "added_lines": 0, "removed_lines": 0, "lines": []},
@@ -476,6 +713,21 @@ def read_file_view(
             "preview_url": preview_url,
             "truncated": False,
         }
+    if suffix == ".pdf":
+        return _read_pdf_view(
+            project_dir,
+            project_id,
+            resolved,
+            clean_path,
+            base_info,
+            source=source,
+            simulation=simulation,
+            workspace_space=workspace_space,
+            root_id=root_id,
+            base_dir=root,
+            state_root=state_root,
+            prefer_compiled=prefer_compiled,
+        )
 
     with resolved.open("rb") as stream:
         raw = stream.read(MAX_INLINE_BYTES + 1)
@@ -489,14 +741,37 @@ def read_file_view(
         }
 
     text_content = payload_bytes.decode("utf-8", errors="replace")
+    file_sha = _file_sha256(resolved) if stat.st_size <= 32 * 1024 * 1024 else None
     diff_info = {"has_diff": False, "added_lines": 0, "removed_lines": 0, "lines": []}
     change = "unchanged"
-    if source == "files":
-        baseline, _ = _latest_baseline(project_dir)
-        has_baseline = bool(baseline) or (
-            (project_dir / "turns").is_dir()
-            and any((t / "file_baseline.json").is_file() for t in (project_dir / "turns").iterdir())
+    clean_against: str | None = None
+    existed_in_against: bool | None = None
+    against_mode = (against or "").strip()
+    if source == "files" and against_mode == "git:HEAD":
+        from ..linked_folders import read_git_head_file
+
+        if not is_git:
+            raise ValueError("git:HEAD diff is only available for git repository folders")
+        clean_against = "git:HEAD"
+        old_text, existed_in_against = read_git_head_file(root, clean_path)
+        if not existed_in_against:
+            change = "created"
+            diff_info = _structured_diff("", text_content, clean_path)
+        elif old_text is not None and old_text != text_content:
+            change = "modified"
+            diff_info = _structured_diff(old_text, text_content, clean_path)
+    elif source == "files" and against_mode and against_mode != "turn":
+        clean_against, old_text, existed_in_against = _read_snapshot_version_text(
+            root, against_mode, clean_path, state_root=state_root
         )
+        if not existed_in_against:
+            change = "created"
+            diff_info = _structured_diff("", text_content, clean_path)
+        elif old_text is not None and old_text != text_content:
+            change = "modified"
+            diff_info = _structured_diff(old_text, text_content, clean_path)
+    elif source == "files":
+        baseline, _, has_baseline = _latest_baseline(project_dir, root_id)
         if has_baseline:
             base_entry = baseline.get(clean_path)
             if base_entry is None:
@@ -517,12 +792,16 @@ def read_file_view(
     )
     result = base_info | {
         "kind": kind,
+        "sha256": file_sha,
         "content": text_content,
         "line_count": len(text_content.splitlines()),
         "truncated": truncated,
         "change": change,
         "diff": diff_info,
     }
+    if clean_against is not None:
+        result["against"] = clean_against
+        result["existed_in_against"] = existed_in_against
     if kind == "table":
         result["table"] = _parse_table(text_content, "\t" if suffix == ".tsv" else ",")
     return result

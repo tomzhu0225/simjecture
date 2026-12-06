@@ -380,6 +380,9 @@ class AgentSupervisor:
             ]
             if not judge:
                 command += ["--dangerously-skip-permissions", "--add-dir", str(directory)]
+                for extra in getattr(self.args, "extra_dirs", None) or ():
+                    if extra and str(extra) != str(directory):
+                        command += ["--add-dir", str(extra)]
                 if self.state.get("worker_cursor") and getattr(
                     self.args, "interactive_activity", False
                 ):
