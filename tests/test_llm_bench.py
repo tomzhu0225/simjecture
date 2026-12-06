@@ -1,10 +1,14 @@
 """Task integrity, numeric controls, isolated execution and visible GUI entry."""
 
+import copy
 import csv
+import functools
 import json
 import math
-import threading
+import re
+import shutil
 import tomllib
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -15,7 +19,70 @@ from conjecture_solver.llm_bench import pack as benchmark_pack
 from conjecture_solver.llm_bench.exporter import export
 from conjecture_solver.llm_bench.pack import HERE, grade, prepare, render_verified_plots
 from conjecture_solver.web.application import SimjectureWebApplication
-from conjecture_solver.web.server import create_server
+from tests.conftest import serve_http
+
+
+@pytest.fixture(scope="module", autouse=True)
+def unpacked_records(tmp_path_factory):
+    """Unpack and SHA-256-verify rz-records.tar.xz once per module."""
+    cache_root = tmp_path_factory.mktemp("rz-records")
+    benchmark_pack.unpack(cache_root, "rz-diagnostics")
+    verified_dirs: dict[Path, tuple[str, bool, tuple[tuple[str, int, int], ...]]] = {}
+    real_rz_result = reference.rz_result
+    real_csv_result = reference.csv_result
+    result_cache: dict[tuple[str, str], tuple[dict, dict]] = {}
+
+    def _dir_signature(path: Path) -> tuple[tuple[str, int, int], ...]:
+        return tuple(
+            (p.name, p.stat().st_size, p.stat().st_mtime_ns)
+            for p in sorted(path.iterdir())
+        )
+
+    def fast_unpack(root, task):
+        benchmark_pack.validate_task(task)
+        root = Path(root)
+        include_fields = benchmark_pack.TASKS[task]["fields"]
+        for case in ("n64", "n128"):
+            src_dir = cache_root / case
+            dst_dir = root / case
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            for src in src_dir.iterdir():
+                if not include_fields and src.suffix != ".csv":
+                    continue
+                shutil.copyfile(src, dst_dir / src.name)
+            verified_dirs[dst_dir.resolve()] = (case, include_fields, _dir_signature(dst_dir))
+        return {name: root / name for name in ("n64", "n128")}
+
+    @functools.wraps(real_rz_result)
+    def cached_rz_result(directory):
+        resolved = Path(directory).resolve()
+        marker = verified_dirs.get(resolved)
+        if marker is not None and marker[1] and _dir_signature(resolved) == marker[2]:
+            key = ("rz", marker[0])
+            if key not in result_cache:
+                result_cache[key] = real_rz_result(resolved)
+            return copy.deepcopy(result_cache[key])
+        return real_rz_result(directory)
+
+    @functools.wraps(real_csv_result)
+    def cached_csv_result(directory):
+        resolved = Path(directory).resolve()
+        marker = verified_dirs.get(resolved)
+        if marker is not None and _dir_signature(resolved) == marker[2]:
+            key = ("csv", marker[0])
+            if key not in result_cache:
+                result_cache[key] = real_csv_result(resolved)
+            return copy.deepcopy(result_cache[key])
+        return real_csv_result(directory)
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(benchmark_pack, "unpack", fast_unpack)
+    mp.setattr(reference, "rz_result", cached_rz_result)
+    mp.setattr(reference, "csv_result", cached_csv_result)
+    try:
+        yield cache_root
+    finally:
+        mp.undo()
 
 
 def oracle(task, path):
@@ -219,33 +286,30 @@ def test_missing_hdf5_extra_reports_setup_error_before_execution(tmp_path, monke
         grade("rz-diagnostics", tmp_path)
 
 
-def test_browser_benchmark_preparation_and_failed_grading(tmp_path, bubblewrap):
-    playwright = pytest.importorskip("playwright.sync_api")
+def test_browser_benchmark_preparation_and_failed_grading(tmp_path, bubblewrap, chromium_browser):
+    from playwright.sync_api import expect
+
     app = SimjectureWebApplication(scan_roots=(tmp_path,), runs_root=tmp_path / "runs")
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    errors = []
-    try:
-        with playwright.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1440, "height": 1000})
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(f"http://127.0.0.1:{server.server_port}/workspace#benchmarks")
-            playwright.expect(page.locator("#benchmark-tasks")).to_contain_text("CSV energy")
+    errors: list[str] = []
+    with serve_http(app) as base:
+        context = chromium_browser.new_context(viewport={"width": 1440, "height": 1000})
+        context.on("page", lambda p: p.on("pageerror", lambda error: errors.append(str(error))))
+        page = context.new_page()
+        try:
+            page.goto(f"{base}/workspace#benchmarks", wait_until="domcontentloaded")
+            expect(page.locator("#benchmark-tasks")).to_contain_text("CSV energy")
             page.locator("#benchmark-your-work > summary").click()
             page.locator("#benchmark-tasks button").first.click()
-            playwright.expect(page.locator("#chat-input")).to_have_value(
-                __import__("re").compile("Complete the benchmark")
+            expect(page.locator("#chat-input")).to_have_value(
+                re.compile("Complete the benchmark")
             )
             assert len(app.workspace.projects()) == 1
             assert not list(app.workspace.projects_root.glob("*/turns/*"))
             page.locator('[data-view="benchmarks"]').click()
             page.locator("#benchmark-projects button").first.click()
-            playwright.expect(page.locator("#benchmark-report")).to_contain_text(
+            expect(page.locator("#benchmark-report")).to_contain_text(
                 '"passed": false', timeout=30000
             )
             assert not errors
-            browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
+        finally:
+            context.close()

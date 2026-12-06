@@ -1470,7 +1470,14 @@ class BubblewrapSandbox:
                                 }
                             )
                         next_heartbeat = now + self.config.command_heartbeat_seconds
-                    time.sleep(0.05)
+                    next_event = min(started + timeout, next_workspace_check, next_heartbeat)
+                    max_slice = 0.05 if getattr(self, "cancel_check", None) else 0.25
+                    wait_for = max(0.0, min(max_slice, next_event - time.monotonic()))
+                    try:
+                        process.wait(timeout=wait_for)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
             except BaseException:
                 self._terminate(process)
                 raise

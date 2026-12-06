@@ -159,9 +159,9 @@ def test_cli_uses_same_records_without_a_server(spaces, capsys, tmp_path):
 
 
 def test_http_scope_download_and_readonly(spaces):
-    app = SimjectureWebApplication(runs_root=spaces.root)
+    app = SimjectureWebApplication(runs_root=spaces.root, scan_roots=(spaces.root,))
     app.workspaces.create({"name": "Generic lab", "id": "lab"})
-    server = create_server(app, port=0)
+    server = create_server(app, port=0, background_maintenance=False)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -199,6 +199,7 @@ def test_http_scope_download_and_readonly(spaces):
     finally:
         server.shutdown()
         server.server_close()
+        thread.join(timeout=5)
 
 
 def test_context_reaches_fresh_and_resumed_agent_turns(spaces, monkeypatch):
@@ -244,7 +245,7 @@ def test_autonomous_launch_freezes_context_and_keeps_registered_owner(spaces, mo
     from conjecture_solver import execution, mvp_launch
 
     pytest.importorskip("smolagents")
-    app = SimjectureWebApplication(runs_root=spaces.root)
+    app = SimjectureWebApplication(runs_root=spaces.root, scan_roots=(spaces.root,))
     app.workspaces.create({"id": "lab", "name": "Generic lab"})
     workspace = app.workspaces.open("lab")
     config = {

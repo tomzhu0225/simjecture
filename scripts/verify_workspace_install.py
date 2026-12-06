@@ -13,12 +13,24 @@ import subprocess
 import threading
 import time
 import urllib.request
+from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode
 
 
-def verify(release, destination):
+class _AssetReferenceParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.assets: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for attr, value in attrs:
+            if attr in ("src", "href") and value and value.startswith("/assets/"):
+                self.assets.append(value.split("#", 1)[0])
+
+
+def verify(release: Path, destination: Path, uv_cache_dir: Path | None = None) -> None:
     destination.mkdir(parents=True, exist_ok=False)
     home = destination / "home"
     home.mkdir()
@@ -28,11 +40,12 @@ def verify(release, destination):
     bootstrap.mkdir()
     installer = bootstrap / "install.sh"
     shutil.copyfile(release / "install.sh", installer)
+    cache_dir = uv_cache_dir if uv_cache_dir is not None else destination / "cache"
     env = {
         "HOME": str(home),
         "PATH": "/usr/bin:/bin",
         "LANG": "C.UTF-8",
-        "UV_CACHE_DIR": str(destination / "cache"),
+        "UV_CACHE_DIR": str(cache_dir),
         "UV_NO_CONFIG": "1",
         "SIMJECTURE_INSTALL_DIR": str(home / "simjecture"),
     }
@@ -58,7 +71,9 @@ def verify(release, destination):
 
     handler = functools.partial(ReleaseHandler, directory=str(release))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    ).start()
     env["SIMJECTURE_RELEASE_BASE"] = f"http://127.0.0.1:{server.server_port}"
     print(f"Testing fresh-home installation in {destination}", flush=True)
     try:
@@ -79,34 +94,44 @@ def verify(release, destination):
         path.endswith("-workspace.tar.gz") for path in requested_assets
     ):
         raise RuntimeError("Installer did not download the workspace bundle and checksums")
+    install_log = (destination / "install.log").read_text(encoding="utf-8", errors="replace")
+    if shutil.which("bwrap", path=env["PATH"]):
+        if "Numerical execution: bubblewrap" not in install_log:
+            raise RuntimeError(
+                "Installer did not confirm Bubblewrap numerical execution in install.log"
+            )
+    elif (
+        "Numerical execution:" not in install_log
+        and "GUI available; numerical execution needs attention:" not in install_log
+    ):
+        raise RuntimeError(
+            "Installer did not report numerical execution readiness in install.log"
+        )
     root = home / "simjecture"
     version = (root / ".current-version").read_text().strip()
     app = root / "app" / version
     python = app / ".venv/bin/python"
-    subprocess.run(
-        [
-            str(python),
-            "-c",
-            "import pyvista as pv; "
-            "grid = pv.ImageData(dimensions=(3,3,3)); "
-            "assert grid.n_cells == 8; print('Installed PyVista:', pv.__version__)",
-        ],
-        cwd=home,
-        env=env,
-        check=True,
-        timeout=60,
-    )
-    subprocess.run(
-        [
-            str(python),
-            "-c",
-            "import h5py, mcp, pypdf, smolagents; "
-            "from conjecture_solver.agent_skills import research_skills; "
-            "assert 'flash-mhd' in research_skills()",
-        ],
-        env=env,
-        cwd=app,
-        check=True,
+    probe_specs = (
+        (
+            [
+                str(python),
+                "-c",
+                "import pyvista as pv; "
+                "grid = pv.ImageData(dimensions=(3,3,3)); "
+                "assert grid.n_cells == 8; print('Installed PyVista:', pv.__version__)",
+            ],
+            home,
+        ),
+        (
+            [
+                str(python),
+                "-c",
+                "import h5py, mcp, pypdf, smolagents; "
+                "from conjecture_solver.agent_skills import research_skills; "
+                "assert 'flash-mhd' in research_skills()",
+            ],
+            app,
+        ),
     )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -119,6 +144,7 @@ def verify(release, destination):
             stdout=log,
             stderr=subprocess.STDOUT,
         )
+        probes = [subprocess.Popen(cmd, cwd=cwd, env=env) for cmd, cwd in probe_specs]
         try:
             url = f"http://127.0.0.1:{port}"
             deadline = time.monotonic() + 30
@@ -132,7 +158,7 @@ def verify(release, destination):
                 except OSError:
                     if child.poll() is not None or time.monotonic() >= deadline:
                         raise RuntimeError("Installed web server did not become ready") from None
-                    time.sleep(0.2)
+                    time.sleep(0.05)
             assert bootstrap["projects"] == []
             assert not bootstrap["settings"]["api_configured"]
             assert bootstrap["knowledge_available"]
@@ -140,22 +166,34 @@ def verify(release, destination):
                 monitor_bootstrap = json.load(response)
             assert monitor_bootstrap["modes"] == ["minimal"]
             assert monitor_bootstrap["default_engine"] == "native"
-            for resource in (
-                "/",
-                "/assets/workspace-theme.js",
-                "/assets/study-navigation.js",
-                "/assets/brand/simjecture-lockup-light.svg",
-                "/assets/brand/simjecture-lockup-dark.svg",
-                "/favicon.svg",
-                "/favicon.ico",
-                "/assets/workspace-monitor.js",
-                "/assets/workspace-knowledge.js",
-                "/assets/workspace-knowledge.css",
-                "/assets/vendor/webawesome-3.14.0/components/tab/tab.js",
-                "/api/workspace/tools",
-            ):
+            with urllib.request.urlopen(url + "/", timeout=10) as response:
+                index_body = response.read()
+                assert response.status == 200 and index_body
+            asset_parser = _AssetReferenceParser()
+            asset_parser.feed(index_body.decode("utf-8"))
+            html_assets = list(dict.fromkeys(asset_parser.assets))
+            assert "/assets/workspace.js" in html_assets and len(html_assets) >= 20, html_assets
+            resources = list(
+                dict.fromkeys(
+                    [
+                        *html_assets,
+                        "/assets/workspace-theme.js",
+                        "/assets/study-navigation.js",
+                        "/assets/brand/simjecture-lockup-light.svg",
+                        "/assets/brand/simjecture-lockup-dark.svg",
+                        "/favicon.svg",
+                        "/favicon.ico",
+                        "/assets/workspace-monitor.js",
+                        "/assets/workspace-knowledge.js",
+                        "/assets/workspace-knowledge.css",
+                        "/assets/vendor/webawesome-3.14.0/components/tab/tab.js",
+                        "/api/workspace/tools",
+                    ]
+                )
+            )
+            for resource in resources:
                 with urllib.request.urlopen(url + resource, timeout=10) as response:
-                    assert response.status == 200 and response.read()
+                    assert response.status == 200 and response.read(), resource
 
             def post(endpoint, payload):
                 request = urllib.request.Request(
@@ -201,8 +239,17 @@ def verify(release, destination):
                 passage = json.load(response)
             assert "magnetic diffusion installation sentinel" in passage["text"]
             assert passage["evidence_status"] == "context_only"
+            for proc in probes:
+                returncode = proc.wait(timeout=60)
+                if returncode != 0:
+                    raise subprocess.CalledProcessError(returncode, proc.args)
         finally:
-            child.send_signal(signal.SIGINT)
+            for proc in probes:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            if child.poll() is None:
+                child.send_signal(signal.SIGINT)
             child.wait(timeout=15)
     result = dict(
         version=version,
@@ -224,5 +271,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release-dir", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--uv-cache-dir", type=Path, default=None)
     args = parser.parse_args()
-    verify(args.release_dir.resolve(), args.work_dir.resolve())
+    verify(
+        args.release_dir.resolve(),
+        args.work_dir.resolve(),
+        uv_cache_dir=args.uv_cache_dir.resolve() if args.uv_cache_dir is not None else None,
+    )

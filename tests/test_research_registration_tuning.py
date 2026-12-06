@@ -7,11 +7,17 @@ from types import SimpleNamespace
 import pytest
 
 from conjecture_solver.execution_pool import Transport, WorkerTimeout, WorkerUnavailable
+from conjecture_solver.execution_worker import Worker
 from conjecture_solver.research_service import Lab, ResearchService, put
+from conjecture_solver.worker_protocol import PROTOCOL
 from tests.test_research_director import supervisor
+from tests.test_research_remote_registration import (
+    _prepared_native_template as _remote_prepared_native_template,
+)
 from tests.test_research_remote_registration import instrument
 from tests.test_research_remote_registration import remote_study as _remote_study
 
+_prepared_native_template = _remote_prepared_native_template
 remote_study = _remote_study
 
 
@@ -40,7 +46,6 @@ def test_slow_registration_recovers_after_director_tuning(remote_study, tmp_path
     service, capabilities = remote_study
     instrument(capabilities, tmp_path, "slow-instrument")
     manifest = (service.root / "research.json").read_bytes()
-    original = Transport.call
     timeouts = []
 
     def slow(self, method, **kwargs):
@@ -48,7 +53,10 @@ def test_slow_registration_recovers_after_director_tuning(remote_study, tmp_path
             timeouts.append(kwargs["timeout"])
             if kwargs["timeout"] < 69:
                 raise WorkerTimeout("Inventory takes 69 seconds; deadline was 60 seconds")
-        return original(self, method, **kwargs)
+        arguments = {k: v for k, v in kwargs.items() if k != "timeout"}
+        return Worker(self.machine.root).call(
+            {"protocol": PROTOCOL, "method": method, "arguments": arguments}
+        )
 
     monkeypatch.setattr(Transport, "call", slow)
     with pytest.raises(WorkerUnavailable, match="Registration probe for slow-instrument"):

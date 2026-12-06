@@ -6,7 +6,6 @@ import json
 import os
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
@@ -20,6 +19,7 @@ from conjecture_solver.research_limits import (
 )
 from conjecture_solver.research_service import ResearchService, put, sha
 from conjecture_solver.review_assets import packet_view, read_asset
+from tests.conftest import make_web_app, serve_http
 
 
 def test_operating_changes_preserve_authorization_and_reject_partial_invalid_update(tmp_path):
@@ -109,8 +109,9 @@ def test_stopping_background_review_cleans_up_and_does_not_pause_worker(tmp_path
     pending = sup._director_pending
     assert pending
     until = time.monotonic() + 5
+    poller = threading.Event()
     while not pending["runner"].state.get("child_pid") and time.monotonic() < until:
-        time.sleep(0.02)
+        poller.wait(0.01)
     pid = pending["runner"].state.get("child_pid")
     try:
         assert pid and psutil.pid_exists(pid)
@@ -220,38 +221,31 @@ def test_review_source_pages_preserve_multibyte_text(tmp_path, page_bytes):
     assert "".join(fragments) == text
 
 
-def test_run_settings_are_editable_in_monitor(tmp_path):
-    playwright = pytest.importorskip("playwright.sync_api")
-    from conjecture_solver.web.application import SimjectureWebApplication
-    from conjecture_solver.web.server import create_server
+def test_run_settings_are_editable_in_monitor(tmp_path, chromium_browser):
+    from playwright.sync_api import expect
 
     s = ResearchService.create(
         tmp_path / "study", "A bounded scientific question", wall_seconds=600
     )
-    app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
+    app = make_web_app(tmp_path, runs_root=tmp_path / "runs")
     token = app.registry.register(s.root)
-    server = create_server(app, port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        with playwright.sync_playwright() as runtime:
-            if not Path(runtime.chromium.executable_path).is_file():
-                pytest.skip("Chromium is not installed")
-            browser = runtime.chromium.launch(headless=True)
-            page = browser.new_page()
-            page.goto(f"http://127.0.0.1:{server.server_port}/monitor?campaign={token}")
+    errors = []
+    with serve_http(app) as base:
+        context = chromium_browser.new_context()
+        try:
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(f"{base}/monitor?campaign={token}")
             page.get_by_role("button", name="Run settings", exact=True).click()
             dialog = page.get_by_role("dialog", name="Study run settings")
             dialog.get_by_label("Review allowance (seconds)").fill("900")
             dialog.get_by_label("Reason", exact=True).fill("The independent review needs more time")
             dialog.get_by_role("button", name="Save settings").click()
-            playwright.expect(dialog).not_to_be_visible()
+            expect(dialog).not_to_be_visible()
             assert operating_limits(s.root)["review_seconds"] == 900
-            browser.close()
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
+            assert not errors
+        finally:
+            context.close()
 
 
 def test_uncapped_swarm_and_helper_operating_limits_and_effective_resolution(tmp_path):

@@ -23,7 +23,7 @@ from conjecture_solver.web.server import create_server
 
 @contextmanager
 def serve(app: SimjectureWebApplication):
-    server = create_server(app, port=0)
+    server = create_server(app, port=0, background_maintenance=False)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

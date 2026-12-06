@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from conjecture_solver.adapters.base import RunPackage
@@ -55,17 +56,103 @@ def _run_logged(
     return completed
 
 
+def _execute_case(
+    case: WarpXCompiledCase,
+    *,
+    execution_root: Path,
+    run: RunPackage,
+    runtime_version: str,
+    warpx_python: Path,
+    postprocessor: Path,
+    environment: dict[str, str],
+    case_timeout_seconds: float,
+) -> tuple[str, WarpXCaseSummary | None, int, str | None]:
+    case_directory = execution_root / case.case_name
+    case_directory.mkdir()
+    script_path = case_directory / "run_picmi.py"
+    script_path.write_text(case.script + "\n")
+    metadata_path = case_directory / "case_metadata.json"
+    metadata_path.write_text(
+        json.dumps(
+            {
+                "case_name": case.case_name,
+                "package_hash": run.package_hash,
+                "physical": run.payload["physical"],
+                "numerical": run.payload["numerical"],
+                "runtime_warpx_version": runtime_version,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
+    try:
+        simulation = _run_logged(
+            [str(warpx_python), str(script_path)],
+            cwd=case_directory,
+            environment=environment,
+            timeout=case_timeout_seconds,
+            log_prefix=case_directory / "simulation",
+        )
+    except subprocess.TimeoutExpired as error:
+        return case.case_name, None, 2, f"{case.case_name} timed out: {error}"
+    if simulation.returncode != 0:
+        return (
+            case.case_name,
+            None,
+            2,
+            f"{case.case_name} WarpX exit={simulation.returncode}: {simulation.stderr[-4000:]}",
+        )
+    summary_path = case_directory / "case_summary.json"
+    try:
+        postprocess = _run_logged(
+            [
+                str(warpx_python),
+                str(postprocessor),
+                "--case-directory",
+                str(case_directory),
+                "--metadata",
+                str(metadata_path),
+                "--output",
+                str(summary_path),
+            ],
+            cwd=case_directory,
+            environment=environment,
+            timeout=180,
+            log_prefix=case_directory / "postprocess",
+        )
+    except subprocess.TimeoutExpired as error:
+        return case.case_name, None, 3, f"{case.case_name} postprocessor timed out: {error}"
+    if postprocess.returncode != 0 or not summary_path.exists():
+        return (
+            case.case_name,
+            None,
+            3,
+            f"{case.case_name} postprocess exit={postprocess.returncode}: "
+            f"{postprocess.stderr[-4000:]}",
+        )
+    return (
+        case.case_name,
+        WarpXCaseSummary.model_validate_json(summary_path.read_text()),
+        0,
+        None,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--warpx-python", type=Path, required=True)
     parser.add_argument("--case-timeout-seconds", type=float, default=600.0)
     parser.add_argument("--omp-threads", type=int, default=1)
+    parser.add_argument("--case-workers", type=int, default=1)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--work-directory", type=Path, required=True)
     args = parser.parse_args()
     if args.omp_threads < 1:
         raise ValueError("omp-threads must be positive")
+    if args.case_workers < 1:
+        raise ValueError("case-workers must be positive")
     warpx_python = args.warpx_python.resolve()
     if not warpx_python.is_file():
         raise ValueError("WarpX Python executable does not exist")
@@ -113,72 +200,43 @@ def main() -> int:
     execution_root = args.work_directory.resolve() / "execution"
     execution_root.mkdir(parents=True, exist_ok=False)
     summaries: dict[str, WarpXCaseSummary] = {}
-    for case in cases:
-        case_directory = execution_root / case.case_name
-        case_directory.mkdir()
-        script_path = case_directory / "run_picmi.py"
-        script_path.write_text(case.script + "\n")
-        metadata_path = case_directory / "case_metadata.json"
-        metadata_path.write_text(
-            json.dumps(
-                {
-                    "case_name": case.case_name,
-                    "package_hash": run.package_hash,
-                    "physical": run.payload["physical"],
-                    "numerical": run.payload["numerical"],
-                    "runtime_warpx_version": runtime_version,
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n"
+
+    def _run_one(
+        case: WarpXCompiledCase,
+    ) -> tuple[str, WarpXCaseSummary | None, int, str | None]:
+        return _execute_case(
+            case,
+            execution_root=execution_root,
+            run=run,
+            runtime_version=runtime_version,
+            warpx_python=warpx_python,
+            postprocessor=postprocessor,
+            environment=environment,
+            case_timeout_seconds=args.case_timeout_seconds,
         )
-        try:
-            simulation = _run_logged(
-                [str(warpx_python), str(script_path)],
-                cwd=case_directory,
-                environment=environment,
-                timeout=args.case_timeout_seconds,
-                log_prefix=case_directory / "simulation",
-            )
-        except subprocess.TimeoutExpired as error:
-            print(f"{case.case_name} timed out: {error}", file=sys.stderr)
-            return 2
-        if simulation.returncode != 0:
-            print(
-                f"{case.case_name} WarpX exit={simulation.returncode}: {simulation.stderr[-4000:]}",
-                file=sys.stderr,
-            )
-            return 2
-        summary_path = case_directory / "case_summary.json"
-        try:
-            postprocess = _run_logged(
-                [
-                    str(warpx_python),
-                    str(postprocessor),
-                    "--case-directory",
-                    str(case_directory),
-                    "--metadata",
-                    str(metadata_path),
-                    "--output",
-                    str(summary_path),
-                ],
-                cwd=case_directory,
-                environment=environment,
-                timeout=180,
-                log_prefix=case_directory / "postprocess",
-            )
-        except subprocess.TimeoutExpired as error:
-            print(f"{case.case_name} postprocessor timed out: {error}", file=sys.stderr)
-            return 3
-        if postprocess.returncode != 0 or not summary_path.exists():
-            print(
-                f"{case.case_name} postprocess exit={postprocess.returncode}: "
-                f"{postprocess.stderr[-4000:]}",
-                file=sys.stderr,
-            )
-            return 3
-        summaries[case.case_name] = WarpXCaseSummary.model_validate_json(summary_path.read_text())
+
+    if args.case_workers <= 1:
+        for case in cases:
+            case_name, summary, exit_code, error_message = _run_one(case)
+            if exit_code != 0 or summary is None:
+                if error_message:
+                    print(error_message, file=sys.stderr)
+                return exit_code
+            summaries[case_name] = summary
+    else:
+        with ThreadPoolExecutor(max_workers=min(args.case_workers, len(cases))) as pool:
+            results = list(pool.map(_run_one, cases))
+        first_error_code = 0
+        for case_name, summary, exit_code, error_message in results:
+            if exit_code != 0 or summary is None:
+                if error_message:
+                    print(error_message, file=sys.stderr)
+                if first_error_code == 0:
+                    first_error_code = exit_code or 2
+                continue
+            summaries[case_name] = summary
+        if first_error_code != 0:
+            return first_error_code
 
     pair = WarpXPairSummary(
         runtime_warpx_version=runtime_version,

@@ -1,9 +1,12 @@
 """End-to-end synthetic tests for worker-resident output and reuse."""
 
+import copy
 import hashlib
 import json
+import shutil
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -12,15 +15,16 @@ from conjecture_solver.execution_pool import MachineRegistry
 from conjecture_solver.research_service import ResearchService, put
 
 
-@pytest.fixture
-def registry(tmp_path):
-    result = MachineRegistry(tmp_path / "registry")
+@pytest.fixture(scope="session")
+def registry(tmp_path_factory):
+    base = tmp_path_factory.mktemp("resident-registry")
+    result = MachineRegistry(base / "registry")
     for name in ("node-a", "node-b"):
         result.save(
             {
                 "id": name,
                 "kind": "local",
-                "root": str(tmp_path / name),
+                "root": str(base / name),
                 "python": sys.executable,
                 "config": {
                     "cpus": 2,
@@ -30,8 +34,14 @@ def registry(tmp_path):
                 },
             }
         )
-        result.prepare(name)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(result.prepare, ("node-a", "node-b")))
     return result
+
+
+@pytest.fixture(scope="session")
+def frozen_pool(registry):
+    return registry.freeze(["node-a", "node-b"])
 
 
 def finish(service, identifier, timeout=25):
@@ -40,40 +50,90 @@ def finish(service, identifier, timeout=25):
         state = service._read("experiments", identifier)
         if state["status"] not in {"queued", "running"}:
             return state
-        time.sleep(0.05)
+        time.sleep(0.02)
     pytest.fail("synthetic worker did not finish")
 
 
-def new_service(tmp_path, registry, **kwargs):
-    return ResearchService.create(
-        tmp_path / "study",
-        "A bounded synthetic claim.",
-        wall_seconds=120,
-        execution_pool=registry.freeze(["node-a", "node-b"]),
-        **kwargs,
-    )
+def _cleanup_service(service):
+    if any(r["status"] in {"queued", "running"} for r in service._all("experiments")):
+        service.cancel_active()
 
 
-def produce(service, machine="node-a", key="producer"):
+@pytest.fixture
+def make_service(tmp_path, frozen_pool):
+    created = []
+
+    def _create(**kwargs):
+        service = ResearchService.create(
+            tmp_path / "study",
+            "A bounded synthetic claim.",
+            wall_seconds=120,
+            execution_pool=copy.deepcopy(frozen_pool),
+            **kwargs,
+        )
+        created.append(service)
+        return service
+
+    try:
+        yield _create
+    finally:
+        for service in created:
+            _cleanup_service(service)
+
+
+def start_produce(service, machine="node-a", key="producer"):
     (service.work / "producer.py").write_text(
         "import json\nfrom pathlib import Path\n"
         "Path('dataset.bin').write_bytes(b'abc123'*100000)\n"
         "Path('summary.json').write_text(json.dumps({'count': 600000}))\n"
     )
-    receipt = service.run(
+    return service.run(
         "producer.py",
         outputs=["dataset.bin", "summary.json"],
         machine=machine,
         stage="exploration",
         key=key,
     )
+
+
+def produce(service, machine="node-a", key="producer"):
+    receipt = start_produce(service, machine=machine, key=key)
     result = finish(service, receipt["id"])
     assert result["status"] == "succeeded", result
     return result
 
 
-def test_default_resident_and_same_worker_analysis_with_on_demand_fetch(tmp_path, registry):
-    service = new_service(tmp_path, registry)
+@pytest.fixture(scope="session")
+def produced_study_template(tmp_path_factory, frozen_pool):
+    root = tmp_path_factory.mktemp("resident-produced")
+    service = ResearchService.create(
+        root / "study",
+        "A bounded synthetic claim.",
+        wall_seconds=1800,
+        execution_pool=copy.deepcopy(frozen_pool),
+    )
+    try:
+        parent = produce(service)
+    except BaseException:
+        _cleanup_service(service)
+        raise
+    return service.root, parent
+
+
+@pytest.fixture
+def produced_study(tmp_path, produced_study_template):
+    template_root, parent = produced_study_template
+    study_root = tmp_path / "study"
+    shutil.copytree(template_root, study_root)
+    service = ResearchService(study_root)
+    try:
+        yield service, copy.deepcopy(parent)
+    finally:
+        _cleanup_service(service)
+
+
+def test_default_resident_and_same_worker_analysis_with_on_demand_fetch(make_service):
+    service = make_service()
     assert service.artifact_policy() == "remote"
     parent = produce(service)
     workspace = service.root / "experiments" / parent["id"] / "workspace"
@@ -108,9 +168,8 @@ def test_default_resident_and_same_worker_analysis_with_on_demand_fetch(tmp_path
     )
 
 
-def test_resident_bindings_reject_placement_and_namespace_conflicts(tmp_path, registry):
-    service = new_service(tmp_path, registry)
-    parent = produce(service)
+def test_resident_bindings_reject_placement_and_namespace_conflicts(produced_study):
+    service, parent = produced_study
     (service.work / "analyze.py").write_text("print('fixture')\n")
     ref = {"input.bin": {"experiment": parent["id"], "path": "dataset.bin"}}
     with pytest.raises(ValueError, match="same worker"):
@@ -142,9 +201,8 @@ def test_resident_bindings_reject_placement_and_namespace_conflicts(tmp_path, re
         )
 
 
-def test_method_commitment_and_remote_review_metadata_bind_reference(tmp_path, registry):
-    service = new_service(tmp_path, registry)
-    parent = produce(service)
+def test_method_commitment_and_remote_review_metadata_bind_reference(produced_study):
+    service, parent = produced_study
     ref = {"input.bin": {"experiment": parent["id"], "path": "dataset.bin"}}
     (service.work / "analyze.py").write_text(
         "from pathlib import Path\nPath('result.json').write_text('{}')\n"
@@ -199,10 +257,14 @@ def test_method_commitment_and_remote_review_metadata_bind_reference(tmp_path, r
     assert raw["sha256"] == result["remote_artifacts"]["raw.bin"]["sha256"]
 
 
-def test_cross_worker_and_missing_feature_rejected(tmp_path, registry):
-    service = new_service(tmp_path, registry)
-    first = produce(service, "node-a", "a")
-    second = produce(service, "node-b", "b")
+def test_cross_worker_and_missing_feature_rejected(make_service):
+    service = make_service()
+    first_receipt = start_produce(service, "node-a", "a")
+    second_receipt = start_produce(service, "node-b", "b")
+    first = finish(service, first_receipt["id"])
+    second = finish(service, second_receipt["id"])
+    assert first["status"] == "succeeded", first
+    assert second["status"] == "succeeded", second
     refs = {
         "a.bin": {"experiment": first["id"], "path": "dataset.bin"},
         "b.bin": {"experiment": second["id"], "path": "dataset.bin"},
@@ -216,10 +278,8 @@ def test_cross_worker_and_missing_feature_rejected(tmp_path, registry):
         service.resolve_remote_inputs({"a.bin": refs["a.bin"]})
 
 
-def test_resident_outputs_consume_study_storage_allowance(tmp_path, registry):
-    service = new_service(
-        tmp_path, registry, max_experiment_bytes=2 * 1024**2, max_total_bytes=2 * 1024**2
-    )
+def test_resident_outputs_consume_study_storage_allowance(make_service):
+    service = make_service(max_experiment_bytes=2 * 1024**2, max_total_bytes=2 * 1024**2)
     parent = produce(service)
     assert service.artifact_storage()["used_bytes"] >= 600000
     (service.work / "analyze.py").write_text("print('fixture')\n")
@@ -241,9 +301,8 @@ def test_absent_legacy_policy_remains_eager(tmp_path):
     assert ResearchService(service.root).artifact_policy() == "eager"
 
 
-def test_capability_on_different_worker_is_rejected(tmp_path, registry):
-    service = new_service(tmp_path, registry)
-    parent = produce(service)
+def test_capability_on_different_worker_is_rejected(produced_study):
+    service, parent = produced_study
     (service.work / "analyze.py").write_text("print('fixture')\n")
     manifest = dict(service.manifest)
     runtime = "a" * 64
@@ -264,8 +323,8 @@ def test_capability_on_different_worker_is_rejected(tmp_path, registry):
         )
 
 
-def test_mutated_worker_artifact_is_rejected_by_later_analysis(tmp_path, registry):
-    service = new_service(tmp_path, registry)
+def test_mutated_worker_artifact_is_rejected_by_later_analysis(registry, make_service):
+    service = make_service()
     parent = produce(service)
     path = (
         Path(registry.machine("node-a").root)
@@ -289,18 +348,16 @@ def test_mutated_worker_artifact_is_rejected_by_later_analysis(tmp_path, registr
     assert result.get("scientific_status", "unreviewed") == "unreviewed"
 
 
-def test_resident_cache_is_not_double_counted(tmp_path, registry):
-    service = new_service(tmp_path, registry)
-    parent = produce(service)
+def test_resident_cache_is_not_double_counted(produced_study):
+    service, parent = produced_study
     before = service.artifact_storage()["used_bytes"]
     service.fetch_remote(parent["id"], "dataset.bin")
     after = service.artifact_storage()["used_bytes"]
     assert abs(after - before) < 8192
 
 
-def test_resident_paths_cannot_be_ancestors_of_inputs_or_outputs(tmp_path, registry):
-    service = new_service(tmp_path, registry)
-    parent = produce(service)
+def test_resident_paths_cannot_be_ancestors_of_inputs_or_outputs(produced_study):
+    service, parent = produced_study
     (service.work / "analyze.py").write_text("print('fixture')\n")
     source = {"experiment": parent["id"], "path": "dataset.bin"}
     with pytest.raises(ValueError, match="cannot contain"):
@@ -355,9 +412,8 @@ def test_invalid_terminal_metadata_is_rejected_before_import(receipt):
         import_result(object(), {}, object(), receipt)
 
 
-def test_method_validation_requires_fetching_compact_remote_document(tmp_path, registry):
-    service = new_service(tmp_path, registry)
-    parent = produce(service)
+def test_method_validation_requires_fetching_compact_remote_document(produced_study):
+    service, parent = produced_study
     kwargs = dict(
         source="producer.py",
         model="fixture",
@@ -381,13 +437,12 @@ def test_method_validation_requires_fetching_compact_remote_document(tmp_path, r
 @pytest.mark.parametrize("observed", [False, True])
 @pytest.mark.parametrize("terminal", ["succeeded", "cancelled"])
 def test_cancel_racing_terminal_worker_imports_resident_receipt_without_fetch(
-    tmp_path, registry, monkeypatch, observed, terminal
+    produced_study, registry, monkeypatch, observed, terminal
 ):
     import conjecture_solver.execution_pool as module
     from conjecture_solver.execution_worker import Worker
 
-    service = new_service(tmp_path, registry)
-    finished = produce(service)
+    service, finished = produced_study
     job = finished["remote_job"]
     worker = Worker(registry.machine("node-a").root)
     state = worker.status(job)
@@ -429,12 +484,13 @@ def test_cancel_racing_terminal_worker_imports_resident_receipt_without_fetch(
 
 
 @pytest.mark.parametrize("observed", [False, True])
-def test_cancel_race_rejects_mismatched_terminal_request(tmp_path, registry, monkeypatch, observed):
+def test_cancel_race_rejects_mismatched_terminal_request(
+    produced_study, registry, monkeypatch, observed
+):
     import conjecture_solver.execution_pool as module
     from conjecture_solver.execution_worker import Worker
 
-    service = new_service(tmp_path, registry)
-    finished = produce(service)
+    service, finished = produced_study
     job = finished["remote_job"]
     state = Worker(registry.machine("node-a").root).status(job)
     state["request_sha256"] = "0" * 64

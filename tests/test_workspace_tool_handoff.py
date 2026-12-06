@@ -14,6 +14,7 @@ from conjecture_solver.web.workspace import Workspace, load
 
 @pytest.fixture
 def handoff(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     workspace = Workspace(tmp_path / ".workspace")
     workspace.__dict__["execution"] = {"backend": "process-cooperative"}
     project = workspace.create({"name": "Solver study"})
@@ -115,7 +116,9 @@ def test_launch_rejects_missing_or_wrong_declared_instrument(handoff, monkeypatc
         lambda _: pytest.fail("Invalid instrument must fail before study materialization"),
     )
     selected = cards[1]["path"] if override else ""
-    app = SimjectureWebApplication(runs_root=workspace.root.parent)
+    app = SimjectureWebApplication(
+        runs_root=workspace.root.parent, scan_roots=(workspace.root.parent,)
+    )
     with pytest.raises(ValueError, match="declared instrument"):
         workspace.launch(project, {
             "request_key": "wrong-tool", "capability_directory": selected,
@@ -148,7 +151,9 @@ def test_redrafted_tool_reaches_frozen_execution_contract(handoff, monkeypatch, 
     monkeypatch.setattr(
         mvp_launch, "start_managed_campaign", lambda _: SimpleNamespace(close=lambda: None)
     )
-    app = SimjectureWebApplication(runs_root=workspace.root.parent)
+    app = SimjectureWebApplication(
+        runs_root=workspace.root.parent, scan_roots=(workspace.root.parent,)
+    )
     result = workspace.launch(project, {"request_key": "correct-tool"}, app)
     root = Path(result["path"])
     manifest = load(root / "research.json")

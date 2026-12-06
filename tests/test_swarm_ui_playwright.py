@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-import socket
-import threading
-import time
-from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
 
 from conjecture_solver.research_service import ResearchService
 from conjecture_solver.web.application import SimjectureWebApplication
-from conjecture_solver.web.server import create_server
+from tests.conftest import serve_asgi, serve_http
 
 
 def _make_35_worker_swarm(swarm_id: str = "swarm_burst_35") -> dict:
@@ -146,85 +142,41 @@ def _make_single_tail_stage_swarm(swarm_id: str = "swarm_single_tail") -> dict:
     }
 
 
-@pytest.fixture
-def swarm_site(tmp_path, monkeypatch):
-    app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
-    monkeypatch.setattr(
+@pytest.fixture(scope="module")
+def swarm_site(tmp_path_factory):
+    root = tmp_path_factory.mktemp("swarm-ui")
+    app = SimjectureWebApplication(runs_root=root / "runs", scan_roots=(root,))
+    mp = pytest.MonkeyPatch()
+    mp.setattr(
         app.workspace, "default_agent", lambda: {"backend": "builtin", "model": "fixture"}
     )
-    project = app.workspace.create({"name": "Swarm UI test conversation"})
-    app.workspace.save_brief(
-        project["id"],
-        {
-            "question": "Check convergence order.",
-            "success_criteria": "Measure L2 error across 3 grids.",
-            "constraints": "",
-            "hours": 1,
-            "completion_policy": "answer",
-        },
-    )
-    study = ResearchService.create(tmp_path / "study", "Swarm UI test hypothesis")
-    campaign = app.registry.register(study.root)
-    server = create_server(app, port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}", project["id"], campaign
+        project = app.workspace.create({"name": "Swarm UI test conversation"})
+        app.workspace.save_brief(
+            project["id"],
+            {
+                "question": "Check convergence order.",
+                "success_criteria": "Measure L2 error across 3 grids.",
+                "constraints": "",
+                "hours": 1,
+                "completion_policy": "answer",
+            },
+        )
+        study = ResearchService.create(root / "study", "Swarm UI test hypothesis")
+        campaign = app.registry.register(study.root)
+        with serve_http(app) as base:
+            yield base, project["id"], campaign
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        mp.undo()
 
 
 @pytest.fixture
 def hosted_site(tmp_path):
-    uvicorn = pytest.importorskip("uvicorn")
     from conjecture_solver.public import server as public_server
 
     app = public_server.create_app(tmp_path / "hosted", dispatch=False, secure_cookies=False)
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
-    thread.start()
-    try:
-        deadline = time.monotonic() + 10
-        while not server.started and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert server.started
+    with serve_asgi(app) as origin:
         yield origin
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        listener.close()
-
-
-@pytest.fixture(scope="module")
-def chromium_browser():
-    playwright = pytest.importorskip("playwright.sync_api")
-    with playwright.sync_playwright() as runtime:
-        executable = Path(runtime.chromium.executable_path)
-        if not executable.is_file():
-            pytest.skip(f"Playwright Chromium executable is not installed: {executable}")
-        browser = runtime.chromium.launch(headless=True)
-        try:
-            yield browser
-        finally:
-            browser.close()
-
-
-@pytest.fixture
-def page_expect(chromium_browser):
-    context = chromium_browser.new_context(viewport={"width": 1440, "height": 1000})
-    errors: list[str] = []
-    context.on("page", lambda p: p.on("pageerror", lambda err: errors.append(str(err))))
-    page = context.new_page()
-    try:
-        yield page, pytest.importorskip("playwright.sync_api").expect
-        assert not errors
-    finally:
-        context.close()
 
 
 def test_monitor_study_swarm_35_workers_filters_board_stop_and_i18n(swarm_site, page_expect):
@@ -267,7 +219,7 @@ def test_monitor_study_swarm_35_workers_filters_board_stop_and_i18n(swarm_site, 
 
     page.route("**/api/snapshot?*", intercept_snapshot)
     page.route("**/api/workspace/study-swarm-control", intercept_control)
-    page.goto(base + f"/monitor?campaign={campaign}")
+    page.goto(base + f"/monitor?campaign={campaign}", wait_until="domcontentloaded")
     panel = page.locator("#research-trace .study-swarm")
     expect(panel).to_be_visible(timeout=5000)
     expect(panel).to_contain_text("6 active · 35 total")
@@ -333,15 +285,19 @@ def test_monitor_study_swarm_35_workers_filters_board_stop_and_i18n(swarm_site, 
 
     page.unroute("**/api/workspace/study-swarm-control")
     page.route("**/api/workspace/study-swarm-control", intercept_board_post)
-    panel.locator(".study-swarm-composer input").fill("Prioritize high-Re regime")
-    panel.locator('.study-swarm-composer button[type="submit"]').click()
-    # Simulate an SSE/poll renderResearchTrace() arriving while POST is still in-flight
-    page.wait_for_function(
-        "() => document.querySelector('.study-swarm-composer input')?.value === ''"
-    )
-    page.evaluate("renderResearchTrace()")
-    assert held_post
-    held_post.pop().fulfill(json={"ok": True})
+    try:
+        panel.locator(".study-swarm-composer input").fill("Prioritize high-Re regime")
+        panel.locator('.study-swarm-composer button[type="submit"]').click()
+        # Simulate an SSE/poll renderResearchTrace() arriving while POST is still in-flight
+        page.wait_for_function(
+            "() => document.querySelector('.study-swarm-composer input')?.value === ''"
+        )
+        page.evaluate("renderResearchTrace()")
+        assert held_post
+        held_post.pop().fulfill(json={"ok": True})
+    finally:
+        while held_post:
+            held_post.pop().abort()
     expect(panel.locator(".study-swarm-composer input")).to_have_value("")
     expect(panel.locator(".study-swarm-composer input")).to_be_enabled()
     assert control_calls[-1] == {
@@ -388,7 +344,7 @@ def test_monitor_study_swarm_35_workers_filters_board_stop_and_i18n(swarm_site, 
 def test_run_settings_swarm_workers_cap_values(swarm_site, page_expect):
     base, _, campaign = swarm_site
     page, expect = page_expect
-    page.goto(base + f"/monitor?campaign={campaign}")
+    page.goto(base + f"/monitor?campaign={campaign}", wait_until="domcontentloaded")
     expect(page.locator("#root-hypothesis")).to_have_text("Swarm UI test hypothesis")
     page.evaluate(
         """campaign => {
@@ -465,7 +421,10 @@ def test_workspace_and_monitor_study_launch_swarm_controls(swarm_site, page_expe
 
     page.route("**/api/workspace/brief", capture_brief)
     page.route("**/api/workspace/launch", capture_launch)
-    page.goto(base + "/workspace#" + urlencode({"project": project, "view": "autonomous"}))
+    page.goto(
+        base + "/workspace#" + urlencode({"project": project, "view": "autonomous"}),
+        wait_until="domcontentloaded",
+    )
     page.locator("#brief-editor > summary").click()
     page.locator("#brief-form .advanced > summary").click()
     toggle = page.locator("#study-swarm")
@@ -521,7 +480,7 @@ def test_workspace_and_monitor_study_launch_swarm_controls(swarm_site, page_expe
             route.continue_()
 
     page.route("**/api/campaigns", capture_campaign)
-    page.goto(base + f"/monitor?campaign={campaign}")
+    page.goto(base + f"/monitor?campaign={campaign}", wait_until="domcontentloaded")
     page.locator("#new-run-button").click()
     dialog = page.locator("#new-run-dialog")
     dialog.locator("details > summary").click()
@@ -585,7 +544,10 @@ def test_workspace_study_card_swarm_badge(swarm_site, page_expect):
 
     page.route("**/api/workspace/project?*", intercept_project)
     page.route("**/api/workspace/study?*", intercept_study)
-    page.goto(base + "/workspace#" + urlencode({"project": project, "view": "autonomous"}))
+    page.goto(
+        base + "/workspace#" + urlencode({"project": project, "view": "autonomous"}),
+        wait_until="domcontentloaded",
+    )
     expect(page.locator("#study-inspector-pane")).to_have_count(0)
     expect(page.locator("#research-inspector")).to_have_attribute(
         "data-inspector-mode", "study", timeout=5000
@@ -615,7 +577,7 @@ def test_hosted_workspace_hides_and_omits_study_swarm_controls(hosted_site, page
     brief_payloads: list[dict] = []
     launch_payloads: list[dict] = []
 
-    page.goto(origin + "/workspace")
+    page.goto(origin + "/workspace", wait_until="domcontentloaded")
     expect(page.locator("#account-button")).to_be_enabled(timeout=8000)
     # Create a hosted conversation with a saved brief via real hosted API
     pid = page.evaluate("""async () => {
@@ -709,7 +671,10 @@ def test_interactive_swarm_uncapped_launcher_and_35_worker_dense_view(swarm_site
         )
 
     page.route("**/api/workspace/swarm-launch", capture_launch)
-    page.goto(base + "/workspace#" + urlencode({"project": project, "view": "interactive"}))
+    page.goto(
+        base + "/workspace#" + urlencode({"project": project, "view": "interactive"}),
+        wait_until="domcontentloaded",
+    )
     page.locator('wa-tab[panel="swarm"]').click()
     page.locator("#swarm-launch-open").click()
     expect(page.locator("#swarm-launch-dialog")).to_be_visible()
@@ -774,7 +739,7 @@ def test_interactive_swarm_uncapped_launcher_and_35_worker_dense_view(swarm_site
 
     page.route("**/api/workspace/project?*", intercept_project)
     page.route("**/api/workspace/swarm?*", intercept_swarm_detail)
-    page.reload()
+    page.evaluate("async () => { await openProject(state.project.id); }")
     page.locator('wa-tab[panel="swarm"]').click()
     expect(page.locator("#swarm-detail .swarm-filter-pill")).to_have_count(4, timeout=8000)
     expect(page.locator('[data-swarm-filter="all"]')).to_have_text("All (35)")

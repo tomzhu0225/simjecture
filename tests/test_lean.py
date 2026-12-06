@@ -43,9 +43,8 @@ def test_rejected_source_has_frozen_receipt(tmp_path):
         lean_check.check(source, ["invalid"], output=tmp_path / "receipt")
 
 
-@pytest.mark.skipif(
-    not INSTALLED or not has_bubblewrap(), reason="installed Lean and bubblewrap required"
-)
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not INSTALLED, reason="installed Lean required")
 def test_real_sandbox_checks_valid_false_placeholder_and_non_theorem(tmp_path):
     shutil.copy2(ROOT / "skills/lean/examples/health_check.py", tmp_path / "health.py")
     registry = MVPCapabilityRegistry.discover(ROOT / "capabilities", names=("lean-4.24.0",))

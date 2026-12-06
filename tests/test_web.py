@@ -47,8 +47,9 @@ def test_workspace_serves_the_actual_reviewed_legacy_report(tmp_path, monkeypatc
     app = SimjectureWebApplication(
         initial_run=sup.root, runs_root=tmp_path, scan_roots=(tmp_path,)
     )
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = create_server(app, port=0, background_maintenance=False)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     try:
         with httpx.Client(
             base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False
@@ -66,6 +67,7 @@ def test_workspace_serves_the_actual_reviewed_legacy_report(tmp_path, monkeypatc
     finally:
         server.shutdown()
         server.server_close()
+        thread.join(timeout=5)
 
 
 def _campaign(root: Path) -> Path:
@@ -423,7 +425,9 @@ def test_web_assets_keep_live_detail_state_and_separate_operator_views() -> None
 
 def test_web_artifacts_are_contained_and_symlinks_are_rejected(tmp_path: Path) -> None:
     root = _campaign(tmp_path / "run")
-    application = SimjectureWebApplication(initial_run=root, scan_roots=(tmp_path,))
+    application = SimjectureWebApplication(
+        initial_run=root, scan_roots=(tmp_path,), runs_root=tmp_path / "runs"
+    )
     token = application.initial_campaign
     assert token is not None
 
@@ -444,6 +448,7 @@ def test_read_only_web_application_rejects_mutations(tmp_path: Path) -> None:
     application = SimjectureWebApplication(
         initial_run=root,
         scan_roots=(tmp_path,),
+        runs_root=tmp_path / "runs",
         allow_mutations=False,
     )
     with pytest.raises(WebApplicationError, match="read-only"):
@@ -600,7 +605,9 @@ def test_web_projects_bounded_dsh_engine_activity_and_usage(tmp_path: Path) -> N
         )
         + "\n"
     )
-    application = SimjectureWebApplication(initial_run=root, scan_roots=(tmp_path,))
+    application = SimjectureWebApplication(
+        initial_run=root, scan_roots=(tmp_path,), runs_root=tmp_path / "runs"
+    )
     payload = application.campaign_snapshot(application.initial_campaign or "")
     engine = payload["engine"]
     assert engine["name"] == "dsh"
@@ -620,8 +627,10 @@ def test_web_projects_bounded_dsh_engine_activity_and_usage(tmp_path: Path) -> N
 
 def test_local_http_api_serves_assets_snapshot_and_protects_post(tmp_path: Path) -> None:
     root = _campaign(tmp_path / "run")
-    application = SimjectureWebApplication(initial_run=root, scan_roots=(tmp_path,))
-    server = create_server(application, port=0)
+    application = SimjectureWebApplication(
+        initial_run=root, scan_roots=(tmp_path,), runs_root=tmp_path / "runs"
+    )
+    server = create_server(application, port=0, background_maintenance=False)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
@@ -708,6 +717,6 @@ def test_web_cli_contract() -> None:
 
 
 def test_web_server_rejects_non_loopback_bind(tmp_path: Path) -> None:
-    application = SimjectureWebApplication(scan_roots=(tmp_path,))
+    application = SimjectureWebApplication(scan_roots=(tmp_path,), runs_root=tmp_path / "runs")
     with pytest.raises(ValueError, match="localhost only"):
         create_server(application, host="0.0.0.0", port=0)

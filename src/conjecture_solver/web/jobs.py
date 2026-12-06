@@ -390,7 +390,12 @@ def run(root):
                         status="failed", error=f"Cannot retain console output: {console.error}"
                     )
                     break
-                time.sleep(0.2)
+                wait_for = min(0.2, max(0.0, deadline - time.time()))
+                try:
+                    child.wait(timeout=wait_for)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGTERM)
                 try:

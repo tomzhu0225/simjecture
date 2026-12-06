@@ -7,6 +7,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -79,6 +80,20 @@ class _InstalledSkill:
         ]
 
 
+_PACKAGE_ROOT = Path(__file__).resolve().parent
+_SHIPPED_SKILL_ROOTS = frozenset(
+    {
+        (_PACKAGE_ROOT / "builtin_skills").resolve(),
+        (_PACKAGE_ROOT.parents[1] / "skills").resolve(),
+    }
+)
+
+
+@lru_cache(maxsize=4)
+def _discover_shipped_skill_catalog(catalog_root: Path) -> MVPSkillCatalog:
+    return MVPSkillCatalog._discover_uncached(catalog_root)
+
+
 class MVPSkillCatalog:
     """Discover and read immutable, host-controlled skill documentation."""
 
@@ -95,7 +110,18 @@ class MVPSkillCatalog:
 
     @classmethod
     def discover(cls, root: str | Path) -> MVPSkillCatalog:
-        catalog_root = Path(root).resolve()
+        raw_root = Path(root)
+        catalog_root = raw_root.resolve()
+        if (
+            cls is MVPSkillCatalog
+            and not raw_root.is_symlink()
+            and catalog_root in _SHIPPED_SKILL_ROOTS
+        ):
+            return _discover_shipped_skill_catalog(catalog_root)
+        return cls._discover_uncached(catalog_root)
+
+    @classmethod
+    def _discover_uncached(cls, catalog_root: Path) -> MVPSkillCatalog:
         if not catalog_root.is_dir():
             return cls()
         installed: list[_InstalledSkill] = []

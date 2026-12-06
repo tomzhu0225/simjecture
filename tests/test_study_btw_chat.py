@@ -30,7 +30,7 @@ def live_server(tmp_path: Path, *, allow_mutations: bool = True):
         scan_roots=(tmp_path,),
         allow_mutations=allow_mutations,
     )
-    server = create_server(app, port=0)
+    server = create_server(app, port=0, background_maintenance=False)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

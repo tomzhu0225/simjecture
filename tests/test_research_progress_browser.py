@@ -1,7 +1,6 @@
 """The scientific progress advisory is visible in the existing run monitor."""
 
 import json
-import threading
 import time
 from pathlib import Path
 
@@ -9,17 +8,12 @@ import pytest
 
 from conjecture_solver.research_service import ResearchService, fingerprint, put, sha
 from conjecture_solver.web.application import SimjectureWebApplication
-from conjecture_solver.web.server import create_server
+from tests.conftest import maybe_screenshot, serve_http
 
 
-@pytest.mark.parametrize("width", [1440, 390])
-@pytest.mark.parametrize("register_target", [True, False])
-@pytest.mark.parametrize("expired", [True, False])
-def test_recorded_progress_and_cost_are_visible(tmp_path, width, register_target, expired):
-    playwright = pytest.importorskip("playwright.sync_api")
-    app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
+def _build_progress_study(study_root: Path, register_target: bool, expired: bool):
     s = ResearchService.create(
-        tmp_path / "study", "A radiation contribution bound", wall_seconds=600
+        study_root, "A radiation contribution bound", wall_seconds=600
     )
     s.configure_resource_policy(director_can_increase=True, reason="Dedicated test workspace")
     storage_grant = s.increase_storage(
@@ -182,88 +176,102 @@ def test_recorded_progress_and_cost_are_visible(tmp_path, width, register_target
         )
         put(state_path, state)
     put(s.root / "research.json", s.manifest)
-    campaign = app.registry.register(s.root)
-    server = create_server(app, port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    return s.root, identifier, candidate
+
+
+@pytest.fixture(scope="module")
+def progress_site(tmp_path_factory):
+    root = tmp_path_factory.mktemp("research-progress")
+    app = SimjectureWebApplication(runs_root=root / "runs", scan_roots=(root,))
+    cases = {}
+    for register_target in (True, False):
+        for expired in (True, False):
+            study_dir = root / f"study-{int(register_target)}-{int(expired)}"
+            study_root, identifier, candidate = _build_progress_study(
+                study_dir, register_target, expired
+            )
+            cases[(register_target, expired)] = (
+                app.registry.register(study_root),
+                identifier,
+                candidate,
+            )
+    with serve_http(app) as base:
+        yield base, cases
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+@pytest.mark.parametrize("register_target", [True, False])
+@pytest.mark.parametrize("expired", [True, False])
+def test_recorded_progress_and_cost_are_visible(
+    progress_site, chromium_browser, width, register_target, expired
+):
+    from playwright.sync_api import expect
+
+    base, cases = progress_site
+    campaign, identifier, candidate = cases[(register_target, expired)]
+    context = chromium_browser.new_context(viewport={"width": width, "height": 1050})
+    errors: list[str] = []
+    context.on("page", lambda p: p.on("pageerror", lambda error: errors.append(str(error))))
+    page = context.new_page()
     try:
-        with playwright.sync_playwright() as runtime:
-            if not Path(runtime.chromium.executable_path).is_file():
-                pytest.skip("Chromium is not installed")
-            browser = runtime.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": width, "height": 1050})
-            errors = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(f"http://127.0.0.1:{server.server_port}/monitor?campaign={campaign}")
-            panel = page.locator(".scientific-progress")
-            playwright.expect(panel).to_contain_text("Measured execution:")
-            playwright.expect(panel).to_contain_text("Live 3D time: 2 ns / target 40 ns")
-            playwright.expect(panel).to_contain_text("not scientific evidence")
-            director = page.locator(".research-director")
-            playwright.expect(director).to_contain_text("budget infeasible")
-            playwright.expect(director).to_contain_text("Strategy review interval:")
-            development = page.locator(".solver-development")
-            playwright.expect(development).to_contain_text("development allowed")
-            playwright.expect(development).to_contain_text(
-                "Instrument readiness · Approved"
+        page.goto(f"{base}/monitor?campaign={campaign}", wait_until="domcontentloaded")
+        panel = page.locator(".scientific-progress")
+        expect(panel).to_contain_text("Measured execution:")
+        expect(panel).to_contain_text("Live 3D time: 2 ns / target 40 ns")
+        expect(panel).to_contain_text("not scientific evidence")
+        director = page.locator(".research-director")
+        expect(director).to_contain_text("budget infeasible")
+        expect(director).to_contain_text("Strategy review interval:")
+        development = page.locator(".solver-development")
+        expect(development).to_contain_text("development allowed")
+        expect(development).to_contain_text("Instrument readiness · Approved")
+        expect(development).to_contain_text("verified independently")
+        expect(
+            development.get_by_role("link", name="View registered build provenance")
+        ).to_have_attribute(
+            "href",
+            f"/api/artifact?campaign={campaign}&path=capability_additions%2F{fingerprint(candidate)}.json",
+        )
+        expect(director).to_contain_text("Storage increase granted:")
+        expect(director).to_contain_text("Registration tuning granted:")
+        expect(director).to_contain_text("Director may tune deadlines and retries")
+        expect(director).to_contain_text("candidate on gpu")
+        expect(director).to_contain_text("timed out after 60 seconds")
+        expect(director).to_contain_text("Director may increase allowances")
+        expect(director).to_contain_text("applies to new experiments")
+        expect(director).to_contain_text("Waiting for agent response to replan")
+        expect(director).to_contain_text("awaiting confirmation")
+        expect(director).to_contain_text(
+            "recorded control error: Temporary worker transport failure"
+        )
+        expect(page.locator(".research-diagnostics")).to_contain_text(
+            "Compact context recovery is active"
+        )
+        expect(page.locator("#research-trace")).to_contain_text("800 cached / 200 uncached")
+        expect(panel).to_contain_text("Submission to result:")
+        if expired:
+            expect(page.locator("#research-trace")).to_contain_text(
+                "Study stopped early: execution_costs"
             )
-            playwright.expect(development).to_contain_text("verified independently")
-            playwright.expect(
-                development.get_by_role("link", name="View registered build provenance")
-            ).to_have_attribute(
-                "href",
-                f"/api/artifact?campaign={campaign}&path=capability_additions%2F{fingerprint(candidate)}.json",
-            )
-            playwright.expect(director).to_contain_text("Storage increase granted:")
-            playwright.expect(director).to_contain_text("Registration tuning granted:")
-            playwright.expect(director).to_contain_text("Director may tune deadlines and retries")
-            playwright.expect(director).to_contain_text("candidate on gpu")
-            playwright.expect(director).to_contain_text("timed out after 60 seconds")
-            playwright.expect(director).to_contain_text("Director may increase allowances")
-            playwright.expect(director).to_contain_text("applies to new experiments")
-            playwright.expect(director).to_contain_text("Waiting for agent response to replan")
-            playwright.expect(director).to_contain_text("awaiting confirmation")
-            playwright.expect(director).to_contain_text(
-                "recorded control error: Temporary worker transport failure"
-            )
-            playwright.expect(page.locator(".research-diagnostics")).to_contain_text(
-                "Compact context recovery is active"
-            )
-            playwright.expect(page.locator("#research-trace")).to_contain_text(
-                "800 cached / 200 uncached"
-            )
-            playwright.expect(panel).to_contain_text("Submission to result:")
-            if expired:
-                playwright.expect(page.locator("#research-trace")).to_contain_text(
-                    "Study stopped early: execution_costs"
-                )
-                playwright.expect(page.locator("#research-trace")).to_contain_text(
-                    "remaining)."
-                )
-            if register_target:
-                playwright.expect(panel).to_contain_text("3D physical time: 2 ns / target 20.5 ns")
-                playwright.expect(panel).to_contain_text("Exceeds remaining time budget")
-                link = panel.get_by_role("link", name="View recorded metric")
-                path = f"experiments%2F{identifier}%2Fworkspace%2Fresult.json"
-            else:
-                playwright.expect(panel).to_contain_text("calc.py")
-                link = panel.get_by_role("link", name="View execution receipt")
-                path = f"experiments%2F{identifier}.json"
-            playwright.expect(link).to_have_attribute(
-                "href",
-                f"/api/artifact?campaign={campaign}&path={path}",
-            )
-            output = Path("artifacts/workspace-preview")
-            output.mkdir(parents=True, exist_ok=True)
-            panel.scroll_into_view_if_needed()
-            page.screenshot(
-                path=str(output / f"scientific-progress-{width}-{register_target}-{expired}.png"),
-                full_page=True,
-            )
-            assert not errors
-            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-            browser.close()
+            expect(page.locator("#research-trace")).to_contain_text("remaining).")
+        if register_target:
+            expect(panel).to_contain_text("3D physical time: 2 ns / target 20.5 ns")
+            expect(panel).to_contain_text("Exceeds remaining time budget")
+            link = panel.get_by_role("link", name="View recorded metric")
+            path = f"experiments%2F{identifier}%2Fworkspace%2Fresult.json"
+        else:
+            expect(panel).to_contain_text("calc.py")
+            link = panel.get_by_role("link", name="View execution receipt")
+            path = f"experiments%2F{identifier}.json"
+        expect(link).to_have_attribute("href", f"/api/artifact?campaign={campaign}&path={path}")
+        panel.scroll_into_view_if_needed()
+        maybe_screenshot(
+            page,
+            Path("artifacts/workspace-preview")
+            / f"scientific-progress-{width}-{register_target}-{expired}.png",
+            full_page=True,
+        )
+        assert not errors
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        context.close()

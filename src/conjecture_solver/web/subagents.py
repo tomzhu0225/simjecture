@@ -221,12 +221,16 @@ def launch_subagents(
         deadline = time.monotonic() + max(s.timeout_seconds for s in specs) + 15
         ids = [item["id"] for item in launched]
         completed = False
+        poll_delays = (0.02, 0.04, 0.08, 0.15, 0.2)
+        poll_step = 0
         while time.monotonic() < deadline:
             states = [snapshot(project, i, summary=True) for i in ids]
             completed = all(task["status"] in TERMINAL and not task["live"] for task in states)
             if completed:
                 break
-            time.sleep(0.25)
+            delay = poll_delays[min(poll_step, len(poll_delays) - 1)]
+            poll_step += 1
+            time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
         return {"tasks": [subagent_snapshot(project, i) for i in ids], "completed": completed}
     return {"tasks": launched, "completed": False}
 
@@ -466,7 +470,12 @@ def run_subagent(root: Path) -> int:
                     break
                 if console.error:
                     raise OSError(f"Cannot retain subagent output: {console.error}")
-                time.sleep(0.2)
+                wait_for = min(0.2, max(0.0, deadline - time.time()))
+                try:
+                    child.wait(timeout=wait_for)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
             terminate_process_group(child, timeout=3.0)
             console.join()
             if console.error:

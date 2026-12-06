@@ -20,19 +20,23 @@ from conjecture_solver.web.application import SimjectureWebApplication, WebAppli
 from .legacy_records import write_legacy_launch
 
 
+@pytest.fixture(scope="module")
+def cli_parser():
+    return build_parser()
+
+
 @pytest.mark.parametrize("command", ["mvp", "dsh-run", "dsh-profile", "tui"])
-def test_removed_commands_are_not_advertised_or_accepted(command):
-    parser = build_parser()
-    assert command not in parser.format_help()
+def test_removed_commands_are_not_advertised_or_accepted(cli_parser, command):
+    assert command not in cli_parser.format_help()
     with pytest.raises(SystemExit) as error:
-        parser.parse_args([command])
+        cli_parser.parse_args([command])
     assert error.value.code == 2
 
 
 @pytest.mark.parametrize("mode", ["structured", "frontier", "legacy"])
-def test_removed_modes_rejected_by_cli_and_launch_contract(tmp_path, mode):
+def test_removed_modes_rejected_by_cli_and_launch_contract(tmp_path, cli_parser, mode):
     with pytest.raises(SystemExit):
-        build_parser().parse_args(["study", "--campaign", str(tmp_path), "--mode", mode])
+        cli_parser.parse_args(["study", "--campaign", str(tmp_path), "--mode", mode])
     with pytest.raises(ValueError):
         NativeStudyRequest(
             mode=mode, hypothesis="An archived claim.", campaign_id="old",
@@ -82,7 +86,9 @@ def test_classical_launch_and_resume_cannot_execute_or_change_records(tmp_path, 
     )
     with pytest.raises(ValueError, match="have been removed"):
         start_managed_campaign(plan, popen=lambda *_a, **_k: pytest.fail("Process started"))
-    app = SimjectureWebApplication(initial_run=root, scan_roots=(tmp_path,))
+    app = SimjectureWebApplication(
+        initial_run=root, scan_roots=(tmp_path,), runs_root=tmp_path / "runs"
+    )
     snapshot = app.campaign_snapshot(app.initial_campaign)
     assert not snapshot["controls"]["can_resume"]
     assert snapshot["snapshot"]["identity"]["hypothesis"] == request.hypothesis
@@ -102,9 +108,9 @@ def test_archived_native_resume_reports_migration_without_rewriting(tmp_path, mo
     assert path.read_bytes() == before
 
 
-def test_web_dsh_engine_is_removed():
+def test_web_dsh_engine_is_removed(cli_parser):
     with pytest.raises(SystemExit):
-        build_parser().parse_args(["web", "--engine", "dsh"])
+        cli_parser.parse_args(["web", "--engine", "dsh"])
 
 
 def test_minimal_still_accepts_builtin_api_and_native_agents(tmp_path):

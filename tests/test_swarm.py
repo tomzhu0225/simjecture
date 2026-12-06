@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -13,16 +13,33 @@ import pytest
 
 from conjecture_solver.web.activity import describe_tool
 from conjecture_solver.web.application import SimjectureWebApplication
-from conjecture_solver.web.server import create_server
 from conjecture_solver.web.swarm import _validate_swarm_spec
 from conjecture_solver.web.workspace import Workspace
-from tests.test_workspace import wait_for
+from tests.conftest import serve_http
+
+
+def _wait_for(fn, seconds: float = 30.0):
+    deadline = time.monotonic() + seconds
+    delay = 0.01
+    while time.monotonic() < deadline:
+        result = fn()
+        if result:
+            return result
+        time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+        delay = min(delay * 2.0, 0.1)
+    raise AssertionError("Operation did not finish within its test deadline")
+
+
+def _python_s_shebang() -> str:
+    if " " not in sys.executable and len(sys.executable) < 110:
+        return f"#!{sys.executable} -S\n"
+    return f"#!{sys.executable}\n"
 
 
 def _write_swarm_codex_stub(binary: Path) -> None:
     """Fake CLI worker that reads upstream artifacts, board/steering, and writes outputs."""
     binary.write_text(
-        f"#!{sys.executable}\n"
+        _python_s_shebang()
         + """
 import json, os, sys, time
 from pathlib import Path
@@ -37,7 +54,7 @@ gate = os.environ.get("SIMJECTURE_SWARM_GATE")
 if gate and name == os.environ.get("SIMJECTURE_SWARM_HOLD_MEMBER", ""):
     deadline = time.time() + 15
     while time.time() < deadline and not Path(gate).exists():
-        time.sleep(0.05)
+        time.sleep(0.01)
 
 # Optional failure injection for retry testing
 fail_flag = os.environ.get("SIMJECTURE_SWARM_FAIL_ONCE")
@@ -259,7 +276,13 @@ def test_swarm_dag_execution_upstream_staging_board_and_import(tmp_path: Path, m
     )
     swarm_id = created["id"]
     assert created["scientific_status"] == "exploration"
-    wait_for(lambda: ws.swarm_detail(pid, swarm_id)["status"] == "completed", seconds=25)
+    try:
+        _wait_for(lambda: ws.swarm_detail(pid, swarm_id)["status"] == "completed", seconds=25)
+    except BaseException:
+        from conjecture_solver.web.swarm import control_swarm
+
+        control_swarm(ws, pid, swarm_id, "stop_swarm")
+        raise
 
     detail = ws.swarm_detail(pid, swarm_id)
     assert detail["counts"]["succeeded"] == 3
@@ -302,11 +325,12 @@ def test_swarm_retry_worker_add_worker_and_http_routes(tmp_path: Path, monkeypat
         {"name": "Swarm HTTP Control", "agent": {"backend": "codex", "model": "test"}}
     )
     pid = project["id"]
-    server = create_server(app, port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False) as c:
+    swarm_id: str | None = None
+    with (
+        serve_http(app, background_maintenance=False) as base_url,
+        httpx.Client(base_url=base_url, trust_env=False) as c,
+    ):
+        try:
             token = c.get("/api/workspace/bootstrap").json()["control_token"]
             headers = {"X-Simjecture-Token": token}
 
@@ -352,7 +376,7 @@ def test_swarm_retry_worker_add_worker_and_http_routes(tmp_path: Path, monkeypat
             assert launched.status_code == 200
             swarm_id = launched.json()["id"]
 
-            wait_for(
+            _wait_for(
                 lambda: c.get("/api/workspace/swarm", params={"id": pid, "swarm": swarm_id})
                 .json()["members"][0]["status"]
                 == "failed",
@@ -371,7 +395,7 @@ def test_swarm_retry_worker_add_worker_and_http_routes(tmp_path: Path, monkeypat
                 },
             )
             assert retried.status_code == 200
-            wait_for(
+            _wait_for(
                 lambda: c.get("/api/workspace/swarm", params={"id": pid, "swarm": swarm_id})
                 .json()["members"][0]["status"]
                 == "succeeded",
@@ -398,16 +422,18 @@ def test_swarm_retry_worker_add_worker_and_http_routes(tmp_path: Path, monkeypat
                 },
             )
             assert added.status_code == 200
-            wait_for(
+            _wait_for(
                 lambda: c.get("/api/workspace/swarm", params={"id": pid, "swarm": swarm_id})
                 .json()["counts"]["succeeded"]
                 == 2,
                 seconds=20,
             )
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        except BaseException:
+            if swarm_id is not None:
+                from conjecture_solver.web.swarm import control_swarm
+
+                control_swarm(app.workspace, pid, swarm_id, "stop_swarm")
+            raise
 
 
 def test_swarm_core_board_seq_mentions_status_and_thread_safety(tmp_path: Path):
@@ -635,7 +661,11 @@ def test_add_worker_past_eight_members_and_set_max_concurrent(tmp_path: Path, mo
         )
         assert len(added["members"]) == extra_idx
 
-    wait_for(lambda: ws.swarm_detail(pid, swarm_id)["status"] == "completed", seconds=25)
+    try:
+        _wait_for(lambda: ws.swarm_detail(pid, swarm_id)["status"] == "completed", seconds=25)
+    except BaseException:
+        control_swarm(ws, pid, swarm_id, "stop_swarm")
+        raise
     final = ws.swarm_detail(pid, swarm_id)
     assert final["counts"]["total"] == 10
     assert final["counts"]["succeeded"] == 10
@@ -730,7 +760,7 @@ from conjecture_solver.web import subagents
 
 real_popen = subprocess.Popen
 def fake_popen(cmd, **kw):
-    return real_popen([sys.executable, {str(child_script)!r}], **kw)
+    return real_popen([sys.executable, "-S", {str(child_script)!r}], **kw)
 
 subagents.subprocess.Popen = fake_popen
 raise SystemExit(subagents.run_subagent(Path({str(root)!r})))
@@ -741,7 +771,7 @@ raise SystemExit(subagents.run_subagent(Path({str(root)!r})))
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
     proc = subprocess.Popen([sys.executable, str(runner)], env=env)
     try:
-        wait_for(
+        _wait_for(
             lambda: (work / "child_ready").exists() and (root / "process.json").exists(),
             seconds=10,
         )

@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import threading
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -16,6 +22,83 @@ from conjecture_solver.web.subagents import (
     validate_subagent_handoff,
 )
 from conjecture_solver.web.workspace import Workspace
+
+
+def _wait_for(fn, seconds: float = 30.0):
+    deadline = time.monotonic() + seconds
+    delay = 0.01
+    while time.monotonic() < deadline:
+        result = fn()
+        if result:
+            return result
+        time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+        delay = min(delay * 2.0, 0.1)
+    raise AssertionError("Operation did not finish within its test deadline")
+
+
+def _python_s_shebang() -> str:
+    if " " not in sys.executable and len(sys.executable) < 110:
+        return f"#!{sys.executable} -S\n"
+    return f"#!{sys.executable}\n"
+
+
+@contextmanager
+def _api_server():
+    if importlib.util.find_spec("smolagents") is None:
+        pytest.skip("smolagents is not installed")
+    requests, responses = [], []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):  # noqa: N802
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append(request)
+            payload = responses.pop(0)
+            body = {
+                "id": "test-response",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "deepseek-flash",
+                "choices": [{"index": 0, "message": payload, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            }
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", requests, responses
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def _response(*calls, text=None):
+    return {
+        "role": "assistant",
+        "content": text,
+        "reasoning_content": "private-reasoning",
+        "tool_calls": [
+            {
+                "id": identifier,
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+            for identifier, name, arguments in calls
+        ],
+    }
 
 
 def test_normalize_tasks_validates_bounds_and_output_paths():
@@ -75,9 +158,8 @@ def test_describe_tool_recognizes_subagent_tools():
 
 def test_subagent_handoff_validation_and_import(tmp_path: Path, monkeypatch):
     real_popen = subprocess.Popen
-    monkeypatch.setattr(
-        subprocess, "Popen", lambda cmd, **kw: real_popen([sys.executable, "-c", "pass"], **kw)
-    )
+    noop_cmd = [shutil.which("true")] if shutil.which("true") else [sys.executable, "-S", "-c", ""]
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: real_popen(noop_cmd, **kw))
     workspace = Workspace(tmp_path / ".workspace")
     workspace.save_api({"base_url": "http://127.0.0.1:9999/v1"})
     project = workspace.create({"name": "Subagent test"})
@@ -178,29 +260,34 @@ def test_subagent_handoff_validation_and_import(tmp_path: Path, monkeypatch):
 
 def test_two_cli_subagents_run_concurrently_and_import_separately(tmp_path, monkeypatch):
     from conjecture_solver.research_helper_runtime import process_stat
-    from tests.test_workspace import wait_for
 
+    sleep_bin = shutil.which("sleep")
+    descendant_cmd = (
+        [sleep_bin, "12"]
+        if sleep_bin
+        else [sys.executable, "-S", "-c", "import time; time.sleep(12)"]
+    )
     binary = tmp_path / "codex"
     binary.write_text(
-        f"#!{sys.executable}\n"
-        + """
-import json, os, subprocess, sys, time
-from pathlib import Path
-context = json.loads(Path('CONTEXT.json').read_text())
-worker = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(12)'])
-Path('worker.pid').write_text(str(worker.pid))
-Path('started').touch()
-while not Path(os.environ['SIMJECTURE_TEST_GATE']).exists():
-    time.sleep(.05)
-name = context['outputs'][0]
-Path(name).write_text(Path('inputs/input.txt').read_text() + context['name'])
-Path('HELPER_RESULT.json').write_text(json.dumps(dict(
-    status='completed', summary='Verified the selected input and saved its result.',
-    artifacts=[name], checks=['input read'], unresolved=[],
-)))
-print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'Done.'}}))
-print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_tokens':1}}))
-"""
+        _python_s_shebang()
+        + "import json, os, subprocess, sys, time\n"
+        + "from pathlib import Path\n"
+        + "context = json.loads(Path('CONTEXT.json').read_text())\n"
+        + f"worker = subprocess.Popen({descendant_cmd!r})\n"
+        + "Path('worker.pid').write_text(str(worker.pid))\n"
+        + "Path('started').touch()\n"
+        + "while not Path(os.environ['SIMJECTURE_TEST_GATE']).exists():\n"
+        + "    time.sleep(0.01)\n"
+        + "name = context['outputs'][0]\n"
+        + "Path(name).write_text(Path('inputs/input.txt').read_text() + context['name'])\n"
+        + "Path('HELPER_RESULT.json').write_text(json.dumps(dict(\n"
+        + "    status='completed', summary='Verified the selected input and saved its result.',\n"
+        + "    artifacts=[name], checks=['input read'], unresolved=[],\n"
+        + ")))\n"
+        + "print(json.dumps("
+        + "{'type':'item.completed','item':{'type':'agent_message','text':'Done.'}}))\n"
+        + "print(json.dumps("
+        + "{'type':'turn.completed','usage':{'input_tokens':1,'output_tokens':1}}))\n"
     )
     binary.chmod(0o755)
     gate = tmp_path / "release"
@@ -233,7 +320,7 @@ print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_toke
     assert not list(ws.root.glob("turn-connections/*"))
     jobs = ws.start_subagents(project_id, {"tasks": specs, "wait": False})["tasks"]
     try:
-        wait_for(lambda: all((Path(j["work_directory"]) / "started").exists() for j in jobs))
+        _wait_for(lambda: all((Path(j["work_directory"]) / "started").exists() for j in jobs))
         for task in ws.subagent_status(project_id)["tasks"]:
             assert task["live"]
             assert (Path(task["work_directory"]) / "inputs/inputs/input.txt").read_text() == (
@@ -246,7 +333,7 @@ print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_toke
         gate.touch()
     for j in jobs:
         name = j["name"] + ".txt"
-        wait_for(lambda j=j: ws.subagent_status(project_id, j["id"])["status"] == "succeeded")
+        _wait_for(lambda j=j: ws.subagent_status(project_id, j["id"])["status"] == "succeeded")
         pid = int((Path(j["work_directory"]) / "worker.pid").read_text())
         assert process_stat(pid) is None
         assert not (files / name).exists()
@@ -277,12 +364,7 @@ def test_sibling_prompts_share_skill_and_handoff_prefix(tmp_path):
 
 
 def test_chat_dispatches_worker_and_imports_handoff_via_api_tools(tmp_path):
-    from contextlib import contextmanager
-
-    from tests.test_workspace import wait_for
-    from tests.test_workspace_protocol import api, response
-
-    with contextmanager(api.__wrapped__)() as (url, requests, replies):
+    with _api_server() as (url, requests, replies):
         ws = Workspace(tmp_path / ".workspace")
         ws.save_api({"base_url": url})
         project = ws.create(
@@ -310,31 +392,31 @@ def test_chat_dispatches_worker_and_imports_handoff_via_api_tools(tmp_path):
         )
         replies.extend(
             [
-                response(("dispatch", "run_subagents", {"tasks": [assignment], "wait": True})),
-                response(("file", "write_file", {"path": "grid.txt", "content": "32"})),
-                response(
+                _response(("dispatch", "run_subagents", {"tasks": [assignment], "wait": True})),
+                _response(("file", "write_file", {"path": "grid.txt", "content": "32"})),
+                _response(
                     (
                         "handoff",
                         "write_file",
                         {"path": "HELPER_RESULT.json", "content": json.dumps(handoff)},
                     )
                 ),
-                response(("done", "final_answer", {"answer": "The grid count is saved."})),
-                response(
+                _response(("done", "final_answer", {"answer": "The grid count is saved."})),
+                _response(
                     (
                         "collect",
                         "subagent_status",
                         {"identifier": "001-subagent-grid", "import_files": ["grid.txt"]},
                     )
                 ),
-                response(("finish", "final_answer", {"answer": "The grid count is 32."})),
+                _response(("finish", "final_answer", {"answer": "The grid count is 32."})),
             ]
         )
         ws.send(
             project["id"], {"message": "Ask a helper for the grid count and import its result."}
         )
         try:
-            wait_for(lambda: not ws.project(project["id"])["running"], seconds=40)
+            _wait_for(lambda: not ws.project(project["id"])["running"], seconds=40)
             finished = ws.project(project["id"])
             assert finished["messages"][-1]["content"] == "The grid count is 32."
             assert finished["messages"][-1]["links"][0]["subagent"]

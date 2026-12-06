@@ -527,18 +527,7 @@ class MachineRegistry:
     def catalogue(self):
         return [self.public(p.stem) for p in sorted((self.root / "profiles").glob("*.json"))]
 
-    def check(self, identifier):
-        transport = self.transport(identifier)
-        started = time.monotonic()
-        try:
-            result = transport.call("probe", timeout=60)
-        except (WorkerUnavailable, ValueError) as error:
-            with lock(self.root):
-                path = self.path(identifier)
-                record = load(path)
-                record.update(error=str(error), checked_at=time.time())
-                private_put(path, record)
-            raise
+    def _record_probe(self, identifier, transport, result, started):
         if result.get("protocol") != PROTOCOL:
             raise ValueError("Worker protocol is incompatible")
         if abs(result["clock"] - time.time()) > 30:
@@ -563,6 +552,20 @@ class MachineRegistry:
             }
             private_put(path, record)
         return self.public(identifier)
+
+    def check(self, identifier):
+        transport = self.transport(identifier)
+        started = time.monotonic()
+        try:
+            result = transport.call("probe", timeout=60)
+        except (WorkerUnavailable, ValueError) as error:
+            with lock(self.root):
+                path = self.path(identifier)
+                record = load(path)
+                record.update(error=str(error), checked_at=time.time())
+                private_put(path, record)
+            raise
+        return self._record_probe(identifier, transport, result, started)
 
     def prepare(self, identifier):
         from importlib.metadata import version
@@ -650,9 +653,22 @@ class MachineRegistry:
                     private_put(path, record)
                 transport = self.transport(identifier)
         self._preparation_phase(identifier, "Verifying the experiment launcher")
-        transport.call(
-            "configure", timeout=60, config=transport.machine.config.model_dump(mode="json")
-        )
+        started = time.monotonic()
+        try:
+            configured = transport.call(
+                "configure", timeout=60, config=transport.machine.config.model_dump(mode="json")
+            )
+        except (WorkerUnavailable, ValueError) as error:
+            with lock(self.root):
+                path = self.path(identifier)
+                record = load(path)
+                record.update(error=str(error), checked_at=time.time())
+                private_put(path, record)
+            raise
+        if isinstance(configured, dict) and {"protocol", "clock", "execution", "capacity"}.issubset(
+            configured
+        ):
+            return self._record_probe(identifier, transport, configured, started)
         return self.check(identifier)
 
     def _preparation_phase(self, identifier, message):
@@ -1183,6 +1199,8 @@ def dispatch(service, record):
     workspace = service.root / "experiments" / record["id"] / "workspace"
     job = spec["id"]
     terminal_seen = False
+    poll_delays = (0.05, 0.1, 0.25, 0.5, 1.0)
+    poll_step = 0
     while True:
         current = service._read("experiments", record["id"])
         if current["status"] in TERMINAL:
@@ -1288,7 +1306,9 @@ def dispatch(service, record):
                     cancellation_confirmed=False,
                 )
                 return
-        time.sleep(1)
+        delay = poll_delays[min(poll_step, len(poll_delays) - 1)]
+        poll_step += 1
+        time.sleep(delay)
 
 
 def cancel_remote(service, record):

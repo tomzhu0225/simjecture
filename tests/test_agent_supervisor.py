@@ -2,10 +2,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 
 import pytest
 
 from conjecture_solver.agent_supervisor import AgentSupervisor, next_assignment, parse_judge_stream
+
+
+def _python_s_shebang() -> str:
+    if " " not in sys.executable and len(sys.executable) < 110:
+        return f"#!{sys.executable} -S\n"
+    return f"#!{sys.executable}\n"
 
 
 def claim(name="claim_root", status="open", **extra):
@@ -95,13 +102,10 @@ def test_completion_requires_kernel_gate_not_exit(tmp_path, monkeypatch):
 
 
 def test_real_handoff_starts_successor_without_completion(tmp_path):
-    import sys
-
     from conjecture_solver.campaign_kernel import CampaignKernel
-
-    root = tmp_path / "campaign"
     from conjecture_solver.mvp_agent import MVPAgentConfig
 
+    root = tmp_path / "campaign"
     CampaignKernel.open(
         workspace=root,
         hypothesis="A finite scientific claim remains untested.",
@@ -114,7 +118,8 @@ def test_real_handoff_starts_successor_without_completion(tmp_path):
         f"#!{sys.executable}\n"
         "import json, subprocess, sys\nfrom pathlib import Path\n"
         "cwd=Path.cwd(); state=json.loads((cwd.parent/'state.json').read_text())\n"
-        "subprocess.run([sys.executable,str(cwd/'kernel_call.py'),'snapshot'],check=True)\n"
+        "if state['round']==1:\n"
+        " subprocess.run([sys.executable,str(cwd/'kernel_call.py'),'snapshot'],check=True)\n"
         "payload=dict(assignment_id=state['assignment_id'],claim_id='claim_root',"
         "outcome='inconclusive',evidence_paths=[],next_test='Refine the experiment')\n"
         "(cwd/'handoff.json').write_text(json.dumps(payload))\n"
@@ -129,6 +134,7 @@ def test_real_handoff_starts_successor_without_completion(tmp_path):
         instructions_file=instructions,
         wall_seconds=30,
         turn_seconds=10,
+        launch_poll_seconds=0.02,
         executable=str(fake),
         model="fake",
         judge_model="fake",
@@ -143,18 +149,17 @@ def test_real_handoff_starts_successor_without_completion(tmp_path):
 
 
 def test_host_turn_timeout_is_a_checkpoint_not_provider_failure(tmp_path):
-    import sys
-
     root = tmp_path / "campaign"
     root.mkdir()
     fake = tmp_path / "slow-agy"
-    fake.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+    fake.write_text("#!/bin/sh\nsleep 30\n")
     fake.chmod(0o700)
     args = argparse.Namespace(
         campaign=root,
         state_dir=tmp_path / "supervisor",
         wall_seconds=20,
         turn_seconds=0.1,
+        launch_poll_seconds=0.02,
         executable=str(fake),
         model="fake",
         judge_model="fake",
@@ -251,14 +256,12 @@ def test_judge_schema_retry_preserves_case_and_rejects_invalid_disposition(tmp_p
 
 
 def test_large_codex_case_uses_stdin_without_changing_prompt(tmp_path):
-    import sys
-
     root = tmp_path / "campaign"
     root.mkdir()
     fake = tmp_path / "codex-transport-probe"
     fake.write_text(
-        f"#!{sys.executable}\n"
-        "import sys,json,hashlib\n"
+        _python_s_shebang()
+        + "import sys,json,hashlib\n"
         'assert sys.argv[-1] == "-"\n'
         "raw=sys.stdin.read()\n"
         'print(json.dumps({"sha256":hashlib.sha256(raw.encode()).hexdigest()}))\n'
@@ -289,14 +292,12 @@ def test_large_codex_case_uses_stdin_without_changing_prompt(tmp_path):
 
 
 def test_codex_worker_and_reviewer_use_distinct_efforts(tmp_path):
-    import sys
-
     root = tmp_path / "campaign"
     root.mkdir()
     executable = tmp_path / "codex-role-probe"
     executable.write_text(
-        f"#!{sys.executable}\n"
-        "import sys,json\nprint(json.dumps({'argv':sys.argv[1:]}))\n"
+        _python_s_shebang()
+        + "import sys,json\nprint(json.dumps({'argv':sys.argv[1:]}))\n"
     )
     executable.chmod(0o700)
     args = argparse.Namespace(
@@ -323,13 +324,15 @@ def test_builtin_worker_uses_native_codex_reviewer_without_crossing_routes(tmp_p
     root.mkdir()
     worker, reviewer = tmp_path / "worker-python", tmp_path / "reviewer-codex"
     worker.write_text(
-        f"#!{sys.executable}\nimport json,sys\n"
+        _python_s_shebang()
+        + "import json,sys\n"
         "print(json.dumps({'argv':sys.argv[1:]}))\n"
         "print(json.dumps({'type':'provider_request','request_id':'worker-request',"
         "'status':'succeeded','usage':{'input_tokens':11,'output_tokens':3}}))\n"
     )
     reviewer.write_text(
-        f"#!{sys.executable}\nimport json,sys\n"
+        _python_s_shebang()
+        + "import json,sys\n"
         "print(json.dumps({'argv':sys.argv[1:]}))\n"
         "print(json.dumps({'type':'thread.started','thread_id':'review-thread'}))\n"
         "print(json.dumps({'type':'item.completed','item':"
@@ -383,13 +386,15 @@ def test_native_worker_and_api_reviewer_keep_separate_connections_and_cursor(tmp
     root.mkdir()
     native, api = tmp_path / "native", tmp_path / "api-python"
     native.write_text(
-        f"#!{sys.executable}\nimport json,sys\n"
+        _python_s_shebang()
+        + "import json,sys\n"
         "print(json.dumps({'argv':sys.argv[1:]}))\n"
         "print(json.dumps({'type':'thread.started','thread_id':'worker-thread'}))\n"
         "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':7,'output_tokens':2}}))\n"
     )
     api.write_text(
-        f"#!{sys.executable}\nimport json,sys\n"
+        _python_s_shebang()
+        + "import json,sys\n"
         "print(json.dumps({'argv':sys.argv[1:]}))\n"
         "print(json.dumps({'type':'provider_request','request_id':'review-request',"
         "'status':'succeeded','usage':{'input_tokens':11,'output_tokens':3}}))\n"
@@ -426,12 +431,12 @@ def test_native_worker_and_api_reviewer_keep_separate_connections_and_cursor(tmp
     "backend,output_format", [("grok", "streaming-messages-json"), ("agy", "stream-json")]
 )
 def test_native_backends_stream_activity_for_watchdog(tmp_path, backend, output_format):
-    import sys
-
     root = tmp_path / "campaign"
     root.mkdir()
     executable = tmp_path / "transport-fixture"
-    executable.write_text(f"#!{sys.executable}\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n")
+    executable.write_text(
+        _python_s_shebang() + "import json,sys\nprint(json.dumps(sys.argv[1:]))\n"
+    )
     executable.chmod(0o755)
     args = argparse.Namespace(
         campaign=root,
@@ -565,12 +570,10 @@ def test_cancellation_uses_all_durable_jobs_and_continues_after_one_error():
 
 
 def test_interactive_work_can_run_past_old_turn_allowance(tmp_path):
-    import sys
-
     root = tmp_path / "conversation"
     root.mkdir()
     executable = tmp_path / "slow-cli"
-    executable.write_text(f'#!{sys.executable}\nimport time\ntime.sleep(1.3)\nprint("done")\n')
+    executable.write_text("#!/bin/sh\nsleep 0.25\nprintf 'done\\n'\n")
     executable.chmod(0o755)
     args = argparse.Namespace(
         campaign=root,
@@ -594,29 +597,41 @@ def test_interactive_work_can_run_past_old_turn_allowance(tmp_path):
 
 
 def test_review_handoff_records_effective_status_and_unknown_native_usage(tmp_path, monkeypatch):
-    import sys
-
     root = tmp_path / "campaign"
     root.mkdir()
     fake = tmp_path / "fake-codex"
     fake.write_text(
-        f"#!{sys.executable}\n"
-        "import json, signal, sys, time\n"
+        _python_s_shebang()
+        + "import json, signal, sys, time\n"
         "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
         "print(json.dumps({'type': 'thread.started', "
         "'thread_id': 'synthetic-thread'}), flush=True)\n"
-        "while True: time.sleep(0.1)\n"
+        "while True: time.sleep(0.01)\n"
     )
     fake.chmod(0o700)
     args = argparse.Namespace(
-        campaign=root, state_dir=tmp_path / "supervisor", wall_seconds=30, turn_seconds=20,
-        executable=str(fake), backend="codex", model="synthetic", judge_model="synthetic",
+        campaign=root,
+        state_dir=tmp_path / "supervisor",
+        wall_seconds=30,
+        turn_seconds=20,
+        handoff_grace_seconds=0.05,
+        launch_poll_seconds=0.02,
+        executable=str(fake),
+        backend="codex",
+        model="synthetic",
+        judge_model="synthetic",
         workflow="frontier",
     )
     supervisor = AgentSupervisor(args)
-    monkeypatch.setattr(supervisor, "worker_checkpoint_requested", lambda: True, raising=False)
     directory = supervisor.directory / "turn-00001"
     directory.mkdir()
+    response_path = directory / "response.json"
+    monkeypatch.setattr(
+        supervisor,
+        "worker_checkpoint_requested",
+        lambda: response_path.exists() and response_path.stat().st_size > 0,
+        raising=False,
+    )
     assert supervisor.launch(directory, "synthetic handoff") == 124
     receipt = json.loads((directory / "usage.json").read_text())
     assert receipt["returncode"] == 0  # Process handled SIGTERM cleanly.

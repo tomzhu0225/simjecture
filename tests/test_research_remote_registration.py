@@ -1,13 +1,18 @@
 """Append a remote instrument without invalidating an active worker pool."""
 
+import copy
 import json
 import os
+import shutil
 import sys
+import time
 
 import pytest
 
-from conjecture_solver.execution_pool import MachineRegistry, Transport
+from conjecture_solver.execution_pool import MachineRegistry, Transport, profile_identity
+from conjecture_solver.execution_worker import Worker
 from conjecture_solver.research_service import ResearchService
+from conjecture_solver.worker_protocol import WorkerConfig, fingerprint, private_put
 from tests.test_execution_pool import finish
 
 
@@ -36,19 +41,20 @@ def instrument(capabilities, tmp_path, name):
     )
 
 
-@pytest.fixture
-def remote_study(tmp_path):
+@pytest.fixture(scope="session")
+def _prepared_native_template(tmp_path_factory):
     if os.geteuid() == 0:
         pytest.skip("Needs an unprivileged native process worker")
-    capabilities = tmp_path / "capabilities"
+    base = tmp_path_factory.mktemp("remote-registration-template")
+    capabilities = base / "capabilities"
     capabilities.mkdir()
-    instrument(capabilities, tmp_path, "original")
-    registry = MachineRegistry(tmp_path / "registry")
+    instrument(capabilities, base, "original")
+    registry = MachineRegistry(base / "registry")
     registry.save(
         dict(
             id="native",
             kind="local",
-            root=str(tmp_path / "worker"),
+            root=str(base / "worker"),
             python=sys.executable,
             config=dict(
                 cpus=2,
@@ -59,13 +65,79 @@ def remote_study(tmp_path):
         )
     )
     registry.prepare("native")
+    pool = registry.freeze(["native"])
+    return base / "worker", pool
+
+
+@pytest.fixture
+def remote_study(tmp_path, _prepared_native_template):
+    template_worker, template_pool = _prepared_native_template
+    capabilities = tmp_path / "capabilities"
+    capabilities.mkdir()
+    instrument(capabilities, tmp_path, "original")
+    worker_root = (tmp_path / "worker").resolve()
+    (worker_root / "jobs").mkdir(parents=True)
+    shutil.copyfile(template_worker / "identity.json", worker_root / "identity.json")
+    config = WorkerConfig(
+        cpus=2,
+        memory_mb=2048,
+        execution_backend="process-cooperative",
+        capabilities=[str(capabilities)],
+    ).model_dump(mode="json")
+    private_put(worker_root / "config.json", config)
+    registry = MachineRegistry(tmp_path / "registry")
+    registry.save(
+        dict(
+            id="native",
+            kind="local",
+            root=str(worker_root),
+            python=sys.executable,
+            config=config,
+        )
+    )
+    profile = registry.machine("native").model_dump(mode="json")
+    cap_registry = Worker(worker_root).registry()
+    probe = copy.deepcopy(template_pool["workers"]["native"]["probe"])
+    probe["clock"] = time.time()
+    probe["config_sha256"] = fingerprint(config)
+    probe["capacity"] = config
+    probe["capabilities"] = {
+        name: cap_registry.get(name).descriptor()
+        | {
+            "readable_roots": [
+                "runtime",
+                *[destination for _p, destination in cap_registry.get(name).read_only_mounts],
+            ]
+        }
+        for name in cap_registry.hashes
+    }
+    pool = copy.deepcopy(template_pool)
+    pool["registry"] = str(registry.root)
+    pool["workers"]["native"] = {
+        "profile": profile,
+        "profile_sha256": fingerprint(profile_identity(profile)),
+        "probe": probe,
+    }
+    pool["capabilities"] = {
+        f"{name}--at-native": {
+            "machine": "native",
+            "worker_capability": name,
+            "runtime_sha256": descriptor["contract_sha256"],
+            "descriptor": descriptor,
+        }
+        for name, descriptor in probe["capabilities"].items()
+    }
     service = ResearchService.create(
-        tmp_path / "study", "Original bounded claim", execution_pool=registry.freeze(["native"])
+        tmp_path / "study", "Original bounded claim", execution_pool=pool
     )
     (service.work / "calc.py").write_text(
         "from pathlib import Path\nPath('result.json').write_text('{\"ready\":true}')\n"
     )
-    return service, capabilities
+    try:
+        yield service, capabilities
+    finally:
+        if any(r["status"] in {"queued", "running"} for r in service._all("experiments")):
+            service.cancel_active()
 
 
 def test_remote_append_runs_and_remains_source_bound(remote_study, tmp_path):

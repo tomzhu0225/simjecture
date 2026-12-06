@@ -1,19 +1,21 @@
 """Receipt-only harness tests; these do not claim numerical sandbox execution."""
 
+import json
 import time
 
 import pytest
 
 from conjecture_solver import execution_worker
 from conjecture_solver.execution_worker import Worker
-from conjecture_solver.worker_protocol import WorkerConfig, load, private_put, put
+from conjecture_solver.worker_protocol import WorkerConfig, load, private_put
 
 
 def receipt(worker, index, status="succeeded", **values):
     identifier = f"job_{index:040x}"
     record = {"id": identifier, "status": status, "deadline": time.time() + 60, **values}
-    worker.directory(identifier).mkdir(parents=True, exist_ok=True)
-    put(worker.directory(identifier) / "state.json", record)
+    directory = worker.directory(identifier)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "state.json").write_text(json.dumps(record))
     return record
 
 
@@ -74,12 +76,15 @@ def test_create_reclaims_stale_queue_slots_and_preserves_active_capacity(
 ):
     import os
 
+    import conjecture_solver.research_service as research_service
     from conjecture_solver.mvp_launch import read_process_identity
     from conjecture_solver.worker_protocol import fingerprint
 
     worker = Worker(tmp_path)
     config = WorkerConfig().model_dump(mode="json")
     private_put(worker.root / "config.json", config)
+    fsync_calls = []
+    monkeypatch.setattr(research_service.os, "fsync", fsync_calls.append)
     process = read_process_identity(os.getpid()).model_dump(mode="json")
     monkeypatch.setattr(
         "conjecture_solver.mvp_launch.process_identity_matches", lambda identity: False
@@ -116,3 +121,4 @@ def test_create_reclaims_stale_queue_slots_and_preserves_active_capacity(
     result = worker.create(specification)
     assert result["status"] == "staging"
     assert sum(record["status"] == "staging" for record in worker.jobs()) == 1
+    assert len(fsync_calls) >= 256

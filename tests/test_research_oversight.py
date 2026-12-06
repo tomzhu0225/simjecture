@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 import time
 
 import pytest
@@ -10,6 +11,12 @@ from conjecture_solver.research_audit import output_findings, write_report
 from conjecture_solver.research_oversight import durable_signature, trace_summary
 from conjecture_solver.research_service import ResearchService, put
 from conjecture_solver.research_supervisor import ResearchSupervisor
+
+
+def _python_s_shebang():
+    if " " not in sys.executable and len(sys.executable) < 110:
+        return f"#!{sys.executable} -S\n"
+    return f"#!{sys.executable}\n"
 
 
 def make(tmp_path, *, required=False):
@@ -379,13 +386,16 @@ def test_method_status_stays_compact_without_repeating_source(tmp_path):
 
 def test_durable_review_request_interrupts_busy_native_turn(tmp_path):
     s, sup = make(tmp_path)
+    sup.handoff_grace_seconds = 0.05
+    sup.launch_poll_seconds = 0.02
     script = tmp_path / "busy-native"
     script.write_text(
-        "#!/usr/bin/env python3\nimport json,time\nfrom pathlib import Path\n"
+        _python_s_shebang()
+        + "import json,time\nfrom pathlib import Path\n"
         "print(json.dumps({'type':'thread.started','thread_id':'busy-thread'}),flush=True)\n"
         f"Path({str(s.root / 'reviews/review_ready.json')!r}).write_text("
         "json.dumps({'id':'review_ready','status':'queued'}))\n"
-        "while True:\n print(json.dumps({'type':'heartbeat'}),flush=True)\n time.sleep(.1)\n"
+        "while True:\n print(json.dumps({'type':'heartbeat'}),flush=True)\n time.sleep(0.01)\n"
     )
     script.chmod(0o755)
     sup.args.executable = str(script)
@@ -433,8 +443,9 @@ def test_conditional_approval_cannot_open_methods_gate(tmp_path, monkeypatch):
 
 def test_timing_and_parity_context_is_retained_for_review(tmp_path):
     s, sup = make(tmp_path)
-    from tests.test_research_service import completed
+    from tests.test_research_service import completed, inline_execute
 
+    inline_execute(s)
     (s.work / "calc.py").write_text(
         "from pathlib import Path\nPath('result.json').write_text('{}')"
     )

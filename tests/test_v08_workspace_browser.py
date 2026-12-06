@@ -5,42 +5,30 @@ from __future__ import annotations
 import base64
 import os
 import sys
-import threading
 from pathlib import Path
 
 import pytest
 
 from conjecture_solver.web.application import SimjectureWebApplication
 from conjecture_solver.web.file_viewer import capture_file_baseline
-from conjecture_solver.web.server import create_server
+from tests.conftest import serve_http
 
 PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
 )
 
 
-@pytest.fixture(scope="module")
-def browser():
-    playwright = pytest.importorskip("playwright.sync_api")
-    with playwright.sync_playwright() as runtime:
-        executable = Path(runtime.chromium.executable_path)
-        if not executable.is_file():
-            pytest.skip(f"Playwright Chromium executable is not installed: {executable}")
-        instance = runtime.chromium.launch(headless=True)
-        try:
-            yield instance
-        finally:
-            instance.close()
-
-
 @pytest.fixture
-def page_expect(browser):
-    context = browser.new_context(viewport={"width": 1440, "height": 900})
+def page_expect(chromium_browser):
+    from playwright.sync_api import expect
+
+    context = chromium_browser.new_context(viewport={"width": 1440, "height": 900})
+    context.add_init_script("globalThis.__SIMJECTURE_TEST_POLL_MS__ = 50;")
     errors: list[str] = []
     context.on("page", lambda p: p.on("pageerror", lambda err: errors.append(str(err))))
     page = context.new_page()
     try:
-        yield page, pytest.importorskip("playwright.sync_api").expect
+        yield page, expect
         assert not errors, f"Unexpected browser pageerrors: {errors}"
     finally:
         context.close()
@@ -48,7 +36,7 @@ def page_expect(browser):
 
 def _write_fake_codex(binary: Path) -> None:
     binary.write_text(
-        f"#!{sys.executable}\n"
+        f"#!{sys.executable} -S\n"
         + """
 import json, os, sys, time
 from pathlib import Path
@@ -99,17 +87,30 @@ else:
     binary.chmod(0o755)
 
 
-@pytest.fixture
-def v08_site(tmp_path: Path, monkeypatch):
-    binary = tmp_path / "codex"
+@pytest.fixture(scope="module")
+def v08_server(tmp_path_factory):
+    root = tmp_path_factory.mktemp("v08-workbench")
+    binary = root / "codex"
     _write_fake_codex(binary)
+    mp = pytest.MonkeyPatch()
+    mp.setenv("PATH", str(root) + os.pathsep + os.environ["PATH"])
+    app = SimjectureWebApplication(runs_root=root / "runs", scan_roots=(root,))
+    try:
+        with serve_http(app) as base:
+            yield base, app
+    finally:
+        mp.undo()
+
+
+@pytest.fixture
+def v08_site(v08_server, tmp_path: Path, monkeypatch, request):
+    base, app = v08_server
     release = tmp_path / "release"
     monkeypatch.setenv("SIMJECTURE_GUI_RELEASE", str(release))
-    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
 
-    app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
+    project_name = f"v0.8 {request.node.name}"
     project = app.workspace.create(
-        {"name": "v0.8 Workbench", "agent": {"backend": "codex", "model": "test"}}
+        {"name": project_name, "agent": {"backend": "codex", "model": "test"}}
     )
     pid = project["id"]
     pdir = app.workspace.directory(pid)
@@ -129,22 +130,16 @@ def v08_site(tmp_path: Path, monkeypatch):
     (files / "table.csv").write_text("grid,error\n32,0.01\n64,0.0025\n", encoding="utf-8")
     (files / "figure.png").write_bytes(PNG_1X1)
 
-    server = create_server(app, port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}", pid, pdir, release
+        yield base, pid, pdir, release, project_name
     finally:
         release.touch()
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 def test_integrated_file_viewer_diff_xss_and_responsive_layout(v08_site, page_expect):
-    base, pid, pdir, _ = v08_site
+    base, pid, pdir, _, _ = v08_site
     page, expect = page_expect
-    page.goto(f"{base}/workspace#project={pid}&view=interactive")
+    page.goto(f"{base}/workspace#project={pid}&view=interactive", wait_until="domcontentloaded")
 
     # Edited pill and filter buttons appear
     expect(page.locator("#inspector-edited-pill")).to_be_visible()
@@ -205,9 +200,9 @@ def test_integrated_file_viewer_diff_xss_and_responsive_layout(v08_site, page_ex
 
 
 def test_direct_steering_live_bar_queue_and_timeline_marker(v08_site, page_expect):
-    base, pid, pdir, _ = v08_site
+    base, pid, pdir, _, project_name = v08_site
     page, expect = page_expect
-    page.goto(f"{base}/workspace#project={pid}&view=interactive")
+    page.goto(f"{base}/workspace#project={pid}&view=interactive", wait_until="domcontentloaded")
 
     # Configure Queue mode first in Settings (via rail Settings button), plus verify language toggle
     page.locator("#rail-settings").click()
@@ -226,7 +221,7 @@ def test_direct_steering_live_bar_queue_and_timeline_marker(v08_site, page_expec
     expect(page.locator("#toast")).to_be_visible(timeout=5000)
 
     # Return to conversation and start a long-running turn
-    page.goto(f"{base}/workspace#project={pid}&view=interactive")
+    page.get_by_role("button", name=project_name, exact=True).click()
     page.locator("#chat-input").fill("Begin initial parameter sweep")
     page.locator("#send-message").click()
 
@@ -249,7 +244,7 @@ def test_direct_steering_live_bar_queue_and_timeline_marker(v08_site, page_expec
     ):
         page.locator("#setting-steering-mode").select_option("steer")
     expect(page.locator("#setting-steering-mode")).to_be_enabled(timeout=5000)
-    page.goto(f"{base}/workspace#project={pid}&view=interactive")
+    page.get_by_role("button", name=project_name, exact=True).click()
     expect(page.locator("#steer-message")).to_be_visible(timeout=5000)
     page.locator("#chat-input").fill("Focus immediately on Courant number 0.5")
     page.locator("#chat-input").press("Enter")
@@ -261,9 +256,9 @@ def test_direct_steering_live_bar_queue_and_timeline_marker(v08_site, page_expec
 
 
 def test_swarm_gui_launcher_dag_board_and_inline_artifact_import(v08_site, page_expect):
-    base, pid, pdir, _ = v08_site
+    base, pid, pdir, _, _ = v08_site
     page, expect = page_expect
-    page.goto(f"{base}/workspace#project={pid}&view=interactive")
+    page.goto(f"{base}/workspace#project={pid}&view=interactive", wait_until="domcontentloaded")
 
     # Select Swarm mode right alongside Reasoning effort inside the composer popover
     page.locator("#conversation-agent-picker").click()

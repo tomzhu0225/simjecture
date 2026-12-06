@@ -131,15 +131,29 @@ def provider_failure(directory, returncode):
     )
 
 
+def _retry_backoff_scale() -> float:
+    raw = os.environ.get("SIMJECTURE_RETRY_BACKOFF_SCALE")
+    if raw is None or not raw.strip():
+        return 1.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 1.0
+    if not math.isfinite(value) or value < 0:
+        return 1.0
+    return value
+
+
 def retry_delay(attempt: int) -> float:
-    return min(60.0, 2.0 ** min(max(attempt, 1), 6))
+    return min(60.0, 2.0 ** min(max(attempt, 1), 6)) * _retry_backoff_scale()
 
 
 def jittered_retry_delay(attempt: int, *, retry_after: float | None = None) -> float:
     base = float(retry_delay(attempt))
     if base <= 0 and retry_after is None:
         return 0.0
-    hint = 0.0 if retry_after is None else min(120.0, max(0.0, float(retry_after)))
+    scale = _retry_backoff_scale()
+    hint = 0.0 if retry_after is None else min(120.0, max(0.0, float(retry_after))) * scale
     return max(base, hint) * random.uniform(0.5, 1.0)
 
 

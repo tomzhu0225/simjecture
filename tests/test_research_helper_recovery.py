@@ -53,7 +53,10 @@ def test_cancel_after_controller_death_reaps_native_process(tmp_path):
     native = None
     try:
         s.dispatch_helpers(options)
-        wait_until(lambda: (folder / "research/started").exists())
+        wait_until(
+            lambda: (folder / "research/started").exists()
+            and (folder / "turn-00001/child_identity.json").exists()
+        )
         native = current_native(folder)
         controller = ProcessIdentity.model_validate(
             s._read("helper_tasks", task)["process_identity"]
@@ -77,13 +80,16 @@ def test_exec_transition_preserves_process_ownership(tmp_path):
         "import sys\n"
         "Path('started').touch()\n"
         "while not Path('exec_release').exists(): time.sleep(.01)\n"
-        "os.execv(sys.executable,[sys.executable,'-c',"
+        "os.execv(sys.executable,[sys.executable,'-S','-c',"
         "\"from pathlib import Path; import time; Path('exec_done').touch(); time.sleep(40)\"])\n",
     )
     native = None
     try:
         s.dispatch_helpers(options)
-        wait_until(lambda: (folder / "research/started").exists())
+        wait_until(
+            lambda: (folder / "research/started").exists()
+            and (folder / "turn-00001/child_identity.json").exists()
+        )
         recorded = identity_from(folder / "turn-00001/child_identity.json")
         (folder / "research/exec_release").touch()
         wait_until(lambda: (folder / "research/exec_done").exists())
@@ -105,7 +111,7 @@ def test_exec_transition_preserves_process_ownership(tmp_path):
 
 @pytest.mark.parametrize("mode", ["cancel", "timeout"])
 def test_termination_reaps_term_ignoring_descendant(tmp_path, mode):
-    sup, item, task, folder = setup_task(tmp_path, timeout=3 if mode == "timeout" else 30)
+    sup, item, task, folder = setup_task(tmp_path, timeout=1.2 if mode == "timeout" else 30)
     s = sup.service
     body = (
         "import signal\n"
@@ -122,7 +128,10 @@ def test_termination_reaps_term_ignoring_descendant(tmp_path, mode):
     native = descendant = None
     try:
         s.dispatch_helpers(options)
-        wait_until(lambda: (folder / "research/started").exists())
+        wait_until(
+            lambda: (folder / "research/started").exists()
+            and (folder / "turn-00001/child_identity.json").exists()
+        )
         native = current_native(folder)
         descendant = read_process_identity(int((folder / "research/descendant_pid").read_text()))
         assert descendant is not None
@@ -151,7 +160,10 @@ def test_crash_reconciliation_recovers_available_usage(tmp_path):
     native = None
     try:
         s.dispatch_helpers(options)
-        wait_until(lambda: (folder / "research/started").exists())
+        wait_until(
+            lambda: (folder / "research/started").exists()
+            and (folder / "turn-00001/child_identity.json").exists()
+        )
         native = current_native(folder)
         controller = ProcessIdentity.model_validate(
             s._read("helper_tasks", task)["process_identity"]
@@ -202,7 +214,10 @@ def test_parent_shutdown_collects_final_helper_usage(tmp_path):
     native = None
     try:
         s.dispatch_helpers(options)
-        wait_until(lambda: (folder / "research/started").exists())
+        wait_until(
+            lambda: (folder / "research/started").exists()
+            and (folder / "turn-00001/child_identity.json").exists()
+        )
         native = current_native(folder)
         sup.cancelled = True
         assert sup.run() == 0

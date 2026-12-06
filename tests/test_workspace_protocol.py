@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -13,12 +14,15 @@ from conjecture_solver.workspace_protocol import agent_type, native_messages, st
 pytest.importorskip("smolagents")
 
 
-@pytest.fixture
-def api():
+@contextmanager
+def _serve_api():
     pytest.importorskip("smolagents")
     requests, responses = [], []
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
         def log_message(self, *_):
             pass
 
@@ -42,12 +46,48 @@ def api():
             self.wfile.write(data)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server.daemon_threads = True
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
-    yield f"http://127.0.0.1:{server.server_port}/v1", requests, responses
-    server.shutdown()
-    thread.join()
-    server.server_close()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", requests, responses
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+_ACTIVE_API_SERVER: tuple[str, list, list] | None = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _api_server():
+    global _ACTIVE_API_SERVER
+    with _serve_api() as server:
+        _ACTIVE_API_SERVER = server
+        try:
+            yield server
+        finally:
+            _ACTIVE_API_SERVER = None
+
+
+@pytest.fixture
+def api(_api_server=None):
+    shared = _api_server if _api_server is not None else _ACTIVE_API_SERVER
+    if shared is not None:
+        url, requests, responses = shared
+        requests.clear()
+        responses.clear()
+        try:
+            yield url, requests, responses
+        finally:
+            requests.clear()
+            responses.clear()
+        return
+    with _serve_api() as (url, requests, responses):
+        yield url, requests, responses
 
 
 def response(*calls, text=None):
@@ -172,7 +212,11 @@ def test_worker_transport_failure_leaves_agent_loop_for_supervisor(tmp_path, mon
 
     def provider(request):
         calls.append(request)
-        return httpx.Response(429, json={"error": {"message": "rate limit", "type": "rate_limit"}})
+        return httpx.Response(
+            429,
+            headers={"retry-after-ms": "1"},
+            json={"error": {"message": "rate limit", "type": "rate_limit"}},
+        )
 
     monkeypatch.setattr(smolagents.models, "RETRY_WAIT", 0)
     monkeypatch.setattr(

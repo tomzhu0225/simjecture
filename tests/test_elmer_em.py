@@ -65,7 +65,7 @@ def test_finite_capacitor_discharge_energy_and_corruption():
 @pytest.mark.parametrize("marker", general.FAILURES)
 def test_exit_zero_with_solver_breakdown_is_rejected(tmp_path, marker):
     result = em.run_process(
-        [sys.executable, "-c", f'print({marker!r});print("ELMER SOLVER FINISHED")'],
+        [sys.executable, "-S", "-B", "-c", f'print({marker!r});print("ELMER SOLVER FINISHED")'],
         tmp_path,
         "run",
         timeout=10,
@@ -79,7 +79,7 @@ def test_exit_zero_with_solver_breakdown_is_rejected(tmp_path, marker):
 
 def test_runner_timeout_and_fresh_trial_requirement(tmp_path):
     result = em.run_process(
-        [sys.executable, "-c", "import time;time.sleep(20)"],
+        [sys.executable, "-S", "-B", "-c", "import time;time.sleep(20)"],
         tmp_path,
         "run",
         timeout=0.1,
@@ -89,7 +89,7 @@ def test_runner_timeout_and_fresh_trial_requirement(tmp_path):
     assert result["timed_out"] and not result["execution_pass"]
     with pytest.raises(ValueError, match="fresh case"):
         em.run_process(
-            [sys.executable, "-c", "pass"],
+            [sys.executable, "-S", "-B", "-c", "pass"],
             tmp_path,
             "run",
             timeout=1,

@@ -2,7 +2,9 @@
 
 import json
 import os
+import shutil
 import signal
+import sys
 from contextlib import suppress
 from types import SimpleNamespace
 
@@ -25,17 +27,26 @@ def test_parent_expires_stopped_controller_and_frees_helper_slot(
         [],
         director="fixture",
     )
+    sleep_bin = shutil.which("sleep")
+    descendant_cmd = (
+        [sleep_bin, "60"]
+        if sleep_bin
+        else [sys.executable, "-S", "-c", "import time;time.sleep(60)"]
+    )
     options = fake_backend(
         tmp_path,
-        "import subprocess,sys\n"
-        "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'])\n"
+        "import subprocess\n"
+        f"child=subprocess.Popen({descendant_cmd!r})\n"
         "Path('started').write_text(str(child.pid))\ntime.sleep(60)\n",
     )
     controller = native = descendant = None
     try:
         assert service.dispatch_helpers(options, maximum=1) == [tasks[0]]
         work = service.root / "helpers" / tasks[0] / "research"
-        wait_until(lambda: (work / "started").exists())
+        wait_until(
+            lambda: (work / "started").exists()
+            and (work.parent / "turn-00001/child_identity.json").exists()
+        )
         task = service._read("helper_tasks", tasks[0])
         controller = task["process_identity"]
         native = json.loads((work.parent / "turn-00001/child_identity.json").read_text())

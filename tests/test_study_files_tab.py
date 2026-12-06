@@ -31,7 +31,7 @@ PNG_1X1 = base64.b64decode(
 @contextmanager
 def live_server(tmp_path: Path):
     app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
-    server = create_server(app, port=0)
+    server = create_server(app, port=0, background_maintenance=False)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -366,51 +366,51 @@ def test_study_files_security_isolation_symlinks_and_readonly_writes(tmp_path: P
 
 
 def test_multiple_studies_labels_dedup_no_starvation_and_no_study_baseline(tmp_path: Path):
-    with live_server(tmp_path) as (app, _client, _headers):
-        # 1. Conversation with NO studies keeps identical single-root output
-        plain = app.workspace.create({"name": "Plain Conv"})["id"]
-        plain_dir = app.workspace.directory(plain)
-        (plain_dir / "files/readme.md").write_text("# Plain\n", encoding="utf-8")
-        assert study_roots_for_conversation(app.workspace, plain) == []
-        plain_proj = app.workspace.project(plain)
-        assert [f["name"] for f in plain_proj["files"]] == ["readme.md"]
-        assert all(f["root"] == "conversation" for f in plain_proj["files"])
-        assert [r["id"] for r in plain_proj["roots"]] == ["conversation"]
+    app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
+    # 1. Conversation with NO studies keeps identical single-root output
+    plain = app.workspace.create({"name": "Plain Conv"})["id"]
+    plain_dir = app.workspace.directory(plain)
+    (plain_dir / "files/readme.md").write_text("# Plain\n", encoding="utf-8")
+    assert study_roots_for_conversation(app.workspace, plain) == []
+    plain_proj = app.workspace.project(plain)
+    assert [f["name"] for f in plain_proj["files"]] == ["readme.md"]
+    assert all(f["root"] == "conversation" for f in plain_proj["files"])
+    assert [r["id"] for r in plain_proj["roots"]] == ["conversation"]
 
-        # 2. Multi-study conversation: newest-first ordering, labels, dedup, symlink dir ignored
-        multi = app.workspace.create({"name": "Multi Study"})["id"]
-        multi_dir = app.workspace.directory(multi)
-        s1_dir = multi_dir / "studies/001-first"
-        s2_dir = multi_dir / "studies/002-second"
-        c1 = _attach_study(app, multi, s1_dir, campaign_id="001-first")
-        c2 = _attach_study(app, multi, s2_dir, campaign_id="002-second")
-        _seed_study_files(s1_dir)
-        _seed_study_files(s2_dir)
+    # 2. Multi-study conversation: newest-first ordering, labels, dedup, symlink dir ignored
+    multi = app.workspace.create({"name": "Multi Study"})["id"]
+    multi_dir = app.workspace.directory(multi)
+    s1_dir = multi_dir / "studies/001-first"
+    s2_dir = multi_dir / "studies/002-second"
+    c1 = _attach_study(app, multi, s1_dir, campaign_id="001-first")
+    c2 = _attach_study(app, multi, s2_dir, campaign_id="002-second")
+    _seed_study_files(s1_dir)
+    _seed_study_files(s2_dir)
 
-        # Flood s2_dir with > 220 internal files to verify they never starve research/RESULTS.md
-        (s2_dir / "director").mkdir(exist_ok=True)
-        for i in range(230):
-            (s2_dir / f"director/dec_{i:03d}.json").write_text("{}", encoding="utf-8")
+    # Flood s2_dir with > 220 internal files to verify they never starve research/RESULTS.md
+    (s2_dir / "director").mkdir(exist_ok=True)
+    for i in range(230):
+        (s2_dir / f"director/dec_{i:03d}.json").write_text("{}", encoding="utf-8")
 
-        # Append duplicate of c2 and a symlinked study directory to project.json
-        sym_study = tmp_path / "sym-study"
-        sym_study.symlink_to(s1_dir)
-        proj_path = multi_dir / "project.json"
-        rec = json.loads(proj_path.read_text(encoding="utf-8"))
-        rec["studies"].append({"campaign": c2, "campaign_id": "002-second", "path": str(s2_dir)})
-        rec["studies"].append({"campaign": "sym-tok", "campaign_id": "sym", "path": str(sym_study)})
-        put(proj_path, rec)
+    # Append duplicate of c2 and a symlinked study directory to project.json
+    sym_study = tmp_path / "sym-study"
+    sym_study.symlink_to(s1_dir)
+    proj_path = multi_dir / "project.json"
+    rec = json.loads(proj_path.read_text(encoding="utf-8"))
+    rec["studies"].append({"campaign": c2, "campaign_id": "002-second", "path": str(s2_dir)})
+    rec["studies"].append({"campaign": "sym-tok", "campaign_id": "sym", "path": str(sym_study)})
+    put(proj_path, rec)
 
-        sroots = study_roots_for_conversation(app.workspace, multi)
-        assert [r.root_id for r in sroots] == [f"study:{c2}", f"study:{c1}"]
-        assert [r.label for r in sroots] == ["Study · 002-second", "Study · 001-first"]
-        assert all(r.mode == "ro" and not r.is_linked for r in sroots)
+    sroots = study_roots_for_conversation(app.workspace, multi)
+    assert [r.root_id for r in sroots] == [f"study:{c2}", f"study:{c1}"]
+    assert [r.label for r in sroots] == ["Study · 002-second", "Study · 001-first"]
+    assert all(r.mode == "ro" and not r.is_linked for r in sroots)
 
-        # conversation_roots() default return value remains strictly untouched
-        assert [r.root_id for r in conversation_roots(app.workspace, multi)] == ["conversation"]
+    # conversation_roots() default return value remains strictly untouched
+    assert [r.root_id for r in conversation_roots(app.workspace, multi)] == ["conversation"]
 
-        # research/RESULTS.md still surfaces despite 230 internal director files
-        multi_proj = app.workspace.project(multi)
-        s2_files = [f["name"] for f in multi_proj["files"] if f["root"] == f"study:{c2}"]
-        assert s2_files[0] == "research/RESULTS.md"
-        assert "experiments/exp-1/workspace/output.json" in s2_files
+    # research/RESULTS.md still surfaces despite 230 internal director files
+    multi_proj = app.workspace.project(multi)
+    s2_files = [f["name"] for f in multi_proj["files"] if f["root"] == f"study:{c2}"]
+    assert s2_files[0] == "research/RESULTS.md"
+    assert "experiments/exp-1/workspace/output.json" in s2_files

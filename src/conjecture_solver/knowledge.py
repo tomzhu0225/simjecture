@@ -125,6 +125,34 @@ def read_json(path, default=None):
         return {} if default is None else default
 
 
+_KNOWLEDGE_SCHEMA_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS sources(
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
+        kind TEXT NOT NULL, excludes TEXT NOT NULL DEFAULT '[]',
+        state TEXT NOT NULL DEFAULT 'pending', checked REAL NOT NULL DEFAULT 0,
+        indexed REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+        issues TEXT NOT NULL DEFAULT '[]', progress INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS bindings(
+        scope TEXT NOT NULL, source TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY(scope,source))""",
+    """CREATE TABLE IF NOT EXISTS documents(
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, path TEXT NOT NULL,
+        title TEXT NOT NULL, kind TEXT NOT NULL, revision TEXT NOT NULL,
+        stamp TEXT NOT NULL, indexed REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+        metadata TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS documents_source ON documents(source,active)",
+    """CREATE TABLE IF NOT EXISTS versions(
+        document TEXT NOT NULL, revision TEXT NOT NULL, content TEXT NOT NULL,
+        PRIMARY KEY(document,revision))""",
+    "CREATE INDEX IF NOT EXISTS versions_revision ON versions(revision)",
+    """CREATE TABLE IF NOT EXISTS passages(
+        id INTEGER PRIMARY KEY, document TEXT NOT NULL, ordinal INTEGER NOT NULL,
+        location TEXT NOT NULL, text TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS passages_document ON passages(document)",
+    "CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(title,path,body)",
+)
+
+
 class Knowledge:
     def __init__(self, workspace):
         self.workspace = workspace
@@ -142,32 +170,11 @@ class Knowledge:
         self._thread = None
         self._thread_lock = threading.Lock()
         with self.db() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS sources(
-                    id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
-                    kind TEXT NOT NULL, excludes TEXT NOT NULL DEFAULT '[]',
-                    state TEXT NOT NULL DEFAULT 'pending', checked REAL NOT NULL DEFAULT 0,
-                    indexed REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
-                    issues TEXT NOT NULL DEFAULT '[]', progress INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS bindings(
-                    scope TEXT NOT NULL, source TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
-                    PRIMARY KEY(scope,source));
-                CREATE TABLE IF NOT EXISTS documents(
-                    id TEXT PRIMARY KEY, source TEXT NOT NULL, path TEXT NOT NULL,
-                    title TEXT NOT NULL, kind TEXT NOT NULL, revision TEXT NOT NULL,
-                    stamp TEXT NOT NULL, indexed REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1,
-                    metadata TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS documents_source ON documents(source,active);
-                CREATE TABLE IF NOT EXISTS versions(
-                    document TEXT NOT NULL, revision TEXT NOT NULL, content TEXT NOT NULL,
-                    PRIMARY KEY(document,revision));
-                CREATE INDEX IF NOT EXISTS versions_revision ON versions(revision);
-                CREATE TABLE IF NOT EXISTS passages(
-                    id INTEGER PRIMARY KEY, document TEXT NOT NULL, ordinal INTEGER NOT NULL,
-                    location TEXT NOT NULL, text TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS passages_document ON passages(document);
-                CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(title,path,body);
-            """)
+            if db.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                db.execute("PRAGMA journal_mode=WAL")
+            db.execute("BEGIN IMMEDIATE")
+            for statement in _KNOWLEDGE_SCHEMA_STATEMENTS:
+                db.execute(statement)
             for kind, name in (
                 ("conversations", "Workspace conversations"),
                 ("studies", "Study reports"),
@@ -186,8 +193,8 @@ class Knowledge:
         connection = sqlite3.connect(self.db_path, timeout=30)
         connection.row_factory = sqlite3.Row
         try:
-            connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA busy_timeout=30000")
+            connection.execute("PRAGMA synchronous=NORMAL")
             with connection:
                 yield connection
         finally:

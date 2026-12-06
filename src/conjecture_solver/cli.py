@@ -8,61 +8,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .action_handlers import (
-    blinded_campaign_handlers,
-    build_blinded_multi_action_graph,
-)
-from .adapters.fake import DeterministicKineticAdapter
-from .adapters.pic import ElectrostaticPICAdapter
-from .autonomous_research import (
-    ResearchCampaignReport,
-    ResearchProblemContract,
-    ResearchToolRegistry,
-    UniversalResearchRunner,
-)
-from .benchmarks.electrostatic_pic import (
-    build_pic_experiment,
-    build_pic_problem,
-    run_pic_sufficiency_benchmark,
-)
-from .benchmarks.kinetic_sufficiency import run_kinetic_sufficiency_benchmark
-from .campaign import CampaignRunner, planted_campaign_problem
-from .confirmation import PICConfirmationRunner, confirmation_design_from_search
-from .control import CampaignControl
-from .corrective_audit import append_corrective_audit
-from .deployment import (
-    DeploymentManager,
-    DeploymentProfile,
-    print_deployment_report,
-    resolve_project_root,
-)
-from .discovery import DiscoveryPackage
-from .domains import installed_domain_plugins
-from .ledger import SQLiteEventLedger
-from .llm import MissingCredential, ModelRoute, OpenAICompatibleClient
-from .mvp_launch import (
-    ResumeError,
-    prepare_resume,
-    request_verified_pause,
-    start_managed_campaign,
-)
-from .mvp_monitor import format_human_status, load_run_snapshot, watch_run
-from .orchestration import MultiActionCampaignRunner
-from .outbox import JournaledCompletionClient
-from .research_tools import SubprocessResearchTool, SubprocessResearchToolConfig
-from .schema_export import export_schemas
-from .search import (
-    BlindedSearchRequest,
-    BlindedSearchRunner,
-    SearchStrategy,
-    baseline_strategies,
-    offline_ai_fixture_strategy,
-)
-from .warpx_campaign import QualifiedWarpXCampaignPackage
-
 
 class _ReplayOnlyCompletionClient:
     def complete(self, *_args: object, **_kwargs: object) -> object:
+        from .llm import MissingCredential
+
         raise MissingCredential(
             "campaign needs a new model decision; set DEEPSEEK_API_KEY "
             "(official) or CP_API_KEY (legacy proxy) to continue"
@@ -71,6 +21,8 @@ class _ReplayOnlyCompletionClient:
 
 def _benchmark(args: argparse.Namespace) -> int:
     if args.name == "electrostatic-pic":
+        from .benchmarks.electrostatic_pic import run_pic_sufficiency_benchmark
+
         result = run_pic_sufficiency_benchmark()
         if args.json:
             print(result.model_dump_json(indent=2))
@@ -93,6 +45,8 @@ def _benchmark(args: argparse.Namespace) -> int:
         return int(args.assert_falsified and not result.hypothesis_falsified)
     if args.name != "kinetic-sufficiency":
         raise ValueError(f"unknown benchmark {args.name}")
+    from .benchmarks.kinetic_sufficiency import run_kinetic_sufficiency_benchmark
+
     result = run_kinetic_sufficiency_benchmark()
     if args.json:
         print(result.model_dump_json(indent=2))
@@ -117,6 +71,8 @@ def _benchmark(args: argparse.Namespace) -> int:
 
 
 def _schemas(args: argparse.Namespace) -> int:
+    from .schema_export import export_schemas
+
     mismatches = export_schemas(Path(args.output), check=args.check)
     if mismatches:
         print("schema mismatch:")
@@ -129,6 +85,13 @@ def _schemas(args: argparse.Namespace) -> int:
 
 
 def _install(args: argparse.Namespace) -> int:
+    from .deployment import (
+        DeploymentManager,
+        DeploymentProfile,
+        print_deployment_report,
+        resolve_project_root,
+    )
+
     manager = DeploymentManager(resolve_project_root(args.project_root))
     report = manager.install(
         DeploymentProfile(args.profile),
@@ -153,6 +116,8 @@ def _doctor(args: argparse.Namespace) -> int:
         report = probe_execution_backend(args.execution_backend)
         print(json.dumps(report, indent=2))
         return 0 if report["available"] else 1
+    from .deployment import DeploymentManager, print_deployment_report, resolve_project_root
+
     manager = DeploymentManager(resolve_project_root(args.project_root))
     report = manager.doctor(args.profile, probe=not args.skip_probes)
     print_deployment_report(report, as_json=args.json)
@@ -160,12 +125,21 @@ def _doctor(args: argparse.Namespace) -> int:
 
 
 def _campaign(args: argparse.Namespace) -> int:
+    from .campaign import CampaignRunner
+    from .ledger import SQLiteEventLedger
+
     if args.name == "pic":
+        from .adapters.pic import ElectrostaticPICAdapter
+        from .benchmarks.electrostatic_pic import build_pic_experiment, build_pic_problem
+
         hypothesis, _ = build_pic_problem()
         experiment = build_pic_experiment()
         adapter = ElectrostaticPICAdapter()
         default_campaign_id = "campaign_electrostatic_pic_v1"
     elif args.name == "planted":
+        from .adapters.fake import DeterministicKineticAdapter
+        from .campaign import planted_campaign_problem
+
         hypothesis, experiment = planted_campaign_problem()
         adapter = DeterministicKineticAdapter()
         default_campaign_id = "campaign_planted_kinetic_v1"
@@ -195,17 +169,25 @@ def _verify_package(args: argparse.Namespace) -> int:
     if not isinstance(payload, dict):
         raise ValueError("package must contain a JSON object")
     if payload.get("package_kind") == "universal_research_campaign":
+        from .autonomous_research import ResearchCampaignReport
+
         package = ResearchCampaignReport.read_verified(args.path)
         domain = "universal-research"
     else:
+        from .domains import installed_domain_plugins
+
         plugin = installed_domain_plugins().recognize_package(payload)
         if plugin is not None:
             package = plugin.read_verified_package(args.path)
             domain = plugin.metadata.name
         elif "instrument" in payload and "campaign_report" in payload:
+            from .warpx_campaign import QualifiedWarpXCampaignPackage
+
             package = QualifiedWarpXCampaignPackage.read_verified(args.path)
             domain = "legacy-qualified-warpx"
         else:
+            from .discovery import DiscoveryPackage
+
             package = DiscoveryPackage.read_verified(args.path)
             domain = "legacy-discovery"
     print(f"domain={domain}")
@@ -215,6 +197,16 @@ def _verify_package(args: argparse.Namespace) -> int:
 
 
 def _search(args: argparse.Namespace) -> int:
+    from .confirmation import PICConfirmationRunner, confirmation_design_from_search
+    from .ledger import SQLiteEventLedger
+    from .search import (
+        BlindedSearchRequest,
+        BlindedSearchRunner,
+        SearchStrategy,
+        baseline_strategies,
+        offline_ai_fixture_strategy,
+    )
+
     request = BlindedSearchRequest()
     if args.ai_strategy:
         ai_strategy = SearchStrategy.model_validate_json(Path(args.ai_strategy).read_text())
@@ -260,6 +252,11 @@ def _search(args: argparse.Namespace) -> int:
 
 
 def _orchestrate(args: argparse.Namespace) -> int:
+    from .action_handlers import blinded_campaign_handlers, build_blinded_multi_action_graph
+    from .ledger import SQLiteEventLedger
+    from .orchestration import MultiActionCampaignRunner
+    from .search import BlindedSearchRequest, SearchStrategy, offline_ai_fixture_strategy
+
     request = BlindedSearchRequest()
     if args.ai_strategy:
         ai_strategy = SearchStrategy.model_validate_json(Path(args.ai_strategy).read_text())
@@ -293,6 +290,8 @@ def _orchestrate(args: argparse.Namespace) -> int:
 
 
 def _solve_domain(args: argparse.Namespace) -> int:
+    from .domains import installed_domain_plugins
+
     plugin = installed_domain_plugins().get(args.domain_plugin)
     summary = plugin.solve(args)
     print(f"domain={summary.domain}")
@@ -306,6 +305,8 @@ def _solve_domain(args: argparse.Namespace) -> int:
 
 
 def _template_domain(args: argparse.Namespace) -> int:
+    from .domains import installed_domain_plugins
+
     plugin = installed_domain_plugins().get(args.domain_plugin)
     summary = plugin.write_template(args)
     print(f"domain={summary.domain}")
@@ -316,6 +317,8 @@ def _template_domain(args: argparse.Namespace) -> int:
 
 
 def _evolve_domain(args: argparse.Namespace) -> int:
+    from .domains import installed_domain_plugins
+
     registry = installed_domain_plugins()
     plugin = registry.get(args.domain_plugin)
     if plugin not in registry.evolution_plugins:
@@ -332,6 +335,8 @@ def _evolve_domain(args: argparse.Namespace) -> int:
 
 
 def _diagnose_domain(args: argparse.Namespace) -> int:
+    from .domains import installed_domain_plugins
+
     registry = installed_domain_plugins()
     plugin = registry.get(args.domain_plugin)
     if plugin not in registry.diagnosis_plugins:
@@ -348,6 +353,8 @@ def _diagnose_domain(args: argparse.Namespace) -> int:
 
 
 def _domains(args: argparse.Namespace) -> int:
+    from .domains import installed_domain_plugins
+
     metadata = [
         plugin.metadata.model_dump(mode="json") for plugin in installed_domain_plugins().plugins
     ]
@@ -367,6 +374,17 @@ def _domains(args: argparse.Namespace) -> int:
 def _research(args: argparse.Namespace) -> int:
     if args.use_glm and not args.reason:
         raise ValueError("--use-glm requires --reason")
+    from .autonomous_research import (
+        ResearchProblemContract,
+        ResearchToolRegistry,
+        UniversalResearchRunner,
+    )
+    from .control import CampaignControl
+    from .ledger import SQLiteEventLedger
+    from .llm import MissingCredential, ModelRoute, OpenAICompatibleClient
+    from .outbox import JournaledCompletionClient
+    from .research_tools import SubprocessResearchTool, SubprocessResearchToolConfig
+
     contract = ResearchProblemContract.model_validate_json(Path(args.contract).read_text())
     configs = [SubprocessResearchToolConfig.read(path) for path in args.tool_config]
     tools = ResearchToolRegistry(tuple(SubprocessResearchTool(config) for config in configs))
@@ -407,6 +425,8 @@ def _research(args: argparse.Namespace) -> int:
 
 
 def _status(args: argparse.Namespace) -> int:
+    from .mvp_monitor import format_human_status, load_run_snapshot
+
     snapshot = load_run_snapshot(args.run_directory)
     if args.json:
         print(snapshot.model_dump_json(indent=2))
@@ -416,6 +436,8 @@ def _status(args: argparse.Namespace) -> int:
 
 
 def _corrective_audit(args: argparse.Namespace) -> int:
+    from .corrective_audit import append_corrective_audit
+
     record = append_corrective_audit(
         args.run_directory,
         reviewer=args.reviewer,
@@ -431,6 +453,8 @@ def _corrective_audit(args: argparse.Namespace) -> int:
 
 
 def _watch(args: argparse.Namespace) -> int:
+    from .mvp_monitor import watch_run
+
     return watch_run(
         args.run_directory,
         jsonl=args.jsonl,
@@ -439,12 +463,16 @@ def _watch(args: argparse.Namespace) -> int:
 
 
 def _pause(args: argparse.Namespace) -> int:
+    from .mvp_launch import request_verified_pause
+
     message = request_verified_pause(args.run_directory, source="cli")
     print(message)
     return 0 if message.startswith("pause requested") else 1
 
 
 def _resume(args: argparse.Namespace) -> int:
+    from .mvp_launch import ResumeError, prepare_resume, start_managed_campaign
+
     try:
         plan = prepare_resume(args.run_directory)
     except ResumeError as error:
@@ -485,27 +513,72 @@ def _web(args: argparse.Namespace) -> int:
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
+_FAST_COMMANDS = frozenset(
+    {
+        "windows",
+        "cst",
+        "study",
+        "steer",
+        "benchmark",
+        "llm-benchmark",
+        "machines",
+        "deployment",
+        "knowledge",
+        "attention",
+        "workspace",
+        "project",
+        "conversation",
+        "schemas",
+        "install",
+        "doctor",
+        "campaign",
+        "package",
+        "search",
+        "orchestrate",
+        "domains",
+        "research",
+        "status",
+        "corrective-audit",
+        "watch",
+        "web",
+        "serve",
+        "pause",
+        "resume",
+        "solve",
+        "template",
+    }
+)
+
+
+def build_parser(*, _command: str | None = None) -> argparse.ArgumentParser:
+    def _want(name: str) -> bool:
+        return _command is None or _command == name
+
     parser = argparse.ArgumentParser(prog="simjecture")
     subcommands = parser.add_subparsers(dest="command", required=True)
 
-    from .windows import configure_parser as configure_windows
+    if _want("windows"):
+        from .windows import configure_parser as configure_windows
 
-    configure_windows(subcommands.add_parser(
-        "windows", help="Run and inspect Windows application adapters"
-    ))
+        configure_windows(
+            subcommands.add_parser(
+                "windows", help="Run and inspect Windows application adapters"
+            )
+        )
 
-    from .cst import configure_parser as configure_cst
+    if _want("cst"):
+        from .cst import configure_parser as configure_cst
 
-    configure_cst(subcommands.add_parser(
-        "cst", help="Run Windows CST Studio Suite from WSL"
-    ))
+        configure_cst(
+            subcommands.add_parser("cst", help="Run Windows CST Studio Suite from WSL")
+        )
 
-    from .study import configure_parser
+    if _want("study"):
+        from .study import configure_parser
 
-    configure_parser(
-        subcommands.add_parser("study", help="Launch an autonomous research study")
-    )
+        configure_parser(
+            subcommands.add_parser("study", help="Launch an autonomous research study")
+        )
 
     steer = subcommands.add_parser("steer", help="Send steering guidance to a running study")
     steer.add_argument("--campaign", type=Path, required=True)
@@ -521,131 +594,144 @@ def build_parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--assert-falsified", action="store_true")
     benchmark.set_defaults(handler=_benchmark)
 
-    from .llm_bench.pack import configure_parser as configure_llm_bench
+    if _want("llm-benchmark"):
+        from .llm_bench.pack import configure_parser as configure_llm_bench
 
-    configure_llm_bench(
-        subcommands.add_parser(
-            "llm-benchmark", help="Run the scientific coding benchmark pack"
+        configure_llm_bench(
+            subcommands.add_parser(
+                "llm-benchmark", help="Run the scientific coding benchmark pack"
+            )
         )
-    )
 
-    from .execution_pool import configure_parser as configure_machines
+    if _want("machines"):
+        from .execution_pool import configure_parser as configure_machines
 
-    configure_machines(
-        subcommands.add_parser(
-            "machines", help="Configure, prepare and inspect local/SSH execution workers"
+        configure_machines(
+            subcommands.add_parser(
+                "machines", help="Configure, prepare and inspect local/SSH execution workers"
+            )
         )
-    )
 
-    from .campaign_deployment import configure_parser as configure_deployment
+    if _want("deployment"):
+        from .campaign_deployment import configure_parser as configure_deployment
 
-    configure_deployment(subcommands.add_parser(
-        "deployment", help="Plan and validate a campaign deployment"
-    ))
-
-    from .attention_cli import configure as configure_attention
-    from .knowledge_cli import configure as configure_knowledge
-    from .workspace_cli import configure as configure_workspace
-
-    configure_knowledge(
-        subcommands.add_parser("knowledge", help="Search and connect local research knowledge")
-    )
-    configure_attention(
-        subcommands.add_parser(
-            "attention", help="Check or configure scientific attention"
+        configure_deployment(
+            subcommands.add_parser("deployment", help="Plan and validate a campaign deployment")
         )
-    )
 
-    for kind in ("workspace", "project", "conversation"):
-        configure_workspace(
-            subcommands.add_parser(kind, help=f"Manage local {kind}s (JSON output)"), kind
+    if _want("knowledge"):
+        from .knowledge_cli import configure as configure_knowledge
+
+        configure_knowledge(
+            subcommands.add_parser("knowledge", help="Search and connect local research knowledge")
         )
+
+    if _want("attention"):
+        from .attention_cli import configure as configure_attention
+
+        configure_attention(
+            subcommands.add_parser("attention", help="Check or configure scientific attention")
+        )
+
+    if _command is None or _command in {"workspace", "project", "conversation"}:
+        from .workspace_cli import configure as configure_workspace
+
+        for kind in ("workspace", "project", "conversation"):
+            if _want(kind):
+                configure_workspace(
+                    subcommands.add_parser(kind, help=f"Manage local {kind}s (JSON output)"), kind
+                )
 
     schemas = subcommands.add_parser("schemas")
     schemas.add_argument("--output", default="schemas")
     schemas.add_argument("--check", action="store_true")
     schemas.set_defaults(handler=_schemas)
 
-    install = subcommands.add_parser(
-        "install",
-        help="Install or verify a runtime profile",
-    )
-    install.add_argument(
-        "profile",
-        choices=tuple(profile.value for profile in DeploymentProfile),
-    )
-    install.add_argument(
-        "--project-root",
-        help="Source checkout containing capabilities, environments, and skills",
-    )
-    install.add_argument(
-        "--environment-manager",
-        help="Explicit micromamba or mamba executable for the WarpX CPU profile",
-    )
-    install.add_argument(
-        "--source",
-        help=(
-            "Local source checkout (required for WarpX CUDA; optional "
-            "for EOS, opacity, and FLASH)"
-        ),
-    )
-    install.add_argument(
-        "--repository",
-        help="Your Git remote URL for cloning FLASH",
-    )
-    install.add_argument(
-        "--git-ref",
-        help="Git tag, branch, or commit for --repository",
-    )
-    install.add_argument(
-        "--jobs",
-        type=int,
-        default=8,
-        help="Build jobs for WarpX CUDA and EOS/opacity bootstraps",
-    )
-    install.add_argument(
-        "--arch",
-        help="CUDA compute capability digits, such as 89; omitted means auto-detect",
-    )
-    install.add_argument(
-        "--repair",
-        action="store_true",
-        help=(
-            "Update a Conda-managed WarpX CPU prefix, or replace an "
-            "installer-managed EOS or opacity runtime"
-        ),
-    )
-    install.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Validate prerequisites and print the provisioning command without running it",
-    )
-    install.add_argument("--json", action="store_true")
-    install.set_defaults(handler=_install)
+    if _command is None or _command in {"install", "doctor"}:
+        from .deployment import DeploymentProfile
 
-    doctor = subcommands.add_parser(
-        "doctor",
-        help="Check runtime readiness and installed capabilities",
-    )
-    doctor.add_argument(
-        "--profile",
-        choices=("all", *(profile.value for profile in DeploymentProfile)),
-        default="all",
-    )
-    doctor.add_argument(
-        "--project-root",
-        help="Source checkout containing capabilities, environments, and skills",
-    )
-    doctor.add_argument(
-        "--skip-probes",
-        action="store_true",
-        help="Inspect runtime manifests and files without executing capability smokes",
-    )
-    doctor.add_argument(
-        "--execution-backend", choices=("bubblewrap", "proot-cooperative", "process-cooperative")
-    )
-    doctor.add_argument("--json", action="store_true")
-    doctor.set_defaults(handler=_doctor)
+        profile_choices = tuple(profile.value for profile in DeploymentProfile)
+        install = subcommands.add_parser(
+            "install",
+            help="Install or verify a runtime profile",
+        )
+        install.add_argument(
+            "profile",
+            choices=profile_choices,
+        )
+        install.add_argument(
+            "--project-root",
+            help="Source checkout containing capabilities, environments, and skills",
+        )
+        install.add_argument(
+            "--environment-manager",
+            help="Explicit micromamba or mamba executable for the WarpX CPU profile",
+        )
+        install.add_argument(
+            "--source",
+            help=(
+                "Local source checkout (required for WarpX CUDA; optional "
+                "for EOS, opacity, and FLASH)"
+            ),
+        )
+        install.add_argument(
+            "--repository",
+            help="Your Git remote URL for cloning FLASH",
+        )
+        install.add_argument(
+            "--git-ref",
+            help="Git tag, branch, or commit for --repository",
+        )
+        install.add_argument(
+            "--jobs",
+            type=int,
+            default=8,
+            help="Build jobs for WarpX CUDA and EOS/opacity bootstraps",
+        )
+        install.add_argument(
+            "--arch",
+            help="CUDA compute capability digits, such as 89; omitted means auto-detect",
+        )
+        install.add_argument(
+            "--repair",
+            action="store_true",
+            help=(
+                "Update a Conda-managed WarpX CPU prefix, or replace an "
+                "installer-managed EOS or opacity runtime"
+            ),
+        )
+        install.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Validate prerequisites and print the provisioning command without running it",
+        )
+        install.add_argument("--json", action="store_true")
+        install.set_defaults(handler=_install)
+
+        doctor = subcommands.add_parser(
+            "doctor",
+            help="Check runtime readiness and installed capabilities",
+        )
+        doctor.add_argument(
+            "--profile",
+            choices=("all", *profile_choices),
+            default="all",
+        )
+        doctor.add_argument(
+            "--project-root",
+            help="Source checkout containing capabilities, environments, and skills",
+        )
+        doctor.add_argument(
+            "--skip-probes",
+            action="store_true",
+            help="Inspect runtime manifests and files without executing capability smokes",
+        )
+        doctor.add_argument(
+            "--execution-backend",
+            choices=("bubblewrap", "proot-cooperative", "process-cooperative"),
+        )
+        doctor.add_argument("--json", action="store_true")
+        doctor.set_defaults(handler=_doctor)
 
     campaign = subcommands.add_parser("campaign")
     campaign.add_argument("name", choices=("planted", "pic"))
@@ -842,64 +928,68 @@ def build_parser() -> argparse.ArgumentParser:
     )
     resume.set_defaults(handler=_resume)
 
-    registry = installed_domain_plugins()
-    solve = subcommands.add_parser("solve")
-    solve_domains = solve.add_subparsers(dest="domain", required=True)
-    for plugin in registry.plugins:
-        domain_solve = solve_domains.add_parser(
-            plugin.metadata.name,
-            help=plugin.metadata.description,
-        )
-        plugin.configure_solve_parser(domain_solve)
-        domain_solve.set_defaults(
-            handler=_solve_domain,
-            domain_plugin=plugin.metadata.name,
-        )
+    if _command is None or _command in {"solve", "template", "evolve", "diagnose"}:
+        from .domains import installed_domain_plugins
 
-    template = subcommands.add_parser("template")
-    template_domains = template.add_subparsers(dest="domain", required=True)
-    for plugin in registry.plugins:
-        domain_template = template_domains.add_parser(
-            plugin.metadata.name,
-            help=plugin.metadata.description,
-        )
-        plugin.configure_template_parser(domain_template)
-        domain_template.set_defaults(
-            handler=_template_domain,
-            domain_plugin=plugin.metadata.name,
-        )
-
-    if registry.evolution_plugins:
-        evolve = subcommands.add_parser("evolve")
-        evolve_domains = evolve.add_subparsers(dest="domain", required=True)
-        for plugin in registry.evolution_plugins:
-            domain_evolve = evolve_domains.add_parser(
+        registry = installed_domain_plugins()
+        solve = subcommands.add_parser("solve")
+        solve_domains = solve.add_subparsers(dest="domain", required=True)
+        for plugin in registry.plugins:
+            domain_solve = solve_domains.add_parser(
                 plugin.metadata.name,
-                help=f"Evolve hypotheses in {plugin.metadata.description}",
+                help=plugin.metadata.description,
             )
-            plugin.configure_evolve_parser(domain_evolve)
-            domain_evolve.set_defaults(
-                handler=_evolve_domain,
+            plugin.configure_solve_parser(domain_solve)
+            domain_solve.set_defaults(
+                handler=_solve_domain,
                 domain_plugin=plugin.metadata.name,
             )
-    if registry.diagnosis_plugins:
-        diagnose = subcommands.add_parser("diagnose")
-        diagnose_domains = diagnose.add_subparsers(dest="domain", required=True)
-        for plugin in registry.diagnosis_plugins:
-            domain_diagnose = diagnose_domains.add_parser(
+
+        template = subcommands.add_parser("template")
+        template_domains = template.add_subparsers(dest="domain", required=True)
+        for plugin in registry.plugins:
+            domain_template = template_domains.add_parser(
                 plugin.metadata.name,
-                help=f"Diagnose a verified package in {plugin.metadata.description}",
+                help=plugin.metadata.description,
             )
-            plugin.configure_diagnose_parser(domain_diagnose)
-            domain_diagnose.set_defaults(
-                handler=_diagnose_domain,
+            plugin.configure_template_parser(domain_template)
+            domain_template.set_defaults(
+                handler=_template_domain,
                 domain_plugin=plugin.metadata.name,
             )
+
+        if registry.evolution_plugins:
+            evolve = subcommands.add_parser("evolve")
+            evolve_domains = evolve.add_subparsers(dest="domain", required=True)
+            for plugin in registry.evolution_plugins:
+                domain_evolve = evolve_domains.add_parser(
+                    plugin.metadata.name,
+                    help=f"Evolve hypotheses in {plugin.metadata.description}",
+                )
+                plugin.configure_evolve_parser(domain_evolve)
+                domain_evolve.set_defaults(
+                    handler=_evolve_domain,
+                    domain_plugin=plugin.metadata.name,
+                )
+        if registry.diagnosis_plugins:
+            diagnose = subcommands.add_parser("diagnose")
+            diagnose_domains = diagnose.add_subparsers(dest="domain", required=True)
+            for plugin in registry.diagnosis_plugins:
+                domain_diagnose = diagnose_domains.add_parser(
+                    plugin.metadata.name,
+                    help=f"Diagnose a verified package in {plugin.metadata.description}",
+                )
+                plugin.configure_diagnose_parser(domain_diagnose)
+                domain_diagnose.set_defaults(
+                    handler=_diagnose_domain,
+                    domain_plugin=plugin.metadata.name,
+                )
     return parser
 
 
 def main() -> int:
-    parser = build_parser()
+    first = sys.argv[1] if len(sys.argv) > 1 else None
+    parser = build_parser(_command=first) if first in _FAST_COMMANDS else build_parser()
     args = parser.parse_args()
     if args.command == "steer":
         from .research_continuation import submit

@@ -2,11 +2,12 @@
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
-import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -17,13 +18,13 @@ from conjecture_solver.research_service import ResearchService
 from conjecture_solver.web import server as web_server
 from conjecture_solver.web.application import SimjectureWebApplication
 from conjecture_solver.web.assets import PACKAGED_ENGLISH, render_i18n_messages
-from conjecture_solver.web.server import create_server
 from conjecture_solver.web.workspace import CATALOGUE, Workspace
+from tests.conftest import maybe_screenshot, serve_http
 
 STATIC = web_server.STATIC_ROOT
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def english_catalog():
     return json.loads((STATIC / "language/en.json").read_text(encoding="utf-8"))
 
@@ -31,9 +32,22 @@ def english_catalog():
 @pytest.fixture
 def static_without_english(tmp_path, monkeypatch):
     # Keep the real handlers and browser assets, but break only a temporary installation.
-    static = shutil.copytree(
-        STATIC, tmp_path / "static", ignore=shutil.ignore_patterns("en.json")
-    )
+    # Copy tiny i18n-messages.js directly so public_server's symlink-containment check accepts it,
+    # while symlinking the other 140 files (incl. 87 vendor assets) without copying 2.7MB 21x.
+    static = tmp_path / "static"
+    static.mkdir()
+    for entry in STATIC.iterdir():
+        if entry.name == "language":
+            continue
+        if entry.name == "i18n-messages.js":
+            shutil.copy2(entry, static / entry.name)
+        else:
+            (static / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    language_dir = static / "language"
+    language_dir.mkdir()
+    for entry in (STATIC / "language").iterdir():
+        if entry.name != "en.json":
+            (language_dir / entry.name).symlink_to(entry)
     monkeypatch.setattr(web_server, "STATIC_ROOT", static)
     return static
 
@@ -43,49 +57,42 @@ def test_packaged_english_points_to_single_source_catalog(english_catalog):
     assert json.loads(PACKAGED_ENGLISH.read_text(encoding="utf-8")) == english_catalog
 
 
-@pytest.fixture
-def language_site(tmp_path, monkeypatch):
-    app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
-    monkeypatch.setattr(
-        app.workspace, "default_agent", lambda: {"backend": "builtin", "model": "fixture"}
-    )
-    project = app.workspace.create({"name": "Untranslated research conversation"})
-    study = ResearchService.create(tmp_path / "study", "Untranslated scientific hypothesis")
-    campaign = app.registry.register(study.root)
-    server = create_server(app, port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}", project["id"], campaign
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
 @pytest.fixture(scope="module")
-def language_browser():
-    playwright = pytest.importorskip("playwright.sync_api")
-    with playwright.sync_playwright() as runtime:
-        executable = Path(runtime.chromium.executable_path)
-        if not executable.is_file():
-            pytest.skip(f"Playwright Chromium executable is not installed: {executable}")
-        browser = runtime.chromium.launch(headless=True)
-        try:
-            yield browser
-        finally:
-            browser.close()
+def language_site(tmp_path_factory):
+    root = tmp_path_factory.mktemp("web-i18n")
+    app = SimjectureWebApplication(runs_root=root / "runs", scan_roots=(root,))
+    app.workspace.default_agent = lambda: {"backend": "builtin", "model": "fixture"}
+    cached_catalogue = app.workspace.catalogue()
+    cached_machines = app.workspace.machines()
+    cached_benchmarks: list[dict] = []
+    orig_benchmarks = app.workspace.benchmark_catalogue
+
+    def _cached_benchmarks():
+        if not cached_benchmarks:
+            cached_benchmarks.append(orig_benchmarks())
+        return cached_benchmarks[0]
+
+    app.workspace.catalogue = lambda: cached_catalogue
+    app.workspace.machines = lambda: cached_machines
+    app.workspace.benchmark_catalogue = _cached_benchmarks
+    project = app.workspace.create({"name": "Untranslated research conversation"})
+    study = ResearchService.create(root / "study", "Untranslated scientific hypothesis")
+    campaign = app.registry.register(study.root)
+    with serve_http(app, background_maintenance=False) as base:
+        yield base, project["id"], campaign
 
 
 @pytest.fixture
-def language_page(language_browser):
+def language_page(chromium_browser):
+    from playwright.sync_api import expect
+
     # A Chinese browser must still start in English without an explicit choice.
-    context = language_browser.new_context(locale="zh-CN", viewport={"width": 1440, "height": 1050})
+    context = chromium_browser.new_context(locale="zh-CN", viewport={"width": 1440, "height": 1050})
     errors = []
     context.on("page", lambda page: page.on("pageerror", lambda error: errors.append(str(error))))
     page = context.new_page()
     try:
-        yield page, pytest.importorskip("playwright.sync_api").expect
+        yield page, expect
         assert not errors
     finally:
         context.close()
@@ -174,160 +181,204 @@ def test_language_manifest_loads_before_startup_and_supplies_new_options(
     expect(page.locator("html")).to_have_attribute("lang", "fr")
 
 
-@pytest.mark.parametrize(("resource", "body"), [
-    ("manifest", None), ("manifest", "null"), ("zh-CN", None), ("zh-CN", "[]"),
-])
-def test_unavailable_saved_language_retries_on_reload(language_site, language_page, resource, body):
+def _override_language_asset(monkeypatch, matcher, status: int, body: bytes) -> None:
+    orig_static = web_server.SimjectureRequestHandler._static
+
+    def _patched(self, request_path: str) -> None:
+        if matcher(request_path):
+            self._begin(status, "application/json; charset=utf-8", len(body), cache="no-cache")
+            self.wfile.write(body)
+            return
+        orig_static(self, request_path)
+
+    monkeypatch.setattr(web_server.SimjectureRequestHandler, "_static", _patched)
+
+
+def test_unavailable_saved_language_retries_on_reload(language_site, language_page, monkeypatch):
     base, _, _ = language_site
     page, expect = language_page
-    page.add_init_script("localStorage.setItem('simjecture-language', 'zh-CN')")
-    path = f"**/assets/language/{resource}.json"
-    page.route(path, lambda route: route.fulfill(
-        status=404 if body is None else 200, content_type="application/json", body=body or "",
-    ))
-    page.goto(base + "/workspace")
-    expect(page.locator("#account-button")).to_be_enabled()
-    expect(page.locator("[data-language-select]")).to_be_enabled()
-    expect(page.locator("[data-language-select] option")).to_have_count(1)
-    expect(page.locator("[data-language-select]")).to_have_value("en")
-    expect(page.locator("html")).to_have_attribute("lang", "en")
     heading = page.locator('[data-i18n="workspace.homeIntro"]')
-    expect(heading).to_have_text("What are we investigating?")
-    assert page.evaluate("localStorage.getItem('simjecture-language')") == "zh-CN"
-    page.unroute(path)
-    page.reload()
-    expect(heading).to_have_text("我们要研究什么？")
-    expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
+    for resource, body in [
+        ("manifest", None),
+        ("manifest", "null"),
+        ("zh-CN", None),
+        ("zh-CN", "[]"),
+    ]:
+        page.evaluate("localStorage.setItem('simjecture-language', 'zh-CN')")
+        suffix = f"/assets/language/{resource}.json"
+        with monkeypatch.context() as mp:
+            _override_language_asset(
+                mp,
+                lambda p, _s=suffix: p == _s,
+                404 if body is None else 200,
+                (body or "").encode("utf-8"),
+            )
+            page.reload(wait_until="domcontentloaded")
+            expect(page.locator("#account-button")).to_be_enabled()
+            expect(page.locator("[data-language-select]")).to_be_enabled()
+            expect(page.locator("[data-language-select] option")).to_have_count(1)
+            expect(page.locator("[data-language-select]")).to_have_value("en")
+            expect(page.locator("html")).to_have_attribute("lang", "en")
+            expect(heading).to_have_text("What are we investigating?")
+            assert page.evaluate("localStorage.getItem('simjecture-language')") == "zh-CN"
+        page.reload(wait_until="domcontentloaded")
+        expect(heading).to_have_text("我们要研究什么？")
+        expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
 
 
 @pytest.mark.parametrize("route", ["/workspace", "/monitor"])
-@pytest.mark.parametrize("saved", [None, "zh-CN"])
 def test_english_ui_needs_no_separate_catalog_request(
-    language_site, language_page, english_catalog, static_without_english, route, saved
+    language_site, language_page, english_catalog, static_without_english, route
 ):
     """A corrupt installed catalog still permits a first visit, language changes and reloads."""
     base, _, campaign = language_site
     page, expect = language_page
     (static_without_english / "language/en.json").write_bytes(b"{broken")
-    if saved:
-        page.add_init_script(
-            "if (localStorage.getItem('simjecture-language') === null) "
-            f"localStorage.setItem('simjecture-language', {json.dumps(saved)});"
-        )
-
     english_requests = []
-
-    def fail_english(request):
-        english_requests.append(request.request.url)
-        request.abort()
-
-    page.route("**/assets/language/en.json", fail_english)
-    page.goto(base + route + "?" + urlencode({"campaign": campaign}))
-    page.evaluate("SimjectureI18n.ready")
-    expect(page.locator("[data-language-select]")).to_be_enabled()
-    expect(page.locator("html")).to_have_attribute("lang", saved or "en")
-    assert page.evaluate("localStorage.getItem('simjecture-language')") == saved
-    # Both real initializers reach their API-backed state and wire up controls.
-    if route == "/workspace":
-        page.locator("#account-button").click()
-        expect(page.locator("#hosting-account")).to_be_visible()
-        page.locator("#account-button").click()
-        heading = page.locator('[data-i18n="workspace.homeIntro"]')
-        field = page.locator("#first-request")
-        english = "What are we investigating?"
-        chinese = "我们要研究什么？"
-        placeholder = "Ask a question or describe your research…"
-    else:
-        expect(page.locator("#root-hypothesis")).to_have_text("Untranslated scientific hypothesis")
-        page.locator("#new-run-button").click()
-        expect(page.locator("#new-run-dialog")).to_be_visible()
-        heading = page.locator("#new-run-dialog h2")
-        field = page.locator('#new-run-dialog textarea[name="hypothesis"]')
-        english = "Give Simjecture a hypothesis"
-        chinese = "向 Simjecture 提出一个假设"
-        placeholder = "State one falsifiable scientific hypothesis…"
-    field.fill("Keep this draft {p0} unchanged")
-    # The complete English dictionary survives a Chinese -> English switch,
-    # including messages that are never present in the static HTML.
-    for language, title in [("en", english), ("zh-CN", chinese), ("en", english)]:
-        page.evaluate("language => SimjectureI18n.setLanguage(language)", language)
-        expect(heading).to_have_text(title)
-        expect(field).to_have_value("Keep this draft {p0} unchanged")
-    expect(field).to_have_attribute("placeholder", placeholder)
-    assert page.evaluate("SimjectureI18n.t('unknown.message')") == "unknown.message"
-    assert_rendered_english_catalog(page, english_catalog)
-    page.reload()
-    page.evaluate("SimjectureI18n.ready")
-    expect(page.locator("html")).to_have_attribute("lang", "en")
-    assert_rendered_english_catalog(page, english_catalog)
+    page.on(
+        "request",
+        lambda req: english_requests.append(req.url)
+        if req.url.endswith("/assets/language/en.json")
+        else None,
+    )
+    url = base + route + "?" + urlencode({"campaign": campaign})
+    for index, saved in enumerate((None, "zh-CN")):
+        if index == 0:
+            page.goto(url, wait_until="domcontentloaded")
+        else:
+            page.evaluate("v => localStorage.setItem('simjecture-language', v)", saved)
+            page.reload(wait_until="domcontentloaded")
+        page.evaluate("SimjectureI18n.ready")
+        expect(page.locator("[data-language-select]")).to_be_enabled()
+        expect(page.locator("html")).to_have_attribute("lang", saved or "en")
+        assert page.evaluate("localStorage.getItem('simjecture-language')") == saved
+        # Both real initializers reach their API-backed state and wire up controls.
+        if route == "/workspace":
+            page.locator("#account-button").click()
+            expect(page.locator("#hosting-account")).to_be_visible()
+            page.locator("#account-button").click()
+            heading = page.locator('[data-i18n="workspace.homeIntro"]')
+            field = page.locator("#first-request")
+            english = "What are we investigating?"
+            chinese = "我们要研究什么？"
+            placeholder = "Ask a question or describe your research…"
+        else:
+            expect(page.locator("#root-hypothesis")).to_have_text(
+                "Untranslated scientific hypothesis"
+            )
+            page.locator("#new-run-button").click()
+            expect(page.locator("#new-run-dialog")).to_be_visible()
+            heading = page.locator("#new-run-dialog h2")
+            field = page.locator('#new-run-dialog textarea[name="hypothesis"]')
+            english = "Give Simjecture a hypothesis"
+            chinese = "向 Simjecture 提出一个假设"
+            placeholder = "State one falsifiable scientific hypothesis…"
+        field.fill("Keep this draft {p0} unchanged")
+        # The complete English dictionary survives a Chinese -> English switch,
+        # including messages that are never present in the static HTML.
+        for language, title in [("en", english), ("zh-CN", chinese), ("en", english)]:
+            page.evaluate("language => SimjectureI18n.setLanguage(language)", language)
+            expect(heading).to_have_text(title)
+            expect(field).to_have_value("Keep this draft {p0} unchanged")
+        expect(field).to_have_attribute("placeholder", placeholder)
+        assert page.evaluate("SimjectureI18n.t('unknown.message')") == "unknown.message"
+        assert_rendered_english_catalog(page, english_catalog)
+        page.reload(wait_until="domcontentloaded")
+        page.evaluate("SimjectureI18n.ready")
+        expect(page.locator("html")).to_have_attribute("lang", "en")
+        assert_rendered_english_catalog(page, english_catalog)
     assert english_requests == []
 
 
 @pytest.mark.parametrize("route", ["/workspace", "/monitor"])
-@pytest.mark.parametrize("failure", ["http", "network", "invalid_json"])
-@pytest.mark.parametrize("saved", [None, "zh-CN"])
 def test_all_catalog_failures_keep_complete_dynamic_english(
-    language_site, language_page, english_catalog, static_without_english, route, failure, saved
+    language_site, language_page, english_catalog, static_without_english, monkeypatch, route
 ):
     """Start with neither an English file on the server nor a working locale JSON request."""
     base, _, campaign = language_site
     page, expect = language_page
-    if saved:
-        page.add_init_script(f"localStorage.setItem('simjecture-language', {json.dumps(saved)})")
-
-    def fail_catalog(request):
-        if failure == "network":
+    url = base + route + "?" + urlencode({"campaign": campaign})
+    def is_lang_json(path: str) -> bool:
+        return path.startswith("/assets/language/") and path.endswith(".json")
+    for failure in ("invalid_json", "http", "network"):
+        def abort_catalog(request):
             request.abort()
-        elif failure == "invalid_json":
-            request.fulfill(content_type="application/json", body="{not json")
-        else:
-            request.fulfill(status=503, body="unavailable")
 
-    page.route("**/assets/language/*.json", fail_catalog)
-    page.goto(base + route + "?" + urlencode({"campaign": campaign}))
-    page.evaluate("SimjectureI18n.ready")
-    expect(page.locator("[data-language-select]")).to_be_enabled()
-    expect(page.locator("[data-language-select] option")).to_have_count(1)
-    expect(page.locator("html")).to_have_attribute("lang", "en")
-    assert page.evaluate("localStorage.getItem('simjecture-language')") == saved
-    assert_rendered_english_catalog(page, english_catalog)
-    if route == "/workspace":
-        expect(page.locator("#account-button")).to_be_enabled()
-        expect(page.locator('[data-i18n="workspace.homeIntro"]')).to_have_text(
-            "What are we investigating?"
-        )
-        page.locator('button[data-view="tools"]').click()
-        card = page.locator('[data-tool="lean"]')
-        description = card.locator(".research-tool-description")
-        expect(description).to_have_text("Formal theorem checking and numerical-method proofs")
-        expect(description).to_have_attribute(
-            "title", "Formal theorem checking and numerical-method proofs"
-        )
-        card.click()
-        expect(page.locator("#tool-details-dialog .tool-about-heading")).to_have_text(
-            "About this tool"
-        )
-    else:
-        expect(page.locator("#new-run-button")).to_be_enabled()
-        expect(page.locator("#root-hypothesis")).to_have_text("Untranslated scientific hypothesis")
-        expect(page.locator("#new-run-button")).to_have_text("New hypothesis")
-        page.locator("#new-run-button").click()
-        expect(page.locator('#new-run-dialog textarea[name="hypothesis"]')).to_have_attribute(
-            "placeholder", "State one falsifiable scientific hypothesis…"
-        )
-        expect(page.locator("#claim-graph .graph-node").first).to_have_attribute(
-            "aria-label", re.compile(r"scientific claim .+: Untranslated scientific hypothesis")
-        )
-    # Create new parameterized content after boot; user text must stay literal.
-    page.evaluate("""() => {
-        const message = SimjectureI18n.message('ui.saved', {p0: '<b>draft</b> {p1}.txt'});
-        (typeof toast === 'function' ? toast : showToast)(message);
-    }""")
-    expect(page.locator("#toast")).to_have_text("Saved <b>draft</b> {p1}.txt")
-    expect(page.locator("#toast b")).to_have_count(0)
-    page.reload()
-    page.evaluate("SimjectureI18n.ready")
-    assert_rendered_english_catalog(page, english_catalog)
+        with monkeypatch.context() as mp:
+            if failure == "invalid_json":
+                _override_language_asset(mp, is_lang_json, 200, b"{not json")
+            elif failure == "http":
+                _override_language_asset(mp, is_lang_json, 503, b"unavailable")
+            else:
+                page.route("**/assets/language/*.json", abort_catalog)
+            try:
+                for idx, saved in enumerate((None, "zh-CN")):
+                    if failure == "invalid_json" and idx == 0:
+                        page.goto(url, wait_until="domcontentloaded")
+                    else:
+                        if saved is None:
+                            page.evaluate("localStorage.removeItem('simjecture-language')")
+                        else:
+                            page.evaluate(
+                                "v => localStorage.setItem('simjecture-language', v)", saved
+                            )
+                        page.goto(url, wait_until="domcontentloaded")
+                    page.evaluate("SimjectureI18n.ready")
+                    expect(page.locator("[data-language-select]")).to_be_enabled()
+                    expect(page.locator("[data-language-select] option")).to_have_count(1)
+                    expect(page.locator("html")).to_have_attribute("lang", "en")
+                    assert page.evaluate("localStorage.getItem('simjecture-language')") == saved
+                    assert_rendered_english_catalog(page, english_catalog)
+                    if route == "/workspace":
+                        expect(page.locator("#account-button")).to_be_enabled()
+                        expect(page.locator('[data-i18n="workspace.homeIntro"]')).to_have_text(
+                            "What are we investigating?"
+                        )
+                        page.locator('button[data-view="tools"]').click()
+                        card = page.locator('[data-tool="lean"]')
+                        description = card.locator(".research-tool-description")
+                        expect(description).to_have_text(
+                            "Formal theorem checking and numerical-method proofs"
+                        )
+                        expect(description).to_have_attribute(
+                            "title", "Formal theorem checking and numerical-method proofs"
+                        )
+                        card.click()
+                        expect(
+                            page.locator("#tool-details-dialog .tool-about-heading")
+                        ).to_have_text("About this tool")
+                    else:
+                        expect(page.locator("#new-run-button")).to_be_enabled()
+                        expect(page.locator("#root-hypothesis")).to_have_text(
+                            "Untranslated scientific hypothesis"
+                        )
+                        expect(page.locator("#new-run-button")).to_have_text("New hypothesis")
+                        page.locator("#new-run-button").click()
+                        expect(
+                            page.locator('#new-run-dialog textarea[name="hypothesis"]')
+                        ).to_have_attribute(
+                            "placeholder", "State one falsifiable scientific hypothesis…"
+                        )
+                        expect(page.locator("#claim-graph .graph-node").first).to_have_attribute(
+                            "aria-label",
+                            re.compile(r"scientific claim .+: Untranslated scientific hypothesis"),
+                        )
+                    # Create new parameterized content after boot; user text must stay literal.
+                    page.evaluate("""() => {
+                        const message = SimjectureI18n.message(
+                            'ui.saved', {p0: '<b>draft</b> {p1}.txt'}
+                        );
+                        (typeof toast === 'function' ? toast : showToast)(message);
+                    }""")
+                    expect(page.locator("#toast")).to_have_text("Saved <b>draft</b> {p1}.txt")
+                    expect(page.locator("#toast b")).to_have_count(0)
+                    page.reload(wait_until="domcontentloaded")
+                    page.evaluate("SimjectureI18n.ready")
+                    assert_rendered_english_catalog(page, english_catalog)
+            finally:
+                if failure == "network":
+                    page.unroute("**/assets/language/*.json", abort_catalog)
 
 
 def assert_rendered_english_catalog(page, english_catalog):
@@ -337,29 +388,31 @@ def assert_rendered_english_catalog(page, english_catalog):
     assert rendered == english_catalog
 
 
-@pytest.mark.parametrize("broken", [None, b"{broken", b"\xff", b"null"], ids=[
-    "missing", "invalid-json", "invalid-utf8", "wrong-shape",
-])
 def test_local_and_hosted_language_loaders_share_the_english_bundle(
-    language_site, static_without_english, tmp_path, monkeypatch, broken
+    language_site, static_without_english, tmp_path, monkeypatch
 ):
     test_client = pytest.importorskip("fastapi.testclient").TestClient
     from conjecture_solver.public import server as public_server
 
     base, _, _ = language_site
-    if broken is not None:
-        (static_without_english / "language/en.json").write_bytes(broken)
+    en_path = static_without_english / "language/en.json"
     monkeypatch.setattr(public_server, "WORKSPACE_STATIC", static_without_english)
     app = public_server.create_app(tmp_path / "hosted", dispatch=False, secure_cookies=False)
+    expected = render_i18n_messages(STATIC)
     with test_client(app) as hosted, httpx.Client(base_url=base, trust_env=False) as local:
-        first = local.get("/assets/i18n-messages.js")
-        second = hosted.get("/assets/i18n-messages.js")
-        assert first.status_code == second.status_code == 200
-        assert first.content == second.content == render_i18n_messages(STATIC)
-        assert "/* ENGLISH_CATALOG */" not in first.text
-        for response in (first, second):
-            assert response.headers["content-type"] == "text/javascript; charset=utf-8"
-            assert "script-src 'self'" in response.headers["content-security-policy"]
+        for broken in (None, b"{broken", b"\xff", b"null"):
+            if broken is None:
+                en_path.unlink(missing_ok=True)
+            else:
+                en_path.write_bytes(broken)
+            first = local.get("/assets/i18n-messages.js")
+            second = hosted.get("/assets/i18n-messages.js")
+            assert first.status_code == second.status_code == 200
+            assert first.content == second.content == expected
+            assert "/* ENGLISH_CATALOG */" not in first.text
+            for response in (first, second):
+                assert response.headers["content-type"] == "text/javascript; charset=utf-8"
+                assert "script-src 'self'" in response.headers["content-security-policy"]
 
 
 def test_partial_english_catalog_preserves_defaults_and_literal_text(
@@ -373,7 +426,7 @@ def test_partial_english_catalog_preserves_defaults_and_literal_text(
         json.dumps(overrides), encoding="utf-8"
     )
     page.route("**/assets/language/*.json", lambda request: request.abort())
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
     expect(page.locator("#account-button")).to_be_enabled()
     assert_rendered_english_catalog(page, english_catalog | {"ui.saved": copy})
     page.evaluate("toast(SimjectureI18n.message('ui.saved', {p0: '{p1}'}))")
@@ -382,78 +435,87 @@ def test_partial_english_catalog_preserves_defaults_and_literal_text(
     assert page.evaluate("window.injected === undefined")
 
 
-@pytest.mark.parametrize("width", [1440, 390])
-def test_language_round_trip_reload_and_navigation(language_site, language_page, tmp_path, width):
+def test_language_round_trip_reload_and_navigation(language_site, language_page, tmp_path):
     base, _, campaign = language_site
     page, expect = language_page
-    page.set_viewport_size({"width": width, "height": 1050 if width > 400 else 844})
-    page.goto(base + "/workspace")
-    expect(page.locator("#account-button")).to_be_enabled()
-    expect(page.locator("html")).to_have_attribute("lang", "en")
-    assert page.evaluate("localStorage.getItem('simjecture-language')") is None
-    page.locator("#first-request").fill("Keep this research draft unchanged")
-    draft = page.locator("#first-request").element_handle()
-    choose_language(page, "zh-CN")
-    expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
-    expect(page.locator('[data-i18n="workspace.homeIntro"]')).to_have_text("我们要研究什么？")
-    expect(page.locator("#new-project")).to_have_text("＋ 新建对话")
-    expect(page.locator("#first-request")).to_have_value("Keep this research draft unchanged")
-    assert draft.evaluate("node => node === document.getElementById('first-request')")
-    assert page.evaluate("""() => [...document.querySelectorAll('[data-i18n]')].every(
-        node => node.childElementCount === 0
-          && node.textContent === SimjectureI18n.t(node.dataset.i18n))""")
-    assert page.evaluate("localStorage.getItem('simjecture-language')") == "zh-CN"
-    # Translation spans must not inherit the old icon size or chevron rotation.
-    resources = page.locator(".workspace-resources")
-    resources.evaluate("node => node.open = false")
-    assert resources.locator("summary [data-i18n]").evaluate(
-        "node => getComputedStyle(node).transform === 'none'"
-    )
-    resources.evaluate("node => node.open = true")
-    assert page.locator(".nav-item [data-i18n]").evaluate_all("""nodes => nodes.every(node =>
-        node.clientWidth >= node.scrollWidth
-        && getComputedStyle(node).fontSize === getComputedStyle(node.parentElement).fontSize)
-    """)
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    page.screenshot(
-        path=str(tmp_path / f"workspace-zh-CN-{width}.png"), full_page=True, animations="disabled"
-    )
-    if width < 600:
-        page.locator("#rail-toggle").click()
-        page.screenshot(
-            path=str(tmp_path / f"workspace-home-zh-CN-{width}.png"),
-            full_page=True, animations="disabled",
+    context = page.context
+    for index, width in enumerate((1440, 390)):
+        if index:
+            page = context.new_page()
+        page.set_viewport_size({"width": width, "height": 1050 if width > 400 else 844})
+        page.goto(base + "/workspace", wait_until="domcontentloaded")
+        if index:
+            page.evaluate("localStorage.clear()")
+            page.reload(wait_until="domcontentloaded")
+        expect(page.locator("#account-button")).to_be_enabled()
+        expect(page.locator("html")).to_have_attribute("lang", "en")
+        assert page.evaluate("localStorage.getItem('simjecture-language')") is None
+        page.locator("#first-request").fill("Keep this research draft unchanged")
+        draft = page.locator("#first-request").element_handle()
+        choose_language(page, "zh-CN")
+        expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
+        expect(page.locator('[data-i18n="workspace.homeIntro"]')).to_have_text("我们要研究什么？")
+        expect(page.locator("#new-project")).to_have_text("＋ 新建对话")
+        expect(page.locator("#first-request")).to_have_value("Keep this research draft unchanged")
+        assert draft.evaluate("node => node === document.getElementById('first-request')")
+        assert page.evaluate("""() => [...document.querySelectorAll('[data-i18n]')].every(
+            node => node.childElementCount === 0
+              && node.textContent === SimjectureI18n.t(node.dataset.i18n))""")
+        assert page.evaluate("localStorage.getItem('simjecture-language')") == "zh-CN"
+        # Translation spans must not inherit the old icon size or chevron rotation.
+        resources = page.locator(".workspace-resources")
+        resources.evaluate("node => node.open = false")
+        assert resources.locator("summary [data-i18n]").evaluate(
+            "node => getComputedStyle(node).transform === 'none'"
         )
+        resources.evaluate("node => node.open = true")
+        assert page.locator(".nav-item [data-i18n]").evaluate_all("""nodes => nodes.every(node =>
+            node.clientWidth >= node.scrollWidth
+            && getComputedStyle(node).fontSize === getComputedStyle(node.parentElement).fontSize)
+        """)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        maybe_screenshot(
+            page, tmp_path / f"workspace-zh-CN-{width}.png", full_page=True, animations="disabled"
+        )
+        if width < 600:
+            page.locator("#rail-toggle").click()
+            maybe_screenshot(
+                page,
+                tmp_path / f"workspace-home-zh-CN-{width}.png",
+                full_page=True,
+                animations="disabled",
+            )
 
-    page.reload()
-    expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
-    expect(page.locator("[data-language-select]")).to_have_value("zh-CN")
-    page.goto(base + f"/monitor?campaign={campaign}")
-    expect(page.locator("#root-hypothesis")).to_have_text("Untranslated scientific hypothesis")
-    expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
-    expect(page.locator('[data-i18n="ui.claims"]')).to_have_text("论断")
-    expect(page.locator("#new-run-button")).to_have_text("新建假设")
-    page.evaluate("renderExecutions()")
-    expect(page.locator("#execution-list")).to_contain_text("尚未记录数值计算运行")
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    page.screenshot(
-        path=str(tmp_path / f"monitor-zh-CN-{width}.png"), full_page=True, animations="disabled"
-    )
-    choose_language(page, "en")
-    expect(page.locator('[data-i18n="ui.claims"]')).to_have_text("Claims")
-    expect(page.locator("#root-hypothesis")).to_have_text("Untranslated scientific hypothesis")
-    page.go_back()
-    expect(page.locator("html")).to_have_attribute("lang", "en")
-    expect(page.locator('[data-i18n="workspace.homeIntro"]')).to_have_text(
-        "What are we investigating?"
-    )
-    page.reload()
-    expect(page.locator("[data-language-select]")).to_have_value("en")
-    page.close()
-    reopened = page.context.new_page()
-    reopened.goto(base + "/workspace")
-    expect(reopened.locator("html")).to_have_attribute("lang", "en")
-    assert reopened.evaluate("localStorage.getItem('simjecture-language')") == "en"
+        page.reload(wait_until="domcontentloaded")
+        expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
+        expect(page.locator("[data-language-select]")).to_have_value("zh-CN")
+        page.goto(base + f"/monitor?campaign={campaign}", wait_until="domcontentloaded")
+        expect(page.locator("#root-hypothesis")).to_have_text("Untranslated scientific hypothesis")
+        expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
+        expect(page.locator('[data-i18n="ui.claims"]')).to_have_text("论断")
+        expect(page.locator("#new-run-button")).to_have_text("新建假设")
+        page.evaluate("renderExecutions()")
+        expect(page.locator("#execution-list")).to_contain_text("尚未记录数值计算运行")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        maybe_screenshot(
+            page, tmp_path / f"monitor-zh-CN-{width}.png", full_page=True, animations="disabled"
+        )
+        choose_language(page, "en")
+        expect(page.locator('[data-i18n="ui.claims"]')).to_have_text("Claims")
+        expect(page.locator("#root-hypothesis")).to_have_text("Untranslated scientific hypothesis")
+        page.go_back(wait_until="domcontentloaded")
+        expect(page.locator("html")).to_have_attribute("lang", "en")
+        expect(page.locator('[data-i18n="workspace.homeIntro"]')).to_have_text(
+            "What are we investigating?"
+        )
+        page.reload(wait_until="domcontentloaded")
+        expect(page.locator("[data-language-select]")).to_have_value("en")
+        page.close()
+        reopened = context.new_page()
+        reopened.goto(base + "/workspace", wait_until="domcontentloaded")
+        expect(reopened.locator("html")).to_have_attribute("lang", "en")
+        assert reopened.evaluate("localStorage.getItem('simjecture-language')") == "en"
+        reopened.close()
 
 
 def test_subagent_panel_and_micro_study_links_switch_in_place(language_site, language_page):
@@ -475,7 +537,10 @@ def test_subagent_panel_and_micro_study_links_switch_in_place(language_site, lan
     }]
     page.route("**/api/workspace/project?*", lambda route: route.fulfill(json=record))
     page.route("**/api/workspace/simulation?*", lambda route: route.fulfill(json=job))
-    page.goto(base + "/workspace#" + urlencode({"project": project, "view": "interactive"}))
+    page.goto(
+        base + "/workspace#" + urlencode({"project": project, "view": "interactive"}),
+        wait_until="domcontentloaded",
+    )
     page.locator("#subagent-toggle").click()
     row = page.locator("#subagent-list a")
     row.focus()
@@ -503,7 +568,10 @@ def test_subagent_panel_and_micro_study_links_switch_in_place(language_site, lan
 def test_dynamic_help_preserves_draft_nodes_and_expanded_details(language_site, language_page):
     base, project, _ = language_site
     page, expect = language_page
-    page.goto(base + "/workspace#" + urlencode({"project": project, "view": "interactive"}))
+    page.goto(
+        base + "/workspace#" + urlencode({"project": project, "view": "interactive"}),
+        wait_until="domcontentloaded",
+    )
     expect(page.locator("#project-title")).to_have_text("Untranslated research conversation")
     page.locator("#chat-input").fill("Do not translate or replace this draft")
     draft = page.locator("#chat-input").element_handle()
@@ -537,9 +605,10 @@ def test_dynamic_help_preserves_draft_nodes_and_expanded_details(language_site, 
 def test_open_tabs_share_language_and_storage_removal(language_site, language_page):
     base, _, campaign = language_site
     page, expect = language_page
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
+    expect(page.locator("#account-button")).to_be_enabled()
     monitor = page.context.new_page()
-    monitor.goto(base + f"/monitor?campaign={campaign}")
+    monitor.goto(base + f"/monitor?campaign={campaign}", wait_until="domcontentloaded")
     expect(monitor.locator("#root-hypothesis")).to_have_text("Untranslated scientific hypothesis")
     choose_language(page, "zh-CN")
     expect(monitor.locator("html")).to_have_attribute("lang", "zh-CN")
@@ -562,7 +631,8 @@ def test_missing_chinese_copy_falls_back_to_english(language_site, language_page
     page.route("**/assets/language/zh-CN.json", lambda route: route.fulfill(json={
         "workspace.interactiveSummary": "运行代码与仿真。", "ui.new-conversation": 42,
     }))
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
+    expect(page.locator("#account-button")).to_be_enabled()
     choose_language(page, "zh-CN")
     expect(page.locator('[data-i18n="workspace.homeIntro"]')).to_have_text(
         "What are we investigating?"
@@ -577,15 +647,17 @@ def test_missing_chinese_copy_falls_back_to_english(language_site, language_page
     assert page.evaluate("SimjectureI18n.t('unknown.message')") == "unknown.message"
 
 
-@pytest.mark.parametrize("saved", ["fr", "zh", ""])
-def test_unsupported_preferences_use_english(language_site, language_page, saved):
+def test_unsupported_preferences_use_english(language_site, language_page):
     base, _, _ = language_site
     page, expect = language_page
-    page.add_init_script(f"localStorage.setItem('simjecture-language', {json.dumps(saved)})")
-    page.goto(base + "/workspace")
-    expect(page.locator("html")).to_have_attribute("lang", "en")
-    expect(page.locator("[data-language-select]")).to_have_value("en")
-    assert page.evaluate("localStorage.getItem('simjecture-language')") == saved
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
+    for saved in ("fr", "zh", ""):
+        page.evaluate("v => localStorage.setItem('simjecture-language', v)", saved)
+        page.reload(wait_until="domcontentloaded")
+        page.evaluate("SimjectureI18n.ready")
+        expect(page.locator("html")).to_have_attribute("lang", "en")
+        expect(page.locator("[data-language-select]")).to_have_value("en")
+        assert page.evaluate("localStorage.getItem('simjecture-language')") == saved
 
 
 def test_language_switch_works_when_storage_is_blocked(language_site, language_page):
@@ -596,7 +668,8 @@ def test_language_switch_works_when_storage_is_blocked(language_site, language_p
           get() { throw new DOMException('Storage blocked', 'SecurityError'); }
         });
     """)
-    page.goto(base + "/monitor")
+    page.goto(base + "/monitor", wait_until="domcontentloaded")
+    expect(page.locator("[data-language-select]")).to_be_enabled()
     expect(page.locator("html")).to_have_attribute("lang", "en")
     choose_language(page, "zh-CN")
     expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
@@ -607,7 +680,8 @@ def test_language_switch_works_when_storage_is_blocked(language_site, language_p
 def test_bound_labels_keep_children_focus_and_raw_content(language_site, language_page):
     base, _, _ = language_site
     page, expect = language_page
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
+    page.evaluate("SimjectureI18n.ready")
     page.evaluate("""() => {
         const label = document.createElement('label'); label.id = 'bound-label';
         SimjectureI18n.text(label, 'ui.reason');
@@ -659,7 +733,7 @@ def test_bound_labels_keep_children_focus_and_raw_content(language_site, languag
 def test_budget_dialog_live_switch_and_exact_payload(language_site, language_page):
     base, _, campaign = language_site
     page, expect = language_page
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
     expect(page.locator("#account-button")).to_be_enabled()
     page.evaluate(
         """campaign => {
@@ -841,7 +915,7 @@ def test_dynamic_fallbacks_and_evidence_badges_preserve_raw_records(language_sit
         expect(cost).to_contain_text("solver.py")
         assert page.evaluate("JSON.stringify(state.snapshot)") == original
 
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
     expect(page.locator("#account-button")).to_be_enabled()
     page.evaluate("""() => {
         state.tools.push({id:'fixture-finished', name:'Fixture', installed:false});
@@ -862,7 +936,7 @@ def test_failed_connection_message_switches_while_preserving_server_error(
     page, expect = language_page
     requests = []
     page.route("**/api/workspace/api-settings", lambda route: requests.append(route))
-    page.goto(base + "/workspace#settings")
+    page.goto(base + "/workspace#settings", wait_until="domcontentloaded")
     expect(page.locator("#account-button")).to_be_enabled()
     page.locator("#save-connection").click()
     status = page.locator("#connection-result")
@@ -878,7 +952,10 @@ def test_failed_connection_message_switches_while_preserving_server_error(
 def test_workspace_api_payload_does_not_depend_on_language(language_site, language_page):
     base, project, _ = language_site
     page, expect = language_page
-    page.goto(base + "/workspace#" + urlencode({"project": project, "view": "interactive"}))
+    page.goto(
+        base + "/workspace#" + urlencode({"project": project, "view": "interactive"}),
+        wait_until="domcontentloaded",
+    )
     expect(page.locator("#project-title")).to_have_text("Untranslated research conversation")
     payloads = []
 
@@ -914,7 +991,7 @@ def test_machine_form_keeps_persisted_default_name_in_both_languages(language_si
         route.fulfill(status=400, json={"error": "Fixture: no machine was saved"})
 
     page.route("**/api/workspace/save-machine", capture)
-    page.goto(base + "/workspace#machines")
+    page.goto(base + "/workspace#machines", wait_until="domcontentloaded")
     expect(page.locator("#account-button")).to_be_enabled()
     for language in ["en", "zh-CN"]:
         page.evaluate("language => SimjectureI18n.setLanguage(language)", language)
@@ -934,7 +1011,7 @@ def test_machine_form_keeps_persisted_default_name_in_both_languages(language_si
 def test_tour_and_model_summary_update_without_replacing_controls(language_site, language_page):
     base, _, _ = language_site
     page, expect = language_page
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
     expect(page.locator("#home-backend")).to_be_attached()
     page.evaluate("WorkspaceTour.start()")
     expect(page.locator("#tour-title")).to_have_text("Ask your agent anything")
@@ -1017,7 +1094,7 @@ def test_source_audit_distinguishes_copy_from_data(tmp_path, monkeypatch, capsys
 def test_builtin_descriptions_and_status_labels_remain_live(language_site, language_page):
     base, _, campaign = language_site
     page, expect = language_page
-    page.goto(base + "/workspace#tools")
+    page.goto(base + "/workspace#tools", wait_until="domcontentloaded")
     description = page.locator('[data-tool="freecad"] .research-tool-description')
     expect(description).to_have_text("Parametric CAD and STEP geometry")
     page.evaluate("SimjectureI18n.setLanguage('zh-CN')")
@@ -1046,7 +1123,7 @@ def test_lean_catalog_card_and_details_translate_without_changing_setup(
     base, _, _ = language_site
     page, expect = language_page
     english = next(description for name, _, description, _ in CATALOGUE if name == "lean")
-    page.goto(base + "/workspace#tools")
+    page.goto(base + "/workspace#tools", wait_until="domcontentloaded")
     card = page.locator('[data-tool="lean"]')
     description = card.locator(".research-tool-description")
     expect(description).to_have_text(english)
@@ -1067,8 +1144,7 @@ def test_lean_catalog_card_and_details_translate_without_changing_setup(
         ) == original
 
 
-@pytest.mark.parametrize("language", ["en", "zh-CN"])
-def test_monitor_launch_form_keeps_raw_contract(language_site, language_page, language):
+def test_monitor_launch_form_keeps_raw_contract(language_site, language_page):
     base, _, campaign = language_site
     page, expect = language_page
     payloads = []
@@ -1081,35 +1157,37 @@ def test_monitor_launch_form_keeps_raw_contract(language_site, language_page, la
             route.continue_()
 
     page.route("**/api/campaigns", capture)
-    page.goto(base + f"/monitor?campaign={campaign}")
+    page.goto(base + f"/monitor?campaign={campaign}", wait_until="domcontentloaded")
     expect(page.locator("#new-run-button")).to_be_enabled()
     page.locator("#new-run-button").click()
-    page.evaluate("language => SimjectureI18n.setLanguage(language)", language)
     form = page.locator("#new-run-form")
-    form.locator('[name="backend"]').select_option("codex")
-    form.locator('[name="model"]').fill("fixture-model")
-    form.locator("#launch-solver-development").select_option("readonly")
-    form.locator('[name="hypothesis"]').fill("Keep this hypothesis in English")
-    form.locator('[name="instruction"]').fill("Keep exact scientific instructions")
-    expected = page.evaluate("""() => {
-        const data = Object.fromEntries(new FormData(document.getElementById('new-run-form')));
-        return {mode:'minimal', backend:'codex', model:'fixture-model',
-          execution_backend:data.execution_backend, capability_directory:null,
-          hypothesis:'Keep this hypothesis in English',
-          instruction:'Keep exact scientific instructions',
-          campaign_id:null, max_wall_seconds:Number(data.max_wall_seconds),
-          max_command_seconds:Number(data.max_command_seconds), allow_solver_development:false};
-    }""")
-    page.locator("#launch-button").click()
-    expect(page.locator("#new-run-error")).to_have_text("Fixture: no study was launched")
-    assert payloads == [expected]
-    expect(form.locator('[name="hypothesis"]')).to_have_value("Keep this hypothesis in English")
+    for language in ("en", "zh-CN"):
+        payloads.clear()
+        page.evaluate("language => SimjectureI18n.setLanguage(language)", language)
+        form.locator('[name="backend"]').select_option("codex")
+        form.locator('[name="model"]').fill("fixture-model")
+        form.locator("#launch-solver-development").select_option("readonly")
+        form.locator('[name="hypothesis"]').fill("Keep this hypothesis in English")
+        form.locator('[name="instruction"]').fill("Keep exact scientific instructions")
+        expected = page.evaluate("""() => {
+            const data = Object.fromEntries(new FormData(document.getElementById('new-run-form')));
+            return {mode:'minimal', backend:'codex', model:'fixture-model',
+              execution_backend:data.execution_backend, capability_directory:null,
+              hypothesis:'Keep this hypothesis in English',
+              instruction:'Keep exact scientific instructions',
+              campaign_id:null, max_wall_seconds:Number(data.max_wall_seconds),
+              max_command_seconds:Number(data.max_command_seconds), allow_solver_development:false};
+        }""")
+        page.locator("#launch-button").click()
+        expect(page.locator("#new-run-error")).to_have_text("Fixture: no study was launched")
+        assert payloads == [expected]
+        expect(form.locator('[name="hypothesis"]')).to_have_value("Keep this hypothesis in English")
 
 
 def test_benchmark_switch_updates_labels_and_keeps_raw_effort_filter(language_site, language_page):
     base, _, _ = language_site
     page, expect = language_page
-    page.goto(base + "/workspace#benchmarks")
+    page.goto(base + "/workspace#benchmarks", wait_until="domcontentloaded")
     expect(page.locator("#benchmark-tasks article")).to_have_count(2)
     expect(page.locator("#benchmark-leaderboard tbody tr").first).to_be_visible()
     expect(page.locator("#toast")).to_be_hidden()
@@ -1137,7 +1215,8 @@ def test_benchmark_switch_updates_labels_and_keeps_raw_effort_filter(language_si
 def test_research_markdown_stays_raw_while_generated_controls_update(language_site, language_page):
     base, _, _ = language_site
     page, expect = language_page
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
+    page.evaluate("SimjectureI18n.ready")
     markdown = (
         "Reason\n\n```python\nprint('running')\n```\n\n"
         "![](https://example.invalid/empty.png)\n\n"
@@ -1261,7 +1340,7 @@ def test_guided_commissioning_keeps_technical_values_and_layout(language_site, l
 def test_tool_search_tracks_visible_language_and_category(language_site, language_page):
     base, _, _ = language_site
     page, expect = language_page
-    page.goto(base + "/workspace#tools")
+    page.goto(base + "/workspace#tools", wait_until="domcontentloaded")
     card = page.locator('[data-tool="lean"]')
     search = page.locator("#tool-search")
     expect(card).to_be_visible()
@@ -1284,7 +1363,7 @@ def test_tools_keep_card_and_dialog_focus_after_language_change_and_poll(
 ):
     base, _, _ = language_site
     page, expect = language_page
-    page.goto(base + "/workspace#tools")
+    page.goto(base + "/workspace#tools", wait_until="domcontentloaded")
     expect(page.locator(".research-tool-card").first).to_be_visible()
     page.evaluate("""() => {
         state.tools.push({id:'i18n-local-fixture',name:'Fixture runtime',installed:true,
@@ -1318,7 +1397,7 @@ def test_tools_keep_card_and_dialog_focus_after_language_change_and_poll(
 def test_community_benchmark_missing_measurements_switch_in_place(language_site, language_page):
     base, _, _ = language_site
     page, expect = language_page
-    page.goto(base + "/workspace#benchmarks")
+    page.goto(base + "/workspace#benchmarks", wait_until="domcontentloaded")
     expect(page.locator("#benchmark-leaderboard tbody tr").first).to_be_visible()
     page.evaluate("""async () => {
         const pack = await api('benchmarks');
@@ -1351,7 +1430,7 @@ def test_community_benchmark_missing_measurements_switch_in_place(language_site,
 def test_unchanged_language_does_not_rewrite_bound_dom(language_site, language_page):
     base, _, _ = language_site
     page, expect = language_page
-    page.goto(base + "/workspace#benchmarks")
+    page.goto(base + "/workspace#benchmarks", wait_until="domcontentloaded")
     expect(page.locator("#benchmark-leaderboard tbody tr").first).to_be_visible()
     assert page.evaluate("""() => {
         const observer = new MutationObserver(()=>{});
@@ -1404,7 +1483,7 @@ def test_standalone_i18n_messages_fallback_and_missing_key_dom_safety(
         "**/assets/i18n-messages.js",
         lambda route: route.fulfill(content_type="text/javascript; charset=utf-8", body=raw_loader),
     )
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
     page.evaluate("SimjectureI18n.ready")
     heading = page.locator('[data-i18n="workspace.homeIntro"]')
     expect(heading).to_have_text("What are we investigating?")
@@ -1412,7 +1491,7 @@ def test_standalone_i18n_messages_fallback_and_missing_key_dom_safety(
     expect(heading).to_have_text("我们要研究什么？")
 
     page.route("**/assets/language/*.json", lambda route: route.abort())
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
     page.evaluate("SimjectureI18n.ready")
     expect(heading).to_have_text("What are we investigating?")
     expect(page.locator("#first-request")).to_have_attribute(
@@ -1425,7 +1504,7 @@ def test_model_notes_and_fragment_fixes_translate_cleanly(
 ):
     base, _, campaign = language_site
     page, expect = language_page
-    page.goto(base + "/workspace")
+    page.goto(base + "/workspace", wait_until="domcontentloaded")
     expect(page.locator("#account-button")).to_be_enabled()
     page.evaluate("SimjectureI18n.setLanguage('zh-CN')")
     notes = {
@@ -1486,8 +1565,9 @@ def test_real_web_static_passes_source_audit():
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node.js is required for JavaScript syntax checks")
-    for js in sorted(STATIC.glob("*.js")):
-        subprocess.run([node, "--check", str(js)], check=True)
+    scripts = sorted(STATIC.glob("*.js"))
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+        list(pool.map(lambda js: subprocess.run([node, "--check", str(js)], check=True), scripts))
 
 
 def test_known_server_copy_stays_in_sync_with_english_catalog(tmp_path, english_catalog):

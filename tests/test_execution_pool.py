@@ -1,54 +1,111 @@
 """Real numerical workers: placement, queues, replay, recovery and artifact integrity."""
 
 import base64
+import copy
 import json
 import os
+import shutil
 import signal
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from conjecture_solver.execution import probe_execution_backend
-from conjecture_solver.execution_pool import MachineRegistry, WorkerUnavailable, dispatch
+from conjecture_solver.execution_pool import (
+    MachineRegistry,
+    WorkerUnavailable,
+    dispatch,
+    profile_identity,
+)
 from conjecture_solver.execution_worker import Worker
 from conjecture_solver.research_service import ResearchService
-from conjecture_solver.worker_protocol import Experiment, Machine, checksum, fingerprint, load
+from conjecture_solver.worker_protocol import (
+    Experiment,
+    Machine,
+    checksum,
+    fingerprint,
+    load,
+    private_put,
+)
 
 
-@pytest.fixture
-def registry(tmp_path):
+@pytest.fixture(scope="session")
+def _prepared_pool_template(tmp_path_factory):
     if not probe_execution_backend("bubblewrap")["available"]:
         pytest.skip("Real numerical worker tests require Bubblewrap namespaces")
-    result = MachineRegistry(tmp_path / "registry")
+    base = tmp_path_factory.mktemp("pool-template")
+    result = MachineRegistry(base / "registry")
     for name in ("node-a", "node-b"):
         result.save(
             {
                 "id": name,
                 "kind": "local",
-                "root": str(tmp_path / name),
+                "root": str(base / name),
                 "python": sys.executable,
                 "config": {"cpus": 2, "memory_mb": 4096, "max_jobs": 1},
             }
         )
-        result.prepare(name)
-    return result
+    with ThreadPoolExecutor(max_workers=2) as pool_exec:
+        list(pool_exec.map(result.prepare, ("node-a", "node-b")))
+    pool = result.freeze(["node-a", "node-b"])
+    return base, pool
+
+
+@pytest.fixture
+def registry(tmp_path, _prepared_pool_template):
+    template_base, template_pool = _prepared_pool_template
+    reg_root = tmp_path / "registry"
+    result = MachineRegistry(reg_root)
+    pool = copy.deepcopy(template_pool)
+    pool["registry"] = str(reg_root.resolve())
+    for name in ("node-a", "node-b"):
+        worker_root = (tmp_path / name).resolve()
+        (worker_root / "jobs").mkdir(parents=True)
+        for filename in ("config.json", "identity.json"):
+            shutil.copyfile(template_base / name / filename, worker_root / filename)
+        saved = load(template_base / "registry" / "profiles" / f"{name}.json")
+        saved["machine"]["root"] = str(worker_root)
+        private_put(result.path(name), saved)
+        profile = pool["workers"][name]["profile"]
+        profile["root"] = str(worker_root)
+        pool["workers"][name]["profile_sha256"] = fingerprint(profile_identity(profile))
+    result._cloned_pool = pool
+    try:
+        yield result
+    finally:
+        for study_name in ("study", "monitor-study"):
+            study_root = tmp_path / study_name
+            if (study_root / "research.json").is_file():
+                service = ResearchService(study_root)
+                if any(
+                    r["status"] in {"queued", "running"} and r.get("worker_identity")
+                    for r in service._all("experiments")
+                ):
+                    service.cancel_active()
 
 
 def study(tmp_path, registry, source=None, seconds=120):
+    cloned_pool = getattr(registry, "_cloned_pool", None)
+    execution_pool = (
+        copy.deepcopy(cloned_pool)
+        if cloned_pool is not None
+        else registry.freeze(["node-a", "node-b"])
+    )
     service = ResearchService.create(
         tmp_path / "study",
         "Finite worker controls",
         wall_seconds=seconds,
-        execution_pool=registry.freeze(["node-a", "node-b"]),
+        execution_pool=execution_pool,
         artifact_policy="eager",
     )
     (service.work / "calc.py").write_text(
         source
         or (
             "import time,json,os\nfrom pathlib import Path\n"
-            "time.sleep(1)\nPath('result.json').write_text(json.dumps({'value':4,'pid':os.getpid()}))\n"
+            "time.sleep(0.8)\nPath('result.json').write_text(json.dumps({'value':4,'pid':os.getpid()}))\n"
         )
     )
     return service
@@ -60,7 +117,7 @@ def finish(service, ids, timeout=35):
         records = {r["id"]: r for r in service.status()["experiments"]}
         if all(records[i]["status"] not in {"queued", "running"} for i in ids):
             return [records[i] for i in ids]
-        time.sleep(0.1)
+        time.sleep(0.02)
     pytest.fail("Worker did not reach a terminal receipt")
 
 
@@ -88,7 +145,7 @@ def test_capacity_queues_jobs_without_oversubscription(tmp_path, registry):
     service = study(
         tmp_path,
         registry,
-        "import time\nfrom pathlib import Path\ntime.sleep(2)\n"
+        "import time\nfrom pathlib import Path\ntime.sleep(0.4)\n"
         "Path('result.json').write_text('{\"value\":4}')\n",
     )
     ids = [
@@ -107,7 +164,7 @@ def test_coordinator_process_restart_reattaches_existing_remote_job(tmp_path, re
     service = study(
         tmp_path,
         registry,
-        "import time,uuid\nfrom pathlib import Path\ntime.sleep(3)\n"
+        "import time,uuid\nfrom pathlib import Path\ntime.sleep(1.2)\n"
         "Path('result.json').write_text('{\"value\":4}')\n",
     )
     receipt = service.run("calc.py", outputs=["result.json"], machine="node-a", stage="exploration")
@@ -116,7 +173,7 @@ def test_coordinator_process_restart_reattaches_existing_remote_job(tmp_path, re
         record = service._read("experiments", receipt["id"])
         if record.get("remote_job") and record.get("status") == "running":
             break
-        time.sleep(0.1)
+        time.sleep(0.02)
     assert record.get("remote_job")
     job = record["remote_job"]
     remote = registry.worker_status("node-a")
@@ -130,7 +187,11 @@ def test_coordinator_process_restart_reattaches_existing_remote_job(tmp_path, re
 
 
 def test_lost_submit_response_reconnects_without_duplicate(tmp_path, registry, monkeypatch):
-    service = study(tmp_path, registry)
+    service = study(
+        tmp_path,
+        registry,
+        "from pathlib import Path\nPath('result.json').write_text('{\"value\":4}')\n",
+    )
     monkeypatch.setattr(service, "_spawn_experiment", lambda record: None)
     receipt = service.run("calc.py", outputs=["result.json"], machine="node-a", stage="exploration")
     from conjecture_solver.execution_pool import Transport
@@ -179,7 +240,7 @@ def test_large_undeclared_arrays_stay_remote_and_fetch_checks_integrity(tmp_path
 
 def test_worker_protocol_rejects_changed_requests_and_unsafe_chunks(tmp_path, registry):
     worker = Worker(registry.machine("node-a").root)
-    probe = worker.probe()
+    probe = registry.public("node-a")["probe"]
     body = {
         "id": "job_" + "a" * 40,
         "binding": {
@@ -359,7 +420,7 @@ def test_running_cancel_stops_descendants_before_releasing_resources(tmp_path, r
                 for child in owner.children(recursive=True)
             ):
                 break
-        time.sleep(0.1)
+        time.sleep(0.02)
     else:
         pytest.fail("Bounded worker never started its subprocess")
     service.cancel_active()
@@ -368,7 +429,7 @@ def test_running_cancel_stops_descendants_before_releasing_resources(tmp_path, r
     deadline = time.time() + 10
     while record["status"] == "cancelling" and time.time() < deadline:
         assert not record["cancellation_confirmed"]
-        time.sleep(0.1)
+        time.sleep(0.02)
         record = worker.status(job)
     assert record["status"] == "cancelled", record
     assert record["cancellation_confirmed"]
@@ -578,7 +639,7 @@ def test_generated_agent_client_exposes_worker_controls_through_real_rpc(tmp_pat
 def test_monitor_placement_rejects_legacy_worker_before_recording_and_uses_new_worker(
     tmp_path, registry
 ):
-    pool = registry.freeze(["node-a", "node-b"])
+    pool = copy.deepcopy(registry._cloned_pool)
     pool["workers"]["node-a"]["probe"].pop("features")
     service = ResearchService.create(
         tmp_path / "monitor-study",

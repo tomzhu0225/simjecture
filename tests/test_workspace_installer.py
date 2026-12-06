@@ -23,8 +23,16 @@ def fixture(tmp_path):
     binary = tmp_path / "bin"
     binary.mkdir()
     log = tmp_path / "uv.log"
+    forbidden_log = tmp_path / "forbidden.log"
     (binary / "uv").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$INSTALL_TEST_LOG"\n')
     (binary / "bwrap").write_text("#!/bin/sh\nexit 0\n")
+    for forbidden in ("sudo", "apt-get"):
+        (binary / forbidden).write_text(
+            "#!/bin/sh\n"
+            f'printf "%s %s\\n" "{forbidden}" "$*" >> "$INSTALL_TEST_FORBIDDEN_LOG"\n'
+            f'echo "unexpected {forbidden} invocation in installer test: $*" >&2\n'
+            "exit 99\n"
+        )
     for p in binary.iterdir():
         p.chmod(0o755)
     env = os.environ | dict(
@@ -32,6 +40,7 @@ def fixture(tmp_path):
         SIMJECTURE_SOURCE_DIR=str(source),
         SIMJECTURE_INSTALL_DIR=str(tmp_path / "installed"),
         INSTALL_TEST_LOG=str(log),
+        INSTALL_TEST_FORBIDDEN_LOG=str(forbidden_log),
     )
     return env, log, tmp_path / "installed"
 
@@ -39,9 +48,13 @@ def fixture(tmp_path):
 def test_installer_prepares_locked_environment_and_preserves_existing_work(tmp_path):
     env, log, target = fixture(tmp_path)
     result = subprocess.run(
-        ["bash", str(SCRIPT), "--no-start"], env=env, capture_output=True, text=True
+        ["bash", str(SCRIPT), "--no-start", "--no-system-packages"],
+        env=env,
+        capture_output=True,
+        text=True,
     )
     assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "forbidden.log").exists()
     assert "python install 3.12" in log.read_text()
     assert "--frozen --extra workspace --no-dev" in log.read_text()
     assert (target / f"app/{VERSION}/src/module.py").exists()
@@ -50,9 +63,13 @@ def test_installer_prepares_locked_environment_and_preserves_existing_work(tmp_p
     (target / "artifacts").mkdir(exist_ok=True)
     (target / "artifacts/keep.txt").write_text("user research")
     result = subprocess.run(
-        ["bash", str(SCRIPT), "--no-start"], env=env, capture_output=True, text=True
+        ["bash", str(SCRIPT), "--no-start", "--no-system-packages"],
+        env=env,
+        capture_output=True,
+        text=True,
     )
     assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "forbidden.log").exists()
     assert (target / "artifacts/keep.txt").read_text() == "user research"
 
 
@@ -65,6 +82,7 @@ def test_installer_refuses_unmanaged_destination(tmp_path):
     )
     assert result.returncode != 0 and "already exists" in result.stderr
     assert not log.exists()
+    assert not (tmp_path / "forbidden.log").exists()
     assert (target / "keep").read_text() == "existing"
 
 
@@ -86,6 +104,7 @@ def test_download_checksum_failure_does_not_install(tmp_path):
     )
     assert result.returncode != 0
     assert not log.exists() and not target.exists()
+    assert not (tmp_path / "forbidden.log").exists()
 
 
 def test_failed_upgrade_keeps_previous_version_and_research(tmp_path):
@@ -101,6 +120,7 @@ def test_failed_upgrade_keeps_previous_version_and_research(tmp_path):
         ["bash", str(SCRIPT), "--no-start"], env=env, capture_output=True, text=True
     )
     assert result.returncode != 0
+    assert not (tmp_path / "forbidden.log").exists()
     assert (target / ".current-version").read_text() == "0.5.1\n"
     assert (target / "start-workspace").read_text() == "old launcher"
     assert (target / "artifacts/result.txt").read_text() == "research"

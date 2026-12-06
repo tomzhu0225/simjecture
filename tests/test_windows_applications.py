@@ -68,25 +68,31 @@ def test_receipt_write_preserves_permanent_errors_and_bounds_windows_retries(tmp
     assert runtime.read(path) == {"status": "queued"}
 
 
-@pytest.fixture
-def sealed_job(tmp_path):
-    job = tmp_path / "job"
+@pytest.fixture(scope="module")
+def cli_parser():
+    return build_parser()
+
+
+def _build_sealed_job(root: Path):
+    job = root / "job"
     (job / "inputs/project/Model").mkdir(parents=True)
     (job / "inputs/project.cst").write_bytes(b"original project")
     (job / "inputs/project/Model/model.dat").write_bytes(b"original model")
     (job / "runtime").mkdir()
     for name in runtime.BUNDLE:
         shutil.copyfile(Path(runtime.__file__).with_name(name), job / "runtime" / name)
+    python = root / "python.exe"
+    python.write_bytes(b"Windows interpreter")
     request = dict(
         protocol=runtime.PROTOCOL,
         application="cst",
         operation="magnetostatic.solve",
         installation="C:\\CST",
-        python=sys.executable,
+        python=str(python),
         arguments={"parameters": {"r": 2}, "results": ["1D Results\\L"]},
         inputs=runtime.inventory(job / "inputs", "inputs"),
         runtime=runtime.inventory(job / "runtime", "runtime"),
-        python_sha256=runtime.sha(sys.executable),
+        python_sha256=runtime.sha(python),
         created_at=time.time(),
         timeout=60,
     )
@@ -100,6 +106,17 @@ def sealed_job(tmp_path):
         ),
     )
     return job, request
+
+
+@pytest.fixture
+def sealed_job(tmp_path):
+    return _build_sealed_job(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def request_template(tmp_path_factory):
+    _, request = _build_sealed_job(tmp_path_factory.mktemp("sealed_request_template"))
+    return request
 
 
 @pytest.mark.parametrize("change", ["added", "removed", "changed", "directory_link", "runtime"])
@@ -135,9 +152,8 @@ def test_complete_snapshot_inventory_detects_queued_changes(sealed_job, tmp_path
         ("inputs", {"inputs/../escape": "a" * 64}),
     ],
 )
-def test_shared_request_refuses_unsupported_tasks(sealed_job, field, value):
-    _, request = sealed_job
-    request = copy.deepcopy(request)
+def test_shared_request_refuses_unsupported_tasks(request_template, field, value):
+    request = copy.deepcopy(request_template)
     request[field] = value
     with pytest.raises(ValueError):
         runtime.validate_request(request)
@@ -213,14 +229,14 @@ def test_shared_worker_collects_and_verifies_adapter_artifacts(sealed_job, monke
         windows.artifacts(job)
 
 
-def test_offline_discovery_and_cli_do_not_require_vendor_installations(capsys):
+def test_offline_discovery_and_cli_do_not_require_vendor_installations(cli_parser, capsys):
     descriptions = runtime.describe()
     products = {item["application"]: item for item in descriptions["applications"]}
     assert set(products) == {"cst", "solidworks"}
     assert "project.python" in products["cst"]["operations"]
     assert "part.rebuild_export" in products["solidworks"]["operations"]
     assert "experimental" in products["solidworks"]["qualification"]
-    args = build_parser().parse_args(["windows", "describe"])
+    args = cli_parser.parse_args(["windows", "describe"])
     assert args.handler(args) == 0
     assert json.loads(capsys.readouterr().out)["protocol"] == runtime.PROTOCOL
 
@@ -236,11 +252,13 @@ def test_common_windows_skill_exposes_the_interface_and_current_adapter_limits()
 
 
 @pytest.mark.parametrize("command", ["cst", "windows"])
-def test_cancelled_wait_exits_nonzero_but_cancel_request_succeeds(tmp_path, command, capsys):
+def test_cancelled_wait_exits_nonzero_but_cancel_request_succeeds(
+    tmp_path, cli_parser, command, capsys
+):
     runtime.write(tmp_path / "state.json", {"status": "cancelled"})
-    args = build_parser().parse_args([command, "wait", str(tmp_path)])
+    args = cli_parser.parse_args([command, "wait", str(tmp_path)])
     assert args.handler(args) == 130
-    args = build_parser().parse_args([command, "cancel", str(tmp_path)])
+    args = cli_parser.parse_args([command, "cancel", str(tmp_path)])
     assert args.handler(args) == 0
     assert not (tmp_path / "cancel").exists()
     capsys.readouterr()
@@ -797,7 +815,9 @@ def test_solidworks_inspection_rejects_opening_and_solver_results(kwargs):
 
 
 @pytest.mark.parametrize("pid", [None, 42])
-def test_windows_inspection_cli_forwards_optional_native_arguments(monkeypatch, capsys, pid):
+def test_windows_inspection_cli_forwards_optional_native_arguments(
+    cli_parser, monkeypatch, capsys, pid
+):
     calls = []
     monkeypatch.setattr(windows.WindowsBridge, "__init__", lambda *args: None)
     monkeypatch.setattr(
@@ -811,7 +831,7 @@ def test_windows_inspection_cli_forwards_optional_native_arguments(monkeypatch, 
     ]
     if pid is not None:
         argv.extend(("--pid", str(pid)))
-    args = build_parser().parse_args(argv)
+    args = cli_parser.parse_args(argv)
     assert windows.main(args) == 0
     assert calls == [(None, [], {"allow_open": False, "pid": pid})]
     assert json.loads(capsys.readouterr().out) == {"documents": []}

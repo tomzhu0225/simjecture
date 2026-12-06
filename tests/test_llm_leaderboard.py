@@ -2,15 +2,24 @@
 
 import copy
 import json
-import threading
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from conjecture_solver.llm_bench import pack as bench_pack
 from conjecture_solver.llm_bench.leaderboard import normalize, public_grade, summarize
 from conjecture_solver.web.application import SimjectureWebApplication
-from conjecture_solver.web.server import create_server
+from tests.conftest import serve_http
+
+
+@pytest.fixture(scope="module")
+def unpacked_csv_energy(tmp_path_factory):
+    root = tmp_path_factory.mktemp("csv-energy-raw")
+    bench_pack.unpack(root, "csv-energy")
+    return root
 
 
 @pytest.fixture(autouse=True)
@@ -295,43 +304,49 @@ def test_published_historical_observations_do_not_populate_ranked_cohorts():
 
 def test_import_http_replays_do_not_inflate_trials_and_export_has_no_private_settings(tmp_path):
     app = SimjectureWebApplication(scan_roots=(tmp_path,), runs_root=tmp_path / "runs")
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}") as client:
-            token = client.get("/api/workspace/bootstrap").json()["control_token"]
-            headers = {"X-Simjecture-Token": token}
-            report = trial("imported")
-            report["trial"]["settings"]["api_key"] = "do-not-export"
-            for _ in range(2):
-                response = client.post(
-                    "/api/workspace/import-benchmark-reports",
-                    headers=headers,
-                    json={"reports": [report]},
-                )
-                assert response.status_code == 200, response.text
-            result = client.get("/api/workspace/benchmarks").json()
-            assert result["imported_trials"] == 1
-            assert result["leaderboard"]["cohorts"][0]["rows"][0]["trials"] == 1
-            assert "do-not-export" not in json.dumps(result)
-            # A full campaign bundle exceeds the normal 64 KiB control-request limit.
-            bundle = [trial(f"bulk-{i}") for i in range(101)]
-            assert len(json.dumps({"reports": bundle}).encode()) > 64 * 1024
+    with serve_http(app) as base, httpx.Client(base_url=base) as client:
+        token = client.get("/api/workspace/bootstrap").json()["control_token"]
+        headers = {"X-Simjecture-Token": token}
+        report = trial("imported")
+        report["trial"]["settings"]["api_key"] = "do-not-export"
+        for _ in range(2):
             response = client.post(
                 "/api/workspace/import-benchmark-reports",
                 headers=headers,
-                json={"reports": bundle},
+                json={"reports": [report]},
             )
             assert response.status_code == 200, response.text
-            assert client.get("/api/workspace/benchmarks").json()["imported_trials"] == 102
-    finally:
-        server.shutdown()
-        server.server_close()
+        result = client.get("/api/workspace/benchmarks").json()
+        assert result["imported_trials"] == 1
+        assert result["leaderboard"]["cohorts"][0]["rows"][0]["trials"] == 1
+        assert "do-not-export" not in json.dumps(result)
+        # A full campaign bundle exceeds the normal 64 KiB control-request limit.
+        bundle = [trial(f"bulk-{i}") for i in range(101)]
+        assert len(json.dumps({"reports": bundle}).encode()) > 64 * 1024
+        response = client.post(
+            "/api/workspace/import-benchmark-reports",
+            headers=headers,
+            json={"reports": bundle},
+        )
+        assert response.status_code == 200, response.text
+        assert client.get("/api/workspace/benchmarks").json()["imported_trials"] == 102
 
 
-def test_gui_grade_uses_actual_turn_identity_and_marks_unaccounted_turns_unknown(tmp_path):
+def test_gui_grade_uses_actual_turn_identity_and_marks_unaccounted_turns_unknown(
+    tmp_path, monkeypatch, unpacked_csv_energy
+):
     from conjecture_solver.web.workspace import load, put
 
+    real_unpack = bench_pack.unpack
+
+    def fast_unpack(root, task):
+        if task != "csv-energy":
+            return real_unpack(root, task)
+        target = Path(root)
+        shutil.copytree(unpacked_csv_energy, target, dirs_exist_ok=True)
+        return {name: target / name for name in ("n64", "n128")}
+
+    monkeypatch.setattr(bench_pack, "unpack", fast_unpack)
     app = SimjectureWebApplication(scan_roots=(tmp_path,), runs_root=tmp_path / "runs")
     workspace = app.workspace
     project = workspace.prepare_benchmark({"task": "csv-energy"})
@@ -373,27 +388,29 @@ def test_gui_grade_uses_actual_turn_identity_and_marks_unaccounted_turns_unknown
     assert workspace.grade_benchmark({"project": project["id"]})["trial"]["model"] == "mixed-models"
 
 
-def test_browser_leaderboard_import_chart_filter_and_export(tmp_path):
-    playwright = pytest.importorskip("playwright.sync_api")
+def test_browser_leaderboard_import_chart_filter_and_export(
+    tmp_path, monkeypatch, chromium_browser
+):
+    from playwright.sync_api import expect
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     app = SimjectureWebApplication(scan_roots=(tmp_path,), runs_root=tmp_path / "runs")
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
     errors = []
-    try:
-        with playwright.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    with serve_http(app) as base:
+        context = chromium_browser.new_context(viewport={"width": 1440, "height": 1100})
+        try:
+            page = context.new_page()
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.goto(f"http://127.0.0.1:{server.server_port}/workspace#benchmarks")
+            page.goto(f"{base}/workspace#benchmarks")
             page.locator("#benchmark-run").click()
-            playwright.expect(page.locator(".benchmark-run-dialog")).to_be_visible()
+            expect(page.locator(".benchmark-run-dialog")).to_be_visible()
             page.get_by_label("Model ID · suggestions or your own").fill("custom-provider-model")
             page.get_by_role("button", name="Cancel", exact=True).click()
-            playwright.expect(page.locator("#benchmark-leaderboard")).to_contain_text(
+            expect(page.locator("#benchmark-leaderboard")).to_contain_text(
                 "Start your first comparison"
             )
             page.locator("#benchmark-pricing summary").click()
-            playwright.expect(page.locator("#benchmark-price-table")).to_contain_text("gpt-6.1-sol")
+            expect(page.locator("#benchmark-price-table")).to_contain_text("gpt-6.1-sol")
             assert (
                 page.locator("#benchmark-history, #benchmark-unranked, #benchmark-chart").count()
                 == 0
@@ -414,29 +431,25 @@ def test_browser_leaderboard_import_chart_filter_and_export(tmp_path):
                     for i, r in enumerate(records)
                 ]
             )
-            playwright.expect(page.locator("#benchmark-overview")).to_contain_text("11")
+            expect(page.locator("#benchmark-overview")).to_contain_text("11")
             picker = page.locator("#benchmark-cohort")
             group = next(o for o in picker.locator("option").all() if "180s" in o.inner_text())
             picker.select_option(group.get_attribute("value"))
-            playwright.expect(page.locator("#benchmark-leaderboard")).to_contain_text(
-                "Pareto frontier"
-            )
+            expect(page.locator("#benchmark-leaderboard")).to_contain_text("Pareto frontier")
             assert page.locator("#benchmark-tradeoff svg circle").count() == 2
             page.locator("#benchmark-tradeoff svg circle").first.click()
             assert page.locator(".benchmark-highlight").count() == 1
             with page.expect_download() as info:
                 page.locator("#benchmark-export").click()
-            exported = json.loads(__import__("pathlib").Path(info.value.path()).read_text())
+            exported = json.loads(Path(info.value.path()).read_text())
             assert len(exported["cohorts"]) == 2
             for theme, width in [("dark", 1440), ("light", 390)]:
                 page.evaluate("theme=>document.documentElement.dataset.theme=theme", theme)
                 page.set_viewport_size({"width": width, "height": 1100})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             assert not errors
-            browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
+        finally:
+            context.close()
 
 
 def test_public_custom_results_exclude_owned_and_older_grades(tmp_path, monkeypatch):

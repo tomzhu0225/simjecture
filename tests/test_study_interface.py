@@ -79,7 +79,10 @@ def test_minimal_browser_graph_and_terminal_progress(tmp_path):
         ),
     )
     app = SimjectureWebApplication(
-        initial_run=s.root, scan_roots=(tmp_path,), allow_mutations=False
+        initial_run=s.root,
+        scan_roots=(tmp_path,),
+        runs_root=tmp_path / "runs",
+        allow_mutations=False,
     )
     snapshot = app.campaign_snapshot(app.initial_campaign)
     assert snapshot["engine"]["mode"] == "minimal"
@@ -103,13 +106,19 @@ def wait_state(root, predicate, timeout=15):
             state = {}
         if predicate(state):
             return state
-        time.sleep(0.1)
+        time.sleep(0.02)
     pytest.fail(f"Timed out waiting for state: {state}")
 
 
-def start_fixture(tmp_path, root, code, wall=30):
+def _python_s_shebang():
+    if " " not in sys.executable and len(sys.executable) < 110:
+        return f"#!{sys.executable} -S\n"
+    return f"#!{sys.executable}\n"
+
+
+def start_fixture(tmp_path, root, code, wall=30, *, turn_seconds=10, env_extra=None):
     agent = tmp_path / "fixture-agent"
-    agent.write_text(f"#!{sys.executable}\n" + code)
+    agent.write_text(_python_s_shebang() + code)
     agent.chmod(0o755)
     h = tmp_path / "hypothesis.txt"
     h.write_text("A lifecycle fixture, not scientific evidence.")
@@ -129,19 +138,24 @@ def start_fixture(tmp_path, root, code, wall=30):
         "codex-glm",
         "--executable",
         str(agent),
+        "--capabilities",
+        "none",
         "--wall-seconds",
         str(wall),
         "--turn-seconds",
-        "10",
+        str(turn_seconds),
         "--quiet",
     ]
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+    if env_extra:
+        env.update(env_extra)
     log = (tmp_path / "fixture.log").open("a")
     process = subprocess.Popen(
         command,
         stdout=log,
         stderr=log,
         start_new_session=True,
-        env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")),
+        env=env,
     )
     log.close()
     return process
@@ -154,17 +168,17 @@ def test_real_process_pause_resume_and_deadline(tmp_path):
         'print(json.dumps({"type":"thread.started","thread_id":"fixture"}),flush=True)\n'
         "time.sleep(60)\n"
     )
-    process = start_fixture(tmp_path, root, code, wall=16)
+    process = start_fixture(tmp_path, root, code, wall=5, turn_seconds=2)
     try:
         state = wait_state(root, lambda s: bool(s.get("child_pid")))
         deadline = state["deadline"]
         put(root / "supervisor/control.json", dict(command="pause"))
         assert process.wait(timeout=10) == 0
         assert wait_state(root, lambda s: s.get("status") == "paused")["deadline"] == deadline
-        process = start_fixture(tmp_path, root, code, wall=16)
+        process = start_fixture(tmp_path, root, code, wall=5, turn_seconds=2)
         state = wait_state(root, lambda s: s.get("status") == "running" and s.get("child_pid"))
         assert state["deadline"] == deadline
-        assert process.wait(timeout=25) == 124
+        assert process.wait(timeout=15) == 124
         assert (
             json.loads((root / "research_report.json").read_text())["status"] == "budget_exhausted"
         )
@@ -180,7 +194,7 @@ def test_cli_extension_keeps_the_live_supervisor_past_its_original_deadline(tmp_
     root = tmp_path / "study"
     # Pre-create without a report reserve so this short test exercises the research loop.
     service = ResearchService.create(
-        root, "A lifecycle fixture, not scientific evidence.", wall_seconds=5,
+        root, "A lifecycle fixture, not scientific evidence.", wall_seconds=3,
     )
     before = service.manifest["deadline"]
     process = start_fixture(
@@ -188,7 +202,8 @@ def test_cli_extension_keeps_the_live_supervisor_past_its_original_deadline(tmp_
         'import json,time\n'
         'print(json.dumps({"type":"thread.started","thread_id":"fixture"}),flush=True)\n'
         'time.sleep(60)\n',
-        wall=16,
+        wall=5,
+        turn_seconds=2,
     )
     try:
         running = wait_state(root, lambda s: bool(s.get("child_pid")))
@@ -200,7 +215,7 @@ def test_cli_extension_keeps_the_live_supervisor_past_its_original_deadline(tmp_
         assert json.loads(result.stdout)["new_deadline"] == before + 36
         while time.time() < before + .3:
             assert process.poll() is None
-            time.sleep(.1)
+            time.sleep(0.02)
         current = study_status(root)
         assert current["status"] == "running"
         assert current["state"]["run_id"] == running["run_id"]
@@ -247,7 +262,7 @@ def test_cancel_terminates_real_experiment_process_group(tmp_path):
     s.cancel_active()
     end = time.monotonic() + 5
     while process_identity_matches(identity) and time.monotonic() < end:
-        time.sleep(0.05)
+        time.sleep(0.02)
     assert not process_identity_matches(identity)
     assert s.status()["experiments"][0]["status"] == "cancelled"
     assert not s.status()["completed"]
@@ -340,7 +355,12 @@ def test_browser_revision_tracks_custom_supervisor_directory(tmp_path):
         dict(state_dir=str(directory), backend="codex-glm", model="fixture"),
     )
     put(directory / "state.json", dict(status="running", round=1, activity="Agent working"))
-    app = SimjectureWebApplication(initial_run=root, scan_roots=(tmp_path,), allow_mutations=False)
+    app = SimjectureWebApplication(
+        initial_run=root,
+        scan_roots=(tmp_path,),
+        runs_root=tmp_path / "runs",
+        allow_mutations=False,
+    )
     first = app.campaign_snapshot(app.initial_campaign)
     put(directory / "state.json", dict(status="running", round=1, activity="Reviewing evidence"))
     second = app.campaign_snapshot(app.initial_campaign)
@@ -354,7 +374,9 @@ def test_network_failure_retries_until_absolute_deadline(tmp_path):
         tmp_path,
         root,
         "import sys\nprint('network interrupted',file=sys.stderr)\nsys.exit(1)\n",
-        wall=10,
+        wall=2.5,
+        turn_seconds=2,
+        env_extra={"SIMJECTURE_RETRY_BACKOFF_SCALE": "0.1"},
     )
     try:
         assert process.wait(timeout=20) == 124

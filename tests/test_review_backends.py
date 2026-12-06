@@ -3,7 +3,6 @@
 import json
 import os
 import sys
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +12,7 @@ from conjecture_solver.research_service import ResearchService
 from conjecture_solver.study_launch import NativeStudyRequest, materialize_native, resume_native
 from conjecture_solver.web.application import SimjectureWebApplication
 from conjecture_solver.web.workspace import load
+from tests.conftest import maybe_screenshot, serve_http
 
 
 @pytest.fixture
@@ -116,32 +116,26 @@ def test_api_review_rejects_a_cli_profile_before_launch_or_dispatch(tmp_path, mo
         ])
 
 
-def test_browser_selects_a_native_reviewer_for_an_api_worker(setup):
-    playwright = pytest.importorskip("playwright.sync_api")
-    from conjecture_solver.web.server import create_server
-
+def test_browser_selects_a_native_reviewer_for_an_api_worker(setup, chromium_browser):
     app, workspace, project = setup
     workspace.select_agent(project, {"backend": "builtin", "model": "worker-fixture"})
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
     screenshots = Path(__file__).resolve().parents[1] / "artifacts/review-backend-pr"
-    screenshots.mkdir(parents=True, exist_ok=True)
     errors = []
-    try:
-        with playwright.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+    with serve_http(app) as base:
+        context = chromium_browser.new_context(viewport={"width": 1440, "height": 1000})
+        try:
+            page = context.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(f"http://127.0.0.1:{server.server_port}/workspace#project={project}&view=autonomous")
+            page.goto(f"{base}/workspace#project={project}&view=autonomous")
             page.locator("#brief-editor > summary").click()
             page.locator("#brief-form .advanced > summary").click()
             page.locator("#review-backend").select_option("codex")
             page.locator("#review-model").fill("review-fixture")
             page.locator("#review-effort").select_option("high")
             page.locator("#review-model").blur()
-            page.locator("#review-agent-settings").screenshot(path=str(screenshots / "desktop.png"))
+            maybe_screenshot(page.locator("#review-agent-settings"), screenshots / "desktop.png")
             page.set_viewport_size({"width": 390, "height": 844})
-            page.locator("#review-agent-settings").screenshot(path=str(screenshots / "narrow.png"))
+            maybe_screenshot(page.locator("#review-agent-settings"), screenshots / "narrow.png")
             page.get_by_role("button", name="Start research ↗", exact=True).click()
             page.locator(".study-card").first.wait_for()
             saved = workspace.project(project)["studies"][-1]
@@ -150,7 +144,5 @@ def test_browser_selects_a_native_reviewer_for_an_api_worker(setup):
             assert request["judge_model"] == "review-fixture"
             assert request["judge_reasoning_effort"] == "high"
             assert not errors
-            browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
+        finally:
+            context.close()

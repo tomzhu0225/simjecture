@@ -1,26 +1,21 @@
 """Exercise visible continuation and steering entry points with a real browser."""
 
-import threading
 import time
 from pathlib import Path
-
-import pytest
+from types import SimpleNamespace
 
 from conjecture_solver.research_continuation import steering
 from conjecture_solver.research_service import ResearchService, put
 from conjecture_solver.web.application import SimjectureWebApplication
-from conjecture_solver.web.server import create_server
+from tests.conftest import maybe_screenshot, serve_http
+from tests.test_workspace import _provider_server as _provider_server
 from tests.test_workspace import connect
-from tests.test_workspace import provider as protocol_provider
+from tests.test_workspace import provider as provider
 
 
-@pytest.fixture
-def provider():
-    yield from protocol_provider.__wrapped__()
-
-
-def test_monitor_to_continuation_draft_and_steering(tmp_path, provider, monkeypatch):
-    playwright = pytest.importorskip("playwright.sync_api")
+def test_monitor_to_continuation_draft_and_steering(
+    tmp_path, provider, monkeypatch, chromium_browser
+):
     parent = ResearchService.create(
         tmp_path / "old-study", "Does magnetic work explain the radiation?"
     )
@@ -33,22 +28,18 @@ def test_monitor_to_continuation_draft_and_steering(tmp_path, provider, monkeypa
     )
     connect(app.workspace, provider[0])
     token = app.registry.register(parent.root)
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{server.server_port}"
-    from types import SimpleNamespace
-
     monkeypatch.setattr(
         "conjecture_solver.mvp_launch.start_managed_campaign",
         lambda plan: SimpleNamespace(close=lambda: None),
     )
-    errors = []
-    try:
-        with playwright.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1440, "height": 1050})
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(base + f"/monitor?campaign={token}")
+    errors: list[str] = []
+    with serve_http(app) as base:
+        context = chromium_browser.new_context(viewport={"width": 1440, "height": 1050})
+        context.add_init_script("globalThis.__SIMJECTURE_TEST_POLL_MS__ = 50;")
+        context.on("page", lambda p: p.on("pageerror", lambda error: errors.append(str(error))))
+        page = context.new_page()
+        try:
+            page.goto(base + f"/monitor?campaign={token}", wait_until="domcontentloaded")
             page.get_by_role("link", name="Send guidance", exact=True).click()
             page.get_by_label("Guidance for the agent").fill("Measure boundary flux independently.")
             page.get_by_role("button", name="Send guidance", exact=True).click()
@@ -62,7 +53,7 @@ def test_monitor_to_continuation_draft_and_steering(tmp_path, provider, monkeypa
                 {"status": "paused_external_error", "deadline": expired["deadline"]},
             )
             original = (parent.root / "research.json").read_bytes()
-            page.goto(base + f"/monitor?campaign={token}")
+            page.goto(base + f"/monitor?campaign={token}", wait_until="domcontentloaded")
             page.get_by_role("link", name="Continue investigation", exact=True).click()
             page.get_by_label("What should the next phase investigate?").fill(
                 "Resolve axial modes and compare energy pathways."
@@ -81,8 +72,7 @@ def test_monitor_to_continuation_draft_and_steering(tmp_path, provider, monkeypa
             assert (parent.root / "research.json").read_bytes() == original
             assert len(project["studies"]) == 0  # Review first; preparing is not launching.
             shots = Path("artifacts/workspace-preview")
-            shots.mkdir(parents=True, exist_ok=True)
-            page.screenshot(path=str(shots / "continuation-proposal.png"), full_page=True)
+            maybe_screenshot(page, shots / "continuation-proposal.png", full_page=True)
             page.locator("#start-prepared-study").click()
             page.get_by_text(
                 "Autonomous study started. You can close this page and return later."
@@ -97,6 +87,8 @@ def test_monitor_to_continuation_draft_and_steering(tmp_path, provider, monkeypa
             composer.locator(".study-live-composer-input").fill(
                 "Preserve the uniform baseline as a control."
             )
+            # Clear the already-asserted transient toast so it does not stall pointer hit-testing.
+            page.evaluate("document.getElementById('toast').hidden = true")
             composer.locator(".study-live-composer-send").click()
             page.locator(
                 '.study-msg-pack[data-pack-kind="guidance"]',
@@ -110,16 +102,15 @@ def test_monitor_to_continuation_draft_and_steering(tmp_path, provider, monkeypa
                 "Preserve the uniform baseline as a control.", exact=True
             ).wait_for()
             assert steering(child.root)[0]["delivered_at"] is None
-            page.screenshot(path=str(shots / "study-guidance.png"), full_page=True)
+            maybe_screenshot(page, shots / "study-guidance.png", full_page=True)
             assert not errors
-            browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
+        finally:
+            context.close()
 
 
-def test_prepare_with_agent_opens_chat_and_generates_linked_brief(tmp_path, provider):
-    playwright = pytest.importorskip("playwright.sync_api")
+def test_prepare_with_agent_opens_chat_and_generates_linked_brief(
+    tmp_path, provider, chromium_browser
+):
     parent = ResearchService.create(tmp_path / "parent", "Q: distinguish physical energy pathways")
     (parent.work / "reader.py").write_text('print("reader")\n')
     app = SimjectureWebApplication(
@@ -127,43 +118,46 @@ def test_prepare_with_agent_opens_chat_and_generates_linked_brief(tmp_path, prov
     )
     connect(app.workspace, provider[0])
     token = app.registry.register(parent.root)
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    errors = []
+    errors: list[str] = []
     try:
-        with playwright.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1440, "height": 1050})
-            page.on("pageerror", lambda e: errors.append(str(e)))
-            page.goto(f"http://127.0.0.1:{server.server_port}/monitor?campaign={token}")
-            page.get_by_role("link", name="Continue investigation", exact=True).click()
-            dialog = page.locator("dialog.research-action-dialog")
-            dialog.wait_for(state="visible")
-            assert dialog.get_by_role("button", name="Cancel", exact=True).is_visible()
-            assert dialog.get_by_role("button", name="Prepare directly", exact=True).is_visible()
-            page.get_by_label("New wall-time budget (hours)").fill("3")
-            dialog.get_by_role("button", name="Prepare with agent", exact=True).click()
-            page.locator("#interactive-panel").wait_for(state="visible")
-            page.get_by_text(
-                "The calculation and editable study brief are ready.", exact=True
-            ).wait_for(timeout=40000)
-            page.locator("#continuation-parent-link").wait_for(state="visible")
-            page.get_by_role("button", name="Autonomous study", exact=True).click()
-            page.locator("#prepared-brief").wait_for(state="visible")
-            assert page.locator("#prepared-heading").inner_text() == "CONTINUATION PROPOSAL"
-            project = app.workspace.projects()[0]
-            assert project["continuation_draft"]["parent"] == str(parent.root)
-            assert not project["studies"]
-            assert (
-                Path(project["path"]) / "files" / project["continuation_draft"]["context_file"]
-            ).exists()
-            page.screenshot(
-                path="artifacts/workspace-preview/agent-continuation-brief.png", full_page=True
-            )
-            assert not errors
-            browser.close()
+        with serve_http(app) as base:
+            context = chromium_browser.new_context(viewport={"width": 1440, "height": 1050})
+            context.add_init_script("globalThis.__SIMJECTURE_TEST_POLL_MS__ = 50;")
+            context.on("page", lambda p: p.on("pageerror", lambda e: errors.append(str(e))))
+            page = context.new_page()
+            try:
+                page.goto(f"{base}/monitor?campaign={token}", wait_until="domcontentloaded")
+                page.get_by_role("link", name="Continue investigation", exact=True).click()
+                dialog = page.locator("dialog.research-action-dialog")
+                dialog.wait_for(state="visible")
+                assert dialog.get_by_role("button", name="Cancel", exact=True).is_visible()
+                assert dialog.get_by_role(
+                    "button", name="Prepare directly", exact=True
+                ).is_visible()
+                page.get_by_label("New wall-time budget (hours)").fill("3")
+                dialog.get_by_role("button", name="Prepare with agent", exact=True).click()
+                page.locator("#interactive-panel").wait_for(state="visible")
+                page.get_by_text(
+                    "The calculation and editable study brief are ready.", exact=True
+                ).wait_for(timeout=40000)
+                page.locator("#continuation-parent-link").wait_for(state="visible")
+                page.get_by_role("button", name="Autonomous study", exact=True).click()
+                page.locator("#prepared-brief").wait_for(state="visible")
+                assert page.locator("#prepared-heading").inner_text() == "CONTINUATION PROPOSAL"
+                project = app.workspace.projects()[0]
+                assert project["continuation_draft"]["parent"] == str(parent.root)
+                assert not project["studies"]
+                assert (
+                    Path(project["path"]) / "files" / project["continuation_draft"]["context_file"]
+                ).exists()
+                maybe_screenshot(
+                    page,
+                    Path("artifacts/workspace-preview/agent-continuation-brief.png"),
+                    full_page=True,
+                )
+                assert not errors
+            finally:
+                context.close()
     finally:
         for project in app.workspace.projects():
             app.workspace.stop(project["id"])
-        server.shutdown()
-        server.server_close()

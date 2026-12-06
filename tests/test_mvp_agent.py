@@ -5484,10 +5484,10 @@ def test_cancelled_action_writes_terminal_report(
     assert transcript[-1]["event"] == "campaign_cancelled"
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 @pytest.mark.skipif(
-    not has_bubblewrap()
-    or not (Path(__file__).resolve().parents[1] / ".runtime/warpx-cpu/bin/python").is_file(),
-    reason="bubblewrap or the optional WarpX runtime is unavailable",
+    not (Path(__file__).resolve().parents[1] / ".runtime/warpx-cpu/bin/python").is_file(),
+    reason="the optional WarpX runtime is unavailable",
 )
 def test_builtin_warpx_skill_executes_smoke_inside_sandbox(tmp_path: Path) -> None:
     skills, capabilities = discover_builtin_mvp_resources(Path(__file__).resolve().parents[1])
@@ -5760,10 +5760,10 @@ def test_builtin_opacity_skill_states_model_limits_without_campaign_science() ->
     assert descriptors["opacity"]["capability_names"] == ["optab-1.3.1"]
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 @pytest.mark.skipif(
-    not has_bubblewrap()
-    or not (Path(__file__).resolve().parents[1] / ".runtime/atomec-1.4.0/bin/python").is_file(),
-    reason="bubblewrap or the operator-supplied atoMEC runtime is unavailable",
+    not (Path(__file__).resolve().parents[1] / ".runtime/atomec-1.4.0/bin/python").is_file(),
+    reason="the operator-supplied atoMEC runtime is unavailable",
 )
 def test_builtin_atomec_skill_executes_neutral_smoke_inside_sandbox(tmp_path: Path) -> None:
     project_root = Path(__file__).resolve().parents[1]
@@ -5790,12 +5790,12 @@ def test_builtin_atomec_skill_executes_neutral_smoke_inside_sandbox(tmp_path: Pa
     assert observed["checks"]["completed"] is True
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 @pytest.mark.skipif(
-    not has_bubblewrap()
-    or not (
+    not (
         Path(__file__).resolve().parents[1] / ".runtime/singularity-eos-1.12.1/bin/python"
     ).is_file(),
-    reason="bubblewrap or the operator-supplied Singularity-EOS runtime is unavailable",
+    reason="the operator-supplied Singularity-EOS runtime is unavailable",
 )
 def test_builtin_singularity_eos_skill_executes_neutral_smoke_inside_sandbox(
     tmp_path: Path,
@@ -5839,13 +5839,13 @@ def test_flash_guided_commission_is_self_contained_and_nonevidentiary() -> None:
     assert operator["checks"]["scientific_evidence_eligible"] is False
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 @pytest.mark.skipif(
-    not has_bubblewrap()
-    or not (
+    not (
         Path(__file__).resolve().parents[1]
         / ".runtime/flash-island-coalescence-resistive-mhd-4.8/bin/flash4"
     ).is_file(),
-    reason="bubblewrap or the operator-supplied FLASH runtime is unavailable",
+    reason="the operator-supplied FLASH runtime is unavailable",
 )
 def test_builtin_flash_skill_executes_neutral_smoke_inside_sandbox(tmp_path: Path) -> None:
     project_root = Path(__file__).resolve().parents[1]
@@ -5883,13 +5883,13 @@ def test_builtin_flash_skill_executes_neutral_smoke_inside_sandbox(tmp_path: Pat
     assert observed["return_code"] == 0
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 @pytest.mark.skipif(
-    not has_bubblewrap()
-    or not (
+    not (
         (Path(__file__).resolve().parents[1] / ".runtime/warpx-cuda-openpmd/bin/python").is_file()
         and Path("/dev/dxg").exists()
     ),
-    reason="bubblewrap or the optional WSL CUDA/openPMD runtime is unavailable",
+    reason="the optional WSL CUDA/openPMD runtime is unavailable",
 )
 def test_builtin_warpx_cuda_openpmd_executes_inside_sandbox(
     tmp_path: Path,

@@ -8,7 +8,8 @@ import pytest
 from conjecture_solver.research_service import ResearchService, put
 from tests.test_research_oversight import judge_response, make, proposal
 
-ANCHOR = Path("demos/resistive_mhd_island_coalescence/guided_commission.json")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ANCHOR = REPO_ROOT / "demos/resistive_mhd_island_coalescence/guided_commission.json"
 
 
 def guided_service(tmp_path, monkeypatch):
@@ -95,9 +96,9 @@ def test_supplied_validation_cannot_masquerade_as_fresh_output(tmp_path):
 
 def test_non_evidence_annotation_reaches_review_without_metadata_rerun(tmp_path):
     from conjecture_solver.research_audit import output_findings
-    from tests.test_research_service import completed, service
+    from tests.test_research_service import completed, inline_execute, service
 
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     exp = completed(s)
     record = s._read("experiments", exp["id"])
     workspace = s.root / "experiments" / exp["id"] / "workspace"
@@ -136,7 +137,7 @@ def test_guided_study_launch_and_resume_in_each_mode(tmp_path, monkeypatch, mode
     caps = tmp_path / "caps"
     caps.mkdir()
     cap = json.loads(
-        Path("capabilities/flash-island-coalescence-resistive-mhd-4.8.json").read_text()
+        (REPO_ROOT / "capabilities/flash-island-coalescence-resistive-mhd-4.8.json").read_text()
     )
     cap.update(runtime_root="/usr", executable="bin/python3", identity_files=[], environment={})
     (caps / "flash.json").write_text(json.dumps(cap))
@@ -188,8 +189,9 @@ def test_guided_resume_rejects_changed_package(tmp_path, monkeypatch):
 
 
 def commission(s):
-    from tests.test_research_service import completed
+    from tests.test_research_service import completed, inline_execute
 
+    inline_execute(s)
     (s.work / "calc.py").write_text(
         "from pathlib import Path\n"
         'Path("result.json").write_text(\'{"checks":{"completed":true}}\')\n'

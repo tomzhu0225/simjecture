@@ -6,10 +6,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
-from conjecture_solver.adapters.base import JobState, NormalizedResult
+from conjecture_solver.adapters.base import JobState, NormalizedResult, RunPackage
 from conjecture_solver.adapters.warpx import (
     SubprocessWarpXScheduler,
     WarpXAdapter,
@@ -36,6 +39,40 @@ CALIBRATION_RESOLUTIONS = (
 )
 
 
+@dataclass(frozen=True)
+class _CalibrationSpec:
+    index: int
+    grid_cells: int
+    time_step_omega_pe: float
+    experiment_id: str
+    run: RunPackage
+
+
+def _parse_workers(raw: str) -> int:
+    if raw.strip().lower() == "auto":
+        return os.cpu_count() or 1
+    try:
+        parsed = int(raw)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"workers must be a non-negative integer or 'auto', got {raw!r}"
+        ) from error
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("workers must be >= 0 or 'auto'")
+    return (os.cpu_count() or 1) if parsed == 0 else parsed
+
+
+def _execute_calibration_spec(
+    adapter: WarpXAdapter,
+    spec: _CalibrationSpec,
+) -> tuple[int, NormalizedResult]:
+    job = adapter.submit(spec.run, idempotency_key=f"{spec.experiment_id}:submit")
+    status = adapter.monitor(job)
+    if status.state is not JobState.COMPLETED:
+        raise RuntimeError(f"calibration job did not complete: {status.model_dump()}")
+    return spec.index, adapter.normalize(adapter.retrieve(job))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--warpx-python", type=Path, default=Path(".runtime/warpx-cpu/bin/python"))
@@ -46,6 +83,12 @@ def main() -> int:
         "--output",
         type=Path,
         default=Path("artifacts/warpx_physics_qualification.json"),
+    )
+    parser.add_argument(
+        "--workers",
+        type=_parse_workers,
+        default=1,
+        help="Parallel calibration pair workers (default: 1; 0 or 'auto' uses CPU count)",
     )
     args = parser.parse_args()
     project_root = Path(__file__).resolve().parents[1]
@@ -64,13 +107,14 @@ def main() -> int:
             str(project_root / "scripts" / "run_warpx_pair.py"),
             "--warpx-python",
             str(warpx_python),
+            "--omp-threads",
+            "1",
         ),
         profile=unqualified_profile,
         timeout_seconds=300,
     )
     adapter = WarpXAdapter(scheduler)
-    normalized_results: list[NormalizedResult] = []
-    compile_run = None
+    specs: list[_CalibrationSpec] = []
     for (
         resolution_name,
         grid_cells,
@@ -94,16 +138,40 @@ def main() -> int:
                 experiment_id=f"warpx_calibration_{resolution_name}_seed_{seed}_v2",
             )
             run = adapter.compile_input(experiment)
-            if compile_run is None:
-                compile_run = run
-            job = adapter.submit(run, idempotency_key=f"{experiment.id}:submit")
-            status = adapter.monitor(job)
-            if status.state is not JobState.COMPLETED:
-                raise RuntimeError(f"calibration job did not complete: {status.model_dump()}")
-            normalized_results.append(adapter.normalize(adapter.retrieve(job)))
+            specs.append(
+                _CalibrationSpec(
+                    index=len(specs),
+                    grid_cells=grid_cells,
+                    time_step_omega_pe=time_step,
+                    experiment_id=experiment.id,
+                    run=run,
+                )
+            )
 
-    if compile_run is None:
+    if not specs:
         raise RuntimeError("calibration matrix is empty")
+    compile_run = specs[0].run
+    if args.workers <= 1:
+        normalized_results = [_execute_calibration_spec(adapter, spec)[1] for spec in specs]
+    else:
+        dispatch_specs = sorted(
+            specs,
+            key=lambda spec: (-(spec.grid_cells / spec.time_step_omega_pe), spec.index),
+        )
+        previous_omp = os.environ.get("OMP_NUM_THREADS")
+        os.environ["OMP_NUM_THREADS"] = "1"
+        try:
+            with ThreadPoolExecutor(max_workers=min(args.workers, len(dispatch_specs))) as pool:
+                indexed_results = list(
+                    pool.map(lambda spec: _execute_calibration_spec(adapter, spec), dispatch_specs)
+                )
+        finally:
+            if previous_omp is None:
+                os.environ.pop("OMP_NUM_THREADS", None)
+            else:
+                os.environ["OMP_NUM_THREADS"] = previous_omp
+        indexed_results.sort(key=lambda item: item[0])
+        normalized_results = [result for _, result in indexed_results]
     compile_record = qualify_warpx_picmi_compiler(
         compile_run,
         python_executable=warpx_python,
