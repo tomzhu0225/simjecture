@@ -213,11 +213,7 @@ def simulate(args):
             "warp_version": wp.__version__,
             "numpy_version": np.__version__,
         },
-        "scope": (
-            "2D isothermal weakly compressible hydrodynamics. "
-            "Runtime health and periodic statistics do not certify "
-            "grid/domain convergence or a research claim."
-        ),
+        "scope": "2D isothermal weakly compressible hydrodynamics (D2Q9 MRT-LBM / smooth PSM).",
     }
     if not all(checks.values()):
         raise ValueError("Numerical health checks failed")

@@ -13,9 +13,9 @@ below uses the local workspace. The [hosted trial](https://simjecture.com) suppl
 its configured model and compute and currently uses the `answer` completion
 policy; it can demonstrate recorded experiments and review of the original claim.
 
-The following study uses ordinary Python, NumPy and SciPy. No external simulation
-package is required. For the complete source-checkout recipe and the exact recorded
-operator input, see [the demo page](../demos/kepler-energy.md).
+This tutorial requires only Python, NumPy, and SciPy. No external simulation
+package is needed. For the complete source-checkout recipe and exact recorded
+input, see [the demo page](../demos/kepler-energy.md).
 
 ## Start with a testable question
 
@@ -30,9 +30,9 @@ Paste this into a conversation:
 > repair and commit its predictions before collecting fresh validation evidence.
 > Prepare a twenty-minute study with the repair completion policy.
 
-This is a finite, educational numerical question. The agent still has to implement
-and check its computations, choose its experiments, explain any repair and submit
-its evidence for independent review.
+This is a fast, self-contained benchmark. The agent implements and verifies the
+integrator, selects test cases, commits any repair, and submits its evidence for
+independent review.
 
 ## Review the brief and launch
 
@@ -41,10 +41,10 @@ Open **Autonomous study** and choose **Draft from this conversation**, or
 
 Before pressing **Start research**, check:
 
-- The original claim, finite case family, units and error definitions.
+- The original claim, finite case family, units, and error definitions.
 - The reference calculation and numerical controls the investigation needs.
-- **Minimal** mode and **When the claim holds, or a fixed version does** completion.
-- A wall budget permitted by your local resources and model allowance.
+- Completion policy set to **When the claim holds, or a fixed version does**.
+- A wall budget matching your local resources and model allowance.
 
 New browser briefs normally use **When the question is answered**, which can finish after a
 reviewed root falsification. Choose the repair policy explicitly for this tutorial.
@@ -59,8 +59,9 @@ requests. The worker can use its existing tools and change its plan; source and
 outputs used as evidence retain their recorded identities.
 
 When a candidate counterexample appears, inspect its energy and position errors
-at the same physical times. Then inspect the controls used to justify the
-reference. A plot alone does not establish that the antecedent was satisfied.
+at the same physical times alongside the reference controls. Confirm that relative
+energy error stayed below 0.001 before treating a position error above 0.01 as a
+counterexample.
 
 If the original claim is accepted as falsified, look for a committed replacement
 and **new experiment IDs** validating it. The rejected claim stays in the record.
@@ -76,10 +77,9 @@ Open the final narrative alongside the host-generated study ledger. Identify:
 3. Whether a replacement was committed before its validation runs.
 4. The domain, remaining limitations and reason the study stopped.
 
-A supported repair is conditional on its declared numerical scope. A study that
-runs out of time has partial findings, even when some individual experiments
-succeeded. You can [steer or continue the investigation](../how-to/continuation-steering.md)
-with a new question or budget while retaining the previous phase.
+From any completed or partial study, you can
+[steer or continue the investigation](../how-to/continuation-steering.md) with a
+revised question or fresh budget while preserving the previous phase.
 
 For other working styles, see [the workspace guide](research-workspace.md) and
 [headless studies](../how-to/headless-studies.md).

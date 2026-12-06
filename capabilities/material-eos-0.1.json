@@ -27,7 +27,7 @@
     "share/material_eos/tin.py"
   ],
   "manifest": {
-    "description": "Build explicit material EOS profiles and export thermodynamic tables; no opacity or automatic material qualification",
+    "description": "Versioned material EOS profile builder and thermodynamic table exporter (IONMIX4/FLASH)",
     "executable_kind": "python-material-eos",
     "name": "material-eos-0.1",
     "preflight_checks": [

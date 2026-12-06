@@ -14,9 +14,8 @@ relative to the installation directory are:
 | VBA help root | `Online Help/mergedProjects/VBA_3D` |
 
 Search the VBA help for `Solid`, `Pick`, `LocalModification`, `SAT`, `Plot`, and
-the native modeling object relevant to the requested operation. Consult the local
-manual; do not ship it with the skill. A successful API import does not prove that
-the frontend, model, or solver can run.
+the native modeling objects relevant to your operation. Consult the local
+manual rather than bundling it with the skill.
 
 Convert every WSL path used by native Python or VBA to a Windows path, including
 the project, output, script, and import paths. `wslpath -w` or Simjecture's
@@ -32,8 +31,8 @@ deadline in a native Windows supervisor. A timeout on the WSL caller alone does
 not stop its Windows descendants. No process may be left owning the project after
 the supervisor reports cleanup complete.
 
-Never use the LF MStatic submission command to inspect or run a project with a
-different solver. Geometry-only work does not require starting a solver.
+Use `simjecture cst submit` only for LF MStatic projects; geometry-only edits
+do not require starting a solver.
 
 ## Inventory shapes and identify faces
 
@@ -73,11 +72,10 @@ encoding failure; Unicode behavior varies by environment and release.
 
 ## Persist imports and edits
 
-For a new project, choose `DesignEnvironment.new_mws()` or `new_ems()` according
-to the intended physics, then explicitly define units, materials, components and
-native features in modeling history. Choose construction objects from the
-installed VBA help. A saved geometry project alone does not provide the ports,
-boundaries, mesh or solver setup of a complete simulation.
+For a new project, choose `DesignEnvironment.new_mws()` or `new_ems()` for the
+target physics, then define units, materials, components, and native features in
+modeling history (ports, boundaries, mesh, and solver setup are configured
+separately).
 
 `project.schematic.execute_vba_code("Sub Main()\n...\nEnd Sub")` executes a control
 macro. Use it for inventories, selection checks, exports, and screenshots.
@@ -102,9 +100,8 @@ Do not change an existing project's unit system merely to fit an example. Keep
 import dependencies alongside the output, or verify CST has retained everything
 needed before calling the project self-contained.
 
-An illustrative local-offset history body follows. Replace `target_name`,
-`validated_face_id`, and `offset_expression` with values derived from inspection;
-they are explanatory symbols, not CST globals:
+Example local-offset history body (substitute the inspected `target_name`,
+`validated_face_id`, and `offset_expression`):
 
 ```vb
 Pick.ClearAllPicks
@@ -129,11 +126,9 @@ a toroidal face can change its minor radius while adding connecting faces.
 
 ## Rebuild, save, reopen, and export
 
-CST 2024 exposes `model3d.full_history_rebuild(timeout=...)`. Check the method's
-behavior for the installed release, allow a bounded operation, and inspect the
-result and errors. A control macro using `Rebuild()` can also check a rebuild;
-raise or record a failure if it returns false. Never accept a merely visible
-cached solid as proof that its complete construction history works.
+CST 2024 exposes `model3d.full_history_rebuild(timeout=...)`. Run a full
+rebuild (or check `Rebuild()` in a control macro) and verify no errors occur so
+the construction history matches the visible geometry.
 
 Save explicitly with
 `project.save(new_windows_path, include_results=False, allow_overwrite=False)`
@@ -155,8 +150,7 @@ End With
 
 For a model-view image, select the model tree, choose a view with
 `Plot.RestoreView`, call `Plot.ZoomToStructure`, and use
-`Plot.ExportImage(filename, width, height)`. A whole-ring perspective can hide a
-small profile defect; it complements the full section rather than replacing it.
+`Plot.ExportImage(filename, width, height)` alongside full cross-section plots.
 
 Finally compare the source inventory/hashes again, close the created projects and
 frontend, and confirm the owned processes exited while pre-existing sessions

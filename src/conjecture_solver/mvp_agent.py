@@ -4902,7 +4902,7 @@ software.
         if non_root_open:
             notes.append("open non-root claims remain at finish: " + ", ".join(non_root_open))
         elif "claim_root" in open_ids:
-            notes.append("claim_root remains open at finish; child claims may still bound the root")
+            notes.append("claim_root is still open; see child claims for narrowed results.")
         else:
             notes.append("all registered claims are closed")
         closed_without_evidence = [
@@ -4923,14 +4923,14 @@ software.
         ]
         if supported_without_evidence:
             notes.append(
-                "supported claims without evidence links (audit risk): "
+                "Supported claims missing linked evidence: "
                 + ", ".join(supported_without_evidence)
             )
         if status == "completed" and non_root_open:
-            notes.append("completed with open claims; dispositions are not fully resolved")
+            notes.append("Completed with open claims remaining.")
         if closed_ids:
-            notes.append(f"closed_claim_count={len(closed_ids)}")
-        notes.append(f"open_claim_count={len(open_ids)}")
+            notes.append(f"Closed claims: {len(closed_ids)}")
+        notes.append(f"Open claims: {len(open_ids)}")
         return tuple(notes)
 
     def _write_report(
@@ -4995,7 +4995,7 @@ software.
                 stage=MVPLoopStage.COMPLETE,
                 role=(prior_loop.role if prior_loop is not None else MVPResearchRole.JUDGE),
                 active_claim_id=active_claim_id,
-                detail="Campaign completed with a bounded auditable conclusion.",
+                detail="Campaign completed.",
                 iteration=iterations,
                 status="completed",
             )
@@ -5315,9 +5315,8 @@ software.
             return self._write_report(
                 status="provider_failed",
                 final_answer=(
-                    "The campaign stopped because the model provider exhausted its "
-                    f"bounded cross-route recovery budget. {error} Partial state was "
-                    "preserved and no provider failure is scientific evidence."
+                    f"Stopped after repeated model provider failures: {error}. "
+                    "Partial state was saved."
                 ),
                 iterations=iterations,
                 started_at=started_at,
@@ -5351,24 +5350,22 @@ software.
             return self._write_report(
                 status="cancelled",
                 final_answer=(
-                    "The campaign was cancelled. Partial transcript and workspace "
-                    "artifacts were preserved and are not scientific evidence."
+                    "Campaign cancelled. Partial transcripts and workspace files were saved."
                 ),
                 iterations=iterations,
                 started_at=started_at,
                 elapsed=elapsed_seconds(),
             )
         exhausted = (
-            "wall-time envelope"
+            "wall-time limit"
             if self.config.max_iterations is None
-            else "iteration or wall-time envelope"
+            else "iteration or wall-time limit"
         )
         return self._write_report(
             status="budget_exhausted",
             final_answer=(
-                f"The MVP agent exhausted its {exhausted} before returning a bounded "
-                "conclusion. Inspect transcript.jsonl and the workspace artifacts for "
-                "its partial work."
+                f"Stopped at the {exhausted} before reaching a conclusion. "
+                "Partial work is in transcript.jsonl and workspace/."
             ),
             iterations=iterations,
             started_at=started_at,

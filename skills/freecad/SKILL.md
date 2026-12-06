@@ -5,13 +5,11 @@ description: Create and edit parametric CAD, perform solid Boolean operations, a
 
 # FreeCAD
 
-The `freecad-1.1.3` capability runs Python with `FreeCAD` and `Part` available.
-Use ordinary FreeCAD APIs and user-authored scripts through `lab.run`. The
-runtime supports general CAD work; no coil geometry or FEM topology is assumed.
-Install with `simjecture install freecad`; check with
-`simjecture doctor --profile freecad`. The managed Conda environment supplies
-FreeCAD's matching Python and native libraries; do not import its extensions
-into the application's unrelated Python interpreter.
+The `freecad-1.1.3` capability runs Python with `FreeCAD` and `Part` available
+for general headless CAD scripts through `lab.run`. Install with
+`simjecture install freecad`; check with `simjecture doctor --profile freecad`.
+The managed Conda environment bundles FreeCAD's matching Python and native
+libraries; run FreeCAD scripts with that capability interpreter.
 
 ```python
 import FreeCAD as App
@@ -32,6 +30,5 @@ batch job unless a display and GUI application were explicitly arranged. Save
 exchange, not the original sketch/feature history.
 
 Read [geometry handoff](references/geometry-handoff.md) when passing CAD to Gmsh
-or a solver. The bundled `examples/health_check.py` checks a Boolean solid and
-STEP round trip with volume and dimensions. FreeCAD was added after the local
-coil study; those original cuts were made through Gmsh/OpenCASCADE, not FreeCAD.
+or a solver. The bundled `examples/health_check.py` verifies a Boolean solid and
+STEP round trip against expected volume and dimensions.

@@ -1,6 +1,6 @@
 # Run experiments on local and SSH workers
 
-Execution pools extend minimal-mode studies with local and SSH numerical
+Execution pools extend autonomous studies with local and SSH numerical
 workers. Install the current stable workspace or matching Python package on the
 coordinator.
 
@@ -11,7 +11,7 @@ provider key, web server or copy of the research supervisor. Local and SSH worke
 share the same versioned execution protocol and numerical launcher.
 
 New solver builds can be registered during a study without re-preparing its frozen
-worker. Add a separately named descriptor in an existing worker capability directory,
+worker. Add a separately named descriptor in an existing worker tool directory,
 then call `lab.register_capability("new-build", machine="node-a")`. Use its returned
 machine-scoped name for experiments and methods review. The host verifies original
 instrument hashes and worker identity before appending it. See
@@ -35,28 +35,25 @@ instrument hashes and worker identity before appending it. See
    Debian/Ubuntu hosts can install the missing execution dependency. Other hosts
    show an actionable setup error when installation needs additional privileges.
 3. **Advanced settings** are optional. Override the display name, directory,
-   resource budget, GPU IDs, execution environment, key path or instrument
-   directories. Blank resource fields mean automatic detection; `none` in GPU IDs
-   explicitly chooses CPU-only execution. Existing manual installations retain
-   their paths and budgets when you edit settings.
-4. Machine cards show **Online**, **Offline**, **Preparing**, setup errors or stale
-   checks, plus resource budgets, active jobs and the last-check age. The server
-   sends lightweight heartbeats every **30 seconds**, even when no browser is open.
-   Heartbeats do not launch numerical jobs or rehash solver installations. Refresh
-   checks availability immediately. A study launch still performs its full checks.
+   resource budget, GPU IDs, execution environment, key path, or tool
+   directories. Blank resource fields use automatic detection; `none` in GPU IDs
+   selects CPU-only execution. Existing manual installations keep their paths and
+   budgets when you edit settings.
+4. Machine cards show **Online**, **Offline**, **Preparing**, setup errors, or stale
+   checks, plus resource budgets, active jobs, and last-check age. The server
+   sends lightweight heartbeats every **30 seconds** without launching numerical
+   jobs or rehashing solvers. Click refresh for an immediate check; study launch
+   runs full readiness checks.
 5. **Prepare with agent** opens a setup conversation with the registered machine
-   selected. Choose your agent/model and send the prepared request. The agent can
-   inspect the host, prepare the managed worker, run recorded SSH setup commands,
-   and register actual instrument descriptor directories using the saved connection.
-   Passwords are not placed in its prompt or tool arguments. Native CLI agents use
-   the same workspace Python bridge. Scientific solvers, source views and tables
-   must be registered on the worker; worker preparation does not download FLASH or
-   copy licensed tables between machines. The worker account needs read/traverse
-   access to every registered runtime and mount.
-6. In **Autonomous study**, select the prepared workers under **Experiment
-   machines**. Use minimal mode. **Add this computer** provides a managed local
-   worker with one click. An empty study selection retains the existing local
-   execution path. Machine **Jobs** shows readable receipts and cancellation controls.
+   selected. The agent can inspect the host, prepare the managed worker, run
+   recorded SSH setup commands, and register tool directories using the saved
+   connection without placing passwords in prompts or tool arguments. Licensed
+   solvers (such as FLASH) and private tables must be staged on the worker with
+   read/traverse access for the worker account.
+6. In **Autonomous study**, select prepared workers under **Experiment machines**
+   (or click **Add this computer** for a managed local worker). Leaving the
+   selection empty uses the default local execution path. Machine **Jobs** shows
+   receipts and cancellation controls.
 
 Basic onboarding enrolls a new host key into a private, coordinator-managed
 `known_hosts` file on first connection; subsequent key changes are rejected.
@@ -105,7 +102,7 @@ simjecture machines --registry ./machines status node-a
 
 simjecture study --campaign ./runs/parallel-study \
   --hypothesis-file hypothesis.txt --instructions-file instructions.md \
-  --mode minimal --backend builtin --model YOUR_MODEL \
+  --backend builtin --model YOUR_MODEL \
   --provider-config /private/provider.json --wall-seconds 3600 \
   --machine-registry ./machines --machine node-a --machine node-b
 ```
@@ -163,11 +160,11 @@ subprocess.run([
 
 Request `resources={"cpus": 16, "memory_mb": 49152, "gpus": 0}` for that example.
 The helper supplies the reserved localhost slots and rejects excess ranks rather
-than oversubscribing. It covers single-node Open MPI, not distributed MPI or other
-MPI implementations. A successful one-rank smoke test does not qualify a 16-rank
-launch: commission the exact worker, rank count, runtime and input bundle.
+than oversubscribing. It supports single-node Open MPI; commission the target
+worker, rank count, runtime, and input bundle directly rather than extrapolating
+from a single-rank smoke test.
 
-Source and dependency views are read-only. Inspect them through the bounded helper:
+Source and dependency views are read-only and inspectable via `lab.read_instrument`:
 
 ```python
 lab.read_instrument(capability="flash--at-node-a", root="runtime", path=".")
@@ -210,114 +207,82 @@ lab.fetch_remote(experiment=analysis["id"], path="figure.png")
 ```
 
 The source experiment must belong to this study and have a recorded terminal
-artifact index. The host freezes its worker, job, path, SHA256 and size, and selects
-that worker for the follow-up job. Before execution the worker copies and verifies
-the data locally into an independent input file; there is no coordinator round trip
-or shared writable hard link. Missing or changed data fail staging. Destination
-names must be separate from source, other inputs and outputs. Cross-worker inputs
-or capabilities are rejected; this interface does not implicitly migrate data.
-Workers must advertise `artifact_inputs`; prepare a capable worker for a new study
-if an older frozen worker lacks it.
+artifact index. The host binds its worker, job, path, SHA256, and size, and
+schedules the follow-up job on that worker. Before execution the worker copies
+and hash-verifies the file locally without a coordinator round trip or shared
+writable hard link. Cross-worker inputs or capabilities are rejected (data is not
+implicitly migrated), and destination names must not collide with other inputs or
+outputs.
 
-`remote_inputs` is also accepted by `lab.run`, `lab.method` and `lab.commit`.
-References participate in source-bound qualification and prospective commitments,
-so changing a referenced dataset requires a matching method review. `lab.analyze`
-remains exploratory. Fetch compact validation documents before methods review and
-compact evidence documents before claim review. Review packets distinguish readable
-documents from remote, uninspected raw data. Fetch relevant code/configuration
-dependencies for source inspection; recorded hashes alone never qualify a method
-or approve a scientific claim.
+`remote_inputs` is also accepted by `lab.run`, `lab.method`, and `lab.commit`,
+participating in source-bound qualification so changing a referenced dataset
+requires a matching method review (`lab.analyze` stays exploratory). Fetch
+compact validation and evidence documents—along with relevant code or config
+dependencies—before methods or claim review so reviewers can inspect them
+directly.
 
-Retained remote data remain charged after a job finishes. The logical study allowance
-uses the larger of the local cache and the recorded remote footprint for each job,
-plus active reservations. Caching a replica does not charge it twice; a downstream
-job's independent staged copy has its own charge. Physical free space on both hosts
-still matters. An explicit fetch failure leaves computation terminal and allows a
-later retry; successful cache publication requires a full SHA256 check.
+Retained remote outputs count against the study's logical storage allowance
+(taking the larger of local cache and recorded remote size per job, plus active
+reservations; caching locally is not double-charged, while downstream staged
+copies have their own charge). A failed fetch leaves the job terminal for later
+retry, and cache publication verifies the full SHA256.
 
-### Legacy collection and transfer recovery
+### Eager collection and transfer recovery
 
-`--artifact-policy eager` retains automatic import of declared outputs, input
-programs and small text diagnostics. Existing study manifests without a policy
-keep this behavior on resume. Policy is immutable within a study; changing it requires
-a new study. In eager mode large explicitly declared outputs are transferred too.
-Artifact retrieval uses one bounded stream of the worker's existing fetch operation,
-so older workers remain compatible. A stalled stream times out after 60 seconds
-without a complete chunk; retries resume an identity-bound partial file. A complete
-file becomes visible only after its full SHA256 matches the terminal worker receipt.
-Partial data consume the same workspace storage allowance and can remain after an
-interrupted transfer. Once a terminal worker receipt is observed, a temporary
-transport failure does not turn that completed job into a timed-out simulation.
-In eager mode, automatic collection stops at the study wall deadline: the observed remote terminal
-status and partial file remain, and automatic retries resume after a budget extension.
-A cancellation during collection stops the stream and retains the partial and remote
-terminal status; automatic retries remain disabled for that cancelled collection.
-An explicit fetch of a recorded artifact from a terminal worker, including deferred
-or cancelled collection, does not inherit an expired study deadline. Fetching one
-file does not finish deferred eager collection or approve a scientific claim. No numerical job is resubmitted. These checks do not guarantee a
-particular throughput on an untested connection.
+Pass `--artifact-policy eager` to automatically import declared outputs, input
+programs, and small text diagnostics after each job (policy is fixed per study).
+Transfers stream incrementally with a 60-second stall timeout, resuming partial
+files by identity and exposing a file only after its full SHA256 matches the
+worker receipt. Once a terminal worker receipt is recorded, transient transport
+failures do not convert the job into a timeout. In eager mode, automatic
+collection pauses at the study wall deadline (resuming after a budget extension)
+or on cancellation; explicit `lab.fetch_remote` calls still work afterward.
 
-On filesystems with unstable directory inodes, the operator can provide a
-`.simjecture-source-manifest.json` inside a reference dependency root. It maps
-declared source paths to SHA256 hashes. The harness verifies every listed file's
-bytes and uses the manifest content as identity instead of device/inode numbers.
-Keep the manifest and reference root protected by host permissions. It covers the
-listed files, not unlisted additions. Symlink escapes, changed bytes and malformed
-hashes fail validation. Introducing it changes the capability identity: qualify a
-new phase/profile rather than changing an existing frozen study. Legacy references
-without it retain their existing identity semantics.
+### Unstable-inode filesystems
+
+On filesystems with unstable directory inodes, place a
+`.simjecture-source-manifest.json` mapping declared source paths to SHA256 hashes
+inside a reference dependency root. The harness verifies listed files by content
+hash instead of device/inode numbers and rejects symlink escapes, modified bytes,
+or malformed hashes. Adding a manifest changes capability identity, so adopt it
+in a new study phase rather than inside a frozen study.
 
 ## Recovery, deadlines and boundaries
 
 Job identity includes a persistent study UUID and the frozen experiment request.
-Lost upload/submission replies replay the same job. A coordinator restart reattaches
-to its detached worker process. An unreachable SSH transport remains distinct from
-an experiment failure; restored credentials or connections recover the existing job.
+Lost upload/submission replies replay the same job, and a coordinator restart
+reattaches to detached worker processes. Unreachable SSH transport stays distinct
+from experiment failure, recovering automatically once connectivity returns.
 
-Queueing and network waits count against the original absolute study deadline.
-Workers enforce that deadline without the coordinator. If it expires while SSH is
-unreachable, the coordinator records an unconfirmed stop rather than claiming a
-verified cancellation. Explicit cancellation terminates recorded descendants and
-retains reservations while stopping is unconfirmed. A worker crash produces an
-interrupted receipt; a reboot does not silently rerun the same job.
+Queueing and network waits count against the study wall deadline, which workers
+enforce independently. If the deadline expires while SSH is unreachable, the
+coordinator records an unconfirmed stop. Cancellation terminates recorded
+descendants and holds reservations until confirmed. A worker crash produces an
+interrupted receipt without silently rerunning the job.
 
-Worker code, configuration, identity and runtime hashes are frozen for the phase.
-Keep old worker program generations and job directories for retrieval. Drain active
-jobs before changing worker configuration; changing routing requires draining active
-studies. Renewing authentication does not change experiment identity. Use a new phase
-to select changed workers or instruments.
+Worker code, configuration, and runtime hashes are frozen for the phase—keep old
+worker directories for retrieval and drain active jobs before changing worker
+configuration. Renewing credentials does not change experiment identity.
 
-Restricted GPU containers may require explicit `proot-cooperative` selection. It
-provides filesystem views and execution limits, but no kernel or network isolation;
-use trusted workers and programs. Native agent tools remain available on the
-coordinator. This feature currently covers minimal-mode numerical experiments;
-interactive chat simulations, remote agent hosting and Slurm submission are separate
-paths.
+### Cooperative backends on restricted workers
 
-For a trusted host where PRoot interferes with MPI, **Machines → Settings → Advanced
-settings → Experiment environment → Native process** explicitly selects
-`process-cooperative`. This runs under the unprivileged worker account with host
-filesystem and network access. It retains frozen-input checks, deadlines, sampled
-aggregate RSS limits and receipts, but supplies no OS isolation. Registered runtime
-and source files need host permissions to remain read-only. Automatic detection does
-not select this backend. See [restricted hosts](restricted-containers.md).
+For restricted containers or hosts where PRoot interferes with MPI, you can
+configure `proot-cooperative` or **Native process** (`process-cooperative`) in
+**Machines → Settings → Advanced settings → Experiment environment** (neither is
+an OS security sandbox; see [restricted hosts](restricted-containers.md) for
+trust boundaries and resource limits).
 
-Earlier studies retain their frozen backend and worker configuration when
-the coordinator is upgraded.
-
-Create a separate machine profile and worker root when changing an execution
-backend that old studies have frozen. Keep the original profile and program generation
-for retrieval. Profiles for the same SSH address/port share physical capacity: a study
-cannot select both, and an active reservation on either prevents allocating through
-the alternative. DNS aliases are not resolved into one physical-host identity.
+Create a separate machine profile and worker root when switching execution
+backends so older studies keep their frozen setup. Profiles pointing to the same
+SSH host/port share physical capacity and cannot be selected together in one
+study.
 
 ## Relationship to Simote
 
-Simote and Simjecture remain independently usable. This pool uses ordinary OpenSSH
-and can run from a coordinator deployed by Simote. It does not require a master/slave
-Simote installation or a second research scheduler. Existing Simote agent-role and
-Slurm integrations remain separate; this change does not add a Simote profile importer
-or a Slurm worker adapter. See [Simote agent roles](simote-agent-roles.md).
+SSH worker pools use standard OpenSSH and work independently of Simote (they can
+run from a coordinator deployed by Simote without requiring a Simote scheduler or
+Slurm adapter). For historical documentation on the archived Simote agent-role
+integration (removed in v0.6.3), see [Simote agent roles](simote-agent-roles.md).
 
-See the [two-host acceptance record](../testing/ssh-workers-acceptance.md) for the
-actual numerical, solver, recovery and interface checks.
+See the [two-host acceptance record](../testing/ssh-workers-acceptance.md) for
+measured numerical, solver, recovery, and interface checks.

@@ -6,29 +6,28 @@ they should not silently prevent a feasible investigation.
 
 ## Defaults
 
-New minimal studies have no fixed worker action count and no automatic five-minute
-worker interruption. The director can review a long-running turn concurrently, using
-a separate process and context. Its verdict returns to the main supervisor for
-validation and application. Director usage remains part of campaign accounting.
+New studies have no fixed worker action count and no automatic five-minute
+worker interruption. The director can review a long-running turn concurrently in
+a separate process and context, returning its decision to the main supervisor for
+validation and application. Director usage is included in campaign accounting.
 
-The host still handles explicit review handoffs, replans, pauses, cancellation,
-inactivity and the authorized deadline. It also keeps the protected reporting phase.
-Removing a periodic interruption does not remove those controls.
+The host enforces review handoffs, replans, pauses, cancellation, inactivity
+timeouts, the campaign deadline, and the protected reporting phase.
 
 A new director replan can interrupt an older worker turn. The successor gets time
-to acknowledge that replan with a recorded plan or reasoned challenge. The pending
-response still gates experiments; it must not repeatedly interrupt its own response turn.
+to acknowledge that replan with a recorded plan or reasoned challenge; the pending
+response gates new experiments without interrupting its own response turn.
 
-| Setting | Default | Effect of an explicit value |
+| Setting | Default | Effect when set |
 |---|---|---|
-| `worker_action_limit` | `null` | End a built-in API turn after that many actions; preserve an incomplete checkpoint. |
-| `worker_checkpoint_seconds` | `null` | Apply an explicit absolute worker-turn timeout. It can interrupt a request; use only when needed. |
-| `review_seconds` | `null` | Use this allowance for director and independent review calls, within the remaining campaign/finalization budget. |
+| `worker_action_limit` | `null` | End a built-in API turn after that many actions and save a checkpoint. |
+| `worker_checkpoint_seconds` | `null` | Set a hard wall-time cap per worker turn (may interrupt in-flight requests). |
+| `review_seconds` | `null` | Set the timeout for director and independent review calls within the remaining campaign budget. |
 
-With `review_seconds: null`, an existing study retains its recorded director allowance;
-otherwise the normal turn allowance applies (the study CLI defaults to 600 seconds).
-An older saved director policy can therefore still specify 120 seconds. Set an explicit
-larger allowance to change it. The optional journal synthesizer keeps its smaller budget.
+With `review_seconds: null`, an existing study keeps its recorded director allowance;
+otherwise the turn allowance applies (the study CLI defaults to 600 seconds). Older
+studies with a saved 120-second director policy keep that value unless you raise
+`review_seconds`. The optional journal synthesizer keeps its own smaller budget.
 
 Changes apply to subsequent calls. A currently running model request keeps its existing
 settings. The scientific hypothesis, acceptance rules, experiment timeouts and total
@@ -67,84 +66,65 @@ simjecture study limits --campaign /path/to/study \
   --limits-file limits.json --reason "Allow time to inspect the complete diagnostic"
 ```
 
-Omitted fields retain their current values; explicit `null` clears an override. Invalid
-updates are rejected before persistence. The latest policy is in `operating_limits.json`;
-individual changes, reasons and actors are retained under `operating_limit_changes/`.
-Resume uses this policy without rewriting the original launch contract.
+Omitted fields keep their current values; setting `null` clears an override. Invalid
+updates are rejected before persistence. The active policy is stored in
+`operating_limits.json`, with change history under `operating_limit_changes/`.
+Resume loads this policy without modifying the original launch contract.
 
-The director can return an `operating_limits` change in its structured decision. The
-host records it separately from scientific acceptance. This authority cannot grant
-additional campaign time or waive resource reservations. Storage increases retain
-their separate explicit delegation policy.
+The director can return an `operating_limits` update in its decision without
+changing campaign deadlines, resource reservations, or storage delegation policies.
 
-A private profile's explicit `action_limit` still applies when the study does not
-override it. Clear that profile setting as well to rely solely on the campaign budget.
+If a private provider profile sets `action_limit`, that value applies unless
+overridden at the study level. Clear it in the profile to rely solely on the
+campaign deadline.
 
 ## Model-provider budgets
 
-Both the shared built-in API adapter and the public service now omit `max_tokens`
-unless the operator sets an explicit value. Provider defaults and provider limits
-still apply; this is not unlimited inference.
+Both the built-in API adapter and the hosted service omit `max_tokens` by default
+so provider defaults apply. Private API profiles can set `max_tokens`,
+`action_limit`, and `request_timeout_seconds`; hosted profiles also support
+role-specific overrides such as `reviewer_max_tokens` and `researcher_max_tokens`.
 
-Private API profiles can set a positive integer `max_tokens`, an optional positive
-`action_limit`, and a positive finite `request_timeout_seconds`. Public profiles also
-support role-specific output overrides such as `reviewer_max_tokens` and
-`researcher_max_tokens`. Those are deliberate operator allowances, not model defaults.
+The built-in request watchdog follows the turn budget unless overridden; interactive
+work and hosted requests default to a 600-second watchdog. Native CLIs follow their
+own transport settings. The supervisor's inactivity timeout is configured separately
+with `--turn-seconds`.
 
-The built-in request watchdog follows the supplied turn budget unless overridden;
-unbounded interactive work uses a 600-second request watchdog. Public requests use
-600 seconds by default. Native CLIs retain their own provider transport behavior.
-The supervisor's inactivity allowance is separate and remains configurable through
-`--turn-seconds`.
+Provider failures return to the supervisor's recovery path after a single SDK retry.
+A failed reconnect before new work preserves the previous turn's receipts and
+transport context. On resume, any orphaned director process is stopped and its
+usage recorded before continuing.
 
-Provider failures return to the supervisor's recovery path after the SDK's single
-retry, rather than starting hidden library retries or an unlimited model action loop.
-A failed reconnect before any new work preserves the previous turn's saved receipts
-and private transport context. On controller resume, a verified orphaned director
-process is stopped and its known or missing usage recorded; its stale verdict is not
-applied.
+An empty or truncated reviewer response is treated as a retryable error rather than
+approval, and review retries preserve the provider's reasoning mode.
 
-An empty or truncated reviewer response never counts as approval. Retrying a review
-preserves the provider's reasoning mode; the harness no longer silently turns off
-DeepSeek thinking for the second attempt.
+## Complete evidence and paged review
 
-## Complete evidence, bounded views
+Large source files and result documents are stored in a content-addressed
+`review_objects/` directory with their SHA256 hashes. Small files appear inline in
+review packets, while large files appear as object references so reviewers receive
+an index to the complete record without exceeding prompt-size limits. Acceptance
+hashes bind to the full packet, and reviewers fetch referenced objects on demand.
 
-Large source files and result documents no longer fail review submission simply
-because they exceed 128/256 KiB. Relevant complete files are retained in a
-content-addressed `review_objects/` store, with their original SHA256 identities.
-Small files can appear inline; large ones have explicit references. When a review
-packet is large, the model receives an index into its complete retained form.
+Built-in API reviewers use the read-only `read_review_asset` tool, which accepts an
+object SHA256, optional JSON path, and byte offset, returning `next_offset` for
+paging. It cannot write files, run commands, or read credential files. Native
+reviewers use their own read-only file tools against the study's object store.
 
-The acceptance hash remains bound to the authoritative packet, not its prompt-sized
-view. Hashes establish identity, not scientific correctness. Referenced contents are
-uninspected until the reviewer reads them; missing inline content is not evidence of
-absence or validity.
-
-Built-in API reviewers receive a read-only `read_review_asset` tool. It accepts an
-object SHA256, an optional deterministic JSON path and a byte offset, and returns
-`next_offset` for further pages. It cannot write files, execute commands, or read a
-provider credential file. Native reviewers use their existing read-only file tools;
-the prompt supplies the study's object-store location.
-
-Worker file, skill and instrument readers also support offsets. Webpage fetches expose
-the next byte offset. These page sizes bound individual messages without making the
-rest of a file inaccessible. Remote source paging requires a worker version that
-implements the offset argument.
+Worker file, skill, and instrument readers also support byte offsets, and webpage
+fetches return `next_offset` for incremental reading. Remote source paging requires
+a worker version that supports the offset argument.
 
 ## Console logs and downloads
 
-Managed interactive commands and simulations no longer fail merely because console
-output reaches 64 MiB. The controller compresses completed log segments and keeps a
-bounded live `output.log`. **Complete console logs** in the run's output panel provides
-the retained files. Storage errors still fail explicitly; rotation does not grant disk
-space or silently discard diagnostics.
+Managed interactive commands and simulations rotate and compress completed console
+log segments while keeping a compact live `output.log`. Open **Complete console
+logs** in the run's output panel to inspect or download the full log history.
 
-Headless API terminal commands also retain complete console logs and return their
-location alongside a bounded excerpt. Large local artifact downloads are streamed;
-the previous 64 MiB delivery ceiling no longer applies. Inline figure previews retain
-their size guard. Upload quotas, public broker limits and scientific experiment
-storage reservations remain separate.
+Headless API commands also retain complete console logs alongside a short excerpt.
+Large local artifact downloads stream directly from disk, while inline figure
+previews stay size-capped for browser responsiveness. Upload quotas, hosted broker
+limits, and experiment storage reservations are configured separately.
 
-For the preceding source audit, including classic/DSH and public-hosting boundaries,
-see [Default limits and their purpose](../reference/default-limits.md).
+For the complete table of effective defaults and hosted limits, see
+[Default limits and their purpose](../reference/default-limits.md).

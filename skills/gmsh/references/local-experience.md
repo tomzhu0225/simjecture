@@ -1,51 +1,52 @@
-# Lessons from local CAD and meshing work
+# CAD import and meshing guidelines
 
-- Inspect imported bounding boxes and units before meshing. A meter/millimeter
-  mistake propagates into resistance, field strengths, volume integrals and
-  circuit parameters. For the tested SI route, set
+- **Verify imported units and bounding boxes.** A meter/millimeter mismatch
+  propagates into resistance, field strengths, volume integrals, and circuit
+  parameters. For SI workflows, set
   `gmsh.option.setString("Geometry.OCCTargetUnit", "M")` before STEP import,
-  then verify the resulting bounds. Store the conversion in the script.
-- With OpenCASCADE, synchronize after edits. Boolean cuts/fragments can replace
-  entity tags. Use returned entity mappings, geometric locations or other
-  explicit selection criteria to rebuild physical groups after the operation.
-- Fragment touching volumes when a conformal material interface is needed. For
-  a continuous conductor, check face connectivity after meshing; sharing only a
-  vertex or edge is insufficient. Other models may intentionally have separate
-  components, so one connected component is not a universal mesh requirement.
-- Retain all material volumes, air regions and named boundary groups needed by
-  the solver. Check the exported mesh rather than assuming the in-memory CAD
-  physical groups survived format conversion. Physical and elementary entity
-  tags are different; Elmer body numbering can differ again.
-- In the local load model, a broad fine-size box refined much more air than the
-  physics needed. Separate refinement regions near the coil and shell, with a
-  shorter transition, greatly reduced element count. Count elements by body and
-  inspect the air mesh before concluding that hardware RAM is the limitation.
-- Cutting lower hardware helped, but the driven and return faces still had to
-  form meaningful ports. Save cut location, retained parts and face selections.
-  Check cut-location and outer-domain sensitivity independently of local mesh
-  refinement; a smaller mesh can still represent the wrong boundary problem.
-- Save a geometry BREP, generated mesh, script parameters, source CAD hashes,
-  physical-group map and basic quality statistics. Mesh-size targets are not
-  exact edge-length guarantees; evaluate the actual mesh and relevant outputs.
+  verify the imported bounds, and keep the conversion in the script.
+- **Synchronize and rebuild physical groups after OpenCASCADE edits.** Boolean
+  cuts and fragments can reassign entity tags. Call `gmsh.model.occ.synchronize()`
+  and rebuild physical groups using returned entity mappings or geometric
+  selectors.
+- **Fragment touching volumes for conformal interfaces.** When adjacent regions
+  must share mesh faces (e.g., continuous conductors), fragment them and verify
+  face connectivity after meshing; sharing only edges or vertices leaves
+  disconnected regions.
+- **Check exported physical groups.** Retain all required material volumes, air
+  regions, and boundary surfaces, and inspect the written mesh file to verify
+  group tags survived format export (elementary tags, physical tags, and Elmer
+  body numbers are distinct).
+- **Localize mesh refinement.** Use targeted refinement regions around active
+  features with short transition zones instead of a single broad fine box that
+  over-meshes surrounding air. Count elements per body to locate memory cost.
+- **Check domain cuts and port surfaces.** Keep enough lead-in geometry for
+  clean terminal/port faces, record cut locations and retained parts, and test
+  sensitivity to cut placement and outer-domain size separately from local mesh
+  refinement.
+- **Save mesh provenance and quality metrics.** Record the BREP geometry,
+  generated mesh, script parameters, source CAD hashes, physical-group map, and
+  element quality statistics (check actual edge lengths and Jacobians rather
+  than relying on size targets alone).
 
-For the tested ElmerGrid route, use `Mesh.MshFileVersion = 2.2` and
-`ElmerGrid 14 2 load.msh -out mesh`. This is a known interoperability path,
-not a restriction on Gmsh. Check your solver's supported format and element
-orders when choosing another route. Native Gmsh choices remain available.
+## ElmerGrid export and headless runtime
 
-OpenCASCADE is Gmsh's CAD kernel; it is not a separate Simjecture tool entry.
-On a headless Linux host, a missing `libGLU.so.1` can prevent even importing
-Gmsh. The managed installer supplies it without changing system packages.
+For ElmerGrid, export MSH 2.2 (`Mesh.MshFileVersion = 2.2`) and run
+`ElmerGrid 14 2 load.msh -out mesh` (other solvers can use their preferred
+native Gmsh format and element order).
 
-For a changed current path, validate intended contact and unintended interference
-separately. In the Qin-1 extension, blindly reflecting a feed intersected other
-hardware; the accepted version required a new clearance hole and mount. Record
-fixture changes alongside winding parameters. Rebuild tags after those Boolean
-operations, then check the resulting conductor connectivity and port surfaces.
-A geometrically valid part can still violate an electrical design criterion.
+OpenCASCADE is built into Gmsh. On headless Linux systems, `libGLU.so.1` is
+required to import `gmsh`; `simjecture install gmsh` bundles it inside the
+managed runtime.
 
-Bind each generated mesh to the actual CAD hashes and geometry parameters used.
-When exporting material labels to a Cartesian downstream model, state how a cell
-is classified: a cell with one solid corner is not the same as an exact solid
-volume fraction or a particle-surface intersection. Keep that distinction in
-later overlap and boundary diagnostics.
+## Checking clearances and downstream sampling
+
+After modifying or mirroring CAD features, check both intended electrical
+contacts and unintended solid interferences (adding clearance holes or mounts
+as needed), rebuild tags after Boolean updates, and verify conductor
+connectivity and port faces.
+
+Bind each mesh to its source CAD hashes and parameters. When rasterizing
+material labels onto a Cartesian downstream grid, document the cell-
+classification rule (e.g., corner sampling vs. volume fraction vs. surface
+intersection) so boundary diagnostics remain unambiguous.

@@ -75,7 +75,7 @@ def test_native_builder_units_component_identity_and_provenance(tmp_path, native
     assert metadata["shape_density_temperature"] == [2, 3]
     assert metadata["atomic_number"] == 5
     assert metadata["profile"]["id"] == "native-feos"
-    assert "Not established" in metadata["physical_validation"]
+    assert "Not run during export" in metadata["physical_validation"]
     assert metadata["serialized_nonincreasing_energy_intervals"] == 0
     assert metadata["identity"]["database_sha256"]
     assert metadata["identity"]["builder_source_sha256"]

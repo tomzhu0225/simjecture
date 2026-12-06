@@ -24,7 +24,7 @@
     "version": "7.4",
     "skill": "quantum-espresso",
     "executable_kind": "python-quantum-espresso",
-    "description": "Configurable scalar and collinear plane-wave DFT with QE PW and PP tools",
+    "description": "Scalar and collinear plane-wave DFT with Quantum ESPRESSO (PW and PP tools)",
     "preflight_resource": "examples/runtime_smoke.py",
     "preflight_result": "qe_runtime_smoke.json",
     "preflight_checks": [

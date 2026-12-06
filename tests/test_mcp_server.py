@@ -188,7 +188,7 @@ def test_bridge_dispatches_claim_workspace_and_job_tools(tmp_path: Path) -> None
         "iteration": 1,
     }
     assert "iteration" not in kernel.actions[-1][0]
-    assert kernel.actions[-1][0]["research_note"] == "DSH MCP tool: register_claim"
+    assert kernel.actions[-1][0]["research_note"] == "Simjecture MCP tool: register_claim"
 
     assert _call(bridge, "list_workspace_files") == {
         "accepted": "list_files",
@@ -325,7 +325,7 @@ def test_mutation_operation_id_is_forwarded_to_idempotent_kernel_seam(
                 "relation": "refines",
                 "parent_id": "claim_root",
                 "rationale": "A sufficiently long rationale.",
-                "research_note": "DSH MCP tool: register_claim",
+                "research_note": "Simjecture MCP tool: register_claim",
                 "action": "register_claim",
             },
             600.0,
@@ -756,7 +756,7 @@ def test_claim_views_project_before_the_output_bound(tmp_path: Path) -> None:
     assert full["truncated"] is True
     assert kernel.actions[-1][0] == {
         "action": "list_claims",
-        "research_note": "DSH MCP tool: list_claims",
+        "research_note": "Simjecture MCP tool: list_claims",
     }
 
     with pytest.raises(MCPInputError, match="requires explicit claim_ids"):

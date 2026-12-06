@@ -1,36 +1,24 @@
-# Adaptive FLASH stepping and useful full trajectories
+# Adaptive FLASH time stepping
 
-Use the installed solver's adaptive timestep as the normal starting policy for
-an evolution calculation. Inspect the compiled timestep implementation and
-problem parameters rather than carrying a commissioning cap into production.
-FLASH takes the minimum of the active unit restrictions and the operator's
-upper bound. An implicit diffusion or radiation operator does not remove the
-hydrodynamic CFL limit or its own accuracy requirements.
+Start evolution runs with FLASH's adaptive CFL timestep rather than carrying a
+pilot cap into production. FLASH selects the minimum across active physics
+restrictions and `dtmax`; implicit diffusion or radiation operators still
+respect the hydrodynamic CFL limit and their own accuracy tolerances.
 
-`dtinit` controls startup, `dtmax` is an upper bound, and `cfl` scales the
-hydrodynamic stability restriction. An upper bound of 1 ns does not force a
-1 ns update. The accepted step can shrink near stagnation. Check the installed
-version's growth-factor parameter, native step log and radiation convergence
-messages. Keep adaptive CFL stepping enabled unless a fixed-step comparison or
-other explicit numerical purpose requires a cap. Never set a large constant
-step merely to reach the campaign deadline.
+- `dtinit` sets the initial step, `dtmax` caps the maximum step, and `cfl`
+  scales the hydrodynamic stability bound.
+- Keep adaptive CFL stepping enabled (inspecting the growth-factor parameter,
+  native step log, and implicit-solver convergence messages) unless a fixed-step
+  sensitivity test is intended.
+- Verify timestep accuracy over the full target evolution window at matched
+  mesh, physical inputs, boundaries, and analysis definitions—checking step
+  history, solver convergence, positivity, energy budgets, peak timing, and
+  divergence bounds.
+- Run a complete coarse exploratory trajectory first to locate where resolution
+  or timestep cost concentrates, separating setup/operator overhead from
+  evolution time and benchmarking MPI rank scaling before scaling up.
 
-A startup smoke does not qualify time accuracy through a radiation peak.
-Compare adaptive settings at the same mesh, physical inputs, boundaries,
-radiation groups and analysis definitions over the relevant window. Retain
-step history, solver convergence, finite/positive states, energy observables,
-peak timing and applicable conservation/divergence checks. State tolerances
-prospectively. Global energy agreement alone does not bound a small causal
-reconnection contribution or establish spatial convergence.
-
-First obtain an affordable complete exploratory trajectory through the required
-observable. A coarse complete 3D case can reveal feasibility and where refinement
-matters; it cannot by itself establish a quantitative reconnection conclusion.
-Separate radiation/operator setup cost from evolution cost, and measure rank
-scaling rather than assuming more MPI ranks help. Record the observed physical
-coverage and wall cost. A linear startup extrapolation is provisional.
-
-Expose live timing on recorded experiments when useful:
+Expose live progress telemetry during long runs with `monitor`:
 
 ```python
 lab.run(
@@ -42,9 +30,6 @@ lab.run(
 )
 ```
 
-Choose the target from the study, not from this example. Mutable log telemetry
-supports execution decisions only; freeze and analyze artifacts for evidence.
-If the full trajectory is unaffordable, consider qualified adaptive settings,
-mesh/cadence/rank changes, restarts, or a scientifically justified patch. Record
-physical scope changes explicitly. Do not substitute an easier physical model
-and claim the original hypothesis was tested.
+Set `target` and `unit` to match your study. If a full trajectory exceeds the
+wall budget, adjust adaptive settings, mesh/output cadence, MPI topology, or
+checkpoint restarts, documenting any change to physical scope.

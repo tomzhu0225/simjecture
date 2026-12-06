@@ -2,43 +2,44 @@
 
 ## Conditional truth
 
-Simulation evidence establishes a result within a declared model, numerical
-regime, parameter domain, and diagnostic. It is not automatically evidence about
-nature.
+Simulation results hold within their declared physical model, numerical regime,
+parameter domain, and diagnostics. Connecting a numerical finding to physical
+experiment requires separate empirical validation.
 
 ## Agent fallibility
 
-The agent can choose an underpowered design, an imperfect observable, or an
-overstrong interpretation. Provenance makes such mistakes inspectable; it does
-not prevent every scientifically plausible error.
+Autonomous agents can pick an underpowered study design, an incomplete diagnostic,
+or an overly broad interpretation. Full execution provenance and independent review
+surface these mistakes for inspection, while domain experts remain essential for
+judging physical adequacy.
 
 ## Commissioning dependence
 
-Hard problems may require a validated guided starting point. This lowers startup
-cost but constrains the explored model family and must not be confused with
-evidence for the active hypothesis.
+Complex solvers often start from a validated reference setup. Guided commissioning
+reduces startup friction and defines the tested model family, while active claims
+still require fresh evidence beyond the baseline setup.
 
 ## Verifier exploitation
 
-An agent can optimize a declared metric rather than the intended physics.
-Complementary observables, fresh data, adversarial cases, and independent
-implementations remain necessary.
+Optimizing against a single metric can miss underlying physical defects. Relying on
+complementary observables, fresh test cases, adversarial regimes, and independent
+checks guards against narrow metric gaming.
 
 ## Numerical qualification
 
-Passing conservation and interface checks is not a convergence proof. Particle,
-grid, timestep, domain, seed, boundary, and model-form sensitivity must be
-matched to the scope of each claim.
+Conservation and interface checks verify specific invariants; establishing numerical
+robustness requires matching particle, grid, timestep, domain, seed, boundary, and
+model-form sensitivity checks to the scope of each claim.
 
 ## Novelty
 
-The startup literature search is bounded and cannot establish novelty. A result
-intended for scientific publication still requires broader literature review and
-expert comparison.
+Startup context and local knowledge search cover only indexed sources and provided
+references. Positioning a finding for publication requires a full literature review
+and expert comparison.
 
-## Current release scope
+## Current scope
 
-Stable 0.5.3 builds on recorded demonstrations of evidence-governed autonomous computation and real
-failure discovery. The next step is to apply the same harness to other
-simulation-gated fields and to hunt independently confirmed new results in
-the origin domain and beyond.
+Simjecture v0.8.0 supports evidence-governed autonomous computation across Python,
+plasma solvers (FLASH, WarpX), CAD/FEM (FreeCAD, Gmsh, Elmer), DFT (Quantum
+ESPRESSO), and formal verification (Lean 4). See [evaluation status](status.md) for
+completed studies and active research priorities.

@@ -165,8 +165,8 @@ def agent_type(*, native_tools=False, checkpoint=False, steering_dir=None):
             return ChatMessage(
                 role="assistant",
                 content=(
-                    "Action limit reached. This turn is incomplete. Resume from saved files "
-                    "and recorded tool results; verify pending work and required deliverables."
+                    "Action limit reached; this turn is incomplete. Saved files and tool results "
+                    "are preserved—send a follow-up to continue."
                 ),
             )
 

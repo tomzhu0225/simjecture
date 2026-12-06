@@ -221,7 +221,7 @@ def _search(args: argparse.Namespace) -> int:
     elif args.offline_ai_fixture:
         ai_strategy = offline_ai_fixture_strategy(request)
     else:
-        raise ValueError("provide --ai-strategy or explicitly select --offline-ai-fixture")
+        raise ValueError("provide --ai-strategy or --offline-ai-fixture")
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     with SQLiteEventLedger(args.ledger) as ledger:
@@ -266,7 +266,7 @@ def _orchestrate(args: argparse.Namespace) -> int:
     elif args.offline_ai_fixture:
         ai_strategy = offline_ai_fixture_strategy(request)
     else:
-        raise ValueError("provide --ai-strategy or explicitly select --offline-ai-fixture")
+        raise ValueError("provide --ai-strategy or --offline-ai-fixture")
     graph = build_blinded_multi_action_graph(request, ai_strategy)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
@@ -492,22 +492,22 @@ def build_parser() -> argparse.ArgumentParser:
     from .windows import configure_parser as configure_windows
 
     configure_windows(subcommands.add_parser(
-        "windows", help="Experimental common interface for Windows application adapters"
+        "windows", help="Run and inspect Windows application adapters"
     ))
 
     from .cst import configure_parser as configure_cst
 
     configure_cst(subcommands.add_parser(
-        "cst", help="Experimental operator-side WSL bridge to installed Windows CST"
+        "cst", help="Run Windows CST Studio Suite from WSL"
     ))
 
     from .study import configure_parser
 
     configure_parser(
-        subcommands.add_parser("study", help="Launch a minimal research study")
+        subcommands.add_parser("study", help="Launch an autonomous research study")
     )
 
-    steer = subcommands.add_parser("steer", help="Send advisory guidance to a minimal study")
+    steer = subcommands.add_parser("steer", help="Send steering guidance to a running study")
     steer.add_argument("--campaign", type=Path, required=True)
     steer.add_argument("--message", required=True)
     steer.add_argument("--request-key")
@@ -525,7 +525,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     configure_llm_bench(
         subcommands.add_parser(
-            "llm-benchmark", help="Experimental, versioned scientific coding task pack"
+            "llm-benchmark", help="Run the scientific coding benchmark pack"
         )
     )
 
@@ -540,7 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
     from .campaign_deployment import configure_parser as configure_deployment
 
     configure_deployment(subcommands.add_parser(
-        "deployment", help="Plan and check a versioned campaign deployment without launching it"
+        "deployment", help="Plan and validate a campaign deployment"
     ))
 
     from .attention_cli import configure as configure_attention
@@ -552,7 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     configure_attention(
         subcommands.add_parser(
-            "attention", help="Inspect or connect optional scientific attention tooling"
+            "attention", help="Check or configure scientific attention"
         )
     )
 
@@ -568,7 +568,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     install = subcommands.add_parser(
         "install",
-        help="Install or verify an operator-selected runtime profile",
+        help="Install or verify a runtime profile",
     )
     install.add_argument(
         "profile",
@@ -585,16 +585,13 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument(
         "--source",
         help=(
-            "Audited local source checkout: required for WarpX CUDA; optional "
-            "for EOS, opacity, and FLASH"
+            "Local source checkout (required for WarpX CUDA; optional "
+            "for EOS, opacity, and FLASH)"
         ),
     )
     install.add_argument(
         "--repository",
-        help=(
-            "Operator-owned Git remote to clone for FLASH; Simjecture never "
-            "supplies a default FLASH URL"
-        ),
+        help="Your Git remote URL for cloning FLASH",
     )
     install.add_argument(
         "--git-ref",
@@ -628,7 +625,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = subcommands.add_parser(
         "doctor",
-        help="Inspect core and optional runtime readiness without installing software",
+        help="Check runtime readiness and installed capabilities",
     )
     doctor.add_argument(
         "--profile",
@@ -690,7 +687,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     research = subcommands.add_parser(
         "research",
-        help="Run a domain-neutral model-driven research campaign",
+        help="Run a contract-driven research campaign",
     )
     research.add_argument("contract")
     research.add_argument("--tool-config", action="append", required=True)
@@ -703,7 +700,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = subcommands.add_parser(
         "status",
-        help="Show a compact snapshot of a durable MVP run directory",
+        help="Show a status snapshot of a run directory",
     )
     status.add_argument("run_directory")
     status.add_argument(
@@ -715,7 +712,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     corrective_audit = subcommands.add_parser(
         "corrective-audit",
-        help="Append a hash-chained review without rewriting campaign artifacts",
+        help="Append a hash-chained post-run review record",
     )
     corrective_audit.add_argument("run_directory")
     corrective_audit.add_argument("--reviewer", required=True)
@@ -732,7 +729,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     watch = subcommands.add_parser(
         "watch",
-        help="Follow durable research records until a terminal report appears",
+        help="Follow study progress until a final report appears",
     )
     watch.add_argument("run_directory")
     watch.add_argument(
@@ -744,7 +741,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--poll-seconds",
         type=float,
         default=0.5,
-        help="Refresh interval while waiting for new durable records",
+        help="Refresh interval in seconds",
     )
     watch.set_defaults(handler=_watch)
 
@@ -810,7 +807,7 @@ def build_parser() -> argparse.ArgumentParser:
         "serve", help="Serve quota-limited public trials behind an HTTPS reverse proxy"
     )
     serve.add_argument(
-        "--root", required=True, type=Path, help="Private public-service state directory"
+        "--root", required=True, type=Path, help="State directory for the public trial server"
     )
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", default=8788, type=int)
@@ -828,14 +825,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     pause = subcommands.add_parser(
         "pause",
-        help="Request a pause at the next MVP action boundary",
+        help="Request a pause at the next action boundary",
     )
     pause.add_argument("run_directory")
     pause.set_defaults(handler=_pause)
 
     resume = subcommands.add_parser(
         "resume",
-        help="Resume a minimal study from its saved launch contract",
+        help="Resume a study from its saved launch config",
     )
     resume.add_argument("run_directory")
     resume.add_argument(

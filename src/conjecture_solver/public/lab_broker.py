@@ -61,10 +61,10 @@ def unpack(data, directory, uid):
             name = safe_name(entry.filename)
             mode = entry.external_attr >> 16
             if entry.is_dir() or stat.S_ISLNK(mode) or (stat.S_IFMT(mode) not in (0, stat.S_IFREG)):
-                raise ValueError("Only regular input files are admitted")
+                raise ValueError("Only regular input files are allowed")
             total += entry.file_size
             if total > MAX_BYTES or entry.file_size > 128 * 1024**2:
-                raise ValueError("Input storage allowance exceeded")
+                raise ValueError("Input size limit exceeded")
             path = directory / name
             path.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(entry) as source, path.open("xb") as target:
@@ -123,7 +123,7 @@ def collect(directory, outputs):
             total += info.st_size
             count += 1
             if total > MAX_BYTES or count > MAX_FILES:
-                raise ValueError("Output storage allowance exceeded")
+                raise ValueError("Output size limit exceeded")
             archive.write(path, relative)
     return stream.getvalue()
 
@@ -158,7 +158,7 @@ def execute(request, config, uid, connection=None):
         raise ValueError("Invalid executor request")
     command, timeout, outputs = request["command"], request["timeout"], request["outputs"]
     if not isinstance(command, str) or not 1 <= len(command) <= 12000:
-        raise ValueError("Command must be bounded text")
+        raise ValueError("Command must be 1–12,000 characters")
     if (
         isinstance(timeout, bool)
         or not isinstance(timeout, (int, float))
@@ -171,7 +171,7 @@ def execute(request, config, uid, connection=None):
         or len(outputs) > 64
         or not all(isinstance(p, str) for p in outputs)
     ):
-        raise ValueError("Declare bounded output paths")
+        raise ValueError("Declare at most 64 output paths")
     for p in outputs:
         safe_name(p)
     encoded = request["inputs"]

@@ -188,7 +188,7 @@ def run_native(kind, case, arguments, *, timeout=900, memory_gib=8, threads=1, r
         runtime_identity=identity,
         input_hashes=inputs,
         driver_sha256=digest(__file__),
-        scope="Process execution only; model validation is chosen for the problem.",
+        scope="Process execution receipt",
     )
     save(case / f"{stem}.json", result)
     return result

@@ -16,7 +16,7 @@
   },
   "executable": "bin/python",
   "manifest": {
-    "description": "Release-pinned non-MPI 2D CUDA WarpX/PICMI runtime with HDF5 openPMD diagnostics for one local NVIDIA GPU",
+    "description": "WarpX 26.07 2D CUDA PICMI runtime with HDF5 openPMD diagnostics (single GPU)",
     "executable_kind": "python-picmi-cuda-openpmd",
     "name": "warpx-cuda-openpmd-26.07",
     "preflight_checks": [

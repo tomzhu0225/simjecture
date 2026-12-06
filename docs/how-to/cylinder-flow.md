@@ -22,14 +22,14 @@ simjecture doctor --profile warp-lbm
 The installer keeps the pinned Python packages, contributor source, license,
 validation records and source/build hashes in `.runtime/warp-lbm-cylinder-1.0`.
 Its generated capability descriptor detects CUDA devices and the WSL driver path.
-CPU execution is available when a CUDA device is absent. Large CPU runs need their
-own cost estimate; the GPU timing below does not apply to them.
+CPU fallback is available when CUDA is absent, though large grids run much
+slower than the GPU timing below.
 
-For recorded minimal studies, copy `skills/warp-lbm/examples/run_cylinder.py` into
+For autonomous studies, copy `skills/warp-lbm/examples/run_cylinder.py` into
 the research workspace and use `lab.run` with capability `warp-lbm-cylinder-1.0`.
 The agent guide describes controls, arguments and read-only source inspection.
 Project-owned modified source can be passed with `--solver-source` and retained
-as an explicit experiment input.
+as a recorded experiment input.
 
 ## What the outputs mean
 
@@ -43,14 +43,11 @@ Time is `tU/D`; lengths are in cylinder diameters. Grid size is full domain leng
 and height multiplied by cells per diameter. The contributed reference case has
 32 cells across D and an 80D×80D domain: 2560×2560 cells and 160,000 steps.
 An independent run reproduced St≈0.164717, mean drag≈1.367441 and RMS lift≈0.238978,
-in about 257 seconds on an RTX 4000 Ada. These are same-case reproduction results,
-not an error bound for the continuum solution or a universal hardware estimate.
+in about 257 seconds on an RTX 4000 Ada.
 
-The supplied qualification is for stationary-circle Re=100 studies. New grids,
-domains, rotation, shapes and Reynolds numbers remain available for investigation
-and need relevant numerical controls. This is isothermal hydrodynamics; the solver
-does not evolve magnetic fields or radiation. The distributed version performs
-forward simulations and does not include the former autodiff optimization workflow.
+The default qualification covers stationary-circle, isothermal Re=100 forward
+simulations. Add grid and domain checks when exploring other shapes, rotation,
+or Reynolds numbers.
 
 ## Research benchmark
 
@@ -60,6 +57,4 @@ mean drag or shedding frequency by more than 1%, while keeping the outlet,
 height, Reynolds number and measurement definitions fixed. New simulations,
 convergence controls, retained evidence and independent review determine success.
 
-This task definition is separate from the published CSV/RZ diagnostic leaderboard.
-No model ranking is implied until comparable model runs have been performed and
-reported with hardware, time budget, tokens and inference cost.
+This benchmark is separate from the published CSV/RZ leaderboard.

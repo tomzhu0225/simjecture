@@ -147,7 +147,9 @@ def submit_steering(
             for existing in items:
                 if validated_key and existing.get("request_key") == validated_key:
                     if existing.get("message") != cleaned:
-                        raise ValueError("Steering request identifier already used differently")
+                        raise ValueError(
+                            "This steering request ID was already used for a different message."
+                        )
                     return existing
             active_queued = [item for item in items if item.get("status") == "queued"]
             if len(active_queued) >= MAX_QUEUED_STEERS:
@@ -178,7 +180,9 @@ def submit_steering(
         for existing in items:
             if validated_key and existing.get("request_key") == validated_key:
                 if existing.get("message") != cleaned:
-                    raise ValueError("Steering request identifier already used differently")
+                    raise ValueError(
+                        "This steering request ID was already used for a different message."
+                    )
                 return existing
         if len(items) >= MAX_TURN_STEERS:
             raise ValueError(f"At most {MAX_TURN_STEERS} direct steers are supported per turn")

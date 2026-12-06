@@ -22,13 +22,13 @@ simjecture study --campaign ./runs/new-study \
 
 Use your own configured backend and model. For API access, use `--backend builtin
 --model MODEL --provider-config /private/provider.json` with the `workspace` extra.
-See [headless studies](headless-studies.md) and [workspace connections](../getting-started/research-workspace.md).
+See [headless studies](headless-studies.md) and [workspace setup](../getting-started/research-workspace.md).
 The workspace's built-in API agent does not require DSH or Node.js.
 
 Existing **minimal** studies retain their saved contracts and deadlines. Continue
 using `simjecture resume PATH`, or repeat the original `study` command.
 
-The simplified advanced launch form (synthetic test inputs):
+The simplified advanced launch form:
 
 ![Minimal study launch form](../_static/minimal-launch/desktop.png)
 
@@ -46,9 +46,8 @@ The simplified advanced launch form (synthetic test inputs):
 | `pip install 'simjecture[dsh]'` | DSH extra removed; use `workspace` for the workspace, `knowledge` for the knowledge CLI/MCP, or `mcp` for the independent low-level MCP bridge |
 | Launch archive `setup.sh --with-dsh` | `setup.sh` installs the Python workspace; no DSH bundle is shipped |
 
-The separate MCP protocol and knowledge library remain available. The low-level
-scientific kernel and its compatibility APIs still support record verification
-and developer integrations; they are not alternate supported study launch modes.
+The MCP bridge, knowledge library, and low-level scientific kernel APIs remain
+available for record verification and developer integrations.
 Deterministic benchmarks, schema checks and recorded-demo verification also remain.
 
 ## Preserve older work
@@ -58,12 +57,11 @@ exact Simjecture version, runtime configuration and dependencies used to run it.
 The new release rejects launch/resume requests for removed modes with migration
 guidance; it never rewrites a classical or DSH record as minimal.
 
-Use `simjecture status PATH`, `simjecture web PATH --read-only`, or the terminal
-dashboard to inspect saved records. Historical claims, artifacts, DSH activity and
+Use `simjecture status PATH`, `simjecture watch PATH`, or `simjecture web PATH --read-only`
+to inspect saved records. Historical claims, artifacts, DSH activity and
 usage remain visible. Resume an older workflow only in its original environment.
 
-To investigate the same question in minimal, create a **new** directory and bring
-selected notes or files as reference context. The knowledge library can help with
-that handoff. Previous outputs do not become fresh experiments or accepted evidence
-in the new study. There is no automatic conversion of legacy contracts, budgets,
-agent sessions or scientific conclusions.
+To continue an older question under the current workflow, create a **new**
+study directory and pass selected notes or files as reference context (or import
+them through the knowledge library). Legacy contracts, budgets, agent sessions,
+and scientific conclusions are not automatically converted.

@@ -1,78 +1,51 @@
-# Native RZ development and stochastic restart controls
+# Custom native-RZ C++ development and RNG restarts
 
-Read for operator-supplied native RZ solver changes, axis anomalies or stochastic
-restart comparisons. First identify the exact source revision, local changes,
-binary, build dimensions, field layout and runtime dependencies. Native builds
-can differ from the pinned PICMI capability; this guide advertises no additional
-capability and supplies no physical parameters or acceptance thresholds.
+*Optional developer reference for custom native-RZ C++ WarpX builds (outside the
+packaged 2D PICMI capabilities).* Record the exact source revision, local
+patches, binary hash, build dimensions, and field layout before debugging.
 
-## Localize the failing stage
+## Localizing stage and axis anomalies
 
-Record actual native timestep/substep logs and the synchronized checkpoint time.
-Separate explicit Hall/transport stages, implicit diffusion, particle motion and
-diagnostic interpolation. Failure before the implicit solve does not identify
-its linear solver as the failing stage; previous implicit evolution can still
-affect the state entering the explicit operator.
+- **Separate operator stages:** Log native timestep/substep diagnostics and
+  checkpoint times across explicit Hall/transport steps, implicit diffusion,
+  particle push, and diagnostic interpolation (an explicit-stage failure can
+  stem from an earlier implicit update).
+- **Use default-off native probes:** When cell-centered plotfiles hide
+  staggered or ghost-cell states, add a default-off diagnostic probe, verify
+  default-off regression parity against the baseline, and label early-exit
+  probes clearly as operator diagnostics.
+- **Verify m=0 axis regularity and unused-axis staggering:** Locate the axis,
+  first positive-radius cells/nodes, and ghost regions explicitly. For regular
+  `m=0` fields, transverse components vanish on axis with odd radial parity and
+  axial components have even parity—check derived velocity and current arrays
+  at the exact stage where transport reads them. Match native staggering on the
+  inactive 3rd dimension so generic interpolators do not index past allocated
+  planes.
+- **Check work identities with cylindrical weights:** Evaluate Hall or ideal-
+  work checks on collocated fields with cylindrical volume weights, and follow
+  local identity fixes with full-trajectory convergence checks.
 
-Use frozen native-stage probes when a saved cell-centred plot cannot reveal the
-staggered or ghost state consumed by an operator. Give a probe a default-off path,
-then regress that path against the reference before interpreting probe outputs.
-Keep a probe that exits before a physical step labelled as an operator diagnostic.
+## Deterministic RNG state across restarts
 
-For an axisymmetric regularity check, establish the actual locations of the axis,
-first positive-radius nodes/cells and allocated ghosts. In the regular m=0 case,
-transverse vector components vanish on the axis and have odd radial parity;
-axial components have even parity. Check derived velocity/current fields at the
-stage where transport uses them, not just their source arrays before a later fill.
-Other modes, bases and storage conventions need their own regularity contract.
+- **Serialize and validate RNG snapshots:** Verify which RNG engines back
+  particle loading, injection, and collisions. Store generator identity and
+  state layout in checkpoints, restore state before the first resumed step, and
+  test rejection of missing or corrupted snapshots on isolated copies without
+  silent reseeding.
+- **Verify split vs. continuous parity:** Compare a split restart against an
+  uninterrupted run at matched physical times across fields, particle IDs,
+  weights, and newly injected cohorts (checking per-particle attributes in
+  addition to total counts and RNG checksums), documenting any unserialized
+  generators.
+- **Isolate candidate patches cleanly:** Run same-checkpoint, same-RNG on/off
+  comparisons over the test window, retaining natural trajectory and particle-
+  count differences and checking all saved extrema (not only final-step peaks).
 
-Audit inactive dimensions when translating staggered interpolation. Three vector
-components do not imply three active mesh directions in RZ. Match the native
-index/stagger convention for the unused slot; a seemingly cell-centred temporary
-can otherwise cause a generic interpolator to read a nonexistent extra plane.
-Qualify a candidate implementation error separately from the original anomaly.
+## Diagnostic scope
 
-When examining Hall or ideal-work identities, use collocated quantities and the
-realized cylindrical volume weights. A local zero-work identity, a manufactured
-axis test and a global time-integrated energy ledger answer different questions.
-Record stencil/projection changes as separate candidate methods; a better local
-identity alone does not establish convergence or repair a complete trajectory.
-
-## Control stochastic state across restarts
-
-Compare an unchanged repeated restart, an extra split versus continuous evolution,
-and a candidate change separately. Matching fields, particles and a seed does not
-by itself establish matching RNG state after a restart. Identify the generators
-used by actual particle loading, injection and collision paths in this build.
-
-For a checkpoint-state implementation, use a newly generated complete checkpoint
-with the intended RNG snapshot. Preserve generator/state-layout identity and
-verify restoration before the first resumed physical step. Do not invent missing
-legacy history or silently reseed a strict continuation. Exercise missing and
-corrupted snapshot rejection on isolated copies and check that rejection occurs
-before stepping. Preserve the original checkpoint.
-
-Establish a short split/continuous control with matched physical times and all
-relevant fields, particle IDs/weights, injected cohorts and source schedules.
-Exclude any copied common anchor from independently evolved comparisons. Compare
-actual newly injected attributes, not merely total particle count or final RNG
-checksums: equal RNG endpoints alone cannot prove equal draw-to-particle mapping.
-Disclose generators and execution paths the implementation does not serialize.
-
-A bounded same-CP/same-RNG on/off comparison can then isolate a candidate's
-effect within its tested window. Different evolved fields can legitimately
-change trajectories, boundary losses and retained particle counts. Keep those
-differences rather than forcing equal masses. Inspect all saved extrema and
-spatial locations: a lower final peak can conceal a larger transient.
-
-## Preserve the model boundary
-
-Full-cell energy proxies around embedded boundaries are not exact cut-cell
-budgets. Deposited velocity moments are not extrema of individual particle
-velocities. An imposed conductivity-front schedule is not a self-consistent
-ionization calculation; reflecting embedded electrodes do not resolve bulk metal
-heating or ablation. Scope conclusions to the actual model and diagnostic.
-
-Default-off regressions, native finite completion and short restart continuity
-are commissioning results. A candidate still needs relevant spatial, timestep,
-particle-statistics and physical controls before supporting a scientific claim.
+Track the difference between full-cell energy proxies and exact cut-cell
+budgets around embedded boundaries, between deposited velocity moments and
+individual particle extrema, and between prescribed boundary/conductivity
+schedules and self-consistent ionization or electrode heating. Follow default-
+off regressions and short restart tests with full spatial, temporal, and
+particle-statistics convergence controls.

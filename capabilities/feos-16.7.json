@@ -14,7 +14,7 @@
     "share/feos/FEOS_TF-Table_1197.dat"
   ],
   "manifest": {
-    "description": "Frankfurt FEOS 16.7 QEOS thermodynamics with explicit electron/ion contributions; no opacity",
+    "description": "Frankfurt FEOS 16.7 QEOS thermodynamics with separate electron and ion components",
     "executable_kind": "python-feos-query",
     "name": "feos-16.7",
     "preflight_checks": [

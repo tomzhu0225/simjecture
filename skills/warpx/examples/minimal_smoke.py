@@ -1,4 +1,4 @@
-"""One-step WarpX/PICMI interface smoke; permanently non-evidentiary."""
+"""One-step WarpX/PICMI neutral-plasma runtime smoke check."""
 
 import json
 from pathlib import Path

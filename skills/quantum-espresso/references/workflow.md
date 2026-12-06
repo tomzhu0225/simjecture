@@ -1,16 +1,33 @@
 # Material-configured DFT workflow
 
-`examples/dft_workflow.py fetch --case case.json --pseudo-dir pseudo` verifies
-HTTPS downloads and SHA256. An existing mismatched PP is never replaced.
-`run --case case.json --pseudo-dir pseudo --output fresh-run` executes offline.
-An existing output is rejected, including failed runs; choose another directory.
-`--smoke` performs only SCF. `--convergence` runs explicit independent controls.
+Fetch and SHA256-verify pseudopotentials before running offline:
 
-The version-1 JSON case supplies cell_angstrom (right-handed primitive lattice),
-atoms (species/fractional coordinates), species (label/mass/PP/source/license/hash),
-functional, cutoffs in Ry, tolerances, relax/scf/dos meshes, nbnd, crystal_b path,
-DOS spacing, plot range, command timeout and optional acceptance/control settings.
-There is no material, electron-count, orbital-count or band-count constant.
+```bash
+examples/dft_workflow.py fetch --case case.json --pseudo-dir pseudo
+```
+
+An existing mismatched pseudopotential is rejected rather than overwritten.
+After previewing and confirming a plan (see
+[research-plan.md](research-plan.md)), execute offline into a fresh output
+directory:
+
+```bash
+examples/dft_workflow.py run \
+  --case case.json --protocol PROTOCOL.md \
+  --plan plan.json --confirmation confirmation.json \
+  --pseudo-dir pseudo --output fresh-run
+```
+
+Existing output directories are rejected. Select `--mode scf-only` (and
+optional `--convergence` controls) when generating the plan (`--smoke` on `run`
+must match an `scf-only` plan).
+
+The version-1 JSON case supplies `cell_angstrom` (right-handed primitive
+lattice), `atoms` (species and fractional coordinates), `species`
+(label/mass/PP/source/license/hash), `functional`, cutoffs in Ry, tolerances,
+relax/SCF/DOS k-meshes, `nbnd`, `crystal_b` k-path, DOS spacing, plot range,
+command timeout, and optional `acceptance`/`controls` rules. All material,
+electron, orbital, and band counts come from the case file and QE outputs.
 
 ## Implemented configuration and data paths
 
@@ -71,18 +88,14 @@ also record moments, Fermi energy and the smearing energy contribution. Changing
 smearing widths changes the variational functional; do not judge width convergence
 by blindly applying a same-functional absolute-energy tolerance.
 
-## Validation and concrete gaps
+## Feature scope and upstream references
 
-Implementation is parameter driven; real numerical coverage is reported separately
-for Si and the magnetic Fe example. Synthetic fixtures verify alternate species,
-metal occupations, fractional electrons and collinear spin layouts; they are not
-new material calculations. Preserve original executed source and historical outputs.
-
-Noncollinear/SOC spinor input/output is not implemented. Constrained two-Fermi
-magnetization is explicitly rejected because this bands path is not qualified for
-it. Advanced functional-specific controls (hybrids, Hubbard parameters, etc.)
-need implementation/qualification as appropriate; accepting a functional name
-alone does not establish a valid research method. This is not a material-name ban.
+- Supported spin modes: nonmagnetic (`nspin=1`) and collinear (`nspin=2`).
+  Noncollinear/SOC spinors and constrained two-Fermi magnetization are not
+  implemented.
+- Advanced functional controls (hybrids, Hubbard `DFT+U`, etc.) require
+  dedicated driver configuration and convergence controls beyond setting a
+  functional name.
 
 Sources pinned to QE 7.4: [PW input](https://github.com/QEF/q-e/blob/qe-7.4/PW/Doc/INPUT_PW.def),
 [XML writer](https://github.com/QEF/q-e/blob/qe-7.4/Modules/qexsd_init.f90),
@@ -91,35 +104,22 @@ Sources pinned to QE 7.4: [PW input](https://github.com/QEF/q-e/blob/qe-7.4/PW/D
 [DOS output](https://github.com/QEF/q-e/blob/qe-7.4/PP/src/dos.f90),
 [PDOS format](https://github.com/QEF/q-e/blob/qe-7.4/PP/Doc/INPUT_PROJWFC.def).
 
-
 ## Execution integrity and optional PDOS
 
-`pdos` defaults to true for the full reference pipeline; an explicit JSON false
-skips uniform-branch projwfc, atomic PDOS validation and that plot panel, recording
-`pdos_status=not_requested`. This is a narrow output selection, not arbitrary stage
-composition. The remaining full pipeline still executes relaxation/SCF/DOS/bands
-and path projections; --smoke selects SCF only. Requested PDOS requires the complete
-atom/radial-wavefunction inventory from projwfc.out and energy-grid agreement
-with total PDOS (dos.x may use different endpoints).
+`pdos` defaults to `true` in `full` mode; setting `pdos: false` skips uniform
+`projwfc.x` and its plot panel (`pdos_status=not_requested`) while running
+relaxation, SCF, DOS, bands, and path projections (select `--mode scf-only` at
+`plan` time for SCF only). When PDOS is enabled, the parser checks the complete
+atom/radial-wavefunction inventory from `projwfc.out`, energy-grid alignment
+with total PDOS, and exact atomic PDOS column counts: `1 + nspin*(1 + 2l + 1)`
+(`E`, one LDOS per spin, and all `2l+1` `m` components per spin—e.g., 5/9
+columns for `p` and 7/13 for `d`).
 
-Every PW stage must have XML exit_status=0. SCF and relaxation require electronic
-convergence; relaxation additionally requires optimizer convergence. NSCF/bands
-may normally have scf_conv=false and are checked as non-SCF calculations. These
-algorithmic completion checks cannot be waived by omitting a physical convergence
-target. Cutoff/k/stress accuracy remains a separate research-plan requirement.
-Nonfinite bands.x values always fail.
+Every `pw.x` stage requires XML `exit_status=0`; SCF and relaxation require
+electronic convergence (and optimizer convergence for relax), while NSCF/bands
+are checked as non-SCF steps and non-finite `bands.x` outputs fail.
 
-The launcher and standalone driver now enforce the same pre-execution
-[confirmed research plan](research-plan.md). Preview effective values and default
-sources, obtain approval of the displayed hash, then supply both plan and receipt.
-Protocol archiving alone is insufficient. Parameter/step/protocol/source changes
-invalidate the confirmation. This does not replace scientific-method adjudication.
-
-Atomic PDOS columns must be exactly E, one LDOS per spin, then all (2l+1)
-m components per spin: 1+nspin*(1+2l+1). Missing and extra component columns
-fail, including p (5/9 columns) and d (7/13 columns) in scalar/collinear modes.
-Reference analyzers use the same generic completion reassessment for Si and Fe;
-missing evidence is unqualified and failed evidence is failed. Neither is a
-full pass. Reassessment creates a new report and never overwrites historical
-comparison files. Explicit external optimization XML is hashed and must match
-the final cell/atoms; a supplied file is evidence, not a user-plan confirmation.
+Both the launcher and standalone driver require a
+[confirmed research plan](research-plan.md) matching the case, protocol, and
+driver bytes. Any supplied external optimization XML is hashed and verified
+against the final cell and atomic positions.

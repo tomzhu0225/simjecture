@@ -1,7 +1,4 @@
-"""Run a configured QE instrument through real Simjecture skill/capability discovery.
-
-Model-free integration qualification; does not start an autonomous hypothesis study.
-"""
+"""Run a Quantum ESPRESSO case through Simjecture skill discovery and the Bubblewrap sandbox."""
 
 from __future__ import annotations
 
@@ -205,16 +202,13 @@ def main():
         "validation_summary_path": "result/summary.json",
         "protocol_path": "PROTOCOL.md",
         "operator_validation": (
-            "The exact command completed through the registered QE capability "
-            "in the Bubblewrap experiment sandbox. See the source-bound discovery "
-            "and execution receipts; this is exploratory instrument commissioning."
+            "Executed through the registered QE capability in the Bubblewrap sandbox "
+            "(see discovery and execution receipts)."
         ),
         "limitations": [
-            "No autonomous research claim or held-out evidence.",
-            "Material, functional, pseudopotential and sampling are specific to the supplied case.",
             (
-                "Runtime availability, parser tests, calculation execution "
-                "and convergence are separate checks."
+                "Material, functional, pseudopotential, and k-point sampling "
+                "are specific to the supplied case."
             ),
         ],
         "files": [

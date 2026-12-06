@@ -15,13 +15,21 @@ while (($#)); do
     --help)
       cat <<'HELP'
 Install Simjecture and start its localhost GUI (Linux / WSL).
-Usage: bash install.sh [--no-start] [--port 8765] [--no-system-packages]
-SIMJECTURE_INSTALL_DIR selects the permanent installation/results folder (default ~/simjecture).
-Python 3.12 and uv are installed automatically. On Debian/Ubuntu, apt installs
-Bubblewrap and PRoot when root or sudo is available. Restricted root installations
-use a dedicated non-root account and /srv/simjecture by default, with a warning.
-Other hosts can configure their experiment execution backend separately.
-The web server binds to localhost. SSH forwarding instructions are printed.
+
+Usage:
+  bash install.sh [--no-start] [--port 8765] [--no-system-packages]
+
+Options:
+  --no-start             Install without starting the web server
+  --port PORT            Localhost port for the web server (default: 8765)
+  --no-system-packages   Skip apt-get installation of Bubblewrap/PRoot and graphics libraries
+
+Environment:
+  SIMJECTURE_INSTALL_DIR Installation and results folder (default: ~/simjecture;
+                         /srv/simjecture under namespace-restricted root)
+
+Python 3.12 and uv are installed automatically. The web server binds to localhost,
+and SSH port-forwarding instructions are printed when running over SSH.
 HELP
       exit 0 ;;
     *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
@@ -209,10 +217,10 @@ if ((simjecture_system && simjecture_need_system)); then
       echo 'Your system may ask for a sudo password to install execution and headless visualization libraries.'
       sudo apt-get update && sudo apt-get install -y bubblewrap proot libegl1 libegl-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core || echo 'Execution/visualization dependency installation failed; check execution readiness in the GUI.' >&2
     else
-      echo 'An administrator must install Bubblewrap for recorded experiments.' >&2
+      echo 'An administrator must install Bubblewrap for sandboxed experiments.' >&2
     fi
   else
-    echo 'Install Bubblewrap with your Linux package manager for recorded experiments.' >&2
+    echo 'Install Bubblewrap with your Linux package manager for sandboxed experiments.' >&2
   fi
 fi
 if [[ -x "$simjecture_app/.venv/bin/python" ]]; then
@@ -241,7 +249,7 @@ START
 chmod +x "$simjecture_install_dir/start-workspace"
 printf '\nInstalled Simjecture %s in: %s\nPermanent results: %s/artifacts/projects\n' "$SIMJECTURE_VERSION" "$simjecture_install_dir" "$simjecture_install_dir"
 printf 'Restart later: %q --port %s\n' "$simjecture_install_dir/start-workspace" "$simjecture_port"
-echo 'In the GUI, add your API endpoint/key or choose an already-installed CLI. No CLI agent is required.'
+echo 'Open the GUI to add an API key or select an installed CLI agent.'
 simjecture_web_args=()
 if [[ -n "${SSH_CONNECTION:-}" ]]; then
   read -r _ _ simjecture_server simjecture_ssh_port <<< "$SSH_CONNECTION"

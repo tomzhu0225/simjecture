@@ -1,4 +1,4 @@
-"""Independent report requests, separate from scientific claim adjudication."""
+"""Independent report requests and campaign closeout."""
 
 from __future__ import annotations
 
@@ -22,7 +22,9 @@ class ReportService:
         from .research_service import put, sha
 
         if not isinstance(reason, str) or not 16 <= len(reason.strip()) <= 3000:
-            raise ValueError("Campaign closeout needs a concrete reason no useful work remains")
+            raise ValueError(
+                "Campaign closeout requires a concrete reason why no useful work remains"
+            )
         with self.lock():
             existing = self.campaign_closeout()
             if existing:
@@ -62,7 +64,7 @@ class ReportService:
                 report=assessment["report"],
                 report_sha256=assessment["report_sha256"],
                 packet_sha256=assessment["packet_sha256"],
-                authority="Investigation finished; scientific dispositions remain unchanged",
+                authority="Investigation closed",
             )
             put(self.root / "campaign_closeout.json", record)
             return record
@@ -118,7 +120,7 @@ class ReportService:
             report = report.removeprefix("research/")
         path = self._source(report)
         if path.stat().st_size > 512 * 1024 or not path.read_text().strip():
-            raise ValueError("Supply a nonempty UTF-8 report of at most 512 KiB")
+            raise ValueError("Report must be non-empty UTF-8 text (max 512 KiB).")
         body = path.read_bytes()
         snapshot = self.status(compact=True)
         # Time and previous report requests cannot create duplicate requests for
@@ -144,7 +146,7 @@ class ReportService:
             report_sha256=identity["report_sha256"],
             source_report=identity["source_report"],
             record_identity=identity,
-            scope="Report assessment only; does not approve claims or change evidence stages.",
+            scope="Independent report assessment",
         )
         with self.lock():
             directory.mkdir(parents=True, exist_ok=True)
@@ -162,7 +164,10 @@ class ReportService:
         return directory, packet
 
     def assess_report(
-        self, report="RESULTS.md", *, reason="Assess the retained scientific findings and limits"
+        self,
+        report="RESULTS.md",
+        *,
+        reason="Assess the current scientific findings and limitations",
     ):
         from .research_service import put, sha
 
@@ -189,7 +194,7 @@ class ReportService:
                         packet=str((frozen / "packet.json").relative_to(self.root)),
                         report_sha256=packet["report_sha256"],
                         packet_sha256=sha(frozen / "packet.json"),
-                        authority="Report review only; never scientific claim acceptance",
+                        authority="Report review",
                     ),
                 )
         return self.report_assessment_status(identifier)

@@ -66,13 +66,13 @@ class Dispatcher:
                     expected_status="running",
                     status="cancelled" if job["cancel_requested"] else "interrupted",
                     finished=time.time(),
-                    summary="Worker interrupted. Saved evidence remains available.",
+                    summary="Run interrupted. Completed results are saved.",
                 )
                 if changed:
                     self.store.event(
                         job["id"],
                         "interrupted",
-                        {"message": "Worker stopped before a terminal receipt"},
+                        {"message": "Run stopped unexpectedly before finishing."},
                     )
             elif alive and (
                 job["cancel_requested"]
@@ -130,7 +130,7 @@ class Dispatcher:
                 job["id"],
                 status="failed",
                 finished=time.time(),
-                summary="Unable to start trial worker",
+                summary="Unable to start this run",
             )
 
 
@@ -244,7 +244,7 @@ def create_app(root, *, dispatch=True, secure_cookies=True):
                     )
                 if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), row["csrf"]):
                     return JSONResponse(
-                        {"detail": "Invalid session control token"},
+                        {"detail": "Session expired; reload the page and try again"},
                         status_code=403,
                         headers=HEADERS,
                     )
@@ -279,11 +279,11 @@ def create_app(root, *, dispatch=True, secure_cookies=True):
     def visitor(request, *, mutation=False):
         row = store.visitor(request.cookies.get(COOKIE))
         if not row:
-            raise HTTPException(401, "Start a visitor session first")
+            raise HTTPException(401, "Start a session first")
         if mutation and not hmac.compare_digest(
             request.headers.get("x-csrf-token", ""), row["csrf"]
         ):
-            raise HTTPException(403, "Invalid session control token")
+            raise HTTPException(403, "Session expired; reload the page and try again")
         return row
 
     def public_job(job):
@@ -371,15 +371,14 @@ def create_app(root, *, dispatch=True, secure_cookies=True):
         if payload.mode == "research" and not ready():
             raise HTTPException(
                 503,
-                "AI investigations await an application-eligible API connection. "
-                "Numerical demos are available.",
+                "AI investigations are currently unavailable. Numerical demos are available.",
             )
         p = settings()
         # No job may silently enter the queue after the global disk budget is exhausted.
         import shutil
 
         if shutil.disk_usage(store.root).free < p.get("minimum_free_bytes", 1024**3):
-            raise HTTPException(503, "Trial storage is temporarily full")
+            raise HTTPException(503, "Hosted storage is temporarily full")
         hypothesis = payload.hypothesis if payload.mode == "research" else DEFAULT_HYPOTHESIS
         job = store.enqueue(
             row["id"],
@@ -423,7 +422,7 @@ def create_app(root, *, dispatch=True, secure_cookies=True):
             or not isinstance(payload["csrf"], str)
             or not hmac.compare_digest(payload["csrf"], row["csrf"])
         ):
-            raise HTTPException(403, "Invalid session control token")
+            raise HTTPException(403, "Session expired; reload the page and try again")
         return lifecycle.lease(row["id"], payload["lease"], leaving=True)
 
     async def artifacts(request, identifier: str):
@@ -459,7 +458,7 @@ def create_app(root, *, dispatch=True, secure_cookies=True):
             if not meta or path.is_symlink() or not path.is_file() or sha(path) != meta["sha256"]:
                 raise ValueError()
         except (ValueError, OSError, LookupError):
-            raise HTTPException(404, "Verified artifact not found") from None
+            raise HTTPException(404, "Artifact not found") from None
         return FileResponse(
             path,
             filename=path.name,
@@ -554,7 +553,7 @@ def create_app(root, *, dispatch=True, secure_cookies=True):
     async def campaign_control(request, identifier: str, action: str):
         row = visitor(request, mutation=True)
         if action != "cancel":
-            raise HTTPException(403, "This control is managed by the host")
+            raise HTTPException(403, "Only stopping a study is supported in hosted workspaces.")
         if not store.cancel(identifier, row["id"]):
             raise HTTPException(404, "Study not found")
         return {"message": "Stop requested"}

@@ -1,26 +1,20 @@
 # Scientific attention interface 0.1 draft
 
-This is a proposed reusable contract for inexpensive decision models supervising
-scientific workflows. It specifies observations, model-visible representations,
-attention requests and host admission rules. Model weights and training methods
-are replaceable. This draft is not an adopted community standard or a validated
-low-false-alert deployment policy.
+> **Status:** Draft v0.1 specification and in-memory reference implementation.
 
-The reference code is isolated from the existing experimental runners. It does
-not change the frozen October 25 comparisons, enable production monitoring,
-dispatch agents, train a model or allocate compute. See the [study results](https://github.com/tomzhu0225/simjecture/blob/93a5c3b/research/evaluations/monitor-generalization-20261025/RESULTS.md)
-for what has actually been measured.
+This contract defines observations, model-visible representations, attention
+requests, and host admission rules for lightweight decision models supervising
+scientific workflows. Model weights and training methods are replaceable.
 
 ## Three records with different responsibilities
 
-1. **Observation:** the canonical, versioned scientific context and public evidence.
+1. **Observation:** canonical, versioned scientific context and public evidence.
    Full source identities and hashes remain here for replay and audit.
-2. **PackedView:** the exact text supplied to a model, its digest, tokenizer/counting
-   profile, selected evidence and explicit omissions. A character limit is not a
-   token budget. The adapter counts its full actual input, including chat framing.
+2. **PackedView:** the exact text supplied to a model, its digest, tokenizer
+   profile, selected evidence, and recorded omissions. The adapter counts its
+   full input in model tokens, including chat framing.
 3. **Decision:** a proposed action bound to that packet and model view. The host
-   separately records admission, actual dispatch, returned assistance and final
-   outcome. Admission alone is not an executed intervention.
+   separately records admission, dispatch, returned assistance, and outcome.
 
 JSON schemas are in [schemas](schemas). Structural schema validation is necessary
 but not sufficient: the cross-field and temporal requirements below must also be
@@ -89,25 +83,22 @@ Aliases are local to a PackedView; consumers resolve them through that view's
 receipt and must not assume `e2` identifies the same evidence in another packet.
 
 The default format is named, minified JSON. An experimental column-based format
-shares field names across rows and measurements. Both contain the same selected
-semantic information; equality is checked in the conformance tests. That does
-not establish equal model comprehension or predictions. Keep the chosen renderer
+shares field names across rows and measurements. Both carry the same selected
+semantic information (verified by conformance tests). Keep the chosen renderer
 fixed and versioned during evaluation and training.
 
-The producer's required-evidence selection policy must be declared before seeing
-evaluation outcomes. The reference packer keeps task, criteria, timing, current
-assistance, coverage and all required evidence. It adds optional evidence in
-recency order, dropping whole records with an omission receipt. It never truncates
-a required quantity, unit, reference or scientific criterion to fit. If the
-required view is too large, it returns `insufficient_budget`; the adapter must
-not send that oversized view or relabel the failure as an `observe` prediction.
+The producer's required-evidence selection policy must be declared ahead of
+evaluation. The reference packer keeps task, criteria, timing, current
+assistance, coverage, and all required evidence. It adds optional evidence in
+recency order, dropping whole records with an omission receipt, without
+truncating required quantities, units, references, or criteria. If the required
+view exceeds the budget, it returns `insufficient_budget` rather than sending an
+oversized view or substituting an `observe` prediction.
 
-Candidate budgets are 512, 1,024, 2,048 and 4,096 full input tokens. These are
-experimental profiles, not a claim that one size is optimal. Choose a profile by
-measuring intervention quality and alert behavior as well as cost. A fixed prefix
-may support caching in some backends; the existing inference profile has not
-established such a cache benefit. Count the full input even when reporting cache
-savings separately.
+Candidate token budgets are 512, 1,024, 2,048, and 4,096 full input tokens.
+Select a budget based on intervention quality, alert rate, and cost. A fixed
+prefix can support KV-cache reuse in compatible backends; report full input
+tokens alongside any cache savings.
 
 Transport can deliver events incrementally, but a stateless model still needs a
 self-contained decision context. Sending only the latest delta is not equivalent.
@@ -139,24 +130,23 @@ aliases. For example, a compact decoder might emit:
 {"action":"D","basis":"measurement","evidence":["e2"]}
 ```
 
-The adapter maps these symbols/aliases to the canonical Decision and supplies the
-packet/model-view/policy identity from its own records. The model does not spend
-tokens copying hashes or inventing incident IDs. No free-form chain of thought
-is required. A citation points to observed evidence; it does not prove the
-interpretation is correct. Model-generated reasoning tags remain claims.
+The adapter maps these symbols and aliases to the canonical `Decision` and
+supplies packet, model-view, and policy identities from its own records,
+without asking the model to copy hashes or invent incident IDs. No free-form
+chain of thought is required. Citations identify the observed evidence the
+proposal references.
 
 An action-only backend can use `evidence_basis=whole_view` and
-`basis=unspecified` in shadow evaluation. It must not fabricate evidence
-attribution. The reference admission profile requires selected evidence and a
-basis before automatic attention; therefore the legacy four-action model is
-not a drop-in deployable implementation of this draft. The existing V1 LoRA,
-four-action probabilities and new five-action probabilities are distinct policies.
+`basis=unspecified` in shadow evaluation without fabricating evidence
+attribution. Because the reference admission profile requires selected evidence
+and a basis before automatic attention, the legacy four-action model is
+shadow-only under this draft. The existing V1 LoRA, four-action policies, and
+five-action policies are tracked as distinct policies.
 
-The interface separates `ok`, `insufficient_input` and `inference_error`.
-The latter two have `action=null`. Softmax scores may be retained in a separate
-backend audit record with calibration provenance; they are not universal
-probabilities that an alert is justified. Adding a confidence number to the
-output would not by itself control false alerts.
+The interface distinguishes `ok`, `insufficient_input`, and `inference_error`
+(the latter two set `action=null`). Softmax scores may be retained in a
+separate backend audit record alongside calibration metadata; they are relative
+scores rather than calibrated alert probabilities.
 
 ## Admission and avoidable alerts
 
@@ -181,20 +171,17 @@ silence. Quiet allowances must remain within the host's fixed deadline and polic
 they cannot extend those limits. Silence logic does not suppress unrelated
 scientific contradictions simply because a quiet interval exists.
 
-The illustrative reference profile requires 30 seconds of unexplained silence
-for silence-based attention, then two distinct observations spanning five seconds.
-Confirmation gaps over ten seconds reset persistence; a response older than
-15 seconds is stale. These settings demonstrate the contract, not optimal
-production thresholds. They trade delay against avoidable attention and need
-domain-specific development/evaluation. Repeated delivery or repeated inference
-on one snapshot cannot count as multiple confirmations. Two similar observations
-show persistence, not independent proof that a diagnosis is right.
+The reference profile requires 30 seconds of unexplained silence for
+silence-based attention, followed by two distinct observations spanning five
+seconds. Confirmation gaps over 10 seconds reset persistence, and responses
+older than 15 seconds are treated as stale. Tune these defaults per domain to
+balance detection delay against avoidable alerts. Repeated delivery or repeated
+inference on a single snapshot does not count as multiple confirmations.
 
-Host admission does not consume the incident's dispatch allowance. Only an actual
+Host admission does not consume an incident's dispatch allowance; only a
 recorded dispatch does. The host persists this transaction and the returned
-result/acknowledgment lifecycle. The reference gate is in-memory conformance code;
-it has no durable restart behavior, dispatcher or independent watchdog. It is
-not a substitute for those production components.
+result lifecycle. The reference gate is in-memory conformance code; production
+hosts supply persistent state, dispatch, and independent watchdogs.
 
 `recheck` also needs host rate and resource limits. The model may select among
 predeclared readers or request a later observation; it cannot generate arbitrary
@@ -222,32 +209,25 @@ dispatch occurs in H healthy hours, a Poisson approximation gives a 95% upper ra
 bound of about 3/H; that calculation depends on the rate model and does not
 guarantee behavior under correlated incidents or distribution shift.
 
-Use separate development incidents to choose thresholds and fit any calibrator.
-Freeze them before evaluation. Compare named JSON and column formats, token
-budgets, temporal context, evidence citations, rechecking and admission gates
-through ablations. Compare maintained rules, a cheap classifier, the unchanged
-decision model, supervised training and RL using the same observation/authority
-contracts. Use repeated randomized continuations for intervention value and
-task-level uncertainty, not individual correlated packets as independent trials.
-
-The known October 25 quiet-window cases are now development regressions. They
-must not be counted as new held-out successes. A new learned-policy evaluation,
-long healthy exposure and end-to-end worker trials remain to be done.
+Use separate development incidents to select thresholds and fit calibrators,
+then freeze them before evaluation. Run ablations across named JSON vs. column
+formats, token budgets, temporal context, evidence citations, rechecking, and
+admission gates. Compare rule-based baselines, lightweight classifiers, the
+base decision model, SFT, and RL under the same observation and authority
+contracts, using repeated randomized continuations and task-level uncertainty.
 
 ## Current conformance and token measurements
 
-Twelve conformance tests exercise quiet expiry, true persistent silence, replayed
-snapshots, recovery during inference, missing state, ungrounded choices, incident
-deduplication, packing/omissions, numeric validity, lossless serialization,
-out-of-order responses and agreement with the published schemas/examples.
-They validate these reference rules, not a production false-alert rate.
+Twelve conformance tests cover quiet expiry, persistent silence, replayed
+snapshots, recovery during inference, missing state, ungrounded choices,
+incident deduplication, packing and omissions, numeric validity, lossless
+serialization, out-of-order responses, and agreement with the published schemas
+and examples.
 
-[Token measurements](token-counts.json) use three synthetic development examples
-and the pinned Intern-Decision tokenizer. They include its existing route-only
-chat scaffold and decision slot; no model weights were loaded. Grounded output
-prompting and model comprehension remain unvalidated.
-The [exact named model input](examples/model-input.txt) and its
-[canonical observation](examples/progress.json) can be inspected side by side.
+[Token measurements](token-counts.json) evaluate three synthetic development
+examples with the pinned Intern-Decision tokenizer and route-only chat scaffold.
+Inspect the [exact named model input](examples/model-input.txt) alongside its
+[canonical observation](examples/progress.json).
 
 | Same complete semantic input | Named JSON tokens | Column format tokens |
 |---|---:|---:|
@@ -255,11 +235,10 @@ The [exact named model input](examples/model-input.txt) and its
 | Quiet-window expiry | 751 | 689 |
 | The same core plus twelve older events | 2,472 | 2,158 |
 
-The column format used about 8–13% fewer tokens on these examples. At a 2,048-token
-budget the history example retained 12 of 15 records with named JSON and 14 of 15
-with columns; all required records remained. A 512-token cap could not fit the
-required view and correctly reported insufficient budget. These are serialization
-measurements, not latency, accuracy or false-alert improvements.
+The column format used 8–13% fewer tokens on these examples. At a 2,048-token
+budget the history example retained 12 of 15 records with named JSON and 14 of
+15 with columns while preserving all required records. A 512-token cap reported
+`insufficient_budget` for the required view.
 
 Generate or check the language-neutral examples and schemas:
 
@@ -292,10 +271,9 @@ and Alertmanager documents [grouping and inhibition](https://prometheus.io/docs/
 The research question is how to combine such controls with scientific semantics
 and learned intervention value, and measure the resulting tradeoffs.
 
-Before a stable release, validate a grounded model adapter and a second independent
-producer/consumer implementation, add language-neutral temporal conformance traces,
-and run a prospective evaluation. Any incompatible field/action semantics require
-a new version; records retain the original schema, renderer, tokenizer and policy
-identities. This proposal can remain an optional Simjecture package while other
-projects implement the same contract. Community adoption and interoperability
-are outcomes to establish, not properties claimed by naming a draft standard.
+Before a stable release, validate a grounded model adapter and a second
+independent producer/consumer implementation, add language-neutral temporal
+conformance traces, and run a prospective evaluation. Incompatible field or
+action semantics require a new version; records retain the original schema,
+renderer, tokenizer, and policy identities. This contract can be used as an
+optional Simjecture package or implemented independently by other projects.

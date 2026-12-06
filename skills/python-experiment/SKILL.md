@@ -1,91 +1,42 @@
 ---
 name: python-experiment
-description: Run ordinary Python calculations and PyVista/Matplotlib scientific visualization, with prospective evidence contracts when needed. Use when the decisive test does not require a named external simulation capability such as WarpX.
+description: Run Python calculations and PyVista/Matplotlib scientific visualization in the standard environment using lab.py for reproducible experiments and analysis.
 ---
 
-# Ordinary Python experiments
+# Python experiments
 
-The standard environment includes PyVista/VTK alongside NumPy, SciPy, pandas
-and Matplotlib. For mesh and field visualization, read
-[the PyVista guide](references/pyvista.md), including lessons from local FEM
-analysis. Users can write their own visualization and analysis scripts.
+The standard Simjecture Python environment includes NumPy, SciPy, pandas,
+Matplotlib, and PyVista/VTK. Read [the PyVista guide](references/pyvista.md)
+for headless mesh rendering, volume/field sampling, and interactive VTK exports.
 
-Its coupled-results section covers matched physical footprints, density-floor
-masking, CAD/particle overlap interpretation and portable interactive/VTK outputs.
+Prefer a short workspace script over an inline `-c` one-liner whenever
+calculations, diagnostics, or outputs are nontrivial, and write a compact JSON
+summary with the key numerical metrics alongside any supporting tables or plots.
 
-In classic campaigns, use `run_python` for contained calculations supported by the ordinary Python
-environment. Prefer a short workspace script over a large inline `-c` program
-when the calculation, diagnostics, or audit trail is nontrivial. Make the script
-write a compact JSON summary with the exact scalar fields named by the evidence
-contract; retain supporting tables or figures only when they help audit the
-result.
+## Study workflow (`lab.py`)
 
-## Minimal-mode interface
+Use `lab.run`, `lab.analyze`, `lab.method`, `lab.commit`, and `lab.review`
+following the study's generated `lab.py` guide:
 
-When the study supplies `lab.py`, use its `lab.run`, `lab.commit` and `lab.review`
-interface; the classic action fields below do not apply to that API. Use
-`stage="exploration"` for debugging, not the classic `workbench` spelling. Declare
-source dependencies in `inputs` and fresh result paths in `outputs`; the same path
-cannot be both an input and an output. Follow the generated guide for the study's
-saved scientific policy. Do not invent a named Python capability to satisfy an
-external-instrument requirement.
+- Use `stage="exploration"` while authoring, debugging, or checking inputs, and
+  `stage="evidence"` for recorded runs after committing your method.
+- List input data files in `inputs` and fresh output paths in `outputs` (a path
+  cannot appear in both `inputs` and `outputs`).
+- Verify that conjunctive acceptance bounds are jointly satisfiable before
+  running tests (`lab.commit(..., numerical_bounds=[...])` rejects empty
+  intersections on any case-qualified metric).
 
-Before a repaired numerical test, check that all required bounds can hold together.
-The optional `numerical_bounds` commitment field rejects empty intersections of
-explicit inclusive bounds on the same case-qualified metric. Natural-language
-acceptance still needs review. A failed impossible rule is a specification error,
-not a discovered counterexample.
+## Evidence workflow
 
-## Classic contract boundary
-
-- Register the evidence contract before running the observation. After an
-  insufficient adjudication, a later contract version may prospectively name a
-  different test, but only fresh evidence produced under that version can decide
-  the claim.
-- For ordinary `run_python`, omit `execution_binding` and
-  `additional_execution_bindings`. Also omit capability-only fields such as
-  `capability`, `program_path`, `program_sha256`, `commissioning_argv`, and
-  `allowed_scientific_argv`. There is no generic capability named `python`;
-  execution bindings belong to named external capabilities run through
-  `run_evidence_capability`.
-- In ordinary scientific `validation_checks`, provide `json_path` and the exact
-  scalar `expected_value`, and normally omit `aspect`. The `aspect` field is only
-  for the fixed commissioning vocabulary: `interface`, `representation`,
-  `physics_controls`, `boundaries`, `diagnostics`, or `numerical_regime`; it is
-  not a free-form label.
-- Give every mutation and execution a stable assignment-prefixed
-  `operation_id`. Reuse an ID only for an exact retry.
-- Supply `input_artifacts: []` for a self-contained script. The harness records
-  program source hashes separately; do not list your authored Python source as
-  upstream observation data. Declare actual upstream data artifacts when they
-  are read, and retain their provenance. Declaring workbench source files as
-  data inputs makes their derived output non-evidence; removing real data inputs
-  to evade that rule is not valid.
-- Set `observation_sufficient=true` when a linked artifact actually satisfies
-  the active contract. This flag records contract compliance; it does not let
-  the Falsifier declare the scientific claim supported. A surviving claim still
-  requires independent adjudication.
-
-## Evidence loop
-
-1. State the observable, competing outcomes, decision rule, coverage,
-   uncertainty criterion, and inconclusive conditions before observing the
-   result.
-2. Write or reuse the smallest script that directly tests that rule. Reuse
-   already accepted facts and artifacts during judge-directed follow-up work;
-   do not repeat unrelated literature or environment discovery.
-3. Call `run_python` with the script path as the first `argv` item and the open
-   scientific claim as `active_claim_id`. The harness waits on the returned
-   durable job; do not issue repeated `job_status` calls during a healthy wait.
-4. Inspect the terminal report and artifact contents. A successful process is
-   not by itself scientific evidence.
-5. Link only tracked artifacts generated by the successful job. Record whether
-   each observation satisfies the active contract and why. Close a scientific
-   claim as falsified only for an accepted contracted counterexample; surviving
-   evidence goes to independent adjudication.
-
-Do not infer installed packages. If an optional library is missing, use the
-available NumPy/SciPy or standard-library route when scientifically adequate,
-or preserve a durable blocker. Do not silently weaken a universal claim to a
-sampled-grid statement; either add a validated enclosure or analytic argument,
-or register an explicitly resolution-bounded scientific refinement.
+1. Define the observable, competing outcomes, decision rule, parameter domain,
+   and uncertainty criteria before running decisive calculations.
+2. Write or reuse the smallest self-contained script that tests the rule,
+   reusing verified artifacts during follow-up work.
+3. Run the script via `lab.run` (or `lab.analyze` for postprocessing) and
+   inspect the generated JSON metrics and raw outputs directly.
+4. Keep claims aligned with the method: use analytic arguments or validated
+   enclosures for universal claims, or state the exact tested grid/domain for
+   sampled numerical checks.
+5. Check installed packages rather than assuming availability; fall back to
+   NumPy, SciPy, or the standard library when adequate, or record a missing
+   dependency clearly.

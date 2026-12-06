@@ -1,11 +1,10 @@
 # Deploy runtime profiles
 
-Deployment is an operator action, not an authority granted to the autonomous
-agent. All profiles use project-local, Git-ignored runtime paths, after which the
-harness exposes a selected instrument to the numerical execution backend.
-Bubblewrap enforces read-only mounts; cooperative PRoot is not an OS security
-boundary. Native research agents retain their separate host tools. See
-[restricted hosts](restricted-containers.md).
+Runtime profiles install solvers into project-local, Git-ignored directories under
+`.runtime/` and expose them to the numerical execution backend (Bubblewrap by
+default; see [restricted hosts](restricted-containers.md) if namespaces are
+unavailable). Doctor probes verify installation health only; scientific
+commissioning happens inside each study.
 
 ## Core
 
@@ -62,9 +61,8 @@ for audit, then perform a fresh build.
 
 FLASH is operator-supplied. Obtain the source from the
 [official FLASH Center](https://flash.rochester.edu/site/flashcode/coderequest.html),
-review its license, and build the required application outside the Simjecture
-repository. Simjecture does not download FLASH or redistribute its source,
-modified units, or binaries.
+review its license, and supply your own private copy (Simjecture does not download
+or redistribute FLASH).
 
 Register the local application-specific executable under the Git-ignored
 runtime path named by its capability descriptor. Include a build record, an
@@ -79,8 +77,7 @@ Once the local runtime exists, verify it without changing it:
 uv run simjecture doctor --profile flash
 ```
 
-`simjecture install flash` never contains a FLASH download URL. Pass **your**
-licensed copy:
+To build from your licensed Git repository or local source tree:
 
 ```bash
 uv run simjecture install flash \
@@ -92,30 +89,25 @@ or `--source /absolute/path/to/FLASH`. Set `FLASH_SETUP_ARGS`, `FLASH_OBJDIR`,
 and `FLASH_PREFLIGHT_PARFILE` in the environment. A Git-ignored overlay can
 store those defaults. See `skills/flash-mhd/references/private-install.md`.
 
-The cached probe exercises the exact MPI launcher and reads a fresh HDF5 file.
-It is permanently non-evidentiary. The campaign must still commission its
-actual compiled model, initial state, boundaries, diagnostics, and numerical
-regime prospectively.
+The cached probe verifies the MPI launcher and reads a fresh HDF5 output file.
 
 ## Equation of state
 
-Frankfurt FEOS 16.7 is available as `simjecture install feos`, followed by
-`simjecture doctor --profile feos`. The installer verifies the published GPLv3
-source archive and builds a query adapter exposing separate electron/ion
-thermodynamics. The aluminium interface probe does not qualify other materials.
-Supply traced material parameters and assess the physical domain before making
-EOS tables. FEOS does not generate opacity. See the
-[EOS deployment guide](https://github.com/tomzhu0225/simjecture/blob/main/skills/eos/references/local-deployment.md) and
-[FEOS query interface](https://github.com/tomzhu0225/simjecture/blob/main/skills/eos/references/feos.md).
+Frankfurt FEOS 16.7 computes electron and ion QEOS thermodynamics
+(`simjecture install feos`, `simjecture doctor --profile feos`). The installer
+verifies the published GPLv3 source archive, builds the query adapter, and runs an
+aluminium smoke probe. Supply traced material parameters for your target material
+when building tables. See `skills/eos/references/local-deployment.md` and
+`skills/eos/references/feos.md`.
 
-The separate **Material EOS builder** uses `simjecture install material-eos` and
-`simjecture doctor --profile material-eos`. It adds versioned material profiles,
-recorded calibration, domain checks and EOS-only IONMIX4 export. See
+The **Material EOS builder** (`simjecture install material-eos`,
+`simjecture doctor --profile material-eos`) adds versioned material profiles,
+calibration, domain checks, and FLASH IONMIX4 export. See
 [building material EOS tables](material-eos.md) for model selection and validation.
 
 atoMEC, Singularity-EOS, and M-ANEOS are optional instruments. The installer
 clones the pinned upstream revision into a Git-ignored runtime, compiles any
-query driver, and runs a non-evidentiary probe. Host prerequisites are Git and
+query driver, and runs a smoke probe. Host prerequisites are Git and
 Python 3.12 or 3.11; Singularity-EOS also needs `g++`, and M-ANEOS needs
 `gfortran` and `make`.
 
@@ -128,26 +120,22 @@ uv run simjecture install m-aneos
 Repeating a command against a healthy runtime performs no installation. It will
 not overwrite an unhealthy existing directory; `--repair` is accepted only for
 an installer-managed prefix. `--source` may supply an already cloned tree at
-the pinned revision. The generic procedure is documented in
-`skills/eos/references/local-deployment.md`. A campaign must still commission
-the named model, composition, units, and estimator.
+the pinned revision. See `skills/eos/references/local-deployment.md`.
 
 ## Opacity tables
 
-Optab is optional and GPL-3.0 licensed. The installer clones the pinned
-revision, builds the MPI/HDF5 executable, fetches the Gaunt-factor and NIST
-databases required by the doctor probe, and writes a one-zone continuum
-hydrogen input. Host prerequisites are Git, Python 3.12 or 3.11, `h5pfc`, and
-an MPI launcher.
+Optab is optional and GPL-3.0 licensed, computing radiative opacity tables from an
+external abundance file. The installer clones the pinned revision, builds the
+MPI/HDF5 executable, fetches the Gaunt-factor and NIST databases required by the
+doctor probe, and writes a one-zone continuum hydrogen input. Host prerequisites
+are Git, Python 3.12 or 3.11, `h5pfc`, and an MPI launcher.
 
 ```bash
 uv run simjecture install optab
 ```
 
-The probe copies the prepared input tree, launches Optab, and reads HDF5. It
-does not qualify a production opacity table. Optab consumes an external
-abundance file; it is not an equation-of-state solver. See
-`skills/opacity/references/local-deployment.md`.
+The probe copies the prepared input tree, launches Optab, and verifies HDF5 output.
+See `skills/opacity/references/local-deployment.md`.
 
 ## Atomic physics
 
@@ -156,9 +144,8 @@ FAC is an optional atomic-structure and rates tool with a GPL-3.0 core.
 the pinned SFAC, SCRM, and SPOL command-line interfaces. `--source` can provide
 an existing checkout, which is copied into the managed build tree.
 
-The hydrogen probe checks execution and table units. The bundled LTE helper
-produces restricted E1/M1 line spectra; it is not a complete material-opacity
-or EOS generator. See `skills/atomic-physics/references/local-deployment.md`
+The hydrogen probe verifies execution and table units, and the bundled LTE helper
+generates E1/M1 line spectra. See `skills/atomic-physics/references/local-deployment.md`
 and `skills/atomic-physics/references/execution-output.md`.
 
 ## Inspect without installing

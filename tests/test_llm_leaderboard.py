@@ -390,7 +390,7 @@ def test_browser_leaderboard_import_chart_filter_and_export(tmp_path):
             page.get_by_label("Model ID · suggestions or your own").fill("custom-provider-model")
             page.get_by_role("button", name="Cancel", exact=True).click()
             playwright.expect(page.locator("#benchmark-leaderboard")).to_contain_text(
-                "Build the first comparison"
+                "Start your first comparison"
             )
             page.locator("#benchmark-pricing summary").click()
             playwright.expect(page.locator("#benchmark-price-table")).to_contain_text("gpt-6.1-sol")

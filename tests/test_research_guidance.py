@@ -58,7 +58,7 @@ def test_instrument_approval_cannot_authorize_hypothesis_evidence(tmp_path):
     put(s.root / "methods" / (instrument["id"] + ".json"), instrument)
     binding = s._binding("calc.py", (), (), None)
     s.check_method(binding, instrument["id"], "exploration")
-    with pytest.raises(ValueError, match="does not authorize"):
+    with pytest.raises(ValueError, match="does not approve production evidence"):
         s.check_method(binding, instrument["id"], "evidence")
     production = proposal(s)
     assert production["scope"] == "production"
@@ -73,7 +73,7 @@ def test_scoped_review_receives_actual_scope_and_preserves_host_gate(tmp_path, m
     p = proposal(s, scope="instrument", validation_experiments=[commission(s)])
 
     def launch(directory, prompt, **kw):
-        assert "judge ONLY" in prompt
+        assert "Judge the declared method scope" in prompt
         packet = json.loads((directory / "packet.json").read_text())
         assert packet["method"]["scope"] == "instrument"
         judge_response(directory)
@@ -82,7 +82,7 @@ def test_scoped_review_receives_actual_scope_and_preserves_host_gate(tmp_path, m
     monkeypatch.setattr(sup, "launch", launch)
     sup.process_methods()
     assert s._read("methods", p["id"])["verdict"]["decision"] == "continue"
-    with pytest.raises(ValueError, match="does not authorize"):
+    with pytest.raises(ValueError, match="does not approve production evidence"):
         s.check_method(s._binding("calc.py", (), (), None), p["id"], "evidence")
 
 

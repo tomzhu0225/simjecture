@@ -23,11 +23,8 @@ def skill_context():
         "Native CLI agents: read the absolute paths below with your file tools. "
         "Built-in API agents: call read_skill(name, path='SKILL.md'); "
         "pass a relative reference/example path to read further resources.",
-        "A skill is documentation, not proof of installation or scientific qualification. "
-        "Use the installed capability's actual name and build; examples may describe a "
-        "different build. For an interactive demonstration, keep preparation proportionate, "
-        "run a bounded exploratory case, and report limitations. Independent evidence "
-        "requirements apply when claiming validated research results.",
+        "Check which capabilities are installed on this host before invoking examples, "
+        "as build names may differ. Keep interactive demos fast and concise.",
     ]
     for descriptor in catalogue.descriptors():
         path = catalogue.root / descriptor["name"] / descriptor["entrypoint"]

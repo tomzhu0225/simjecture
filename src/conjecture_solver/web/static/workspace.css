@@ -2119,9 +2119,6 @@ wa-split-panel.project-layout::part(divider):hover {
   color: #a0a4b4;
   margin-bottom: 16px;
 }
-.run-meta [data-elapsed]:after {
-  content: " elapsed";
-}
 :is(#simulation-detail, #command-detail) details {
   margin: 12px 0;
 }
@@ -2519,13 +2516,6 @@ wa-split-panel.project-layout::part(divider):hover {
 }
 .composer-bottom .agent-controls > div {
   max-width: 160px;
-}
-.composer-bottom .agent-controls .quiet {
-  font-size: 0;
-}
-.composer-bottom .agent-controls .quiet::after {
-  content: "↻";
-  font-size: 18px;
 }
 .composer-bottom .primary,
 .start-bottom > .primary {

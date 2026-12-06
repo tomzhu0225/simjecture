@@ -384,11 +384,11 @@ def claim_status_marker(status: str) -> str:
 
 def phase_label(phase: RunPhase) -> str:
     if phase is RunPhase.INCOMPLETE:
-        return "incomplete (no terminal report)"
+        return "incomplete"
     if phase is RunPhase.INITIALIZED:
         return "initialized"
     if phase is RunPhase.PAUSED:
-        return "paused (action boundary)"
+        return "paused"
     return phase.value
 
 
@@ -994,7 +994,7 @@ class MVPRunMonitor:
                 status="completed" if completed else "stopped",
                 iteration=iterations,
                 detail=(
-                    "Campaign completed with a bounded conclusion."
+                    "Campaign completed."
                     if completed
                     else f"Campaign stopped: {phase.value.replace('_', ' ')}."
                 ),
@@ -1057,7 +1057,7 @@ class MVPRunMonitor:
                 cycle=cycle,
                 active_claim_id=target.id,
                 iteration=iterations,
-                detail="Searching for a counterexample under a prospective contract.",
+                detail="Searching for a counterexample.",
                 updated_at=observed_at,
             )
         return MVPLoopState(
@@ -1066,7 +1066,7 @@ class MVPRunMonitor:
             cycle=cycle,
             active_claim_id=active_claim_id or "claim_root",
             iteration=iterations,
-            detail="Searching for a counterexample under a prospective contract.",
+            detail="Searching for a counterexample.",
             updated_at=observed_at,
         )
 
@@ -1159,7 +1159,7 @@ class MVPRunMonitor:
                     self._state.last_capability = str(details["capability"])
                 summary = humanize_action(action)
             else:
-                summary = "Model turn recorded; no typed action parsed"
+                summary = "Model response recorded (no action parsed)"
                 self._state.parse_warnings.append(
                     f"assistant iteration {iteration} has no typed action"
                 )
@@ -1197,15 +1197,12 @@ class MVPRunMonitor:
                 raw_disposition = record.get("disposition")
             scientific_disposition = raw_disposition if isinstance(raw_disposition, str) else None
             if scientific_disposition is not None:
-                summary = (
-                    f"Independent judge: record {decision}; disposition "
-                    f"{scientific_disposition} for {claim_id}"
-                )
+                summary = f"Review ({claim_id}): {scientific_disposition} ({decision})"
                 outcome = scientific_disposition
             else:
-                summary = f"Independent judge: record {decision} for {claim_id}"
+                summary = f"Review ({claim_id}): {decision}"
                 if decision == "sufficient":
-                    summary += " (legacy record; no explicit scientific disposition)"
+                    summary += " (legacy review)"
                 outcome = decision
             self._push_event(
                 HumanizedEvent(
@@ -1304,7 +1301,7 @@ class MVPRunMonitor:
             if event == "campaign_cancelled":
                 summary = "Campaign cancelled"
             elif event == "campaign_paused":
-                summary = "Paused at the next action boundary"
+                summary = "Paused after current step"
             elif event == "interrupted_action_recovered":
                 summary = (
                     f"Recovered interrupted {action_name}"
@@ -1475,7 +1472,7 @@ class MVPRunMonitor:
         description = (
             humanize_action(action)
             if action is not None
-            else "Model turn recorded; waiting for a tool result"
+            else "Waiting for tool result"
         )
         argv = details.get("argv") or ()
         return CurrentAction(
@@ -1508,19 +1505,19 @@ class MVPRunMonitor:
         if tool.endswith("run_evidence_capability"):
             action_name = "run_capability"
             stage = "evidence"
-            description = "Running a durable evidence capability job"
+            description = "Running evidence simulation"
         elif tool.endswith("run_workbench_capability"):
             action_name = "run_capability"
             stage = "workbench"
-            description = "Running a durable workbench capability job"
+            description = "Running workbench job"
         elif tool.endswith("run_python"):
             action_name = "run_python"
             stage = None
-            description = "Running a durable Python calculation job"
+            description = "Running Python calculation"
         else:
             action_name = tool.rsplit("__", 1)[-1] or None
             stage = None
-            description = "Waiting for a durable scientific job"
+            description = "Waiting for job"
         active_claim_id = None
         if isinstance(loop_payload, dict) and isinstance(loop_payload.get("active_claim_id"), str):
             active_claim_id = loop_payload["active_claim_id"]
@@ -1903,7 +1900,7 @@ def format_human_status(snapshot: MVPRunSnapshot) -> str:
         + (f" · {loop.active_claim_id}" if loop.active_claim_id else "")
     )
     if snapshot.pending_control:
-        lines.append(f"pending control: {snapshot.pending_control} at next action boundary")
+        lines.append(f"pending control: {snapshot.pending_control} after current step")
     lines.append("")
     lines.append("Root hypothesis")
     hypothesis = (identity.hypothesis or "(not yet recorded)").strip()
@@ -1939,10 +1936,10 @@ def format_human_status(snapshot: MVPRunSnapshot) -> str:
                 lines.append("  (campaign has a terminal report)")
             else:
                 lines.append(
-                    "  (campaign stopped at an engine boundary; no scientific report was written)"
+                    "  (stopped before a final report was written)"
                 )
         elif snapshot.phase is RunPhase.PAUSED:
-            lines.append("  (paused at an action boundary; resume to continue)")
+            lines.append("  (paused; resume to continue)")
         else:
             lines.append("  (no pending action)")
     else:
@@ -2068,7 +2065,7 @@ def watch_run(
             sleep(max(0.05, poll_seconds))
     except KeyboardInterrupt:
         if not jsonl:
-            stream.write("watch stopped; the campaign was not cancelled\n")
+            stream.write("Stopped watching. The study is still running.\n")
             stream.flush()
         return 0
 

@@ -8,19 +8,18 @@ On Linux or inside an existing WSL distribution:
 curl -fsSL https://github.com/tomzhu0225/simjecture/releases/latest/download/install.sh | bash
 ```
 
-This command selects the latest stable release. The downloaded installer pins
-its own release bundle and checksum, so an installation does not mix files from
-different versions. Existing projects, provider settings, runtimes and older
-program versions are preserved. For reproducibility, select a versioned installer
-from the [release page](https://github.com/tomzhu0225/simjecture/releases) and record
-its version and checksum with your study. See [release checks](../archive/index.md)
-and [SSH worker setup](../how-to/ssh-workers.md).
+This command installs the latest stable release. The downloaded installer pins
+its own release bundle and checksum so files from different versions never mix.
+Existing projects, provider settings, runtimes, and older program versions are
+preserved. For reproducible studies, select a versioned installer from the
+[release page](https://github.com/tomzhu0225/simjecture/releases) and record its
+version and checksum alongside your study.
 
-No Git, Python environment or CLI agent setup is required in advance. The bootstrap
-fetches the versioned workspace bundle and verifies its SHA-256 checksum, installs uv
-and Python 3.12 when needed, then installs the locked workspace dependencies. It starts
-the GUI on localhost. In **Connections**, add a compatible API endpoint/key; choose its
-model in the message composer. Existing CLI agents are optional.
+No Git, Python environment, or CLI agent setup is required in advance. The bootstrap
+fetches the versioned workspace bundle, verifies its SHA-256 checksum, installs `uv`
+and Python 3.12 when needed, installs locked workspace dependencies, and starts the
+browser interface on localhost. In **Settings → API connection**, add a compatible
+API endpoint and key, or select an already installed CLI agent in the composer.
 
 The installer uses `~/simjecture` by default:
 
@@ -41,12 +40,11 @@ curl -fsSL https://github.com/tomzhu0225/simjecture/releases/latest/download/ins
 ~/simjecture/start-workspace --port 8765
 ```
 
-On Debian/Ubuntu the installer attempts to install Bubblewrap with apt; a non-root
-user may see a sudo password prompt. `--no-system-packages` skips that step. Namespace
-availability is checked separately: installing a binary cannot enable kernel features
-blocked by a container host. The GUI remains usable if numerical execution requires
-attention. See [restricted containers](../how-to/restricted-containers.md); isolation
-is never silently weakened.
+On Debian/Ubuntu the installer attempts to install Bubblewrap with `apt`; a non-root
+user may see a `sudo` password prompt. `--no-system-packages` skips that step. On
+container hosts that restrict user namespaces, see
+[restricted containers](../how-to/restricted-containers.md) to configure PRoot or
+native execution explicitly.
 
 ### Managed installation and restricted hosts
 
@@ -96,119 +94,62 @@ agent, follow [Run a headless study](../how-to/headless-studies.md). That guide
 covers package installation, the separate Bubblewrap prerequisite and a complete
 launch/monitor/resume recipe.
 
-## Native agent login
+## Agent login and API credentials
 
-For browser setup, run `./scripts/launch-workspace.sh`, choose an agent and model on
-Overview, and send your first message. **Connections** is only needed
-to add an optional compatible API endpoint and key. See the
-[research workspace guide](research-workspace.md) for a complete first investigation.
+You can run Simjecture with either a compatible API endpoint or an installed native
+CLI agent:
 
-Minimal is the only supported study workflow. Install and log in with Codex GLM, Codex,
-Grok or AGY independently, then choose that backend and model in the launcher.
-Simjecture does not redistribute those CLIs or subscriptions. Native tools remain
-available; numerical execution defaults to Bubblewrap, with explicit cooperative PRoot
-selection available on supported restricted hosts. No DeepSeek
-API key or DSH install is required for native-agent studies.
+- **Compatible API:** open **Settings → API connection** in the workspace to save a
+  base URL and API key (stored in a private mode-0600 file), or pass a private
+  `--provider-config` file to `simjecture study --backend builtin` (requires the
+  `workspace` extra). Keep credentials out of research files and version control.
+- **Native CLI agents:** install and sign in to `codex`, `codex-glm`, `grok`, or `agy`
+  on the machine running Simjecture, then select that agent and model in the workspace
+  composer or CLI launcher. Native CLI agents keep their existing tools and host login.
 
-## Built-in API credentials
-
-Install the `workspace` extra and configure a compatible API through the workspace's
-**Connections** page, or supply a private provider file to `study --backend builtin`.
-Keep credentials out of research files and version control. Native CLI agents use
-their own existing login. See [the workspace guide](research-workspace.md).
+See the [research workspace guide](research-workspace.md) for a walkthrough of
+workspace setup.
 
 ## Optional simulation runtimes
 
-The default Python sandbox supports ordinary numerical work. WarpX, FLASH,
-equation-of-state, and opacity capabilities are optional local instruments.
-They are mounted read-only and are not downloaded by `uv sync`.
+The default Python sandbox includes NumPy, SciPy, and Matplotlib. Scientific runtimes
+such as WarpX (CPU and CUDA), FLASH, Lean 4, FreeCAD, Gmsh, Elmer, Quantum ESPRESSO,
+Warp LBM, ITER diagnostics, and EOS/opacity/atomic-physics tools (`atomec`, `feos`,
+`material-eos`, `singularity-eos`, `m-aneos`, `optab`, `fac`) are installed on demand
+into `.runtime/` and mounted read-only during experiments.
 
-The CPU profile is provisioned and checked in one command:
+Install or verify a managed profile from the **Research tools** catalog in the browser
+or from the command line:
 
 ```bash
 uv run simjecture install warpx-cpu
+uv run simjecture doctor --json
 ```
 
-The CUDA profile can fetch the pinned source and provision its build prerequisites.
-The bundled recipe builds 2D; use the GUI agent to discuss other dimensions or
-application requirements. An audited source checkout can also be supplied:
+`simjecture install` is idempotent when a profile is already healthy; pass `--dry-run`
+to preview commands or `--repair` to rebuild an unhealthy managed environment. CUDA
+builds are kept separate rather than overwritten in place to preserve instrument
+reproducibility.
 
-```bash
-uv run simjecture install warpx-cuda \
-  --source /absolute/path/to/pinned/warpx-26.07
-```
+FLASH source is obtained directly from the
+[FLASH Center](https://flash.rochester.edu/site/flashcode/coderequest.html) under its
+upstream license; Simjecture ships the `flash-mhd` skill and capability interface
+without redistributing FLASH source or binaries. After building and registering a local
+FLASH application, verify it with `uv run simjecture doctor --profile flash`.
 
-Both commands are idempotent when the installed capability is healthy. Use
-`--dry-run` to inspect a new provisioning command. An unhealthy existing CPU
-Conda prefix is preserved unless `--repair` is explicit; an unhealthy CUDA build
-is never repaired in place because that could destroy the identity of a prior
-scientific instrument.
-
-Use `simjecture doctor --json` for a machine-readable inventory. The
-doctor is read-only: capability probes execute in a temporary sandbox, and
-deployment records are written only by `install` under the Git-ignored
-`.runtime/deployment/` directory.
-
-Read `skills/warpx/SKILL.md` and
-`skills/warpx/references/local-cuda-deployment.md` before provisioning WarpX.
-Capability health preflights identify missing or incompatible local runtimes
-without granting scientific-evidence status.
-
-FLASH uses a different deployment boundary. Its source is obtained directly
-from the [FLASH Center code-request page](https://flash.rochester.edu/site/flashcode/coderequest.html)
-under the upstream license, which restricts redistribution. Simjecture therefore
-ships only the generic `flash-mhd` skill and an application-specific capability
-interface; it never downloads, accepts a license for, or redistributes FLASH
-source or binaries. After the operator builds and registers the local runtime,
-verify its exact executable, MPI launch, and HDF5 readback with:
-
-```bash
-uv run simjecture doctor --profile flash
-```
-
-`simjecture install flash` does not download FLASH. Follow
-`skills/flash-mhd/references/local-deployment.md` for the local layout. A FLASH
-executable is compiled for a selected application and physics configuration; it
-must not be treated as a universal MHD binary. For a private one-command rebuild of a tree you already obtained, or a clone of
-a remote only you configured, attach an overlay as described in
-`skills/flash-mhd/references/private-install.md`. The public tree still contains
-no FLASH download URL.
-
-Atomic-physics, equation-of-state, and opacity-table tools use the same installer path as
-WarpX CPU. The command clones a pinned upstream revision into `.runtime/` and
-runs a non-evidentiary probe:
-
-```bash
-uv run simjecture install atomec
-uv run simjecture install singularity-eos
-uv run simjecture install m-aneos
-uv run simjecture install optab
-uv run simjecture install fac
-```
-
-Use `--dry-run` to inspect a new provisioning command. An unhealthy
-installer-managed prefix is preserved unless `--repair` is explicit. Follow
-`skills/eos/references/local-deployment.md` and
-`skills/opacity/references/local-deployment.md`. An EOS capability is not an
-opacity table; Optab consumes an external abundance table rather than solving
-thermodynamic closure. FLASH remains operator-supplied because its license
-restricts redistribution.
-
-FAC provides relativistic atomic structure and rates, plus a restricted LTE
-line-spectrum diagnostic. It does not provide a complete tungsten opacity or
-EOS table. See `skills/atomic-physics/references/local-deployment.md`.
+For the full profile catalog and per-solver instructions, see
+[deploying runtimes](../how-to/deploy-runtimes.md) and
+[material EOS and opacity](../how-to/material-eos.md).
 
 ## Local web interface
 
-The browser dashboard itself is included with the core installation. Recorded
-campaigns can be opened without Node.js or a model runtime:
+The browser interface is included with the core installation and opens recorded studies
+without Node.js or a model connection:
 
 ```bash
 uv run simjecture web demos/kepler_energy/record --read-only
 ```
 
-The default browser entry point is the research workspace. Use a compatible API or
-an installed native CLI. The experiment monitor remains available at `/monitor` and
-can inspect existing study records. Headless `status` and `watch` remain available
-in the core installation. DSH has been removed; see
-[migration](../how-to/minimal-migration.md) and [Web interface](web-interface.md).
+Running `simjecture web` opens the research workspace at `/`; the experiment monitor is
+available at `/monitor`, and headless `status` and `watch` commands work over SSH. See
+[Web interface](web-interface.md) and [SSH worker setup](../how-to/ssh-workers.md).

@@ -1,4 +1,4 @@
-"""Bounded runtime/output check; does not establish cylinder-flow accuracy."""
+"""Runtime smoke check for Warp-LBM (small grid, finite fields and forces)."""
 
 import importlib.util
 import json

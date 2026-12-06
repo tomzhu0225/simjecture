@@ -490,7 +490,7 @@ def test_terminal_dsh_state_overrides_a_stale_active_loop(tmp_path: Path) -> Non
     assert snapshot.loop_state.status == "stopped"
     assert snapshot.loop_state.active_claim_id == "claim_repair"
     text = format_human_status(snapshot)
-    assert "stopped at an engine boundary" in text
+    assert "stopped before a final report was written" in text
     assert "has a terminal report" not in text
 
 
@@ -513,7 +513,7 @@ def test_running_dsh_state_is_not_reported_as_unstarted(tmp_path: Path) -> None:
     snapshot = load_run_snapshot(root)
 
     assert snapshot.phase is RunPhase.INCOMPLETE
-    assert snapshot.phase_label == "incomplete (no terminal report)"
+    assert snapshot.phase_label == "incomplete"
 
 
 def test_in_progress_transcript_is_incomplete_without_report(tmp_path: Path) -> None:
@@ -541,7 +541,7 @@ def test_in_progress_transcript_is_incomplete_without_report(tmp_path: Path) -> 
     )
     snapshot = load_run_snapshot(root)
     assert snapshot.phase is RunPhase.INCOMPLETE
-    assert "no terminal report" in snapshot.phase_label
+    assert snapshot.phase_label == "incomplete"
     assert snapshot.iterations == 1
     assert snapshot.action_counts["list_files"] == 1
     assert snapshot.current_action is None
@@ -1100,7 +1100,7 @@ def test_dsh_durable_job_is_projected_as_current_action(tmp_path: Path) -> None:
     assert running.current_action.model == "deepseek-v4-flash"
     assert running.current_action.durable_job_id == "job-evidence-1"
     assert running.current_action.wait_elapsed_seconds == 42.5
-    assert "durable evidence" in running.current_action.description
+    assert "Running evidence simulation" in running.current_action.description
     status = format_human_status(running)
     assert "no pending action" not in status
     assert "capability=flash-mhd" in status
@@ -1144,9 +1144,7 @@ def test_adjudication_event_separates_record_completeness_from_disposition(
     snapshot = MVPRunMonitor(root).snapshot()
 
     event = snapshot.recent_events[-1]
-    assert event.summary == (
-        "Independent judge: record sufficient; disposition instrument_limited for claim_root"
-    )
+    assert event.summary == "Review (claim_root): instrument_limited (sufficient)"
     assert event.outcome == "instrument_limited"
 
 
@@ -1169,10 +1167,7 @@ def test_legacy_sufficient_adjudication_is_not_displayed_as_support(
     snapshot = MVPRunMonitor(root).snapshot()
 
     event = snapshot.recent_events[-1]
-    assert event.summary == (
-        "Independent judge: record sufficient for claim_root "
-        "(legacy record; no explicit scientific disposition)"
-    )
+    assert event.summary == "Review (claim_root): sufficient (legacy review)"
     assert "supported" not in event.summary
 
 
@@ -1208,7 +1203,7 @@ def test_pause_state_is_a_distinct_non_running_phase(tmp_path: Path) -> None:
     assert "paused" in snapshot.phase_label
     assert "running" not in snapshot.phase_label
     text = format_human_status(snapshot)
-    assert "action boundary" in text
+    assert "paused; resume to continue" in text
 
 
 def test_watch_keeps_emitting_after_the_recent_event_window_fills(

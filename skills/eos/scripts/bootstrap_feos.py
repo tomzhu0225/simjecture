@@ -1,4 +1,4 @@
-"""Install the checksummed Frankfurt FEOS 16.7 source; no material qualification."""
+"""Install the checksummed Frankfurt FEOS 16.7 runtime."""
 
 from __future__ import annotations
 

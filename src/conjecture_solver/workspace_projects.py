@@ -40,7 +40,7 @@ def identifier(value):
 
 def read(path):
     if path.is_symlink():
-        raise ValueError("Linked metadata is not supported")
+        raise ValueError("Symbolic links are not supported for metadata")
     return json.loads(path.read_text()) if path.exists() else {}
 
 
@@ -101,7 +101,7 @@ class WorkspaceDirectory:
             raise ValueError("The personal workspace already exists")
         parent = self.root / "workspaces"
         if parent.is_symlink():
-            raise ValueError("Linked workspace storage is not supported")
+            raise ValueError("Symbolic links are not supported for workspace storage")
         path = parent / space
         path.mkdir(parents=True, mode=0o700)
         record = {"schema_version": 1, "id": space, **values, "created_at": time.time()}
@@ -122,9 +122,9 @@ class ProjectCollections:
     def collection_path(self, key):
         path = self.collections_root / identifier(key)
         if self.collections_root.is_symlink() or path.is_symlink():
-            raise ValueError("Linked project storage is not supported")
+            raise ValueError("Symbolic links are not supported for project storage")
         if not (path / "collection.json").is_file():
-            raise ValueError("Unknown project collection")
+            raise ValueError("Unknown project")
         return path
 
     def collections(self):
@@ -161,7 +161,7 @@ class ProjectCollections:
                 key = "project-" + uuid.uuid4().hex[:12]
                 path = self.collections_root / key
                 if self.collections_root.is_symlink():
-                    raise ValueError("Linked project storage is not supported")
+                    raise ValueError("Symbolic links are not supported for project storage")
                 (path / "files").mkdir(parents=True, mode=0o700)
                 record = {"schema_version": 1, "id": key, "created_at": time.time()}
             record.update(values, updated_at=time.time())
@@ -178,7 +178,7 @@ class ProjectCollections:
                 raise ValueError("Wait for active conversation turns before deleting the project")
             archive = self.root / "deleted-collections"
             if archive.is_symlink():
-                raise ValueError("Linked archive storage is not supported")
+                raise ValueError("Symbolic links are not supported for archive storage")
             archive.mkdir(exist_ok=True, mode=0o700)
             target = archive / (key + "-" + uuid.uuid4().hex[:12])
             changed = []
@@ -198,7 +198,7 @@ class ProjectCollections:
 
     def rename_conversation(self, conversation, name):
         if not isinstance(conversation, str):
-            raise ValueError("Unknown project")
+            raise ValueError("Unknown conversation")
         name = conversation_name(name)
         with self.lock():
             path = self.directory(conversation) / "project.json"
@@ -217,7 +217,7 @@ class ProjectCollections:
             if collection:
                 self.collection_path(collection)
             elif collection not in (None, ""):
-                raise ValueError("Supply a project ID or null")
+                raise ValueError("Provide a project ID, or leave blank to unassign")
             record = read(path / "project.json")
             if record.get("collection") != (collection or None):
                 record["previous_collection"] = record.get("collection")
@@ -231,7 +231,7 @@ class ProjectCollections:
 
         path = self.collection_path(payload.get("id")) / "files"
         if path.is_symlink():
-            raise ValueError("Linked project files are not supported")
+            raise ValueError("Symbolic links are not supported for project files")
         name = payload.get("name")
         if not isinstance(name, str) or not name or len(name) > 500:
             raise ValueError("Supply a relative filename")
@@ -250,7 +250,7 @@ class ProjectCollections:
     @staticmethod
     def context_files(root):
         if root.is_symlink():
-            raise ValueError("Linked shared files are not supported")
+            raise ValueError("Symbolic links are not supported for shared files")
         files = []
         for path in sorted(root.rglob("*")):
             if path.is_symlink():
@@ -315,6 +315,6 @@ class ProjectCollections:
             f"Revision: {manifest['revision']}\n"
             "Read relevant files on demand. Shared material and earlier findings are context, "
             "not accepted evidence for this study. Distinguish experimental variants from "
-            "qualified references; changes to the shared baseline do not change past runs. "
-            "The current user request takes precedence over project instructions.\n"
+            "verified references. The current user request takes precedence over project "
+            "instructions.\n"
         )

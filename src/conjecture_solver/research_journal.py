@@ -52,7 +52,7 @@ def result_excerpt(workspace, record):
         results[name] = dict(
             sha256=meta["sha256"],
             reported_values=scalars,
-            scope="Scalar excerpt only; full artifact remains in the receipt",
+            scope="Scalar excerpt; full artifact is in the receipt",
         )
         if len(results) == 3:
             break
@@ -163,7 +163,7 @@ class AutomaticJournal:
         packet = dict(
             hypothesis=self.service.manifest["hypothesis"],
             attempts=completed[:8],
-            source_scope="Only these receipts/results; no private model reasoning",
+            source_scope="Receipts and results only",
         )
         # Retain IDs and provenance while bounding result text and source lists.
         while len(json.dumps(packet).encode()) > 24000 and len(packet["attempts"]) > 1:

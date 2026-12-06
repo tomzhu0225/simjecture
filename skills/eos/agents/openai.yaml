@@ -1,4 +1,4 @@
 interface:
   display_name: "Equation of state"
-  short_description: "Commission user-installed EOS generators and evaluators"
-  default_prompt: "Use $eos to assess and commission an available equation-of-state capability for this hypothesis."
+  short_description: "Run EOS generators, evaluators, and table exporters"
+  default_prompt: "Use $eos to run and evaluate an available equation-of-state capability for this study."

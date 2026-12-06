@@ -40,7 +40,7 @@ window.WorkspaceSwarm = (() => {
         {
           name: "Solver",
           role: "solver",
-          task: "Derive the solution or implement the numerical model and record key observables.",
+          task: "Derive the solution or build the numerical model and record key observables.",
           completion_criteria: "Produce solution.md and metrics.json with reproducible checks.",
           outputs: ["solution.md", "metrics.json"],
           depends_on: [],
@@ -48,7 +48,7 @@ window.WorkspaceSwarm = (() => {
         {
           name: "Falsifier",
           role: "falsifier",
-          task: "Actively search for edge cases, boundary violations, or counterexamples to the claim.",
+          task: "Search for edge cases, boundary violations, or counterexamples to the claim.",
           completion_criteria: "Produce falsification.md documenting adversarial probes and results.",
           outputs: ["falsification.md"],
           depends_on: [],
@@ -56,8 +56,8 @@ window.WorkspaceSwarm = (() => {
         {
           name: "Verifier",
           role: "verifier",
-          task: "Audit Solver and Falsifier upstream outputs independently and synthesize the verdict.",
-          completion_criteria: "Produce verdict.md citing upstream checks and unresolved gaps.",
+          task: "Independently audit Solver and Falsifier outputs and write a verdict.",
+          completion_criteria: "Produce verdict.md citing checks and any unresolved gaps.",
           outputs: ["verdict.md"],
           depends_on: ["Solver", "Falsifier"],
         },
@@ -84,7 +84,7 @@ window.WorkspaceSwarm = (() => {
         {
           name: "Synthesizer",
           role: "synthesizer",
-          task: "Combine upstream branch outputs into a unified comparison report.",
+          task: "Combine the branch outputs into a unified comparison report.",
           completion_criteria: "Produce synthesis.md comparing both branches quantitatively.",
           outputs: ["synthesis.md"],
           depends_on: ["Branch A", "Branch B"],
@@ -95,7 +95,7 @@ window.WorkspaceSwarm = (() => {
       {
         name: "Explorer A",
         role: "explorer",
-        task: "Pursue a direct analytic or primary numerical approach to the research objective.",
+        task: "Try a direct analytic or primary numerical approach.",
         completion_criteria: "Save findings and verification script output in approach_a.md.",
         outputs: ["approach_a.md"],
         depends_on: [],
@@ -103,7 +103,7 @@ window.WorkspaceSwarm = (() => {
       {
         name: "Explorer B",
         role: "explorer",
-        task: "Pursue an independent alternative method or formulation to cross-check the problem.",
+        task: "Try an independent alternative method or formulation to cross-check the problem.",
         completion_criteria: "Save alternative findings and diagnostics in approach_b.md.",
         outputs: ["approach_b.md"],
         depends_on: [],
@@ -111,7 +111,7 @@ window.WorkspaceSwarm = (() => {
       {
         name: "Synthesizer",
         role: "synthesizer",
-        task: "Compare upstream Explorer A and Explorer B results and reconcile discrepancies.",
+        task: "Compare Explorer A and Explorer B results and resolve any discrepancies.",
         completion_criteria: "Produce comparison.md summarizing agreements, differences, and next steps.",
         outputs: ["comparison.md"],
         depends_on: ["Explorer A", "Explorer B"],
@@ -375,7 +375,7 @@ window.WorkspaceSwarm = (() => {
       if (mode !== "off") {
         const modeKey =
           mode === "auto"
-            ? "workspace.swarm.modeAuto"
+            ? "workspace.swarm.modeAutoShort"
             : `workspace.swarm.strategy.${mode}`;
         SimjectureI18n.bindText(modeIndicator, () =>
           SimjectureI18n.t("workspace.swarm.modeIndicator", { mode: SimjectureI18n.t(modeKey) }),
@@ -737,7 +737,7 @@ window.WorkspaceSwarm = (() => {
       row.classList.add(`kind-${msg.kind || "finding"}`);
       const meta = el("div", undefined, "swarm-board-msg-meta");
       meta.append(el("strong", msg.sender || ""));
-      if (msg.recipient) meta.append(el("span", `→ @${msg.recipient}`));
+      if (msg.recipient) meta.append(el("span", msg.recipient === "all" ? SimjectureI18n.live(() => `→ ${SimjectureI18n.t("workspace.swarm.targetAll")}`) : `→ @${msg.recipient}`));
       if (msg.kind) {
         meta.append(
           el(

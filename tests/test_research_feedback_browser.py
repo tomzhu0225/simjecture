@@ -153,6 +153,6 @@ def test_report_control_preserves_read_only_boundary_and_requires_running_study(
         app.control(campaign, "assess-report")
     app.allow_mutations = True
     monkeypatch.setattr("conjecture_solver.web.application._is_live", lambda root: False)
-    with pytest.raises(WebApplicationError, match="running minimal"):
+    with pytest.raises(WebApplicationError, match="running study"):
         app.control(campaign, "assess-report")
     assert not service._all("report_requests")

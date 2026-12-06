@@ -12,16 +12,16 @@ TASK_DESCRIPTIONS = {
     "rz-diagnostics": {
         "title": "RZ plasma diagnostics",
         "description": (
-            "Write a reproducible analysis of two recorded plasma simulations: kinetic "
-            "energy, compression, radiation windows, grid differences and plot data."
+            "Write a reproducible analysis of two plasma simulations: kinetic "
+            "energy, compression, radiation windows, grid differences, and plot data."
         ),
         "inputs": "64 × 4 and 128 × 4 RZ grids · 401 HDF5 frames each",
     },
     "csv-energy": {
         "title": "Radiation energy accounting",
         "description": (
-            "Write a reducer for two recorded CSV cases. Compare escaped radiation with "
-            "the energy removed by the radiation operator, then deliver results and findings."
+            "Write a reducer for two CSV simulation cases, compare escaped radiation with "
+            "energy removed by the radiation operator, and deliver results and findings."
         ),
         "inputs": "Two solver CSV cases · three independent numerical holdouts",
     },
@@ -40,7 +40,7 @@ def tariff(model):
             "cached": 0.075,
             "output": 0.60,
             "source": "https://console.groq.com/docs/model/openai/gpt-oss-120b",
-            "basis": "Groq reference tariff for open weights; not AGY subscription billing",
+            "basis": "Groq reference API rate for open weights",
             "reference": True,
         }
     rate = PRICES.get(base)
@@ -237,7 +237,7 @@ def dashboard(bundle=None, ledger=None):
         "pricing_date": PRICING_DATE,
         "tasks": tasks,
         "valuation_policy": ledger.get("policy", []),
-        "report_url": "https://github.com/tomzhu0225/simjecture/blob/feature/benchmark-leaderboard/docs/testing/owned-llm-benchmark-20261001.md",
+        "report_url": "https://github.com/tomzhu0225/simjecture/blob/main/docs/testing/owned-llm-benchmark-20261001.md",
     }
 
 
@@ -253,7 +253,7 @@ def export_page(output):
     section = section.replace(
         '<div class="benchmark-actions">',
         '<div class="benchmark-actions"><a class="benchmark-submit-link" '
-        'href="https://github.com/tomzhu0225/simjecture/blob/feature/benchmark-leaderboard/'
+        'href="https://github.com/tomzhu0225/simjecture/blob/main/'
         'src/conjecture_solver/llm_bench/results/community/README.md" '
         'target="_blank" rel="noopener noreferrer">Contribute a model</a>',
         1,

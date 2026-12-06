@@ -197,9 +197,8 @@ def launch_frontend(installation, project, interface):
     except OSError as error:
         if getattr(error, "winerror", None) == 740:
             raise RuntimeError(
-                "CST requires Windows elevation (WinError 740). Use an authorized Windows "
-                "launch context compatible with this installation. The bridge does not "
-                "change Run as administrator settings or request UAC elevation."
+                "CST requires administrator privileges (WinError 740). "
+                "Run from an elevated Windows session or disable 'Run as administrator' on CST."
             ) from error
         raise
     print("Launched CST PID " + str(frontend.pid), flush=True)
@@ -403,8 +402,8 @@ def describe():
         },
         "requirements": ["CST installation with Python automation libraries", "Windows Python"],
         "qualification": (
-            "Original magnetostatic recipe tested with CST 2024.4; "
-            "shared runner and script operation require native commissioning"
+            "Tested with CST 2024.4 for LF MStatic solves; "
+            "verify custom project.python scripts against your CST installation."
         ),
     }
 

@@ -1,64 +1,46 @@
-# Prescribed refinement, source porting and checkpoint continuity
+# Mesh refinement, source porting, and restarts
 
-Read when changing a FLASH mesh, MPI decomposition or application overlay.
-Use the active study to choose the domain, refinement placement and scientific
-tolerances. A prior demonstration supplies debugging methods, not those choices.
+Use this guide when changing a FLASH mesh, MPI decomposition, restart plan, or
+application overlay.
 
 ## Inspect the realized mesh
 
-Distinguish gradient-triggered adaptation, prescribed coordinate regions and
-a fixed single-level grid. A multilevel initial picture proves neither dynamic
-feature tracking nor stable transport across refinement interfaces.
+- Distinguish gradient-triggered AMR, prescribed coordinate refinement regions,
+  and uniform single-level grids; verify dynamic refinement and interface
+  stability over time rather than only at `t = 0`.
+- For PARAMESH HDF5 outputs, filter leaf blocks via `node type`, inspect
+  `refine level`, `bounding box`, and field array shapes, and compute cell
+  widths from block extents divided by interior cell counts (verify axis order
+  and guard-cell storage against the file schema).
+- Check domain extents, leaf-cell counts, and cell overlays across narrow
+  geometric features or material interfaces, labeling block boundaries
+  separately so coarse/fine jumps do not wash out fine features.
+- In initial pilots, verify evolved thermodynamic fields, species normalization,
+  and nonzero-field magnetic diffusion across refinement levels. Change block
+  dimensions and refinement placement independently when diagnosing mesh
+  effects.
 
-For PARAMESH HDF5, select leaf blocks using `node type`, then inspect their
-`refine level` and `bounding box` together with the actual field-array shape.
-Derive each cell edge from its block extent divided by the number of interior
-cells on that axis. Verify the axis/storage convention and guard-cell policy
-against the exact output schema. Do not infer cell sizes from a requested
-`lrefine_max` or count parent blocks as independent physical cells.
+## Verify restarts before extending runs
 
-Check domain extents, leaf-cell totals and the realized finest/coarsest regions.
-Overlay actual cell lines where a claim depends on a slit, curved electrode,
-near-axis layer or material interface; label block boundaries separately.
-Measure an inlet's discrete width from the realized coordinates. Check that
-coarse/fine transitions do not erase narrow flow or forcing regions.
+- Pin the executable, compiled units, parameter file, and source checkpoint
+  before restarting. Check whether changing MPI rank counts redistributes
+  PARAMESH blocks or changes a fixed uniform grid decomposition.
+- Compare restarted outputs against source checkpoints in physical coordinates
+  (not block-index order), checking material masks, field values, and any
+  deliberately modified regions. Run a short overlap interval against an
+  uninterrupted control when restart equivalence matters, and re-verify when
+  changing rank layouts.
+- Keep staged phase transitions distinct from plain continuations so restart
+  flags do not re-run initial setup. Record both the requested target time and
+  the last completed checkpoint when stopping early.
 
-In a commissioning pilot, inspect initial and evolved thermodynamic fields,
-species normalization and applicable fixed-solid velocities. A valid initial
-state does not exclude a first-step reconstruction/EOS failure. A zero-field
-loading test does not qualify nonzero-field magnetic diffusion across levels.
-If block dimensions and refinement placement change together, keep that
-confounding explicit; a passing combined change does not identify a sole cause.
+## Porting between FLASH versions
 
-## Qualify a restart before extending it
-
-Freeze the executable, unit selection, parameter file and checkpoint identity.
-Before changing MPI ranks, determine whether this build redistributes PARAMESH
-blocks or reconstructs a fixed uniform decomposition. A different rank layout
-can affect spatial interpretation; a successful checkpoint read is insufficient.
-
-Compare a restarted initial output with its source checkpoint in physical
-coordinates, not by block-index order. Check domain/material masks, field values,
-particle-free source states where relevant and any intentionally changed regions.
-Then advance a bounded interval and compare with an uninterrupted control when
-restart equivalence matters. Preserve actual ranks, topology and CPU quota.
-Qualify each new layout rather than extrapolating one successful redistribution.
-
-Separate loading, discharge and other physical phases. An explicit stage
-transition may reset a material or source once; an ordinary discharge continuation
-must not silently reapply initialization. Preserve physical time, source schedule
-and restart flags. A requested target is different from the last completed plot
-or synchronized checkpoint; report both when an operator stops early.
-
-## Port the active implementation
-
-When moving an application to another FLASH version, trace the compiled caller
-chain and inspect the selected object/symlink map. An old same-named boundary or
-resistivity routine can remain present without being called by the active solver.
-Verify coefficient units and activation in realized field data or a native probe.
-
-Do not equate mechanical fixed-solid flags with magnetic or thermal boundary
-conditions. Inspect each operator's internal-boundary treatment and distinguish
-finite material diffusion from an imposed zero-field constraint. Keep experimental
-overrides in the authorized application workspace and preserve the reference
-installation. Source access does not authorize source redistribution.
+- Trace the compiled caller chain and object/symlink map when porting an
+  application to a new FLASH version so shadowed routines (such as custom
+  boundary or resistivity units) are actually called by the active solver;
+  verify coefficient units and activation in output fields.
+- Check how each operator handles internal/solid boundaries (mechanical
+  fixed-solid flags are separate from magnetic and thermal boundary
+  conditions). Keep custom overrides in your own application workspace without
+  modifying or redistributing the reference FLASH installation.

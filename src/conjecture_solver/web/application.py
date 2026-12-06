@@ -161,7 +161,7 @@ class SimjectureWebApplication:
         self._require_mutations()
         root = self.resolve_campaign(token)
         if not (root / "research.json").exists():
-            raise ValueError("Live budget extension currently requires a minimal study")
+            raise ValueError("Live budget extension requires an active autonomous study.")
         event = extend_budget(
             root,
             hours=payload.get("hours"),
@@ -186,7 +186,7 @@ class SimjectureWebApplication:
         self.runs_root = Path(runs_root).expanduser().resolve()
         self.allow_mutations = allow_mutations
         if default_engine != "native":
-            raise ValueError("DSH has been removed; use the minimal research workflow")
+            raise ValueError("Unsupported engine; only the native research workflow is supported.")
         self.default_engine = default_engine
         self._monitors: dict[str, MVPRunMonitor] = {}
         self._lock = threading.RLock()
@@ -504,7 +504,7 @@ class SimjectureWebApplication:
 
             if not (root / "research.json").is_file() or not _is_live(root):
                 raise WebApplicationError(
-                    "Report assessment requires a running minimal study", status=409
+                    "Report assessment requires a running study.", status=409
                 )
             try:
                 request = ResearchService(root).assess_report(
@@ -531,14 +531,14 @@ class SimjectureWebApplication:
                 raise WebApplicationError(str(error), status=500) from error
             campaign.close()
             return {
-                "message": "campaign resumed",
+                "message": "Study resumed.",
                 "pid": campaign.identity.pid,
             }
         if action == "cancel":
             identity = load_supervisor_record(root)
             if identity is None or not process_identity_matches(identity):
                 raise WebApplicationError(
-                    "no verified running process; no signal sent",
+                    "No running campaign process to cancel.",
                     status=409,
                 )
             message = request_graceful_cancel(identity)

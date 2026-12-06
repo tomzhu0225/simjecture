@@ -1,4 +1,4 @@
-"""Synthetic receipt/log benchmarks; no numerical execution or provider calls."""
+"""Benchmark worker receipt polling and provider-log token accounting on synthetic fixtures."""
 
 import json
 import statistics
@@ -77,9 +77,9 @@ with tempfile.TemporaryDirectory() as directory:
         json.dumps(
             {
                 "scope": (
-                "Synthetic 1000 persisted terminal receipts; 20 median targeted polls; "
-                "synthetic 20 MB provider log; no simulation or model invocation"
-            ),
+                    "Synthetic 1000 persisted terminal receipts, 20 median targeted polls, "
+                    "and synthetic 20 MB provider log"
+                ),
                 "poll_before_ms": before,
                 "poll_after_ms": after,
                 "poll_speedup": before / after,

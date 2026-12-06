@@ -71,7 +71,7 @@ class ProjectDeletion:
         return {
             "project": identifier,
             "pending": pending,
-            "message": "Conversation removed. Stopping its work and deleting saved files."
+            "message": "Conversation deleted. Stopping active tasks and removing saved files."
             if pending
             else "Conversation and saved files deleted",
         }

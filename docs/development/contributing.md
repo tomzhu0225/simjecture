@@ -9,7 +9,7 @@ model access or a full research campaign to make a useful contribution.
 | You bring… | A useful first contribution | Start here |
 |---|---|---|
 | Domain knowledge | Review a diagnostic, numerical control or claim in a recorded study | [Recorded investigations](../demos/index.md) |
-| A scientific solver | Provide a working example, readable outputs and a bounded validation case | [Add a capability](../how-to/add-a-capability.md) |
+| A scientific solver | Provide a working example, readable outputs, and a validation case | [Add a capability](../how-to/add-a-capability.md) |
 | An experimental workflow | Commission it through the actual launcher, with inputs and diagnostics | [Guided commissioning](../how-to/guided-commissioning.md) |
 | A research question | Write the hypothesis, scope and a test that could falsify it | [First investigation](../getting-started/first-run.md) |
 | Python or web experience | Reproduce a bug and add a focused fix with a regression check | [Repository map](../reference/repository-map.md) |
@@ -41,19 +41,16 @@ provides a small example with no-key verification and numerical reproduction.
 A concrete open example is the
 [radiation tool-selection proposal](https://github.com/tomzhu0225/simjecture/tree/main/research/proposals/tool-selection-radiation):
 can an agent identify an inadequate material model and choose an appropriate
-source or generator without a prescribed tool chain? It is a proposed study,
-with operator-readiness requirements and no claimed result. Contributions to its
-material data, conversion checks or radiation commissioning would be useful.
+source or generator without a prescribed tool chain? It is an open study proposal—contributions
+to its material data, conversion checks, or radiation commissioning are welcome.
 
 ## Development and credit
 
 [CONTRIBUTING.md](https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md)
-is the canonical guide for environment setup, checks, pull requests and licensing.
-Run the checks relevant to your change and report unavailable prerequisites
-separately from passes. Ordinary regression work should not require paid calls.
+is the canonical guide for environment setup, checks, pull requests, and licensing.
+Run the checks relevant to your change, note any unavailable prerequisites, and keep
+regression tests offline without paid model calls.
 
-Keep contributor names and upstream attribution with the relevant tool or study.
-In a research record, distinguish human framing, implementation, numerical work,
-independent review and later editorial material. Identify the exact Simjecture
-version and commit when citing a result. Scientific authorship should reflect
-the actual contribution and be discussed with the study's collaborators.
+Keep contributor names and upstream attribution alongside the relevant tool or study,
+and cite the exact Simjecture version and Git commit when reporting results. Scientific
+authorship is arranged with the study's collaborators based on their contributions.

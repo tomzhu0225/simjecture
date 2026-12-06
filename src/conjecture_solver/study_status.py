@@ -157,7 +157,7 @@ def study_status(root):
             u.get("reasoning_usage_complete", "reasoning_output_tokens" in u) for u in counters
         ),
         cost_status="unavailable",
-        cost_note="Provider billing and cache pricing are not inferred from token totals.",
+        cost_note="Token counts only; check your provider for billing.",
         unreported_native_threads=len(state.get("usage_unreported_threads", {}))
         if "usage_unreported_threads" in state
         else None,
@@ -509,10 +509,8 @@ def minimal_snapshot(root):
             )
         finishing = status.get("finalization", {})
         if finishing:
-            conclusion = (
-                f"Report: {finishing.get('report_status', 'not_started').replace('_', ' ')}. "
-                "Report assessment and scientific claim approval are separate.\n\n" + conclusion
-            )
+            report_state = finishing.get("report_status", "not_started").replace("_", " ")
+            conclusion = f"Report status: {report_state}.\n\n" + conclusion
         report = TerminalReportSummary(
             status=status["status"],
             final_answer=conclusion or "No accepted scientific conclusion.",
@@ -568,10 +566,10 @@ def minimal_snapshot(root):
             reasoning_tokens=status["usage"]["reasoning_output_tokens"],
             label=(
                 f"Reported: {status['usage']['input_tokens']:,} in / "
-                f"{status['usage']['output_tokens']:,} out (reported usage)"
+                f"{status['usage']['output_tokens']:,} out"
             )
             if status["usage_available"]
-            else "Usage unavailable until a provider counter arrives",
+            else "Usage pending",
         ),
         last_model=status["model"],
         report=report,
@@ -583,7 +581,7 @@ def minimal_snapshot(root):
         warnings=(
             ()
             if status["usage_available"]
-            else ("No completed-turn provider usage is available for this record.",)
+            else ("No model usage reported yet.",)
         ),
     )
 

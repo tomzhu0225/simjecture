@@ -1,9 +1,4 @@
-"""Permanently non-evidentiary health check for a local atoMEC capability.
-
-This script imports atoMEC and evaluates a cheap helium ion-sphere state. It
-checks process wiring only; it does not validate a physical model or scientific
-result.
-"""
+"""Runtime smoke check for the atoMEC capability (helium ion-sphere state)."""
 
 from __future__ import annotations
 

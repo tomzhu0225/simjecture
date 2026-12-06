@@ -46,12 +46,12 @@ def test_operator_budget_is_live_atomic_and_separate_from_agent_requests(tmp_pat
     assert budget_status(service.root)["revision"] == 1
     with pytest.raises(ValueError, match="different budget"):
         extend_budget(service.root, **(arguments | {"hours": 6}))
-    with pytest.raises(ValueError, match="budget changed"):
+    with pytest.raises(ValueError, match="deadline changed"):
         extend_budget(
             service.root, hours=1, key="stale-preview", expected_deadline=original["deadline"]
         )
     put(supervisor.path, supervisor.state | {"status": "completed"})
-    with pytest.raises(ValueError, match="Continue investigation"):
+    with pytest.raises(ValueError, match="Start a continuation"):
         extend_budget(service.root, hours=1, key="finished-study")
 
 

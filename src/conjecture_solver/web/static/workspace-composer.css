@@ -65,7 +65,6 @@
 .agent-picker-popup .agent-controls label { font-size: 12px; color: var(--muted); margin: 0; font-weight: 500; }
 .agent-picker-popup .agent-controls :is(select, input) { width: 100%; max-width: none; min-width: 0; padding: 9px 10px; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; }
 .agent-picker-popup .agent-controls .quiet { font-size: 12px; padding: 4px 0; text-align: left; }
-.agent-picker-popup .agent-controls .quiet::after { content: none; }
 .agent-picker-popup .agent-controls .field-help { display: block; margin: 0; font-size: 12px; line-height: 1.5; }
 .agent-picker-popup #bulk-model-controls[hidden] { display: none; }
 .agent-picker-popup #apply-bulk-model {

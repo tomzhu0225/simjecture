@@ -1,4 +1,4 @@
-"""Operator-only Linux service setup; does not expose an unrestricted HTTP API."""
+"""Set up Linux service accounts and unit configuration for the hosted public executor."""
 
 import json
 import pwd

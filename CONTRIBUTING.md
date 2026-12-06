@@ -65,18 +65,17 @@ additional dependencies only when they are needed for your contribution.
   `scripts/setup_public_*` must be adapted to that host
 - **MCP interfaces:** install `--extra mcp` for the low-level compatibility bridge
   or `--extra knowledge` for the knowledge library. Run `tests/test_mcp_server.py`
-  and `tests/test_knowledge.py` for protocol changes. DSH is no longer bundled.
+  and `tests/test_knowledge.py` for protocol changes
 - **Execution backends and scientific runtimes:** follow the relevant capability
   guide and probe the actual backend before testing. See
   [adding a capability](docs/how-to/add-a-capability.md) and
   [restricted hosts](docs/how-to/restricted-containers.md)
 
-The [CI workflow](.github/workflows/ci.yml) defines the broader integration and
-release checks; its full environment is not the starting requirement for every
-contribution. Bubblewrap needs working user namespaces, and cooperative PRoot
-needs working tracing. Record unavailable prerequisites, failures, and skipped
-checks separately from passes, and run the independent checks you can. Do not use
-real provider credentials or paid model calls for ordinary regression tests.
+The [CI workflow](.github/workflows/ci.yml) covers the broader integration and
+release suite; you do not need its full environment for every contribution.
+Bubblewrap requires working user namespaces, and PRoot requires working tracing.
+Note any unavailable prerequisites or skipped checks in your PR, and keep
+regression tests offline without real provider credentials or paid model calls.
 
 ## Keep research records trustworthy
 
@@ -85,12 +84,10 @@ controls permissions, provenance, resource limits, and evidence eligibility.
 Keep UI projections separate from durable scientific state, validate untrusted
 inputs at their boundary, and do not bypass permission or evidence gates.
 
-Label fixtures, commissioning, discovery, and held-out confirmation clearly.
-Preserve original records and append corrections. A replay or coding benchmark
-on recorded diagnostics is not a fresh simulation or scientific acceptance.
-Keep conclusions within their evidence contract and numerical qualification.
-For the workflow-specific rules, read [evidence and claims](docs/concepts/evidence-and-claims.md)
-and [minimal-mode methods review](docs/how-to/minimal-oversight.md).
+Label fixtures, commissioning runs, discovery runs, and confirmation evidence clearly,
+and preserve original records when appending corrections. For workflow-specific rules,
+see [evidence and claims](docs/concepts/evidence-and-claims.md) and
+[methods review](docs/how-to/minimal-oversight.md).
 
 ## Before opening a pull request
 
@@ -100,8 +97,7 @@ and [minimal-mode methods review](docs/how-to/minimal-oversight.md).
   failure, restart, and recovery paths. Use fixtures and temporary directories
 - Update affected examples, user documentation, and the changelog for user-visible
   changes. For UI changes, include desktop/narrow screenshots and the interaction tested
-- List the commands you ran and their actual outcomes, including blocked or skipped
-  checks. Keep local results separate from historical release evidence
+- List the tests and commands you ran along with any skipped checks
 - Review the diff for secrets, generated output, and unrelated changes, then request
   maintainer review. Scientific-policy, security-boundary, and release changes
   require appropriate maintainer review before merging

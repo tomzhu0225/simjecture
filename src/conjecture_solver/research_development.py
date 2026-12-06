@@ -64,7 +64,7 @@ class DevelopmentService:
                     created_at=record["created_at"],
                     development=record.get("development"),
                     method_reviews=reviews,
-                    qualification_scope="Approval binds the reviewed method and scope",
+                    qualification_scope="Applies to the reviewed method and scope",
                 )
             )
         builds.sort(key=lambda r: r["created_at"], reverse=True)
@@ -99,25 +99,17 @@ def development_guidance(policy):
     return (
         permission
         + """
-Preserve the reference installation. Native tool access is unchanged; this is a research
-permission, not an operating-system sandbox setting. Explicit operator restrictions remain
-binding. The worker records the defect or scientific need, assumptions to preserve and
-an affordable validation plan in lab.note(kind='implementation' or 'next_test') before a build.
-The director manages budget and strategy; source changes need no new human approval when
-already authorized. Only the worker edits source; the director and reviewers remain read-only.
-The worker saves build/source identities and uses a new capability name. Example provenance:
-development={'parent_capability': 'reference-alias', 'change_type': 'numerical',
-'rationale': 'Describe the defect and repair.',
-'preserved_assumptions': 'Describe the retained equations and conditions.',
-'validation_plan': 'Describe the required evolution and conservation tests.'}
-Other change types are 'physical' and 'diagnostic'. Optional build_experiments must contain
-actual completed exp_... receipt IDs. This metadata describes the change; it does not qualify it.
-Numerical repairs should solve the declared equations more accurately. Changes to physical
-assumptions require a declared variant and, when outside the root claim, a prospectively
-committed hypothesis branch. Preserve failed controls. Independently qualify the changed
-method under relevant boundaries, conservation and accuracy tests before hypothesis evidence.
-Instrument-readiness approval covers only its reviewed scope, not the entire solver. A
-solver implementation failure is not a physical counterexample. Publication and upstream
-changes need separate authorization.
+- Keep the reference installation untouched; only the worker edits private source forks.
+- Before building, log the defect or scientific need, preserved assumptions, and validation
+  plan in `lab.note(kind='implementation' or 'next_test')`.
+- Register each modified build under a new capability name with provenance metadata, e.g.:
+  `development={'parent_capability': 'reference-alias', 'change_type': 'numerical',
+  'rationale': '...', 'preserved_assumptions': '...', 'validation_plan': '...'}`
+  (`change_type` is `'numerical'`, `'physical'`, or `'diagnostic'`; optional
+  `build_experiments` takes completed `exp_...` IDs).
+- Numerical fixes should solve the declared equations more accurately; changes to physical
+  assumptions require a declared variant and, outside the root claim, a committed branch.
+- Preserve failed controls and pass independent boundary, conservation, and accuracy checks
+  before using a modified solver for hypothesis evidence.
 """
     )

@@ -1,6 +1,6 @@
 {
   "capability_names": [],
-  "description": "Ordinary NumPy/SciPy experiments, PyVista/Matplotlib visualization and prospective evidence contracts",
+  "description": "Run NumPy/SciPy experiments and PyVista/Matplotlib visualization via lab.py",
   "entrypoint": "SKILL.md",
   "name": "python-experiment",
   "schema_version": "0.1.0",

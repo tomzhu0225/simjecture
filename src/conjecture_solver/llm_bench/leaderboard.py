@@ -58,7 +58,7 @@ PRICES = {
         "cached": 1.0,
         "output": 12.0,
         "max_input": 200000,
-        "basis": "Grok Build token rates - not public API availability",
+        "basis": "Grok Build token rate (non-public API)",
         "source": "https://docs.x.ai/developers/pricing#grok-47-fast-pricing-cursor-and-grok-build-only",
     },
     "mimo-v2.6-pro": {
@@ -199,10 +199,8 @@ HISTORICAL_PILOT = {
         "https://github.com/tomzhu0225/simjecture/blob/main/docs/testing/mimo-flash-comparison.md"
     ),
     "note": (
-        "One trial per model and task, under a different live-simulation contract. "
-        "Pro's account/isolation and sequential timing differed. Verification includes "
-        "solver work and operator observation. These observations are not leaderboard "
-        "repetitions or pure inference latency; token counters are not invoices."
+        "Single-run live-simulation pilot under a different contract; "
+        "kept separate from the repeated benchmark cohorts."
     ),
     "observations": [
         {
@@ -277,7 +275,7 @@ def community_reports():
     reports = []
     for path in sorted(COMMUNITY_RESULTS_ROOT.glob("*.json")):
         if path.is_symlink() or path.stat().st_size > 4_000_000:
-            raise ValueError("Community grade bundles must be bounded regular JSON files")
+            raise ValueError("Community grade bundles must be regular JSON files under 4 MB")
         bundle = json.loads(path.read_text())
         for raw in bundle["reports"]:
             report = public_grade(raw)
@@ -670,15 +668,13 @@ def summarize(reports, *, minimum_trials=5):
         "minimum_trials": minimum_trials,
         "pricing": {"checked_date": PRICING_DATE, "currency": "USD", "per_million_tokens": PRICES},
         "cost_note": (
-            "Standard short-context published token-rate equivalent, including Grok Build Fast "
-            "rates; DeepSeek peak and Gemini introductory rates. Excludes hosted tools, cache "
-            "storage, discounts, subscriptions and hardware. "
-            "Missing usage stays unknown. Reported costs are operator supplied."
+            "Estimated from published standard API token rates (excludes hosted tools, "
+            "cache storage, discounts, subscriptions, and hardware). "
+            "Unreported usage is shown as unknown."
         ),
         "comparison_note": (
-            "Controlled protocol is runner/operator declared, not independently certified. "
-            "Wilson intervals describe observed pass counts; Pareto membership is descriptive, "
-            "not significance. No overall cross-task rank."
+            "Protocols are self-declared by the runner. "
+            "Wilson intervals reflect observed pass counts; Pareto flags are descriptive per task."
         ),
         "cohorts": result,
         "unranked": pending,

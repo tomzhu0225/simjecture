@@ -1215,8 +1215,7 @@ class CampaignMCPBridge:
             kernel_type = module.CampaignKernel
         except (ImportError, AttributeError) as error:
             raise MCPBridgeError(
-                "CampaignKernel is unavailable; install the campaign runtime or "
-                "pass a kernel fake to CampaignMCPBridge"
+                "CampaignKernel is unavailable; install the campaign runtime."
             ) from error
         opener = getattr(kernel_type, "open", None)
         if opener is None:
@@ -1268,7 +1267,7 @@ class CampaignMCPBridge:
         action = dict(payload)
         # Iteration is host-controlled. It is never accepted from MCP input.
         action["action"] = action_name
-        action.setdefault("research_note", f"DSH MCP tool: {action_name}")
+        action.setdefault("research_note", f"Simjecture MCP tool: {action_name}")
         kernel = await self._ensure_kernel()
         method = getattr(kernel, "execute", None) or getattr(kernel, "perform", None)
         if method is None or not callable(method):
@@ -1298,7 +1297,7 @@ class CampaignMCPBridge:
 
         action = dict(payload)
         action.pop("operation_id", None)
-        action.setdefault("research_note", f"DSH MCP tool: {action_name}")
+        action.setdefault("research_note", f"Simjecture MCP tool: {action_name}")
         method = await self._ensure_kernel()
         execute_operation = getattr(method, "execute_operation", None)
         if not callable(execute_operation):
@@ -1639,8 +1638,8 @@ def create_mcp_server(bridge: CampaignMCPBridge | None = None) -> Any:
             "simjecture-mcp",
             version="0.2.0",
             instructions=(
-                "Scientific campaign tools only. Use the explicit Simjecture "
-                "tools; generic shell and finish tools are intentionally absent."
+                "Simjecture scientific campaign tools. Use these tools to inspect "
+                "state, run experiments, and record claims and evidence."
             ),
             on_list_tools=list_handler,
             on_call_tool=call_handler,

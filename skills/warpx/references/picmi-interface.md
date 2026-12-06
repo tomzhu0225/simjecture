@@ -29,8 +29,8 @@ thermal spreads, boundary names, and dimension-dependent component ordering
 are common sources of plausible but incorrect initial states.
 
 Despite their names, `AnalyticDistribution(momentum_expressions=...)` and
-`momentum_spread_expressions=...` take proper velocity, `gamma*v`, in metres
-per second in this runtime. They do **not** take mechanical momentum `m*gamma*v`.
+`momentum_spread_expressions=...` take proper velocity, `gamma*v`, in meters
+per second in this runtime—not mechanical momentum `m*gamma*v`.
 For a nonrelativistic drift, supply the drift velocity itself; never multiply it
 by particle mass. Thermal spread expressions likewise use a velocity spread.
 Confirm the generated `*_u*_mean_function` and `*_u*_std_function` entries in
@@ -112,7 +112,4 @@ Before a 2D Cartesian calculation, read `2d-xz-commissioning.md` in full.
 longitudinal proper velocities through `uz`; `x`, `y`, `ux`, and `uy` remain
 transverse components. The longitudinal electric-field diagnostic is the `z`
 component of the `E` mesh. Verify the mapping in `warpx_used_inputs_file` and
-particle diagnostics when commissioning a new loading method.
-
-Use `read_skill` on the smoke example only to learn object wiring. Select all
-scientific values from the active hypothesis and commissioning reasoning.
+particle diagnostics when setting up a new particle distribution.

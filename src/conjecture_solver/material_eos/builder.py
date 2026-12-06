@@ -260,7 +260,7 @@ def build(
                     p.name: digest(p) for p in sorted(Path(__file__).parent.glob("*.py"))
                 },
             },
-            "physical_validation": "Not established by the builder or its runtime smoke checks",
+            "physical_validation": "Not run during export",
             "partition": partition,
             "energy_offsets_J_kg": offsets,
             "energy_reference_relation": (
@@ -288,7 +288,7 @@ def build(
                 "deidn": "(J/kg)/(cm^-3)",
                 "deedn": "(J/kg)/(cm^-3)",
             },
-            "opacity": "Absent; do not use this file as an opacity table",
+            "opacity": "Not included (EOS-only export)",
             "density_range_g_cm3": [float(rho[0] / 1000), float(rho[-1] / 1000)],
             "temperature_range_K": [float(temp[0]), float(temp[-1])],
             "shape_density_temperature": [len(rho), len(keep)],
@@ -307,10 +307,7 @@ def build(
                 "Ionic analytic for paper model; otherwise five-point central "
                 "finite differences, relative step 0.001"
             ),
-            "FLASH_validation": (
-                "No FLASH run is implied by export/readback. "
-                "Test the target reader/interpolator and solver separately."
-            ),
+            "FLASH_validation": "Not run; test exported tables in your target FLASH setup.",
         }
         np.savez_compressed(
             work / "table_si.npz",

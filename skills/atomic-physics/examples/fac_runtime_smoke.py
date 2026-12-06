@@ -1,4 +1,4 @@
-"""Permanently non-evidentiary FAC execution and table-format health check."""
+"""FAC execution and table-format runtime smoke check."""
 
 from __future__ import annotations
 

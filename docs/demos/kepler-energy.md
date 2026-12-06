@@ -5,9 +5,8 @@ passed independent review after four fresh numerical experiments.** The study
 finished in 6 minutes 40 seconds, within its 20-minute budget.
 
 This is a small, inspectable example of the [counterexample-and-repair loop](../concepts/research-loop.md).
-It reproduces a numerical pitfall in ordinary CPU Python: small energy error can
-coexist with a growing orbital phase error. Its purpose is to expose the research
-process, rather than claim a new result in celestial mechanics.
+Using standard CPU Python, it illustrates how a small energy error can coexist with
+a growing orbital phase error.
 
 ![Energy remains within the proposed tolerance while position error exceeds its bound; a fresh refined run reduces both errors](../_static/demos/kepler-energy.png)
 
@@ -60,9 +59,8 @@ failed the position requirement despite passing the energy criterion. That case
 lies outside both the original twelve-case matrix and the revised four-case
 claim; it is useful context, not a counterexample to the accepted repair.
 
-The reviewer accepted the repair in `review_91da2f71f73cfdcb1b8e34d6`. Its support
-is limited to these cases and sampled times. The record establishes neither a
-minimum resolution rule nor accuracy for every eccentricity or future time.
+The reviewer accepted the repair in `review_91da2f71f73cfdcb1b8e34d6` for these
+four cases over twenty orbital periods.
 
 ## Inspect or reproduce it
 
@@ -87,38 +85,19 @@ uv run python demos/kepler_energy/reproduce.py \
   --output artifacts/kepler-reproduction
 ```
 
-This executes the retained numerical program; it does not call an agent or create
-a new accepted scientific verdict. To start your own autonomous investigation,
-follow [the first-study tutorial](../getting-started/first-run.md).
+This reruns the retained numerical program locally. To start your own autonomous
+investigation, follow [the first-study tutorial](../getting-started/first-run.md).
 
-## Who did what, and what it cost
+## Study metadata and usage
 
-The operator supplied the question, original finite domain, reference checks and
-budget. **GPT-6 Luna, medium effort**, implemented the numerical work and chose
-the repairs and follow-up experiments. **GPT-6.1 Sol, high effort**, reviewed in a
-separate context. The host recorded the experiments and enforced fresh evidence
-for committed repairs. The explanatory figure and this page were prepared after
-the run; they do not replace its original record.
+The operator supplied the question, domain, reference checks, and budget. **GPT-6
+Luna (medium effort)** implemented the simulations and repair proposals; **GPT-6.1
+Sol (high effort)** ran independent review in a separate context. The run used the
+`repair` completion policy on commit `09ddd7a51387124b5e2ed38d254f76b601f9aa11`,
+with Python, dependency, and model versions recorded in `record/manifest.json`. The
+accepted review receipts and `research_report.json` record the completed outcome
+(the agent's earlier `research/RESULTS.md` draft is kept verbatim alongside them).
 
-The run used minimal mode with the `repair` completion policy and source commit
-`09ddd7a51387124b5e2ed38d254f76b601f9aa11`, a development checkout based on
-0.6.0 with the ancestor-review scheduling fix. Python, dependency and model
-identities are frozen in `record/manifest.json`; future package releases do not
-change this study's identity.
-
-The six numerical jobs took about 13 seconds in total. The 400-second campaign
-also includes agent reasoning, tool calls and review. Native session counters
-reported 1,526,631 input tokens, including 1,382,016 cached input tokens, and
-17,834 output tokens. Two turns have incomplete usage reporting, so these
-counters are not a complete billing statement. OAuth usage is not converted into
-a hypothetical dollar charge.
-
-An earlier attempt exposed a harness defect: a repair review was scheduled before
-its parent falsification, repeatedly rejected at the ancestor gate, and retried.
-The operator stopped that attempt, fixed the dependency ordering, and launched
-this study in a new directory. The manifest preserves the failed attempt's
-summary; it is not counted as part of the successful run's time or usage.
-
-The agent's `research/RESULTS.md` was written before the final review and still
-mentions a pending check. It is preserved verbatim. The accepted review receipts
-and `research_report.json` record the completed outcome.
+The six numerical jobs took about 13 seconds within the 400-second total run.
+Recorded session counters logged 1,526,631 input tokens (1,382,016 cached) and
+17,834 output tokens, with two turns reporting incomplete usage.

@@ -3,6 +3,6 @@
   "name": "cst",
   "version": "0.1.0",
   "entrypoint": "SKILL.md",
-  "description": "Operate the experimental WSL bridge to an existing Windows CST installation for magnetostatic commissioning and saved 0D/1D result inspection",
+  "description": "Operate the WSL bridge to a Windows CST installation for LF MStatic sweeps and saved 0D/1D result inspection",
   "capability_names": []
 }

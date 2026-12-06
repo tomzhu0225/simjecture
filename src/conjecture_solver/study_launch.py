@@ -90,7 +90,7 @@ def materialize_native(request, *, resume=False):
         and request.mode == "minimal"
         and (request.allow_solver_development is None)
     ):
-        raise ValueError("Choose a boolean solver development permission for a new study")
+        raise ValueError("Specify whether solver development is allowed (true or false)")
     model = request.model or ("glm-5.3" if request.backend == "codex-glm" else None)
     if not model:
         raise ValueError("Choose an explicit model for this backend")
@@ -342,8 +342,8 @@ def control_native(root, action):
     root = Path(root)
     identity = load_supervisor_record(root)
     if not identity or not process_identity_matches(identity):
-        raise ResumeError("No verified running study; no control sent")
+        raise ResumeError("Study is not running; no control signal sent")
     if action not in ["pause", "cancel"]:
-        raise ValueError("Unknown control")
+        raise ValueError("Unknown control action (expected 'pause' or 'cancel')")
     put(supervisor_directory(root) / "control.json", dict(command=action))
     return f"{action} requested for native study"

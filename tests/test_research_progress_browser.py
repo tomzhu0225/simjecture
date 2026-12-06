@@ -205,9 +205,9 @@ def test_recorded_progress_and_cost_are_visible(tmp_path, width, register_target
             development = page.locator(".solver-development")
             playwright.expect(development).to_contain_text("development allowed")
             playwright.expect(development).to_contain_text(
-                "Instrument readiness · approved within reviewed scope"
+                "Instrument readiness · Approved"
             )
-            playwright.expect(development).to_contain_text("independent qualification")
+            playwright.expect(development).to_contain_text("verified independently")
             playwright.expect(
                 development.get_by_role("link", name="View registered build provenance")
             ).to_have_attribute(
@@ -220,8 +220,8 @@ def test_recorded_progress_and_cost_are_visible(tmp_path, width, register_target
             playwright.expect(director).to_contain_text("candidate on gpu")
             playwright.expect(director).to_contain_text("timed out after 60 seconds")
             playwright.expect(director).to_contain_text("Director may increase allowances")
-            playwright.expect(director).to_contain_text("prior reservations and deadline unchanged")
-            playwright.expect(director).to_contain_text("Awaiting worker plan or challenge")
+            playwright.expect(director).to_contain_text("applies to new experiments")
+            playwright.expect(director).to_contain_text("Waiting for agent response to replan")
             playwright.expect(director).to_contain_text("awaiting confirmation")
             playwright.expect(director).to_contain_text(
                 "recorded control error: Temporary worker transport failure"
@@ -235,14 +235,14 @@ def test_recorded_progress_and_cost_are_visible(tmp_path, width, register_target
             playwright.expect(panel).to_contain_text("Submission to result:")
             if expired:
                 playwright.expect(page.locator("#research-trace")).to_contain_text(
-                    "Supervisor stopped early: execution_costs"
+                    "Study stopped early: execution_costs"
                 )
                 playwright.expect(page.locator("#research-trace")).to_contain_text(
-                    "remained at the stop."
+                    "remaining)."
                 )
             if register_target:
                 playwright.expect(panel).to_contain_text("3D physical time: 2 ns / target 20.5 ns")
-                playwright.expect(panel).to_contain_text("Exceeds remaining wall budget")
+                playwright.expect(panel).to_contain_text("Exceeds remaining time budget")
                 link = panel.get_by_role("link", name="View recorded metric")
                 path = f"experiments%2F{identifier}%2Fworkspace%2Fresult.json"
             else:
