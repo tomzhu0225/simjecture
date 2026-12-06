@@ -17,7 +17,7 @@ def __getattr__(name: str) -> str:
         try:
             resolved = version("simjecture")
         except PackageNotFoundError:
-            resolved = "0.8.0"
+            resolved = "0.9.0"
         globals()["__version__"] = resolved
         return resolved
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

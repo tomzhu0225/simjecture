@@ -55,7 +55,7 @@ independent verification checks.
 
 ## Next
 
-With v0.8.0's workspace, multi-agent collaboration, knowledge library, and evidence
+With v0.9.0's workspace, multi-agent collaboration, knowledge library, and evidence
 pipeline in place, the priority is applying Simjecture across plasma physics,
 materials modeling, and other simulation-gated fields to produce independently
 confirmed scientific results—compact scaling laws, matched counterexamples, and
