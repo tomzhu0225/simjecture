@@ -237,8 +237,9 @@ class ExternalOutbox:
         active = state.active_attempt
         if active is None:
             raise ValueError("outbox intent has no active dispatch to interrupt")
-        interrupted = active.model_copy(
-            update={
+        interrupted = DispatchAttempt.model_validate(
+            active.model_dump()
+            | {
                 "status": DispatchAttemptStatus.INTERRUPTED_UNKNOWN,
                 "completed_at": datetime.now(UTC),
                 "failure_detail": detail,
@@ -259,8 +260,9 @@ class ExternalOutbox:
         active = state.active_attempt
         if active is None:
             raise ValueError("outbox intent has no active dispatch to fail")
-        failed = active.model_copy(
-            update={
+        failed = DispatchAttempt.model_validate(
+            active.model_dump()
+            | {
                 "status": DispatchAttemptStatus.FAILED,
                 "completed_at": datetime.now(UTC),
                 "failure_detail": detail,
@@ -288,8 +290,9 @@ class ExternalOutbox:
         if active is None:
             raise ValueError("outbox intent has no active dispatch to complete")
         completed_at = datetime.now(UTC)
-        succeeded = active.model_copy(
-            update={
+        succeeded = DispatchAttempt.model_validate(
+            active.model_dump()
+            | {
                 "status": DispatchAttemptStatus.SUCCEEDED,
                 "completed_at": completed_at,
             }

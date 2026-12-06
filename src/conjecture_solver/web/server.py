@@ -187,6 +187,7 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
     server_version = "Simjecture/0.2.2"
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib handler contract
+        self._headers_sent = False
         parsed = urlsplit(self.path)
         try:
             if parsed.path.startswith("/api/workspace/"):
@@ -235,11 +236,13 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._error(error.status, str(error), error.payload)
         except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
             return
         except Exception:
             self._error(500, "local web interface failed to process the request")
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler contract
+        self._headers_sent = False
         parsed = urlsplit(self.path)
         try:
             self._authorize_mutation()
@@ -262,9 +265,14 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._error(error.status, str(error), error.payload)
         except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
             return
         except Exception:
             self._error(500, "local web interface failed to process the request")
+
+    def end_headers(self) -> None:
+        self._headers_sent = True
+        super().end_headers()
 
     def log_message(self, format: str, *args: Any) -> None:
         if self.server.verbose:
@@ -799,7 +807,13 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                         self.wfile.write(chunk)
             else:
                 raise WebApplicationError("Workspace endpoint not found", status=404)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            raise
         except (ValueError, OSError) as error:
+            if getattr(self, "_headers_sent", False):
+                self.close_connection = True
+                return
             raise WebApplicationError(str(error), status=400) from error
 
     def _workspace_post(self, parsed, payload):
@@ -977,14 +991,20 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                 result = workspace.launch(payload.get("project"), payload, self.server.application)
             else:
                 raise WebApplicationError("Workspace endpoint not found", status=404)
-            self._json(result)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            raise
         except (ValueError, OSError, TypeError) as error:
+            if getattr(self, "_headers_sent", False):
+                self.close_connection = True
+                return
             from ..workspace_agent import public_error
             from .workspace import load
 
             raise WebApplicationError(
                 public_error(error, load(workspace.settings_path)), status=400
             ) from error
+        self._json(result)
 
     def _artifact(self, token: str, relative: str) -> None:
         resource = self.server.application.artifact(token, relative)
@@ -1015,6 +1035,9 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
     def _error(
         self, status: int, message: str, payload: dict[str, Any] | None = None
     ) -> None:
+        if getattr(self, "_headers_sent", False):
+            self.close_connection = True
+            return
         body: dict[str, Any] = {"error": message, "status": status}
         if payload:
             body.update(payload)

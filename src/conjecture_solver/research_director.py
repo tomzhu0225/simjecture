@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
@@ -658,6 +659,9 @@ class ResearchDirector:
         return self.finish_director(d, packet, signature, rc)
 
     def finish_director(self, d, packet, signature, rc):
+        record_path: Path | None = None
+        record_existed = False
+        committed = False
         try:
             if self.boundary():
                 return False
@@ -692,13 +696,15 @@ class ResearchDirector:
                 for kind, index in packet["record_index"].items()
             )
             if validated.operating_limits is not None:
-                verdict["operating_limits"] = validated.operating_limits.model_dump(
-                    exclude_unset=True
-                )
-                _validate_swarm_policy_limits(
-                    self.service.manifest,
-                    operating_limits(self.root) | verdict["operating_limits"],
-                )
+                limit_updates = validated.operating_limits.model_dump(exclude_unset=True)
+                if limit_updates:
+                    verdict["operating_limits"] = limit_updates
+                    _validate_swarm_policy_limits(
+                        self.service.manifest,
+                        operating_limits(self.root) | limit_updates,
+                    )
+                else:
+                    verdict["operating_limits"] = None
             known = {r["id"] for r in packet["active_experiments"]}
             if any(i not in known for i in verdict["stop_experiments"]):
                 raise ValueError(
@@ -711,6 +717,10 @@ class ResearchDirector:
                 raise ValueError(
                     "Director swarm stop list must contain this packet's active swarm worker IDs"
                 )
+            if verdict["decision"] == "finish" and (
+                records_changed or getattr(self, "_worker_turn_active", False)
+            ):
+                raise ValueError("Finish at an idle handoff with unchanged worker records")
             identifier = (
                 "director_" + fingerprint(dict(packet=fingerprint(packet), verdict=verdict))[:24]
             )
@@ -728,24 +738,16 @@ class ResearchDirector:
                 authority="Execution strategy",
                 **verdict,
             )
-            put(folder / (identifier + ".json"), record)
-            if validated.helper_tasks or validated.help_replies:
-                record["helper_assignments"] = self.service.assign_helpers(
-                    validated.helper_tasks,
-                    validated.help_replies,
-                    director=identifier,
-                    worker_activity=packet.get("worker_activity"),
-                )
-                put(folder / (identifier + ".json"), record)
+            record_path = folder / (identifier + ".json")
+            record_existed = record_path.exists()
+            put(record_path, record)
             if verdict["decision"] == "finish":
-                if records_changed or getattr(self, "_worker_turn_active", False):
-                    raise ValueError("Finish at an idle handoff with unchanged worker records")
                 record["closeout_action"] = self.service.close_campaign(
                     verdict["closeout_report"],
                     reason=verdict["rationale"],
                     director_decision=identifier,
                 )
-                put(folder / (identifier + ".json"), record)
+                put(record_path, record)
             if verdict["operating_limits"] is not None:
                 record["operating_limits_action"] = configure_limits(
                     self.root,
@@ -753,7 +755,7 @@ class ResearchDirector:
                     actor=identifier,
                     reason=verdict["rationale"][:2400],
                 )
-                put(folder / (identifier + ".json"), record)
+                put(record_path, record)
                 if (
                     record["operating_limits_action"].get("changed")
                     and "swarm_workers" in verdict["operating_limits"]
@@ -780,7 +782,15 @@ class ResearchDirector:
                     + "-"
                     + fingerprint(verdict["time_request"])[:40],
                 )
-                put(folder / (identifier + ".json"), record)
+                put(record_path, record)
+            if validated.helper_tasks or validated.help_replies:
+                record["helper_assignments"] = self.service.assign_helpers(
+                    validated.helper_tasks,
+                    validated.help_replies,
+                    director=identifier,
+                    worker_activity=packet.get("worker_activity"),
+                )
+                put(record_path, record)
             if verdict["report_assessment"]:
                 try:
                     request = self.service.assess_report(
@@ -890,6 +900,7 @@ class ResearchDirector:
                         worker_ids=stopped_ids,
                     )
             put(d / "verdict.json", record)
+            committed = True
             self.state.update(
                 last_director_at=time.time(),
                 director_feedback=record,
@@ -960,10 +971,14 @@ class ResearchDirector:
                     record["worker_wait_action"] = dict(status="rejected", error=str(error)[:500])
                 put(folder / (identifier + ".json"), record)
                 put(d / "verdict.json", record)
+            committed = True
             self.event("research_director", decision=identifier, verdict=verdict)
             self.save()
             return wake_worker
         except (ValueError, KeyError, OSError) as error:
+            if record_path is not None and not committed and not record_existed:
+                with suppress(OSError):
+                    record_path.unlink(missing_ok=True)
             return self.director_error(error)
 
     def _post_director_swarm_notice(self, packet, message, *, worker_ids=None):

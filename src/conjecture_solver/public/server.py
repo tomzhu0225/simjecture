@@ -218,7 +218,8 @@ def create_app(root, *, dispatch=True, secure_cookies=True):
         configured = settings().get("public_origin")
         canonical = urlsplit(configured or "")
         if (
-            canonical.hostname
+            configured
+            and canonical.hostname
             and request.url.hostname == "www." + canonical.hostname
             and request.method in {"GET", "HEAD"}
         ):
@@ -627,14 +628,32 @@ def create_app(root, *, dispatch=True, secure_cookies=True):
             secure=secure_cookies,
             samesite="strict",
         )
-        response.delete_cookie(OAUTH_COOKIE, path="/api/auth/github")
+        response.delete_cookie(
+            OAUTH_COOKIE,
+            path="/api/auth/github",
+            httponly=True,
+            secure=secure_cookies,
+            samesite="lax",
+        )
         return response
 
     async def logout(request):
-        visitor(request, mutation=True)
+        row = visitor(request, mutation=True)
+        store.revoke_visitor(row["id"])
         response = JSONResponse({"message": "Signed out"})
-        response.delete_cookie(COOKIE)
-        response.delete_cookie(OAUTH_COOKIE, path="/api/auth/github")
+        response.delete_cookie(
+            COOKIE,
+            httponly=True,
+            secure=secure_cookies,
+            samesite="strict",
+        )
+        response.delete_cookie(
+            OAUTH_COOKIE,
+            path="/api/auth/github",
+            httponly=True,
+            secure=secure_cookies,
+            samesite="lax",
+        )
         return response
 
     avatar_cache = {}
@@ -782,30 +801,43 @@ def serve(args):
     unix_socket = getattr(args, "unix_socket", None)
     if app.state.workspace.settings().get("executor_qualified") and not unix_socket:
         raise ValueError("Managed general execution requires a private Unix HTTP socket")
+    unix_socket_path: Path | None = None
     if unix_socket:
-        unix_socket = Path(unix_socket)
-        unix_socket.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        unix_socket_path = Path(unix_socket)
+        unix_socket_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.umask(0o077)
-    options = dict(
-        host=args.host,
-        port=args.port,
-        uds=str(unix_socket) if unix_socket else None,
-        proxy_headers=False,
-        access_log=False,
-        timeout_keep_alive=5,
-        limit_concurrency=100,
-    )
-    if unix_socket:
+    if unix_socket_path is not None:
+        target_socket = unix_socket_path
 
         class PrivateSocketServer(uvicorn.Server):
             async def startup(self, sockets=None):
                 await super().startup(sockets)
-                if unix_socket.exists():
-                    unix_socket.chmod(0o600)
+                if target_socket.exists():
+                    target_socket.chmod(0o600)
 
-        PrivateSocketServer(uvicorn.Config(app, **options)).run()
+        PrivateSocketServer(
+            uvicorn.Config(
+                app,
+                host=args.host,
+                port=args.port,
+                uds=str(target_socket),
+                proxy_headers=False,
+                access_log=False,
+                timeout_keep_alive=5,
+                limit_concurrency=100,
+            )
+        ).run()
     else:
-        uvicorn.run(app, **options)
+        uvicorn.run(
+            app,
+            host=args.host,
+            port=args.port,
+            uds=None,
+            proxy_headers=False,
+            access_log=False,
+            timeout_keep_alive=5,
+            limit_concurrency=100,
+        )
     return 0
 
 

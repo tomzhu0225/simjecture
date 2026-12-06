@@ -6,6 +6,7 @@ Run inside Simjecture's sandbox for untrusted files; direct host invocation is u
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import time
 from pathlib import Path
 
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+_THEOREM_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*")
 
 
 def digest(path):
@@ -33,9 +35,25 @@ def runtime():
 
 def check(source, theorems, *, output="lean-result", timeout=60, memory_mb=2048):
     """Check named theorems; failed checking leaves a claim undecided, never false."""
-    if not theorems or any(not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9.]*", n) for n in theorems):
+    if isinstance(theorems, (str, bytes, bytearray)):
         raise ValueError("Supply explicit, simple fully qualified theorem names")
-    if not 0 < timeout <= 600 or not 64 <= memory_mb <= 8192:
+    try:
+        theorem_list = list(theorems)
+    except TypeError as error:
+        raise ValueError("Supply explicit, simple fully qualified theorem names") from error
+    if not theorem_list or any(
+        not isinstance(n, str) or not _THEOREM_NAME_RE.fullmatch(n) for n in theorem_list
+    ):
+        raise ValueError("Supply explicit, simple fully qualified theorem names")
+    theorems = list(dict.fromkeys(theorem_list))
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not 0 < timeout <= 600
+        or isinstance(memory_mb, bool)
+        or not isinstance(memory_mb, int)
+        or not 64 <= memory_mb <= 8192
+    ):
         raise ValueError("timeout must be in (0, 600], memory_mb in [64, 8192]")
     source = Path(source).resolve()
     out = Path(output).resolve()
@@ -118,8 +136,9 @@ def check(source, theorems, *, output="lean-result", timeout=60, memory_mb=2048)
             )
             try:
                 return proc.wait(timeout=remaining)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
+            except BaseException:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
                 raise
 
@@ -157,6 +176,7 @@ def check(source, theorems, *, output="lean-result", timeout=60, memory_mb=2048)
                 report["axioms"][name] = [a.strip() for a in matches[0].split(",") if a.strip()]
         report["checked"] = (
             code == 0
+            and bool(theorems)
             and set(report["axioms"]) == set(theorems)
             and all(set(a) <= ALLOWED_AXIOMS for a in report["axioms"].values())
         )

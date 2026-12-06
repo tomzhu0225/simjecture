@@ -23,6 +23,7 @@ from typing import Annotated, Any, Literal
 import httpx
 from pydantic import Field, TypeAdapter, model_validator
 
+from .fs_atomic import ReentrantFileLock, atomic_write_bytes, atomic_write_json, atomic_write_text
 from .literature import (
     LiteratureSearchClient,
     LiteratureSearchRecord,
@@ -55,6 +56,7 @@ from .mvp_control import (
 from .mvp_guidance import MVPGuidedCommissioningPackage
 from .mvp_launch import MVPOutputLock
 from .mvp_skills import MVPCapabilityRegistry, MVPSkillCatalog
+from .path_safety import normalize_relative_path, resolve_contained_path
 
 # Values passed to these options are produced by the command rather than
 # pre-existing data consumed by it.  They must not be treated as undeclared
@@ -429,7 +431,10 @@ class MVPCloseClaimAction(MVPActionBase):
     def closed_status_is_not_open(self) -> MVPCloseClaimAction:
         if self.status == ClaimDisposition.OPEN:
             raise ValueError("close_claim requires a non-open status")
-        if self.claim_id == "claim_root" and self.status == ClaimDisposition.SUPERSEDED:
+        if (
+            self.claim_id.strip().casefold() == "claim_root"
+            and self.status == ClaimDisposition.SUPERSEDED
+        ):
             raise ValueError(
                 "do not supersede claim_root; close child claims and finish with a "
                 "bounded account of the root"
@@ -791,14 +796,18 @@ class BubblewrapSandbox:
         self.config = config
         self.capabilities = capabilities or MVPCapabilityRegistry()
 
-    def _path(self, relative: str) -> Path:
-        requested = Path(relative)
-        if requested.is_absolute():
-            raise ValueError("sandbox paths must be relative")
-        resolved = (self.root / requested).resolve()
-        if not resolved.is_relative_to(self.root):
-            raise ValueError("sandbox path escapes the workspace")
-        return resolved
+    def _path(self, relative: str, *, allow_root: bool = False) -> Path:
+        try:
+            return resolve_contained_path(
+                self.root,
+                relative,
+                allow_root=allow_root,
+                allow_symlinks=False,
+            )
+        except ValueError as error:
+            if "parent traversal" in str(error):
+                raise ValueError(f"sandbox path escapes the workspace: {error}") from error
+            raise
 
     @staticmethod
     def _tree_bytes(root: Path) -> int:
@@ -820,15 +829,14 @@ class BubblewrapSandbox:
     def write_bytes(self, relative: str, encoded: bytes) -> dict[str, Any]:
         if len(encoded) > self.config.max_file_bytes:
             raise ValueError("file exceeds the sandbox per-file limit")
-        path = self._path(relative)
+        path = self._path(relative, allow_root=False)
+        if path.exists() and path.is_dir():
+            raise ValueError(f"cannot overwrite existing directory: {relative!r}")
         old_size = path.stat().st_size if path.exists() and path.is_file() else 0
         projected = self.workspace_bytes() - old_size + len(encoded)
         if projected > self.config.max_workspace_bytes:
             raise ValueError("write would exceed the sandbox workspace limit")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.tmp")
-        temporary.write_bytes(encoded)
-        os.replace(temporary, path)
+        atomic_write_bytes(path, encoded, fsync=True)
         return {
             "path": relative,
             "bytes": len(encoded),
@@ -882,7 +890,7 @@ class BubblewrapSandbox:
         }
 
     def list_files(self, relative: str) -> dict[str, Any]:
-        path = self._path(relative)
+        path = self._path(relative, allow_root=True)
         if not path.exists():
             raise ValueError("requested sandbox path does not exist")
         candidates = (path,) if path.is_file() else path.rglob("*")
@@ -993,19 +1001,26 @@ class BubblewrapSandbox:
         if not math.isfinite(cpu_seconds) or cpu_seconds <= 0:
             raise ValueError("CPU-time allowance must be positive and finite")
         cpu = max(1, math.ceil(cpu_seconds) + 1)
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
-        resource.setrlimit(
-            resource.RLIMIT_AS,
-            ((1 << 47), (1 << 47))
+
+        def _clamped(limit_id: int, desired: int) -> tuple[int, int]:
+            _soft, hard = resource.getrlimit(limit_id)
+            if hard != resource.RLIM_INFINITY and desired > hard:
+                return (hard, hard)
+            return (desired, desired)
+
+        resource.setrlimit(resource.RLIMIT_CPU, _clamped(resource.RLIMIT_CPU, cpu))
+        desired_as = (
+            (1 << 47)
             if self.isolation_backend in {"proot-cooperative", "process-cooperative"}
             or getattr(self, "_resident_memory_guard", False)
-            else (self.config.max_memory_bytes, self.config.max_memory_bytes),
+            else self.config.max_memory_bytes
         )
+        resource.setrlimit(resource.RLIMIT_AS, _clamped(resource.RLIMIT_AS, desired_as))
         resource.setrlimit(
             resource.RLIMIT_FSIZE,
-            (self.config.max_file_bytes, self.config.max_file_bytes),
+            _clamped(resource.RLIMIT_FSIZE, self.config.max_file_bytes),
         )
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_CORE, _clamped(resource.RLIMIT_CORE, 0))
 
     def _base_command(self, workspace_root: Path | None = None) -> list[str]:
         workspace_root = self.root if workspace_root is None else workspace_root
@@ -1322,30 +1337,38 @@ class BubblewrapSandbox:
         with tempfile.TemporaryDirectory(prefix="simjecture-declared-work-") as temporary:
             view = Path(temporary) / "work"
             view.mkdir()
+            has_previous_live = hasattr(self, "live_workspace")
+            previous_live = getattr(self, "live_workspace", None)
             self.live_workspace = view
-            mount_arguments, mounts = self._prepare_declared_input_view(
-                view,
-                input_artifacts=input_artifacts,
-                program_path=program_path,
-                program_sha256=program_sha256,
-            )
-
-            def measured_workspace_bytes() -> int:
-                return starting_workspace_bytes + self._tree_bytes(view)
-
-            result = self._run_command(
-                build_command(view, mount_arguments),
-                timeout_seconds=timeout_seconds,
-                progress_callback=progress_callback,
-                workspace_measure=measured_workspace_bytes,
-            )
-            self._verify_sealed_mounts(mounts)
-            if not result.workspace_exceeded:
-                self._collect_declared_view_outputs(
+            try:
+                mount_arguments, mounts = self._prepare_declared_input_view(
                     view,
-                    protected_paths=frozenset(mounts),
+                    input_artifacts=input_artifacts,
+                    program_path=program_path,
+                    program_sha256=program_sha256,
                 )
-            return result.model_copy(update={"workspace_bytes": self.workspace_bytes()})
+
+                def measured_workspace_bytes() -> int:
+                    return starting_workspace_bytes + self._tree_bytes(view)
+
+                result = self._run_command(
+                    build_command(view, mount_arguments),
+                    timeout_seconds=timeout_seconds,
+                    progress_callback=progress_callback,
+                    workspace_measure=measured_workspace_bytes,
+                )
+                self._verify_sealed_mounts(mounts)
+                if not result.workspace_exceeded:
+                    self._collect_declared_view_outputs(
+                        view,
+                        protected_paths=frozenset(mounts),
+                    )
+                return result.model_copy(update={"workspace_bytes": self.workspace_bytes()})
+            finally:
+                if has_previous_live:
+                    self.live_workspace = previous_live
+                elif hasattr(self, "live_workspace"):
+                    delattr(self, "live_workspace")
 
     @staticmethod
     def _terminate(process: subprocess.Popen[bytes]) -> None:
@@ -1356,7 +1379,8 @@ class BubblewrapSandbox:
             process.wait(timeout=2)
         except subprocess.TimeoutExpired:
             process.kill()
-            process.wait(timeout=2)
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=2)
 
     def _bounded_stream(self, stream: Any) -> tuple[str, bool]:
         stream.flush()
@@ -1450,7 +1474,8 @@ class BubblewrapSandbox:
             except BaseException:
                 self._terminate(process)
                 raise
-            process.wait()
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=2)
             if (check := getattr(self, "cancel_check", None)) and check():
                 cancelled = True
             workspace_bytes = measure_workspace()
@@ -2047,10 +2072,15 @@ software.
             detail=detail,
             updated_at=utc_now(),
         )
-        temporary = self.output / ".loop_state.json.tmp"
-        temporary.write_text(state.model_dump_json(indent=2) + "\n")
-        os.replace(temporary, self.loop_state_path)
+        atomic_write_text(self.loop_state_path, state.model_dump_json(indent=2) + "\n")
         return state
+
+    def _restore_loop_state(self, state: MVPLoopState | None) -> None:
+        if state is None:
+            with suppress(OSError):
+                self.loop_state_path.unlink()
+            return
+        atomic_write_text(self.loop_state_path, state.model_dump_json(indent=2) + "\n")
 
     @staticmethod
     def _parse_judge_verdict(content: str) -> MVPJudgeVerdict:
@@ -2764,7 +2794,10 @@ software.
                 "replace the original conjecture."
             )
         repair_parents = {
-            claim.parent_id for claim in scientific if claim.relation == ClaimRelation.REPAIRS
+            claim.parent_id
+            for claim in scientific
+            if claim.relation == ClaimRelation.REPAIRS
+            and claim.status != ClaimDisposition.SUPERSEDED
         }
         frontier = [claim for claim in scientific if claim.id not in repair_parents]
         accepted = self._accepted_adjudications()
@@ -3451,26 +3484,52 @@ software.
             token = command_argv[index]
             flag, separator, value = token.partition("=")
             if flag in _ARGV_OUTPUT_PATH_FLAGS:
+                raw_out: str | None = None
                 if separator:
                     output_value_indices.add(index)
-                    if value:
-                        output_paths.add(Path(value))
+                    raw_out = value
                 elif index + 1 < len(command_argv):
                     output_value_indices.add(index + 1)
-                    output_value = command_argv[index + 1]
-                    if output_value:
-                        output_paths.add(Path(output_value))
+                    raw_out = command_argv[index + 1]
                     index += 1
+                if raw_out is not None:
+                    try:
+                        norm_out = normalize_relative_path(raw_out, allow_root=False)
+                    except ValueError:
+                        norm_out = None
+                    if norm_out is not None and norm_out != Path("."):
+                        output_paths.add(norm_out)
             index += 1
         issues: list[str] = []
         for index, raw in enumerate(command_argv[1:], start=1):
             if index in output_value_indices:
                 continue
-            requested = Path(raw)
-            if requested.is_absolute() or ".." in requested.parts or "\x00" in raw:
+            token_path = raw
+            if raw.startswith("-"):
+                flag, separator, value = raw.partition("=")
+                if separator and value and flag not in _ARGV_OUTPUT_PATH_FLAGS:
+                    token_path = value
+            try:
+                rel_requested = normalize_relative_path(token_path, allow_root=False)
+            except ValueError:
+                continue
+            current = self.sandbox.root
+            symlink_found = False
+            try:
+                for part in rel_requested.parts:
+                    current = current / part
+                    if current.is_symlink():
+                        symlink_found = True
+                        break
+            except OSError:
+                symlink_found = True
+            if symlink_found:
+                issues.append(
+                    f"argv workspace path traverses a symlink: {rel_requested.as_posix()}"
+                )
                 continue
             try:
-                candidate = self.sandbox._path(raw)
+                candidate = self.sandbox._path(rel_requested.as_posix(), allow_root=False)
             except ValueError:
                 continue
             if not candidate.exists():
@@ -3482,9 +3541,6 @@ software.
             if relative == output or relative in output.parents:
                 continue
             if any(path == relative or path in relative.parents for path in output_paths):
-                continue
-            if candidate.is_symlink():
-                issues.append(f"argv workspace path traverses a symlink: {relative.as_posix()}")
                 continue
             if any(
                 relative == declared_directory or relative.is_relative_to(declared_directory)
@@ -3548,6 +3604,7 @@ software.
         input_artifacts: tuple[ClaimInputArtifactProvenance, ...] = (),
         input_lineage_eligible: bool = True,
         input_lineage_issues: tuple[str, ...] = (),
+        authored_paths: frozenset[str] = frozenset(),
     ) -> dict[str, Any]:
         after = self.sandbox.artifact_inventory()
         changed = sorted(path for path, identity in after.items() if before.get(path) != identity)
@@ -3609,7 +3666,7 @@ software.
                     MVPAuthorAndRunCapabilityAction,
                 ),
             )
-            if skill_resource is not None or not execution_action:
+            if skill_resource is not None or not execution_action or path in authored_paths:
                 stage_candidate = False
             elif path in guided_paths:
                 stage_candidate = execution_stage == MVPCapabilityExecutionStage.EVIDENCE
@@ -3850,88 +3907,105 @@ software.
         ).hexdigest()
         cached = self._capability_preflights.get(capability)
         if cached is not None and cached.get("cache_key") == cache_key:
-            if cached.get("healthy") is not True:
+            if cached.get("healthy") is True:
+                return {**cached, "status": "cached"}
+            if cached.get("timed_out") is True:
+                self._capability_preflights.pop(capability, None)
+            else:
                 raise RuntimeError(
                     f"cached capability preflight failed for {capability!r}: "
                     f"{cached.get('stderr') or cached.get('stdout') or 'unknown failure'}"
                 )
-            return {**cached, "status": "cached"}
 
         cache_directory = self.capability_preflight_cache / cache_key
         shared_record_path = cache_directory / "record.json"
-        if shared_record_path.is_file():
-            shared = json.loads(shared_record_path.read_text())
-            if shared.get("cache_key") == cache_key and shared.get("healthy") is True:
-                self._capability_preflights[capability] = shared
-                self._persist_capability_preflights()
-                return {**shared, "status": "shared_cache"}
-
-        preflight_sandbox = BubblewrapSandbox(
-            cache_directory / "workspace",
-            self.config,
-            self.capabilities,
-        )
-        relative = Path(resource).name
-        preflight_sandbox.write_bytes(relative, content)
-        result = preflight_sandbox.run_capability(
-            capability,
-            (relative,),
-            timeout_seconds=timeout_seconds,
-            progress_callback=progress_callback,
-        ).model_dump(mode="json")
-        created = sorted(preflight_sandbox.artifact_inventory())
-        check_results: dict[str, bool] = {}
-        preflight_document_error: str | None = None
-        try:
-            document = preflight_sandbox.read_json_artifact(installed.manifest.preflight_result)
-            for check in installed.manifest.preflight_checks:
-                value: Any = document
-                for part in check.split("."):
-                    if not isinstance(value, dict) or part not in value:
-                        raise ValueError(f"missing preflight JSON path {check!r}")
-                    value = value[part]
-                check_results[check] = value is True
-        except ValueError as error:
-            preflight_document_error = str(error)
-        record = {
-            "cache_key": cache_key,
-            "capability_contract_sha256": installed.contract_hash,
-            "skill": installed.manifest.skill,
-            "skill_sha256": resource_meta["skill_sha256"],
-            "resource": resource,
-            "resource_sha256": resource_meta["content_sha256"],
-            "result_path": installed.manifest.preflight_result,
-            "check_results": check_results,
-            "result_error": preflight_document_error,
-            "healthy": (
-                result["returncode"] == 0
-                and not result["timed_out"]
-                and not result["workspace_exceeded"]
-                and preflight_document_error is None
-                and bool(check_results)
-                and all(check_results.values())
-            ),
-            "returncode": result["returncode"],
-            "timed_out": result["timed_out"],
-            "workspace_exceeded": result["workspace_exceeded"],
-            "wall_seconds": result["wall_seconds"],
-            "stdout": result["stdout"],
-            "stderr": result["stderr"],
-            "created_artifacts": created,
-            "evidence_eligible": False,
-        }
-        self._capability_preflights[capability] = record
-        self._persist_capability_preflights()
         cache_directory.mkdir(parents=True, exist_ok=True)
-        shared_temporary = shared_record_path.with_suffix(".json.tmp")
-        shared_temporary.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-        os.replace(shared_temporary, shared_record_path)
-        if not record["healthy"]:
-            raise RuntimeError(
-                f"capability preflight failed for {capability!r}: "
-                f"{record['stderr'] or record['stdout'] or 'unknown failure'}"
-            )
-        return {**record, "status": "executed"}
+        cache_lock = ReentrantFileLock(
+            cache_directory / ".lock",
+            wait_seconds=max(30.0, float(timeout_seconds or 60.0)),
+        )
+        with cache_lock:
+            if shared_record_path.is_file() and not shared_record_path.is_symlink():
+                try:
+                    shared = json.loads(shared_record_path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    shared = None
+                if (
+                    isinstance(shared, dict)
+                    and shared.get("cache_key") == cache_key
+                    and shared.get("healthy") is True
+                ):
+                    self._capability_preflights[capability] = shared
+                    self._persist_capability_preflights()
+                    return {**shared, "status": "shared_cache"}
+
+            run_dir = Path(tempfile.mkdtemp(prefix="workspace-", dir=cache_directory))
+            try:
+                preflight_sandbox = BubblewrapSandbox(run_dir, self.config, self.capabilities)
+                relative = Path(resource).name
+                preflight_sandbox.write_bytes(relative, content)
+                result = preflight_sandbox.run_capability(
+                    capability,
+                    (relative,),
+                    timeout_seconds=timeout_seconds,
+                    progress_callback=progress_callback,
+                ).model_dump(mode="json")
+                created = sorted(preflight_sandbox.artifact_inventory())
+                check_results: dict[str, bool] = {}
+                preflight_document_error: str | None = None
+                try:
+                    document = preflight_sandbox.read_json_artifact(
+                        installed.manifest.preflight_result
+                    )
+                    for check in installed.manifest.preflight_checks:
+                        value: Any = document
+                        for part in check.split("."):
+                            if not isinstance(value, dict) or part not in value:
+                                raise ValueError(f"missing preflight JSON path {check!r}")
+                            value = value[part]
+                        check_results[check] = value is True
+                except ValueError as error:
+                    preflight_document_error = str(error)
+            finally:
+                shutil.rmtree(run_dir, ignore_errors=True)
+            record = {
+                "cache_key": cache_key,
+                "capability_contract_sha256": installed.contract_hash,
+                "skill": installed.manifest.skill,
+                "skill_sha256": resource_meta["skill_sha256"],
+                "resource": resource,
+                "resource_sha256": resource_meta["content_sha256"],
+                "result_path": installed.manifest.preflight_result,
+                "check_results": check_results,
+                "result_error": preflight_document_error,
+                "healthy": (
+                    result["returncode"] == 0
+                    and not result["timed_out"]
+                    and not result["workspace_exceeded"]
+                    and preflight_document_error is None
+                    and bool(check_results)
+                    and all(check_results.values())
+                ),
+                "returncode": result["returncode"],
+                "timed_out": result["timed_out"],
+                "workspace_exceeded": result["workspace_exceeded"],
+                "wall_seconds": result["wall_seconds"],
+                "stdout": result["stdout"],
+                "stderr": result["stderr"],
+                "created_artifacts": created,
+                "evidence_eligible": False,
+            }
+            if not record["timed_out"]:
+                self._capability_preflights[capability] = record
+                self._persist_capability_preflights()
+            if record["healthy"] is True:
+                atomic_write_json(shared_record_path, record, indent=2, sort_keys=True)
+            if not record["healthy"]:
+                raise RuntimeError(
+                    f"capability preflight failed for {capability!r}: "
+                    f"{record['stderr'] or record['stdout'] or 'unknown failure'}"
+                )
+            return {**record, "status": "executed"}
 
     def _preserve_inline_python(
         self,
@@ -4581,6 +4655,9 @@ software.
                 input_artifacts=input_artifacts,
                 input_lineage_eligible=input_lineage_eligible,
                 input_lineage_issues=input_lineage_issues,
+                authored_paths=(
+                    frozenset({preserved_program}) if preserved_program is not None else frozenset()
+                ),
             )
             if preserved_program is not None:
                 result["preserved_program"] = preserved_program
@@ -4722,6 +4799,11 @@ software.
             installed = self.capabilities.get(action.capability)
             installed.assert_runtime_identity()
             write_result = self.sandbox.write_file(action.path, action.content)
+            authored_rel = (
+                self.sandbox._path(action.path, allow_root=False)
+                .relative_to(self.sandbox.root)
+                .as_posix()
+            )
             execution_result = self.sandbox.run_capability(
                 action.capability,
                 action.argv,
@@ -4741,6 +4823,7 @@ software.
                 input_artifacts=input_artifacts,
                 input_lineage_eligible=input_lineage_eligible,
                 input_lineage_issues=input_lineage_issues,
+                authored_paths=frozenset({authored_rel}),
             )
             result = {
                 "write_result": write_result,
@@ -4829,7 +4912,7 @@ software.
                 )
             evidence_document: Any | None = None
             evidence_document_error: str | None = None
-            claim = self.claim_store.ledger.by_id().get(action.claim_id.casefold())
+            claim = self.claim_store.ledger.by_id().get(action.claim_id.strip().casefold())
             contract = (
                 claim.evidence_contracts[-1]
                 if claim is not None and claim.evidence_contracts
@@ -4853,7 +4936,7 @@ software.
                 iteration=iteration,
             )
         if isinstance(action, MVPCloseClaimAction):
-            claim = self.claim_store.ledger.by_id().get(action.claim_id.casefold())
+            claim = self.claim_store.ledger.by_id().get(action.claim_id.strip().casefold())
             if (
                 self.config.enforce_repair_loop
                 and action.status
@@ -5243,16 +5326,21 @@ software.
                 )
                 pending_iteration = iterations
                 messages.append({"role": "assistant", "content": result.content})
+                prior_loop_state = self._read_loop_state()
+                loop_transition_started = False
+                loop_transition_completed = False
                 try:
                     if result.finish_reason != "stop":
                         raise ValueError(f"model completion ended with {result.finish_reason!r}")
                     action = self._parse_action(result.content)
                     self._enforce_literature_startup(action)
                     self._start_loop_for_action(action, iteration=iterations)
+                    loop_transition_started = True
                     if isinstance(action, MVPFinishAction):
                         gate_error = self._finish_gate_error()
                         if gate_error is not None:
                             raise ValueError(gate_error)
+                        loop_transition_completed = True
                         pending_iteration = None
                         return self._write_report(
                             status="completed",
@@ -5263,6 +5351,7 @@ software.
                         )
                     remaining = self.config.max_wall_seconds - elapsed_seconds()
                     if remaining <= 0:
+                        self._restore_loop_state(prior_loop_state)
                         tool_result = {
                             "ok": False,
                             "error": "campaign wall-time budget exhausted before action",
@@ -5283,6 +5372,7 @@ software.
                             performed,
                             iteration=iterations,
                         )
+                        loop_transition_completed = True
                         tool_result = {
                             "ok": True,
                             "result": performed,
@@ -5293,6 +5383,8 @@ software.
                             "error": "sandbox workspace budget exceeded",
                         }
                 except Exception as error:
+                    if loop_transition_started and not loop_transition_completed:
+                        self._restore_loop_state(prior_loop_state)
                     tool_result = {
                         "ok": False,
                         "error": f"{type(error).__name__}: {error}",

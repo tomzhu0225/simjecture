@@ -82,7 +82,7 @@ class WorkspaceDirectory:
 
         path = self.path(space) / ".workspace"
         if space not in self._opened:
-            self._opened[space] = Workspace(path)
+            self._opened[space] = Workspace(path, runs_root=self.root)
         return self._opened[space]
 
     def list(self):
@@ -361,7 +361,8 @@ class ProjectCollections:
         )
 
         collection_id = payload.get("collection_id") or payload.get("id")
-        resolved = validate_linked_folder_path(payload.get("path"), self.root.parent)
+        runs_root = getattr(self, "runs_root", self.root.parent)
+        resolved = validate_linked_folder_path(payload.get("path"), runs_root)
         raw_label = payload.get("label")
         explicit_label = (
             validate_folder_label(raw_label)
@@ -504,7 +505,8 @@ class ProjectCollections:
                 if fid and fid in col_folder_ids and not item.get("path"):
                     continue
                 if item.get("path"):
-                    resolved = validate_linked_folder_path(item["path"], self.root.parent)
+                    runs_root = getattr(self, "runs_root", self.root.parent)
+                    resolved = validate_linked_folder_path(item["path"], runs_root)
                     if str(resolved) in seen_paths:
                         raise ValueError("Duplicate folder path in attachments")
                     raw_label = item.get("label")

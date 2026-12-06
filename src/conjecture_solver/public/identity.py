@@ -1,11 +1,24 @@
 """Visitor-owned projects and verified identities; no provider tokens are retained."""
 
+from __future__ import annotations
+
 import json
 import secrets
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..research_protocols import StoreHostProtocol
+
+    class _IdentitiesBase(StoreHostProtocol):
+        pass
+else:
+
+    class _IdentitiesBase:
+        pass
 
 
-class Identities:
+class Identities(_IdentitiesBase):
     def account(self, owner):
         with self.connect() as db:
             row = db.execute(
@@ -53,20 +66,43 @@ class Identities:
 
     def oauth_hold(self, owner):
         with self.connect(write=True) as db:
+            visitor = db.execute(
+                "SELECT retiring,expired FROM visitors WHERE id=?", (owner,)
+            ).fetchone()
+            if not visitor or visitor["retiring"] or visitor["expired"]:
+                return False
             db.execute(
                 "INSERT INTO visitor_leases VALUES(?,?,?) ON CONFLICT(id,visitor) "
                 "DO UPDATE SET expires=excluded.expires",
                 ("oauth-handoff-lease", owner, time.time() + 120),
             )
+        return True
 
     def oauth_consume(self, state):
+        now = time.time()
+        digest = self.digest(state)
         with self.connect(write=True) as db:
             row = db.execute(
                 "SELECT * FROM oauth_states WHERE digest=? AND expires>?",
-                (self.digest(state), time.time()),
+                (digest, now),
             ).fetchone()
-            db.execute("DELETE FROM oauth_states WHERE digest=?", (self.digest(state),))
-        return dict(row) if row else None
+            db.execute("DELETE FROM oauth_states WHERE digest=?", (digest,))
+            if not row:
+                return None
+            visitor = db.execute(
+                "SELECT retiring,expired FROM visitors WHERE id=?", (row["visitor"],)
+            ).fetchone()
+            if not visitor or visitor["retiring"] or visitor["expired"]:
+                return None
+            # Atomically transfer lifecycle protection from oauth_states to a
+            # short handoff lease so GuestLifecycle.tick() cannot retire the
+            # guest between token exchange and authorize_identity().
+            db.execute(
+                "INSERT INTO visitor_leases VALUES(?,?,?) ON CONFLICT(id,visitor) "
+                "DO UPDATE SET expires=excluded.expires",
+                ("oauth-handoff-lease", row["visitor"], now + 120),
+            )
+        return dict(row)
 
     def create_project(self, owner, name, *, workspace="personal", collection=None,
                        knowledge_sources=None):

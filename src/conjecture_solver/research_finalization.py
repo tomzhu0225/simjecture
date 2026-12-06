@@ -311,9 +311,12 @@ class ResearchFinalization:
                     reviewed_during_finalization=True,
                 )
                 put(self.root / "report_requests" / (request["id"] + ".json"), request)
+        prior_revision = int(_read(self.root / "finalization.json").get("assessment_revision") or 0)
         self._finish_state(
             report_status="reviewed" if verdict.decision == "accepted" else "needs_revision",
             assessment=verdict.model_dump(mode="json"),
+            assessment_revision=prior_revision + 1,
+            error=None,
             report=str((frozen / "RESULTS.md").relative_to(self.root)),
             packet=str((frozen / "packet.json").relative_to(self.root)),
             report_sha256=packet["report_sha256"],
@@ -422,6 +425,7 @@ class ResearchFinalization:
             finished_at=None,
             error=None,
         )
+        paused = False
         try:
             prompt = (
                 self.prompt()
@@ -445,7 +449,9 @@ class ResearchFinalization:
             )
             self._draft_report(prompt, budget * 0.4)
             self.service.cancel_active()
-            if self.boundary():
+            boundary = self.boundary()
+            if boundary:
+                paused = boundary == "paused"
                 return
             # Drafting may legitimately queue an independent claim review. Give it
             # bounded time without letting it consume the separate report assessment.
@@ -460,6 +466,10 @@ class ResearchFinalization:
                     self.event("final_claim_review_deferred", error=str(error))
                 finally:
                     self.launch_deadline = previous
+            boundary = self.boundary()
+            if boundary:
+                paused = boundary == "paused"
+                return
             # Donate unused drafting time to review rather than losing it to a
             # fixed fraction. A transport timeout gets one remaining-budget retry.
             left = max(0, finish_deadline - time.time())
@@ -468,37 +478,72 @@ class ResearchFinalization:
             except ReportSnapshotChanged:
                 raise
             except ValueError as error:
+                boundary = self.boundary()
+                if boundary == "paused":
+                    paused = True
+                    return
                 left = finish_deadline - time.time()
-                if left < 20 or self.boundary():
+                if left < 20 or boundary:
                     raise
                 self.event("report_review_retry", error=str(error), remaining_seconds=left)
                 verdict = self._assess_report(left)
-            if verdict.decision == "needs_revision" and finish_deadline - time.time() > 30:
-                left = finish_deadline - time.time()
-                self._finish_state(phase="revising report")
-                self._finish_call(
-                    "revision",
-                    "Revise RESULTS.md in place using this independent REPORT assessment. "
-                    "No new simulations; preserve honest uncertainty and original claims. "
-                    "Update prose/figures using existing artifacts. Review comments:\n"
-                    + verdict.model_dump_json(),
-                    left * 0.4,
-                )
-                self._assess_report(finish_deadline - time.time())
+            if verdict.decision == "needs_revision":
+                if self.boundary() == "paused":
+                    paused = True
+                    return
+                if finish_deadline - time.time() > 30:
+                    left = finish_deadline - time.time()
+                    self._finish_state(phase="revising report")
+                    self._finish_call(
+                        "revision",
+                        "Revise RESULTS.md in place using this independent REPORT assessment. "
+                        "No new simulations; preserve honest uncertainty and original claims. "
+                        "Update prose/figures using existing artifacts. Review comments:\n"
+                        + verdict.model_dump_json(),
+                        left * 0.4,
+                    )
+                    boundary = self.boundary()
+                    if boundary == "paused":
+                        paused = True
+                        return
+                    remaining_review = finish_deadline - time.time()
+                    if boundary or remaining_review < 10:
+                        raise ValueError(
+                            "Final report revision finished without enough time or after a "
+                            "boundary for re-assessment."
+                        )
+                    self._assess_report(remaining_review)
         except (OSError, ValueError, RuntimeError) as error:
-            self._finish_state(report_status="unreviewed", error=str(error)[:1000])
-            self.event("report_finalization_incomplete", error=str(error))
+            if self.boundary() == "paused":
+                paused = True
+            else:
+                prior_state = _read(self.root / "finalization.json")
+                updates = dict(
+                    report_status="unreviewed",
+                    assessment=None,
+                    error=str(error)[:1000],
+                )
+                if prior_state.get("assessment") is not None:
+                    updates["previous_assessment"] = prior_state["assessment"]
+                    updates["assessment_revision"] = (
+                        int(prior_state.get("assessment_revision") or 0) + 1
+                    )
+                self._finish_state(**updates)
+                self.event("report_finalization_incomplete", error=str(error))
         finally:
             self.service.cancel_active()
-            from .research_service import put
+            if paused:
+                self._finish_state(phase="paused", finished_at=None)
+            else:
+                from .research_service import put
 
-            for request in self.service._all("report_requests"):
-                if request["status"] in {"queued", "running"}:
-                    request.update(
-                        status="deferred",
-                        error="Finalization ended before this report could be reviewed.",
-                        resolved_at=time.time(),
-                    )
-                    put(self.root / "report_requests" / (request["id"] + ".json"), request)
-            self._finish_state(phase="finished", finished_at=time.time())
+                for request in self.service._all("report_requests"):
+                    if request["status"] in {"queued", "running"}:
+                        request.update(
+                            status="deferred",
+                            error="Finalization ended before this report could be reviewed.",
+                            resolved_at=time.time(),
+                        )
+                        put(self.root / "report_requests" / (request["id"] + ".json"), request)
+                self._finish_state(phase="finished", finished_at=time.time())
             self._finalizing = False

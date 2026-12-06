@@ -7,19 +7,24 @@ remain authoritative; model prose is only used to name the current typed action.
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
+import stat
 import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, TextIO
 
 from pydantic import Field
 
+from .fs_atomic import parse_json_strict, read_json_safe
 from .models import StrictModel
 from .mvp_agent import (
     MVPAgentAction,
@@ -53,11 +58,51 @@ from .mvp_control import (
     read_control,
     read_pause_state,
 )
+from .path_safety import resolve_contained_file, resolve_contained_path
 
 TERMINAL_REPORT_STATUSES = frozenset(
     {"completed", "cancelled", "provider_failed", "budget_exhausted"}
 )
 OPERATOR_INPUT_DIR = "operator_input"
+_CANONICAL_CLAIM_ID_RE = re.compile(r"^claim_[a-z0-9_]+$")
+
+
+def _canonical_claim_id(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned if _CANONICAL_CLAIM_ID_RE.fullmatch(cleaned) else None
+
+
+def _resolve_regular_file(path: Path, *, root: Path | None = None) -> Path | None:
+    target = Path(path)
+    if root is not None:
+        base = Path(root)
+        if target.is_absolute():
+            rel: Path | None = None
+            for candidate_root in (base, base.resolve()):
+                try:
+                    rel = target.relative_to(candidate_root)
+                    break
+                except ValueError:
+                    continue
+            if rel is None:
+                return None
+        else:
+            rel = target
+        try:
+            return resolve_contained_file(base, rel)
+        except (FileNotFoundError, ValueError, OSError):
+            return None
+    try:
+        if target.is_symlink():
+            return None
+        info = os.lstat(target)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+    except OSError:
+        return None
+    return target
 DEFAULT_RECENT_EVENT_LIMIT = 40
 _MAX_RETAINED_EVENTS = 80
 _MAX_CONSOLE_EXCERPT_CHARS = 12_000
@@ -483,22 +528,40 @@ def action_details(action: MVPAgentAction) -> dict[str, Any]:
 def read_new_transcript_records(
     path: Path,
     cursor: TranscriptCursor,
+    *,
+    root: Path | None = None,
 ) -> tuple[list[dict[str, Any]], TranscriptCursor, tuple[str, ...]]:
     """Read newly completed JSONL records without consuming a partial last line."""
 
-    if not path.exists() or not path.is_file():
+    target = _resolve_regular_file(path, root=root)
+    if target is None:
         return [], TranscriptCursor(), ()
-    stat = path.stat()
-    inode = getattr(stat, "st_ino", None)
-    reset = False
-    if cursor.inode is not None and inode != cursor.inode:
-        reset = True
-    if stat.st_size < cursor.offset:
-        reset = True
-    start = 0 if reset else cursor.offset
-    with path.open("rb") as stream:
-        stream.seek(start)
-        chunk = stream.read()
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(target, flags)
+    except OSError:
+        return [], TranscriptCursor(), ()
+    try:
+        file_stat = os.fstat(fd)
+        if not stat.S_ISREG(file_stat.st_mode):
+            return [], TranscriptCursor(), ()
+        inode = getattr(file_stat, "st_ino", None)
+        reset = False
+        if cursor.inode is not None and inode != cursor.inode:
+            reset = True
+        if file_stat.st_size < cursor.offset:
+            reset = True
+        start = 0 if reset else cursor.offset
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            stream.seek(start)
+            chunk = stream.read()
+    except OSError:
+        return [], TranscriptCursor(), ()
+    finally:
+        if fd >= 0:
+            with suppress(OSError):
+                os.close(fd)
     newline_at = chunk.rfind(b"\n")
     if newline_at < 0:
         return (
@@ -506,8 +569,8 @@ def read_new_transcript_records(
             TranscriptCursor(
                 inode=inode,
                 offset=start,
-                size=stat.st_size,
-                mtime_ns=stat.st_mtime_ns,
+                size=file_stat.st_size,
+                mtime_ns=file_stat.st_mtime_ns,
             ),
             (),
         )
@@ -518,8 +581,8 @@ def read_new_transcript_records(
         if not raw_line.strip():
             continue
         try:
-            payload = json.loads(raw_line.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            payload = parse_json_strict(raw_line.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as error:
             warnings.append(f"skipped malformed transcript line: {error}")
             continue
         if isinstance(payload, dict):
@@ -531,20 +594,18 @@ def read_new_transcript_records(
         TranscriptCursor(
             inode=inode,
             offset=start + len(complete),
-            size=stat.st_size,
-            mtime_ns=stat.st_mtime_ns,
+            size=file_stat.st_size,
+            mtime_ns=file_stat.st_mtime_ns,
         ),
         tuple(warnings),
     )
 
 
-def load_json_object(path: Path) -> dict[str, Any] | None:
-    if not path.exists() or not path.is_file():
+def load_json_object(path: Path, *, root: Path | None = None) -> dict[str, Any] | None:
+    target = _resolve_regular_file(path, root=root)
+    if target is None:
         return None
-    try:
-        payload = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
+    payload = read_json_safe(target, default=None, reject_symlink=True, strict_finite=True)
     return payload if isinstance(payload, dict) else None
 
 
@@ -573,12 +634,21 @@ def directory_bytes(root: Path) -> int:
     return total
 
 
-def contained_path(root: Path, relative: str | Path) -> Path | None:
-    resolved_root = root.resolve()
-    candidate = (resolved_root / relative).resolve()
-    if not candidate.is_relative_to(resolved_root):
+def contained_path(root: Path, relative: str | PurePath) -> Path | None:
+    if isinstance(relative, PurePath):
+        if relative.is_absolute():
+            return None
+        raw = relative.as_posix()
+    elif isinstance(relative, str):
+        raw = relative
+    else:
         return None
-    return candidate
+    if "\x00" in raw or Path(raw).is_absolute():
+        return None
+    try:
+        return resolve_contained_path(root, raw, allow_root=False, allow_symlinks=False)
+    except (OSError, ValueError):
+        return None
 
 
 def list_contained_artifacts(
@@ -970,7 +1040,9 @@ class MVPRunMonitor:
         observed_at: datetime,
     ) -> MVPLoopState:
         cycle = 1 + sum(claim.relation == "repairs" for claim in claims)
-        active_claim_id = current.active_claim_id if current is not None else None
+        active_claim_id = (
+            _canonical_claim_id(current.active_claim_id) if current is not None else None
+        )
         if phase in {
             RunPhase.COMPLETED,
             RunPhase.CANCELLED,
@@ -985,7 +1057,7 @@ class MVPRunMonitor:
                     if claim.kind == "scientific" and claim.status == "open"
                 ]
                 if open_scientific:
-                    active_claim_id = open_scientific[-1].id
+                    active_claim_id = _canonical_claim_id(open_scientific[-1].id)
             return MVPLoopState(
                 stage=(MVPLoopStage.COMPLETE if completed else MVPLoopStage.STOPPED),
                 role=MVPResearchRole.JUDGE,
@@ -1041,7 +1113,7 @@ class MVPRunMonitor:
                 stage=MVPLoopStage.REPAIR,
                 role=MVPResearchRole.REPAIR_SCIENTIST,
                 cycle=cycle,
-                active_claim_id=target.id,
+                active_claim_id=_canonical_claim_id(target.id),
                 iteration=iterations,
                 detail="Forming a minimal claim that accommodates the counterexample.",
                 updated_at=observed_at,
@@ -1055,7 +1127,7 @@ class MVPRunMonitor:
                 stage=MVPLoopStage.FALSIFICATION,
                 role=MVPResearchRole.FALSIFIER,
                 cycle=cycle,
-                active_claim_id=target.id,
+                active_claim_id=_canonical_claim_id(target.id),
                 iteration=iterations,
                 detail="Searching for a counterexample.",
                 updated_at=observed_at,
@@ -1073,17 +1145,17 @@ class MVPRunMonitor:
     def _ingest_transcript(self, *, observed_at: datetime) -> list[str]:
         transcript = self.root / "transcript.jsonl"
         previous = self._cursor
-        records, cursor, warnings = read_new_transcript_records(transcript, previous)
+        records, cursor, warnings = read_new_transcript_records(
+            transcript, previous, root=self.root
+        )
         if previous.inode is not None and (
             cursor.inode != previous.inode or cursor.offset < previous.offset
         ):
             self._state.reset()
         self._cursor = cursor
         recorded_fallback = observed_at
-        try:
-            recorded_fallback = datetime.fromtimestamp(transcript.stat().st_mtime, UTC)
-        except OSError:
-            recorded_fallback = observed_at
+        if cursor.mtime_ns is not None:
+            recorded_fallback = datetime.fromtimestamp(cursor.mtime_ns / 1_000_000_000, UTC)
         for record in records:
             self._ingest_record(record, observed_at=recorded_fallback)
         return list(warnings)
@@ -1102,7 +1174,9 @@ class MVPRunMonitor:
         if activity.is_symlink():
             return ["DSH activity: ignored symbolic-link activity file"]
         previous = self._dsh_cursor
-        records, cursor, warnings = read_new_transcript_records(activity, previous)
+        records, cursor, warnings = read_new_transcript_records(
+            activity, previous, root=self.root
+        )
         if previous.inode is not None and (
             cursor.inode != previous.inode or cursor.offset < previous.offset
         ):
@@ -1331,18 +1405,24 @@ class MVPRunMonitor:
             self._state.events = self._state.events[-_MAX_RETAINED_EVENTS:]
 
     def _read_sidecar(self, relative: str) -> dict[str, Any] | None:
-        path = self.root / relative
-        if not path.is_file():
+        try:
+            path = resolve_contained_file(self.root, relative)
+        except (FileNotFoundError, ValueError, OSError):
             self._sidecar_cache.pop(relative, None)
             return None
         try:
-            mtime_ns = path.stat().st_mtime_ns
+            info = os.lstat(path)
         except OSError:
+            self._sidecar_cache.pop(relative, None)
             return None
+        if not stat.S_ISREG(info.st_mode):
+            self._sidecar_cache.pop(relative, None)
+            return None
+        mtime_ns = info.st_mtime_ns
         cached = self._sidecar_cache.get(relative)
         if cached is not None and cached[0] == mtime_ns:
             return cached[1]
-        payload = load_json_object(path)
+        payload = load_json_object(path, root=self.root)
         self._sidecar_cache[relative] = (mtime_ns, payload)
         return payload
 
@@ -1394,14 +1474,34 @@ class MVPRunMonitor:
                 instruction = report.get("campaign_instruction")
         if ledger and hypothesis is None and isinstance(ledger.get("root_hypothesis"), str):
             hypothesis = ledger["root_hypothesis"]
-        operator_hypothesis = self.root / OPERATOR_INPUT_DIR / "hypothesis.txt"
-        if hypothesis is None and operator_hypothesis.is_file():
+        if hypothesis is None:
             try:
-                text = operator_hypothesis.read_text().strip()
-            except OSError:
+                operator_hypothesis = resolve_contained_file(
+                    self.root,
+                    Path(OPERATOR_INPUT_DIR) / "hypothesis.txt",
+                    max_bytes=1024 * 1024,
+                )
+            except (FileNotFoundError, ValueError, OSError):
+                operator_hypothesis = None
+            if operator_hypothesis is not None:
                 text = ""
-            if text:
-                hypothesis = text
+                try:
+                    flags = (
+                        os.O_RDONLY
+                        | getattr(os, "O_NONBLOCK", 0)
+                        | getattr(os, "O_NOFOLLOW", 0)
+                    )
+                    fd = os.open(operator_hypothesis, flags)
+                    with os.fdopen(fd, "rb") as stream:
+                        info = os.fstat(stream.fileno())
+                        if stat.S_ISREG(info.st_mode):
+                            text = (
+                                stream.read(1024 * 1024).decode("utf-8", errors="replace").strip()
+                            )
+                except OSError:
+                    text = ""
+                if text:
+                    hypothesis = text
         return RunIdentity(
             run_directory=str(self.root),
             campaign_id=campaign_id,
@@ -1519,10 +1619,11 @@ class MVPRunMonitor:
             stage = None
             description = "Waiting for job"
         active_claim_id = None
-        if isinstance(loop_payload, dict) and isinstance(loop_payload.get("active_claim_id"), str):
-            active_claim_id = loop_payload["active_claim_id"]
-        if isinstance(details.get("active_claim_id"), str):
-            active_claim_id = details["active_claim_id"]
+        if isinstance(loop_payload, dict):
+            active_claim_id = _canonical_claim_id(loop_payload.get("active_claim_id"))
+        detail_claim_id = _canonical_claim_id(details.get("active_claim_id"))
+        if detail_claim_id is not None:
+            active_claim_id = detail_claim_id
         requested_stage = details.get("stage")
         if isinstance(requested_stage, str):
             stage = requested_stage
@@ -1551,14 +1652,24 @@ class MVPRunMonitor:
             argv=argv,
             durable_job_id=job_id,
             wait_elapsed_seconds=(
-                float(wait_elapsed) if isinstance(wait_elapsed, (int, float)) else None
+                float(wait_elapsed)
+                if isinstance(wait_elapsed, (int, float))
+                and not isinstance(wait_elapsed, bool)
+                and math.isfinite(float(wait_elapsed))
+                else None
             ),
         )
 
     def _dsh_job_request(self, job_id: str) -> dict[str, Any] | None:
         """Read immutable public job metadata without following paths outside the run."""
 
-        if not job_id or Path(job_id).name != job_id or job_id in {".", ".."}:
+        if (
+            not isinstance(job_id, str)
+            or not job_id
+            or "\x00" in job_id
+            or Path(job_id).name != job_id
+            or job_id in {".", ".."}
+        ):
             return None
         request_path = contained_path(
             self.root,
@@ -1566,7 +1677,7 @@ class MVPRunMonitor:
         )
         if request_path is None:
             return None
-        return load_json_object(request_path)
+        return load_json_object(request_path, root=self.root)
 
     def _executions(
         self,

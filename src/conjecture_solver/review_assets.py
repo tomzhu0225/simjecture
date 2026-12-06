@@ -7,8 +7,11 @@ import json
 import os
 import re
 import shutil
+import stat
 import uuid
 from pathlib import Path
+
+from .path_safety import resolve_contained_file
 
 INLINE_SOURCE_BYTES = 32 * 1024
 INLINE_PACKET_BYTES = 128 * 1024
@@ -36,10 +39,39 @@ def object_directory(root):
     return directory
 
 
-def freeze_file(root, source, *, expected_sha256=None):
+def _resolve_freeze_source(root, source, *, source_root=None):
+    source_path = Path(source)
+    if source_root is not None:
+        base = Path(source_root)
+        if source_path.is_absolute():
+            try:
+                rel = source_path.relative_to(base)
+            except ValueError:
+                try:
+                    rel = source_path.relative_to(base.resolve())
+                except ValueError as exc:
+                    raise ValueError(f"Review source escapes source root: {source!r}") from exc
+        else:
+            rel = source_path
+        return resolve_contained_file(base, rel)
+    if not source_path.is_absolute():
+        return resolve_contained_file(root, source_path)
+    root_path = Path(root)
+    for candidate_root in (root_path, root_path.resolve()):
+        try:
+            rel = source_path.relative_to(candidate_root)
+        except ValueError:
+            continue
+        return resolve_contained_file(candidate_root, rel)
+    if ".." in source_path.parts:
+        raise ValueError(f"Review source must not contain parent traversal: {source!r}")
+    return resolve_contained_file(source_path.parent, source_path.name)
+
+
+def freeze_file(root, source, *, expected_sha256=None, source_root=None):
     from .research_service import sha
 
-    source = Path(source)
+    source = _resolve_freeze_source(root, source, source_root=source_root)
     digest = sha(source)
     if expected_sha256 is not None and digest != expected_sha256:
         raise ValueError("Review source changed from its frozen binding")
@@ -48,7 +80,17 @@ def freeze_file(root, source, *, expected_sha256=None):
     if not target.exists():
         temporary = directory / ("." + uuid.uuid4().hex)
         try:
-            shutil.copyfile(source, temporary)
+            flags = (
+                os.O_RDONLY
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_NOFOLLOW", 0)
+            )
+            fd = os.open(source, flags)
+            with os.fdopen(fd, "rb") as src:
+                if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+                    raise ValueError("Review source must be a regular file")
+                with temporary.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
             if sha(temporary) != digest:
                 raise ValueError("Review source changed while freezing")
             os.replace(temporary, target)
@@ -76,13 +118,16 @@ def freeze_json(root, value):
 
 
 def source_views(root, workspace, bindings, names):
+    workspace = Path(workspace)
     sources, references = {}, {}
     for name in names:
-        path = Path(workspace) / name
-        reference = freeze_file(root, path, expected_sha256=bindings[name])
+        path = resolve_contained_file(workspace, name)
+        reference = freeze_file(
+            root, path, expected_sha256=bindings[name], source_root=workspace
+        )
         references[name] = reference
         if reference["bytes"] <= INLINE_SOURCE_BYTES:
-            sources[name] = path.read_text()
+            sources[name] = path.read_text(encoding="utf-8")
         reference["included_inline"] = name in sources
     return sources, references
 

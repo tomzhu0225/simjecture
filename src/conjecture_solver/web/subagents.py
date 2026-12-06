@@ -32,7 +32,14 @@ from ..research_helper_runtime import file_sha as sha
 from ..research_helper_runtime import regular_file, stop_native
 from ..research_helpers import HelperResult, output_path, relative_path
 from ..research_service import fingerprint, put
+from ._runtime_common import kill_process_group, terminate_process_group
 from .jobs import TERMINAL, read, resolve, selected_inputs, snapshot
+from .steering import (
+    _process_catches_sigusr1,
+    clear_sigusr1_ready,
+    is_sigusr1_ready,
+    mark_sigusr1_ready,
+)
 
 
 class SubagentTaskSpec(BaseModel):
@@ -396,8 +403,12 @@ def run_subagent(root: Path) -> int:
     def handle_steer(*_):
         current = child
         if current is not None and current.poll() is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.kill(current.pid, signal.SIGUSR1)
+            ready = is_sigusr1_ready(root, current.pid) or (
+                _process_catches_sigusr1(current.pid) is True
+            )
+            if ready:
+                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                    os.kill(current.pid, signal.SIGUSR1)
 
     in_main_thread = threading.current_thread() is threading.main_thread()
     prev_sigterm = prev_sigint = prev_sigusr1 = None
@@ -406,6 +417,7 @@ def run_subagent(root: Path) -> int:
         prev_sigint = signal.signal(signal.SIGINT, handle_stop)
         if hasattr(signal, "SIGUSR1"):
             prev_sigusr1 = signal.signal(signal.SIGUSR1, handle_steer)
+            mark_sigusr1_ready(root)
     try:
         from ..console_log import ConsoleLog
 
@@ -455,14 +467,10 @@ def run_subagent(root: Path) -> int:
                 if console.error:
                     raise OSError(f"Cannot retain subagent output: {console.error}")
                 time.sleep(0.2)
-            if child.poll() is None:
-                os.killpg(child.pid, signal.SIGTERM)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    child.wait(timeout=3)
-                if child.poll() is None:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
+            terminate_process_group(child, timeout=3.0)
             console.join()
+            if console.error:
+                raise OSError(f"Cannot retain subagent output: {console.error}")
         if state["status"] == "running":
             if child.returncode != 0:
                 raise ValueError(f"Subagent exited with code {child.returncode}")
@@ -473,16 +481,15 @@ def run_subagent(root: Path) -> int:
         state.update(status="failed", error=str(error))
     finally:
         if in_main_thread:
+            clear_sigusr1_ready(root)
             if prev_sigterm is not None:
                 signal.signal(signal.SIGTERM, prev_sigterm)
             if prev_sigint is not None:
                 signal.signal(signal.SIGINT, prev_sigint)
             if prev_sigusr1 is not None and hasattr(signal, "SIGUSR1"):
                 signal.signal(signal.SIGUSR1, prev_sigusr1)
-        if child and child.poll() is None:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
+        if child is not None:
+            kill_process_group(child)
         stop_native(root, turn="cli/turn")
         connection_file.unlink(missing_ok=True)
         state.update(finished_at=time.time(), updated_at=time.time())

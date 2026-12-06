@@ -1,0 +1,17 @@
+{
+  "include": ["src/conjecture_solver"],
+  "exclude": [
+    "src/conjecture_solver/vendor/cylinder_lbm",
+    "**/__pycache__",
+    "demos",
+    "docs",
+    "research",
+    ".runtime"
+  ],
+  "extraPaths": ["src", "packages/simjecture-monitor/src"],
+  "pythonVersion": "3.11",
+  "pythonPlatform": "All",
+  "typeCheckingMode": "standard",
+  "reportMissingModuleSource": "none",
+  "reportUnnecessaryTypeIgnoreComment": "warning"
+}

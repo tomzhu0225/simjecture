@@ -5,11 +5,13 @@ from __future__ import annotations
 import os
 import signal
 import time
+import uuid
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from .research_helper_runtime import owned_alive, stop_native
+from .process_identity import is_self_or_own_session
+from .research_helper_runtime import owned_alive, process_stat, stop_native
 from .research_helpers import ACTIVE
 from .research_limits import operating_limits
 from .research_swarm import (
@@ -18,6 +20,58 @@ from .research_swarm import (
     _read_json_safe,
 )
 from .swarm_core import read_board
+
+
+def _supervisor_boot_id(supervisor: Any) -> str:
+    boot_id = getattr(supervisor, "_supervisor_boot_id", None)
+    if not isinstance(boot_id, str) or not boot_id:
+        boot_id = f"boot_{uuid.uuid4().hex}"
+        supervisor._supervisor_boot_id = boot_id
+    return boot_id
+
+
+def _supervisor_launch_stamp(supervisor: Any) -> dict[str, Any]:
+    stamp: dict[str, Any] = {
+        "supervisor_boot_id": _supervisor_boot_id(supervisor),
+        "supervisor_run_id": supervisor.state.get("run_id"),
+    }
+    self_stat = process_stat(os.getpid())
+    if self_stat is not None:
+        stamp["supervisor_process_identity"] = {
+            "pid": self_stat["pid"],
+            "starttime": self_stat["starttime"],
+        }
+    return stamp
+
+
+def _is_prior_supervisor_launch(launch: Any, supervisor: Any) -> bool:
+    if not isinstance(launch, dict):
+        return False
+    current_boot_id = _supervisor_boot_id(supervisor)
+    prior_boot_id = launch.get("supervisor_boot_id")
+    if isinstance(prior_boot_id, str) and prior_boot_id:
+        return prior_boot_id != current_boot_id
+    prior_sup_ident = launch.get("supervisor_process_identity")
+    if isinstance(prior_sup_ident, dict):
+        if not owned_alive(prior_sup_ident):
+            return True
+        self_stat = process_stat(os.getpid())
+        if self_stat is not None and (
+            prior_sup_ident.get("pid") != self_stat["pid"]
+            or str(prior_sup_ident.get("starttime")) != str(self_stat["starttime"])
+        ):
+            return True
+    current_run_id = supervisor.state.get("run_id")
+    prior_run_id = launch.get("supervisor_run_id")
+    return bool(prior_run_id and current_run_id and prior_run_id != current_run_id)
+
+
+def _wait_for_reaped(identities: list[dict[str, Any]], timeout: float = 2.0) -> None:
+    if not identities:
+        return
+    until = time.monotonic() + max(0.0, timeout)
+    while time.monotonic() < until and any(owned_alive(identity) for identity in identities):
+        time.sleep(0.05)
 
 
 class HelperSupervision:
@@ -33,6 +87,7 @@ class HelperSupervision:
             "model": self.args.model,
             "parent_control": str(self.directory / "control.json"),
             "supervisor_record": str(self.root / "operator_input" / "supervisor.json"),
+            **_supervisor_launch_stamp(self),
         }
         for name in ("executable", "provider_config", "reasoning_effort"):
             value = getattr(self.args, name, None)
@@ -92,6 +147,27 @@ class HelperSupervision:
         selected = [r for r in requests if r["status"] in ACTIVE or r["id"] in pending | recent]
         return [self.service.help_status(r["id"]) for r in selected]
 
+    def recover_helpers(self) -> None:
+        """Reap orphaned helper workers from prior runs and salvage usage on startup/resume."""
+        if not (self.root / "help_requests").is_dir() and not (self.root / "helper_tasks").is_dir():
+            return
+        reaped: list[dict[str, Any]] = []
+        for task in self.service._all("helper_tasks"):
+            if task.get("status") not in ACTIVE:
+                continue
+            helper_dir = self.root / "helpers" / task["id"]
+            launch = _read_json_safe(helper_dir / "launch.json")
+            identity = task.get("process_identity")
+            if _is_prior_supervisor_launch(launch, self):
+                if owned_alive(identity) and not is_self_or_own_session(identity["pid"]):
+                    with suppress(ProcessLookupError, PermissionError):
+                        os.kill(identity["pid"], signal.SIGKILL)
+                    reaped.append(identity)
+                stop_native(helper_dir)
+        _wait_for_reaped(reaped, timeout=2.0)
+        self.service.reconcile_helpers()
+        self.process_helpers(dispatch=False)
+
     def stop_helpers(self):
         """Finish bounded cleanup and usage collection before the final parent save."""
         self.service.cancel_helpers("Research supervisor stopped")
@@ -105,8 +181,8 @@ class HelperSupervision:
             if task["status"] not in ACTIVE:
                 continue
             identity = task.get("process_identity")
-            if owned_alive(identity):
-                with suppress(ProcessLookupError):
+            if owned_alive(identity) and not is_self_or_own_session(identity["pid"]):
+                with suppress(ProcessLookupError, PermissionError):
                     os.kill(identity["pid"], signal.SIGKILL)
             stop_native(self.root / "helpers" / task["id"])
         until = time.monotonic() + 2
@@ -133,7 +209,7 @@ class SwarmSupervision:
             "model": self.args.model,
             "parent_control": str(self.directory / "control.json"),
             "supervisor_record": str(self.root / "operator_input" / "supervisor.json"),
-            "supervisor_run_id": self.state.get("run_id"),
+            **_supervisor_launch_stamp(self),
         }
         for name in ("executable", "provider_config", "reasoning_effort"):
             value = getattr(self.args, name, None)
@@ -161,21 +237,25 @@ class SwarmSupervision:
 
     def recover_swarms(self) -> None:
         """Reap orphaned swarm workers from prior runs and salvage usage on startup/resume."""
+        recover_helpers = getattr(self, "recover_helpers", None)
+        if callable(recover_helpers):
+            recover_helpers()
         if not (self.root / "swarms").is_dir() and not (self.root / "swarm_workers").is_dir():
             return
-        current_run_id = self.state.get("run_id")
+        reaped: list[dict[str, Any]] = []
         for worker in self.service._all("swarm_workers"):
             if worker.get("status") not in SWARM_WORKER_ACTIVE:
                 continue
             worker_dir = self.root / worker["worker_dir"]
             launch = _read_json_safe(worker_dir / "launch.json")
-            prior_run_id = launch.get("supervisor_run_id")
             identity = worker.get("process_identity")
-            if prior_run_id and current_run_id and prior_run_id != current_run_id:
-                if owned_alive(identity):
-                    with suppress(ProcessLookupError):
+            if _is_prior_supervisor_launch(launch, self):
+                if owned_alive(identity) and not is_self_or_own_session(identity["pid"]):
+                    with suppress(ProcessLookupError, PermissionError):
                         os.kill(identity["pid"], signal.SIGKILL)
+                    reaped.append(identity)
                 stop_native(worker_dir)
+        _wait_for_reaped(reaped, timeout=2.0)
         self.service.reconcile_swarms()
         self.process_swarms(dispatch=False)
 
@@ -357,8 +437,8 @@ class SwarmSupervision:
             if worker["status"] not in SWARM_WORKER_ACTIVE:
                 continue
             identity = worker.get("process_identity")
-            if owned_alive(identity):
-                with suppress(ProcessLookupError):
+            if owned_alive(identity) and not is_self_or_own_session(identity["pid"]):
+                with suppress(ProcessLookupError, PermissionError):
                     os.kill(identity["pid"], signal.SIGKILL)
             stop_native(self.root / worker["worker_dir"])
         until = time.monotonic() + 2.0

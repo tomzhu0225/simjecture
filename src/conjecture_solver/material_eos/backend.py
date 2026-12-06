@@ -11,6 +11,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import weakref
 from functools import lru_cache
 from pathlib import Path
 
@@ -55,15 +56,26 @@ class ThomasFermi:
             raise ValueError("Cannot initialize the FEOS raw-TF backend")
         self.lock = threading.RLock()
         self.z = z
-        # Per-instance caches do not keep unrelated material handles alive.
-        self._state = lru_cache(maxsize=32768)(self._uncached)
+        # Weakref avoids a self -> _state -> bound method -> self reference cycle
+        # so refcount-driven __del__ still releases native C++ memory promptly.
+        self_ref = weakref.ref(self)
+
+        @lru_cache(maxsize=32768)
+        def _cached_state(rho, temperature):
+            owner = self_ref()
+            if owner is None:
+                raise ValueError("FEOS backend has been closed")
+            return owner._uncached(rho, temperature)
+
+        self._state = _cached_state
 
     def _uncached(self, rho, temperature):
-        if not self.handle:
-            raise ValueError("FEOS backend has been closed")
         out = (ctypes.c_double * 5)()
         with self.lock:
-            code = self.lib.material_tf_evaluate(self.handle, rho, temperature, out)
+            handle = self.handle
+            if not handle:
+                raise ValueError("FEOS backend has been closed")
+            code = self.lib.material_tf_evaluate(handle, rho, temperature, out)
         if code or not all(math.isfinite(v) for v in out):
             raise ValueError(f"TF evaluation failed at rho={rho}, T={temperature}, code={code}")
         if temperature > 0 and not 0 <= out[4] <= self.z:
@@ -71,9 +83,13 @@ class ThomasFermi:
         return tuple(out)
 
     def evaluate(self, rho, temperature):
+        if not self.handle:
+            raise ValueError("FEOS backend has been closed")
         return self._state(float(rho), float(temperature))[:4]
 
     def ionization(self, rho, temperature):
+        if not self.handle:
+            raise ValueError("FEOS backend has been closed")
         if temperature <= 0:
             raise ValueError("Mean-ionization query requires positive temperature")
         return self._state(float(rho), float(temperature))[4]
@@ -83,10 +99,28 @@ class ThomasFermi:
         return float(np.dot([1, -8, 8, -1], values) / (12 * h))
 
     def close(self):
-        if getattr(self, "handle", None):
-            self.lib.material_tf_destroy(self.handle)
+        lock = getattr(self, "lock", None)
+        if lock is None:
+            handle = getattr(self, "handle", None)
+            if handle:
+                self.handle = None
+                self.lib.material_tf_destroy(handle)
+            return
+        with lock:
+            handle = getattr(self, "handle", None)
+            if not handle:
+                return
             self.handle = None
-            self._state.cache_clear()
+            state = getattr(self, "_state", None)
+            if state is not None:
+                state.cache_clear()
+            self.lib.material_tf_destroy(handle)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
 
     def __del__(self):
         self.close()
@@ -103,6 +137,7 @@ class NativeFEOS:
             raise ValueError("FEOS material ID must be an integer from 1000 through 9999")
         self.material_id = material_id
         self.workspace = Path(workspace)
+        self.metadata: dict[str, float] | None = None
         self.identity = {
             "query_sha256": digest(self.query),
             "database_sha256": digest(self.database),
@@ -130,6 +165,16 @@ class NativeFEOS:
         shutil.copy2(self.data / "FEOS_TF-Table_1197.dat", folder / "FEOS_TF-Table_1197.dat")
 
     def describe(self, rho, temperature):
+        if (
+            isinstance(rho, bool)
+            or isinstance(temperature, bool)
+            or not isinstance(rho, (int, float))
+            or not isinstance(temperature, (int, float))
+            or not (
+                math.isfinite(rho) and math.isfinite(temperature) and rho > 0 and temperature > 0
+            )
+        ):
+            raise ValueError("Native FEOS describe() requires finite positive rho and temperature")
         with tempfile.TemporaryDirectory(dir=self.workspace) as directory:
             folder = Path(directory)
             self._input_files(folder)
@@ -138,6 +183,8 @@ class NativeFEOS:
                 folder,
             )
             result = json.loads((folder / "state.json").read_text())
+        if not isinstance(result, dict):
+            raise ValueError("FEOS metadata output must be a JSON object")
         for key in (
             "atomic_mass",
             "atomic_number",
@@ -147,15 +194,24 @@ class NativeFEOS:
             "electron_energy_offset",
             "ion_energy_offset",
         ):
-            if key not in result or not math.isfinite(result[key]):
+            val = result.get(key)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
                 raise ValueError(f"Missing or nonfinite FEOS metadata: {key}")
         self.metadata = result
         return result
 
     def batch(self, pairs):
+        if self.metadata is None:
+            raise ValueError("Call describe() before batch() to load FEOS material metadata")
         pairs = list(pairs)
+        if not pairs:
+            return []
         if any(
-            not (math.isfinite(r) and math.isfinite(t) and r > 0 and t / K_PER_EV >= 1e-4)
+            isinstance(r, bool)
+            or isinstance(t, bool)
+            or not isinstance(r, (int, float))
+            or not isinstance(t, (int, float))
+            or not (math.isfinite(r) and math.isfinite(t) and r > 0 and t / K_PER_EV >= 1e-4)
             for r, t in pairs
         ):
             raise ValueError("Native FEOS states must be finite and exceed its 1e-4 eV floor")
@@ -168,7 +224,11 @@ class NativeFEOS:
                 writer.writerows((r / 1000, t / K_PER_EV) for r, t in pairs)
             self._run(["--batch", str(self.material_id), "states.csv", "output.csv"], folder)
             with (folder / "output.csv").open() as f:
-                rows = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f)]
+                rows = []
+                for raw_row in csv.DictReader(f):
+                    if None in raw_row or any(v is None for v in raw_row.values()):
+                        raise ValueError("Malformed FEOS batch CSV output")
+                    rows.append({k: float(v) for k, v in raw_row.items()})
         if len(rows) != len(pairs):
             raise ValueError("FEOS batch output row count mismatch")
         for row, (rho, t) in zip(rows, pairs, strict=True):

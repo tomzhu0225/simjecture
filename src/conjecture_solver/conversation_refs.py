@@ -19,13 +19,19 @@ from typing import Any
 
 from .linked_folders import (
     CONVERSATION_ROOT_ID,
+    STUDY_ROOT_PREFIX,
     conversation_roots,
     iter_workspace_files,
     resolve_conversation_root,
 )
 from .research_service import put
 from .web.application import WebApplicationError
-from .web.file_viewer import file_category, resolve_safe_file
+from .web.file_viewer import (
+    _normalize_study_rel_path,
+    file_category,
+    is_visible_study_file,
+    resolve_safe_file,
+)
 from .writing_engine import (
     WRITING_STATE_DIR,
     list_snapshots,
@@ -182,7 +188,14 @@ def _resolve_source_artifact_file(
         resolved, clean_rel = resolve_safe_file(base, source_path)
         return resolved, clean_rel, clean_root
     rr = resolve_conversation_root(workspace, source_project_id, clean_root)
+    if rr.root_id.startswith(STUDY_ROOT_PREFIX):
+        if not isinstance(source_path, str) or not source_path.strip() or "\x00" in source_path:
+            raise ValueError("Specify a valid relative file path")
+        if not is_visible_study_file(_normalize_study_rel_path(source_path)):
+            raise ValueError("File is not accessible in study files")
     resolved, clean_rel = resolve_safe_file(rr.base_dir, source_path)
+    if rr.root_id.startswith(STUDY_ROOT_PREFIX) and not is_visible_study_file(clean_rel):
+        raise ValueError("File is not accessible in study files")
     return resolved, clean_rel, rr.root_id
 
 

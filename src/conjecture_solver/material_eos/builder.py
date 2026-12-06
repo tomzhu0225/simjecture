@@ -30,7 +30,10 @@ def paper_components(eos, rho, t):
     cve = float(np.dot(WEIGHTS, [v[3] for v in tf]))
     zz = [eos.electrons.ionization(rho, t * (1 + k * DERIVATIVE_STEP)) for k in STEPS]
     if rho < eos.params.rho0:
-        cold_bulk = eos.soft_sphere(rho)[2] - eos.electrons.bulk_modulus(rho, 0.0)
+        if eos.mode == "printed":
+            cold_bulk = eos.soft_sphere(rho, printed=True)[2]
+        else:
+            cold_bulk = eos.soft_sphere(rho)[2] - eos.electrons.bulk_modulus(rho, 0.0)
     else:
         eta = rho / eos.params.rho0
         pb = (

@@ -124,9 +124,13 @@ def append_corrective_audit(
         previous = ledger.records[-1].record_sha256 if ledger.records else None
         values: dict[str, Any] = {
             "record_id": f"audit_{uuid4().hex}",
-            "reviewer": reviewer,
-            "finding": finding,
-            "corrected_interpretation": corrected_interpretation,
+            "reviewer": reviewer.strip() if isinstance(reviewer, str) else reviewer,
+            "finding": finding.strip() if isinstance(finding, str) else finding,
+            "corrected_interpretation": (
+                corrected_interpretation.strip()
+                if isinstance(corrected_interpretation, str)
+                else corrected_interpretation
+            ),
             "artifacts": identities,
             "previous_record_sha256": previous,
             "recorded_at": recorded_at or utc_now(),

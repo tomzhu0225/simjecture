@@ -477,7 +477,7 @@ def finish_helper(service, identifier, returncode, *, usage=None, timed_out=Fals
         try:
             if record.get("cancel_requested"):
                 record["status"] = "cancelled"
-            elif timed_out:
+            elif timed_out and returncode != 0:
                 record["status"] = "timed_out"
             elif returncode:
                 raise ValueError(f"Helper process failed with exit code {returncode}")
@@ -545,6 +545,9 @@ def execute_helper(root, identifier):
     directory = service.root / "helpers" / identifier
     options = json.loads((directory / "launch.json").read_text())
     parent_control = options.pop("parent_control", None)
+    options.pop("supervisor_boot_id", None)
+    options.pop("supervisor_run_id", None)
+    options.pop("supervisor_process_identity", None)
     supervisor_record = options.pop(
         "supervisor_record", str(service.root / "operator_input" / "supervisor.json")
     )
@@ -658,7 +661,9 @@ Time remaining: {max(0, record["deadline"] - time.time()):.0f} seconds.
             service,
             identifier,
             returncode,
-            timed_out=returncode == 124 or time.time() >= record["deadline"],
+            timed_out=(
+                returncode == 124 or (returncode != 0 and time.time() >= record["deadline"])
+            ),
             usage={k: v for k, v in runner.state.items() if k.startswith("usage_")},
         )
 

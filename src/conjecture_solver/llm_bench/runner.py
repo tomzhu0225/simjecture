@@ -364,6 +364,7 @@ def run_trial(campaign, config, task, repetition):
     if work.exists():
         raise RuntimeError("Interrupted trial requires explicit recovery: " + identifier)
     prepare(task, work)
+    trial_id = json.loads((work / "benchmark.json").read_text())["trial_id"]
     (work / "ENVIRONMENT.md").write_text(
         f"Numerical Python interpreter: {campaign.numerical_python}. "
         "Work only on this task. Do not inspect any verifier, oracle, prior trial "
@@ -436,7 +437,12 @@ def run_trial(campaign, config, task, repetition):
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
         usage, cursor = native_usage(config["backend"], turns)
-        report = grade(task, work, timeout=max(1, min(120, deadline - time.monotonic())))
+        report = grade(
+            task,
+            work,
+            timeout=max(1, min(120, deadline - time.monotonic())),
+            metadata={"trial_id": trial_id},
+        )
         elapsed = time.monotonic() - start
         if report["passed"] and elapsed <= budget:
             break
@@ -452,7 +458,7 @@ def run_trial(campaign, config, task, repetition):
             time.sleep(min(5, max(0, deadline - time.monotonic() - 10)))
     elapsed = time.monotonic() - start
     if report is None:
-        report = grade(task, work, timeout=30)
+        report = grade(task, work, timeout=30, metadata={"trial_id": trial_id})
     usage, cursor = native_usage(config["backend"], turns)
     metadata = {
         "model": config["model"],
@@ -581,7 +587,11 @@ def run_campaign(
         identifiers.add(config["id"])
         if not isinstance(config.get("model"), str) or not config["model"].strip():
             raise ValueError("Each configuration needs a model identifier")
-        if config["backend"] == "builtin" and not Path(config.get("provider_config", "")).is_file():
+        if config["backend"] == "builtin" and (
+            not isinstance(config.get("provider_config"), (str, Path))
+            or not config.get("provider_config")
+            or not Path(config["provider_config"]).is_file()
+        ):
             raise ValueError("API coding agents need an existing private provider config")
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -591,6 +601,8 @@ def run_campaign(
             provider = json.loads(Path(config["provider_config"]).read_text())
             if not isinstance(provider, dict) or not provider.get("base_url"):
                 raise ValueError("Provider configuration requires base_url")
+            provider["model"] = config["model"]
+            provider["backend"] = "builtin"
             if config.get("effort"):
                 provider["reasoning_effort"] = config["effort"]
             config["effort"] = provider.get("reasoning_effort") or None

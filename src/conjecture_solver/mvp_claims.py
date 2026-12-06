@@ -1095,6 +1095,7 @@ class MVPClaimLedgerStore:
                 "commissioning_argv; use a separate prospective interface claim "
                 "for scouting probes"
             )
+        pending_instrument_claim: MVPClaim | None = None
         if claim.kind == ClaimKind.INSTRUMENT and active_binding is not None:
             if program_sha256 is None:
                 raise ValueError(
@@ -1108,7 +1109,7 @@ class MVPClaimLedgerStore:
                 active_contract = claim.evidence_contracts[-1].model_copy(
                     update={"execution_binding": active_binding}
                 )
-                claim = claim.model_copy(
+                pending_instrument_claim = claim.model_copy(
                     update={
                         "evidence_contracts": (
                             *claim.evidence_contracts[:-1],
@@ -1117,8 +1118,6 @@ class MVPClaimLedgerStore:
                         "updated_iteration": iteration,
                     }
                 )
-                self._replace_claim(claim)
-                claims = self._ledger.by_id()
             elif active_binding.program_sha256 != program_sha256:
                 raise ValueError(
                     f"capability execution for bound instrument claim {claim_id} "
@@ -1178,6 +1177,8 @@ class MVPClaimLedgerStore:
                     "numerical_regime together"
                 )
         if claim.kind != ClaimKind.SCIENTIFIC:
+            if pending_instrument_claim is not None:
+                self._replace_claim(pending_instrument_claim)
             return None
         if program_sha256 is None:
             raise ValueError(
@@ -1212,15 +1213,11 @@ class MVPClaimLedgerStore:
                 "alone is insufficient. Existing same-program pipeline entries "
                 f"count={allowed_command_count}."
             )
+        pending_scientific_binding_index: int | None = None
         if matched_binding is not None:
             binding_index, binding = matched_binding
             if binding.program_sha256 is None:
-                claim = self._seal_scientific_execution_binding(
-                    claim=claim,
-                    binding_index=binding_index,
-                    program_sha256=program_sha256,
-                    iteration=iteration,
-                )
+                pending_scientific_binding_index = binding_index
 
         synthetic_provenance = ClaimEvidenceProvenance(
             sha256="0" * 64,
@@ -1243,13 +1240,21 @@ class MVPClaimLedgerStore:
         )
         for candidate in candidates:
             try:
-                return self._validate_commissioning_claim(
+                validated_id = self._validate_commissioning_claim(
                     scientific_claim=claim,
                     commissioning_claim_id=candidate,
                     scientific_provenance=synthetic_provenance,
                 )
             except ValueError:
                 continue
+            if pending_scientific_binding_index is not None:
+                self._seal_scientific_execution_binding(
+                    claim=claim,
+                    binding_index=pending_scientific_binding_index,
+                    program_sha256=program_sha256,
+                    iteration=iteration,
+                )
+            return validated_id
         raise ValueError(
             f"cannot execute capability {capability!r} for scientific claim {claim_id}: "
             "require a supported machine-checked instrument_of claim from the same "

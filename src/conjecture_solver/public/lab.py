@@ -37,7 +37,9 @@ files=[]
 with zipfile.ZipFile(io.BytesIO(data)) as z:
     for entry in z.infolist():
         name=Path(entry.filename)
-        if name.is_absolute() or ".." in name.parts or not name.parts:
+        if (name.is_absolute() or ".." in name.parts or not name.parts
+                or "\\x00" in entry.filename
+                or any(part.startswith(".executor-") for part in name.parts)):
             raise ValueError("Unsafe output")
         target=Path("generated")/name
         target.parent.mkdir(parents=True,exist_ok=True)

@@ -9,12 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import tempfile
 from pathlib import Path
 from typing import Any
 
+from .fs_atomic import ReentrantFileLock, atomic_write_json
 from .mcp_schemas import TOOL_SCHEMAS
 
 READ_TOOLS = frozenset(
@@ -79,30 +78,43 @@ def identifier(value: Any) -> str:
 
 class AssignmentStore:
     def __init__(self, campaign: Path):
-        self.path = campaign / "role_assignments.json"
-        self.data = (
-            json.loads(self.path.read_text())
+        self.campaign = Path(campaign)
+        self.path = self.campaign / "role_assignments.json"
+        self._lock = ReentrantFileLock(self.campaign / ".role_assignments.lock", wait_seconds=30.0)
+        self.data = self._read_disk()
+
+    def _read_disk(self) -> dict[str, Any]:
+        data = (
+            json.loads(self.path.read_text(encoding="utf-8"))
             if self.path.exists()
             else {
                 "schema_version": 1,
                 "assignments": {},
             }
         )
-        if self.data.get("schema_version") != 1:
+        if not isinstance(data, dict) or data.get("schema_version") != 1:
             raise ValueError("unsupported assignment schema")
+        return data
+
+    def _reload_locked(self) -> dict[str, Any]:
+        self.data = self._read_disk()
+        return self.data
+
+    def _sync_record_locked(self, record: dict[str, Any]) -> dict[str, Any]:
+        self._reload_locked()
+        assignment_id = record["spec"]["assignment_id"]
+        live = self.data["assignments"].get(assignment_id)
+        if live is None:
+            raise ValueError("assignment does not exist")
+        if live is not record:
+            record.clear()
+            record.update(live)
+            self.data["assignments"][assignment_id] = record
+        return record
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=".assignments-", dir=self.path.parent)
-        try:
-            with os.fdopen(fd, "w") as stream:
-                json.dump(self.data, stream, ensure_ascii=False, allow_nan=False)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(name, self.path)
-        finally:
-            if os.path.exists(name):
-                os.unlink(name)
+        with self._lock:
+            atomic_write_json(self.path, self.data, indent=None, sort_keys=False)
 
     def issue(self, spec: dict[str, Any]) -> dict[str, Any]:
         required = {"assignment_id", "agent_id", "role", "claim_id", "max_operations"}
@@ -115,33 +127,38 @@ class AssignmentStore:
         budget = spec["max_operations"]
         if type(budget) is not int or not 1 <= budget <= 10000:
             raise ValueError("max_operations must be between 1 and 10000")
-        existing = self.data["assignments"].get(spec["assignment_id"])
-        if existing is not None:
-            if existing["spec"] != spec:
-                raise ValueError("assignment identity is immutable; issue a new assignment")
-            return existing
-        if spec["role"] not in {"lead_scientist", "judge"}:
-            for item in self.data["assignments"].values():
-                if (
-                    item["spec"]["claim_id"].casefold() == spec["claim_id"].casefold()
-                    and item["spec"]["role"] not in {"lead_scientist", "judge"}
-                    and not item.get("handoff")
-                ):
-                    raise ValueError("claim already has an unfinished scientific assignment")
-        record = {"spec": dict(spec), "operations": {}, "children": [], "sessions": []}
-        self.data["assignments"][spec["assignment_id"]] = record
-        self.save()
-        return record
+        with self._lock:
+            self._reload_locked()
+            existing = self.data["assignments"].get(spec["assignment_id"])
+            if existing is not None:
+                if existing["spec"] != spec:
+                    raise ValueError("assignment identity is immutable; issue a new assignment")
+                return existing
+            if spec["role"] not in {"lead_scientist", "judge"}:
+                for item in self.data["assignments"].values():
+                    if (
+                        item["spec"]["claim_id"].casefold() == spec["claim_id"].casefold()
+                        and item["spec"]["role"] not in {"lead_scientist", "judge"}
+                        and not item.get("handoff")
+                    ):
+                        raise ValueError("claim already has an unfinished scientific assignment")
+            record = {"spec": dict(spec), "operations": {}, "children": [], "sessions": []}
+            self.data["assignments"][spec["assignment_id"]] = record
+            self.save()
+            return record
 
     def bind(self, assignment_id: str, agent_id: str, session_id: str) -> dict[str, Any]:
         identifier(session_id)
-        record = self.data["assignments"].get(identifier(assignment_id))
-        if record is None or record["spec"]["agent_id"] != agent_id:
-            raise ValueError("assignment does not belong to this agent")
-        if session_id not in record["sessions"]:
-            record["sessions"].append(session_id)
-            self.save()
-        return record
+        clean_assignment_id = identifier(assignment_id)
+        with self._lock:
+            self._reload_locked()
+            record = self.data["assignments"].get(clean_assignment_id)
+            if record is None or record["spec"]["agent_id"] != agent_id:
+                raise ValueError("assignment does not belong to this agent")
+            if session_id not in record["sessions"]:
+                record["sessions"].append(session_id)
+                self.save()
+            return record
 
     def authorize(self, record: dict[str, Any], name: str, args: dict[str, Any]) -> None:
         spec = record["spec"]
@@ -223,16 +240,18 @@ class AssignmentStore:
                 allow_nan=False,
             ).encode()
         ).hexdigest()
-        previous = record["operations"].get(operation)
-        if previous is not None:
-            if previous["fingerprint"] != fingerprint:
-                raise ValueError("operation_id already names different arguments")
+        with self._lock:
+            record = self._sync_record_locked(record)
+            previous = record["operations"].get(operation)
+            if previous is not None:
+                if previous["fingerprint"] != fingerprint:
+                    raise ValueError("operation_id already names different arguments")
+                return operation
+            if len(record["operations"]) >= record["spec"]["max_operations"]:
+                raise ValueError("assignment operation budget exhausted")
+            record["operations"][operation] = {"fingerprint": fingerprint, "status": "dispatched"}
+            self.save()
             return operation
-        if len(record["operations"]) >= record["spec"]["max_operations"]:
-            raise ValueError("assignment operation budget exhausted")
-        record["operations"][operation] = {"fingerprint": fingerprint, "status": "dispatched"}
-        self.save()
-        return operation
 
     def handoff(
         self, record: dict[str, Any], result: dict[str, Any], claims: list[dict[str, Any]]
@@ -240,12 +259,6 @@ class AssignmentStore:
         expected = {"assignment_id", "claim_id", "outcome", "evidence_paths", "next_test"}
         if set(result) != expected:
             raise ValueError(f"handoff requires exactly {sorted(expected)}")
-        spec = record["spec"]
-        if (
-            result["assignment_id"] != spec["assignment_id"]
-            or result["claim_id"] != spec["claim_id"]
-        ):
-            raise ValueError("handoff belongs to a different assignment")
         if result["outcome"] not in {"falsified", "registered", "inconclusive", "blocked"}:
             raise ValueError("handoff cannot assert support or scientific completion")
         if (
@@ -254,25 +267,33 @@ class AssignmentStore:
             or not isinstance(result["next_test"], (str, type(None)))
         ):
             raise ValueError("invalid handoff evidence_paths or next_test")
-        target = next((claim for claim in claims if claim["id"] == spec["claim_id"]), None)
-        if target is None:
-            raise ValueError("assigned claim is missing")
-        if result["outcome"] == "falsified" and (
-            spec["role"] not in {"falsifier", "researcher"} or target["status"] != "falsified"
-        ):
-            raise ValueError("falsification handoff requires a kernel-accepted counterexample")
-        if result["outcome"] == "registered" and (
-            spec["role"] not in {"repair_scientist", "researcher"} or not record["children"]
-        ):
-            raise ValueError("repair handoff requires a registered repairs child")
-        evidence = {item["path"] for claim in claims for item in claim.get("evidence", [])}
-        if not set(result["evidence_paths"]) <= evidence:
-            raise ValueError("handoff evidence must already be linked in the kernel")
-        if record.get("handoff") is not None and record["handoff"] != result:
-            raise ValueError("handoff is immutable")
-        record["handoff"] = result
-        self.save()
-        return result
+        with self._lock:
+            record = self._sync_record_locked(record)
+            spec = record["spec"]
+            if (
+                result["assignment_id"] != spec["assignment_id"]
+                or result["claim_id"] != spec["claim_id"]
+            ):
+                raise ValueError("handoff belongs to a different assignment")
+            target = next((claim for claim in claims if claim["id"] == spec["claim_id"]), None)
+            if target is None:
+                raise ValueError("assigned claim is missing")
+            if result["outcome"] == "falsified" and (
+                spec["role"] not in {"falsifier", "researcher"} or target["status"] != "falsified"
+            ):
+                raise ValueError("falsification handoff requires a kernel-accepted counterexample")
+            if result["outcome"] == "registered" and (
+                spec["role"] not in {"repair_scientist", "researcher"} or not record["children"]
+            ):
+                raise ValueError("repair handoff requires a registered repairs child")
+            evidence = {item["path"] for claim in claims for item in claim.get("evidence", [])}
+            if not set(result["evidence_paths"]) <= evidence:
+                raise ValueError("handoff evidence must already be linked in the kernel")
+            if record.get("handoff") is not None and record["handoff"] != result:
+                raise ValueError("handoff is immutable")
+            record["handoff"] = result
+            self.save()
+            return result
 
     def completed(
         self,
@@ -284,13 +305,15 @@ class AssignmentStore:
     ) -> None:
         if operation is None:
             return
-        entry = record["operations"][operation]
-        entry["status"] = "returned"
-        if isinstance(result, dict) and result.get("ok") is not False:
-            if name == "register_claim":
-                child = args["claim_id"].casefold()
-                if child not in record["children"]:
-                    record["children"].append(child)
-            if isinstance(result.get("job_id"), str):
-                entry["job_id"] = result["job_id"]
-        self.save()
+        with self._lock:
+            record = self._sync_record_locked(record)
+            entry = record["operations"][operation]
+            entry["status"] = "returned"
+            if isinstance(result, dict) and result.get("ok") is not False:
+                if name == "register_claim":
+                    child = args["claim_id"].casefold()
+                    if child not in record["children"]:
+                        record["children"].append(child)
+                if isinstance(result.get("job_id"), str):
+                    entry["job_id"] = result["job_id"]
+            self.save()

@@ -23,6 +23,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from .path_safety import resolve_contained_path
 from .provider_retry import (
     ProviderFailure,
     jittered_retry_delay,
@@ -188,9 +189,16 @@ def _make_writable(path: Path) -> None:
 
 
 def _validate_import_destination(service: Any, destination: str) -> Path:
-    rel = relative_path(destination)
-    posix = rel.as_posix()
-    if posix in RESERVED_IMPORT_PATHS or rel.parts[0] in RESERVED_IMPORT_TOP_LEVEL:
+    work_root = Path(service.work)
+    resolved_target = resolve_contained_path(
+        work_root,
+        destination,
+        allow_root=False,
+        allow_symlinks=False,
+    )
+    resolved_rel = resolved_target.relative_to(work_root.resolve())
+    posix = resolved_rel.as_posix()
+    if posix in RESERVED_IMPORT_PATHS or resolved_rel.parts[0] in RESERVED_IMPORT_TOP_LEVEL:
         raise ValueError(f"Cannot import swarm artifact over protected path {posix!r}")
     guided = service.manifest.get("guided_commissioning") or {}
     anchor_paths = {
@@ -200,10 +208,34 @@ def _validate_import_destination(service: Any, destination: str) -> Path:
     }
     if posix in anchor_paths:
         raise ValueError(f"Cannot import swarm artifact over guided anchor file {posix!r}")
-    target = service.work / rel
-    if target.is_symlink() or not target.resolve().is_relative_to(service.work.resolve()):
-        raise ValueError("Import destination must remain inside the research workspace")
-    return rel
+    return resolved_rel
+
+
+def _unique_member_slug(name: str, member_id: str, used_slugs: set[str]) -> str:
+    base = slugify(name, "worker")
+    if base not in used_slugs:
+        used_slugs.add(base)
+        return base
+    suffix = member_id.removeprefix("sw_")[:6] or uuid.uuid4().hex[:6]
+    candidate = f"{base[:41].rstrip('-')}-{suffix}"
+    counter = 2
+    while candidate in used_slugs:
+        candidate = f"{base[:38].rstrip('-')}-{suffix}-{counter}"
+        counter += 1
+    used_slugs.add(candidate)
+    return candidate
+
+
+def _archive_worker_attempt_files(worker_dir: Path, prior_attempt_idx: int) -> None:
+    sup_dir = worker_dir / "supervisor"
+    if sup_dir.exists() and not sup_dir.is_symlink():
+        archive = worker_dir / f"supervisor_attempt_{prior_attempt_idx}"
+        if archive.exists():
+            suffix = uuid.uuid4().hex[:6]
+            archive = worker_dir / f"supervisor_attempt_{prior_attempt_idx}_{suffix}"
+        sup_dir.rename(archive)
+    (worker_dir / "steering.json").unlink(missing_ok=True)
+    (worker_dir / ".steering.lock").unlink(missing_ok=True)
 
 
 def _swarm_lab_source(root: Path, swarm_id: str, member_id: str) -> str:
@@ -581,16 +613,22 @@ class SwarmService:
         initial_status: str,
         now: float,
         error: str | None = None,
+        used_slugs: set[str] | None = None,
     ) -> dict[str, Any]:
         from .research_service import fingerprint
 
         member_id = "sw_" + fingerprint({"swarm_id": swarm_id, "name": member_spec.name})[:24]
         worker_rel = f"swarms/{swarm_id}/workers/{member_id}"
+        slug = (
+            _unique_member_slug(member_spec.name, member_id, used_slugs)
+            if used_slugs is not None
+            else slugify(member_spec.name, "worker")
+        )
         return {
             "id": member_id,
             "swarm_id": swarm_id,
             "name": member_spec.name,
-            "slug": slugify(member_spec.name, "worker"),
+            "slug": slug,
             "role": member_spec.role,
             "stage": stage,
             "task": member_spec.task,
@@ -673,11 +711,19 @@ class SwarmService:
             dst.chmod(0o444)
         upstream_hashes: dict[str, str] = {}
         upstream_handoffs: list[dict[str, Any]] = []
+        used_dep_slugs: set[str] = set()
         for dep_name in worker_record.get("depends_on", []):
             dep = member_by_name.get(dep_name)
             if not dep:
                 raise ValueError(f"Unknown upstream swarm dependency: {dep_name}")
-            dep_slug = dep.get("slug") or slugify(dep_name, "upstream")
+            raw_slug = str(dep.get("slug") or slugify(dep_name, "upstream"))
+            if raw_slug not in used_dep_slugs:
+                used_dep_slugs.add(raw_slug)
+                dep_slug = raw_slug
+            else:
+                dep_slug = _unique_member_slug(
+                    raw_slug, str(dep.get("id") or dep_name), used_dep_slugs
+                )
             dep_deliverables: list[str] = []
             for item in dep.get("deliverables", []):
                 src = self.root / item["path"]
@@ -823,6 +869,7 @@ class SwarmService:
                 target.chmod(0o444)
             now = time.time()
             worker_records: list[dict[str, Any]] = []
+            used_slugs: set[str] = set()
             for member in spec.members:
                 m_inputs = list(
                     dict.fromkeys(
@@ -840,6 +887,7 @@ class SwarmService:
                     input_hashes=input_hashes,
                     initial_status=status,
                     now=now,
+                    used_slugs=used_slugs,
                 )
                 put(self.root / "swarm_workers" / f"{worker['id']}.json", worker)
                 worker_records.append(worker)
@@ -945,6 +993,10 @@ class SwarmService:
                 swarm_hashes[name] = new_hashes[name]
             now = time.time()
             by_name = {w["name"]: w for w in existing}
+            used_slugs = {
+                str(w.get("slug") or slugify(str(w.get("name") or ""), "worker"))
+                for w in existing
+            }
             added_records: list[dict[str, Any]] = []
             for member_spec, stage in validated:
                 default_inputs = (
@@ -991,6 +1043,7 @@ class SwarmService:
                     initial_status=status,
                     now=now,
                     error=error,
+                    used_slugs=used_slugs,
                 )
                 put(self.root / "swarm_workers" / f"{worker['id']}.json", worker)
                 by_name[worker["name"]] = worker
@@ -1080,7 +1133,7 @@ class SwarmService:
         sender_role: str = "coordinator",
     ) -> dict[str, Any]:
         """Post to the shared locked swarm board and optionally steer live workers."""
-        from .web.steering import submit_worker_steering
+        from .web.steering import MAX_STEER_CHARS, submit_worker_steering
 
         swarm_dir = self._swarm_dir(swarm_id)
         record = _read_json_safe(swarm_dir / "swarm.json")
@@ -1097,6 +1150,14 @@ class SwarmService:
             target = str(recipient or "all").strip().lower()
             mentions = {m.lower() for m in extract_mentions(message)}
             sender_low = str(sender or "").strip().lower()
+            prefix = f"[{str(sender)[:80]} -> @{str(recipient)[:80]}]: "
+            max_body = max(1, MAX_STEER_CHARS - len(prefix))
+            steer_body = entry["content"]
+            if len(steer_body) > max_body:
+                suffix = "... [truncated; read board.jsonl for full message]"
+                keep = max(1, max_body - len(suffix))
+                steer_body = steer_body[:keep].rstrip() + suffix
+            steer_text = (prefix + steer_body)[:MAX_STEER_CHARS]
             for mid in record.get("member_ids", []):
                 worker = _read_json_safe(self.root / "swarm_workers" / f"{mid}.json")
                 if not worker or worker.get("status") != "running":
@@ -1115,7 +1176,7 @@ class SwarmService:
                     continue
                 submit_worker_steering(
                     self.root / worker["worker_dir"],
-                    f"[{sender} -> @{recipient}]: {message}",
+                    steer_text,
                     sender=sender,
                     mode="steer",
                 )
@@ -1217,35 +1278,41 @@ class SwarmService:
         if swarm_id is not None:
             swarm_dir = self._swarm_dir(swarm_id)
             stopped_ids: list[str] = []
+            swarm_was_active = False
             with self.lock():
-                put(
-                    swarm_dir / "control.json",
-                    {
-                        "command": "cancel",
-                        "reason": cleaned_reason,
-                        "actor": actor,
-                        "at": time.time(),
-                    },
-                )
                 swarm = _read_json_safe(swarm_dir / "swarm.json")
-                for mid in swarm.get("member_ids", []):
+                member_ids = swarm.get("member_ids", [])
+                for mid in member_ids:
                     path = self.root / "swarm_workers" / f"{mid}.json"
                     if not path.is_file():
                         continue
                     w = self._read("swarm_workers", mid)
                     if self._cancel_worker_locked(w, reason=cleaned_reason, actor=actor):
                         stopped_ids.append(mid)
-            append_board(
-                swarm_dir,
-                sender=actor,
-                sender_role="coordinator",
-                recipient="all",
-                kind="alert",
-                content=f"Swarm stop requested by {actor}: {cleaned_reason}",
-            )
+                        swarm_was_active = True
+                if swarm_was_active or (not member_ids and swarm.get("status") == "running"):
+                    put(
+                        swarm_dir / "control.json",
+                        {
+                            "command": "cancel",
+                            "reason": cleaned_reason,
+                            "actor": actor,
+                            "at": time.time(),
+                        },
+                    )
+                    swarm_was_active = True
+            if swarm_was_active:
+                append_board(
+                    swarm_dir,
+                    sender=actor,
+                    sender_role="coordinator",
+                    recipient="all",
+                    kind="alert",
+                    content=f"Swarm stop requested by {actor}: {cleaned_reason}",
+                )
             self.reconcile_swarms()
             return {
-                "stopped_swarms": [swarm_id],
+                "stopped_swarms": [swarm_id] if swarm_was_active else [],
                 "stopped_workers": stopped_ids,
                 "reason": cleaned_reason,
                 "actor": actor,
@@ -1279,14 +1346,15 @@ class SwarmService:
                     if not swarm or not swarm.get("id"):
                         continue
                     swarm_active = False
-                    for mid in swarm.get("member_ids", []):
+                    member_ids = swarm.get("member_ids", [])
+                    for mid in member_ids:
                         if not (workers_root / f"{mid}.json").is_file():
                             continue
                         w = self._read("swarm_workers", mid)
                         if self._cancel_worker_locked(w, reason=cleaned_reason, actor=actor):
                             stopped_workers.append(mid)
                             swarm_active = True
-                    if swarm_active or swarm.get("status") == "running":
+                    if swarm_active or (not member_ids and swarm.get("status") == "running"):
                         put(
                             swarm_json.parent / "control.json",
                             {
@@ -1336,6 +1404,31 @@ class SwarmService:
                 if (self.root / "swarm_workers" / f"{mid}.json").is_file()
             ]
             by_name = {m["name"]: m for m in members}
+            dependents_by_name: dict[str, list[dict[str, Any]]] = {}
+            for other in members:
+                for dep_name in other.get("depends_on", []):
+                    dependents_by_name.setdefault(dep_name, []).append(other)
+            transitive_dependents: list[dict[str, Any]] = []
+            seen_dep_ids: set[str] = set()
+            dep_queue = list(dependents_by_name.get(worker["name"], []))
+            while dep_queue:
+                dep_worker = dep_queue.pop(0)
+                if dep_worker["id"] in seen_dep_ids or dep_worker["id"] == worker["id"]:
+                    continue
+                seen_dep_ids.add(dep_worker["id"])
+                transitive_dependents.append(dep_worker)
+                dep_queue.extend(dependents_by_name.get(dep_worker["name"], []))
+            running_dependents = [
+                d["name"]
+                for d in transitive_dependents
+                if d["status"] == "running"
+                or (d["status"] == "queued" and bool(d.get("process_identity")))
+            ]
+            if running_dependents:
+                raise ValueError(
+                    f"Cannot retry @{worker['name']}: dependent worker(s) still running: "
+                    + ", ".join(sorted(running_dependents))
+                )
             for dep_name in worker.get("depends_on", []):
                 dep = by_name.get(dep_name)
                 if not dep or dep["status"] in SWARM_NON_SUCCESS_TERMINAL:
@@ -1356,16 +1449,7 @@ class SwarmService:
                 }
             )
             worker.setdefault("usage_attempts", []).append(dict(worker.get("usage") or {}))
-            worker_dir = self.root / worker["worker_dir"]
-            sup_dir = worker_dir / "supervisor"
-            if sup_dir.exists() and not sup_dir.is_symlink():
-                archive = worker_dir / f"supervisor_attempt_{prior_attempt_idx}"
-                if archive.exists():
-                    suffix = uuid.uuid4().hex[:6]
-                    archive = worker_dir / f"supervisor_attempt_{prior_attempt_idx}_{suffix}"
-                sup_dir.rename(archive)
-            (worker_dir / "steering.json").unlink(missing_ok=True)
-            (worker_dir / ".steering.lock").unlink(missing_ok=True)
+            _archive_worker_attempt_files(self.root / worker["worker_dir"], prior_attempt_idx)
             deps_done = all(
                 by_name[d]["status"] in SWARM_SUCCESS_STATES for d in worker.get("depends_on", [])
             )
@@ -1391,12 +1475,40 @@ class SwarmService:
             (swarm_dir / "control.json").unlink(missing_ok=True)
             put(self.root / "swarm_workers" / f"{worker['id']}.json", worker)
             by_name[worker["name"]] = worker
+            # Demote unlaunched queued transitive dependents back to waiting_deps.
+            for other in transitive_dependents:
+                if other["status"] != "queued":
+                    continue
+                prior_other_idx = int(other.get("retry_count") or 0)
+                if other.get("usage"):
+                    other.setdefault("usage_attempts", []).append(dict(other.get("usage") or {}))
+                _archive_worker_attempt_files(self.root / other["worker_dir"], prior_other_idx)
+                other.update(
+                    status="waiting_deps",
+                    started_at=None,
+                    finished_at=None,
+                    updated_at=now,
+                    deadline=None,
+                    summary=None,
+                    error=None,
+                    returncode=None,
+                    cancel_requested=False,
+                    cancellation_reason=None,
+                    stopped_by=None,
+                    process_identity=None,
+                    result=None,
+                    deliverables=[],
+                    usage={},
+                    drain_notified=False,
+                )
+                put(self.root / "swarm_workers" / f"{other['id']}.json", other)
+                by_name[other["name"]] = other
             # Re-open downstream skipped workers that depended transitively on this worker.
             changed = True
             while changed:
                 changed = False
-                for other in members:
-                    if other["id"] == worker["id"] or other["status"] != "skipped":
+                for other in transitive_dependents:
+                    if other["status"] != "skipped":
                         continue
                     dep_states = [
                         by_name[d]["status"]
@@ -1408,15 +1520,30 @@ class SwarmService:
                         other.setdefault("usage_attempts", []).append(
                             dict(other.get("usage") or {})
                         )
+                        _archive_worker_attempt_files(
+                            self.root / other["worker_dir"], prior_other_idx
+                        )
                         other.update(
                             status="waiting_deps",
                             retry_count=prior_other_idx + 1,
+                            started_at=None,
                             finished_at=None,
-                            error=None,
-                            usage={},
                             updated_at=now,
+                            deadline=None,
+                            summary=None,
+                            error=None,
+                            returncode=None,
+                            cancel_requested=False,
+                            cancellation_reason=None,
+                            stopped_by=None,
+                            process_identity=None,
+                            result=None,
+                            deliverables=[],
+                            usage={},
+                            drain_notified=False,
                         )
                         put(self.root / "swarm_workers" / f"{other['id']}.json", other)
+                        by_name[other["name"]] = other
                         changed = True
             swarm_record.update(status="running", finished_at=None, updated_at=now)
             put(swarm_dir / "swarm.json", swarm_record)
@@ -1572,6 +1699,23 @@ class SwarmService:
                     reconciled += 1
                 by_name = {w["name"]: w for w in workers}
                 swarm_cancelled = (swarm_dir / "control.json").is_file()
+                if swarm_cancelled:
+                    control = _read_json_safe(swarm_dir / "control.json")
+                    cancel_reason = (
+                        str(control.get("reason") or "").strip()
+                        or "Swarm cancelled before worker launch"
+                    )
+                    cancel_actor = str(control.get("actor") or "").strip() or "supervisor"
+                    for w in workers:
+                        if (w["status"] == "queued" and not w.get("process_identity")) or (
+                            w["status"] in {"queued", "running"}
+                            and w.get("process_identity")
+                            and not w.get("cancel_requested")
+                        ):
+                            self._cancel_worker_locked(
+                                w, reason=cancel_reason, actor=cancel_actor
+                            )
+                            reconciled += 1
                 progressed = True
                 while progressed:
                     progressed = False
@@ -2046,7 +2190,9 @@ def _make_swarm_runner(
         "supervisor_record", str(service.root / "operator_input" / "supervisor.json")
     )
     supervisor_identity = opts.pop("supervisor_identity", None)
+    opts.pop("supervisor_boot_id", None)
     opts.pop("supervisor_run_id", None)
+    opts.pop("supervisor_process_identity", None)
     sup_record_path = Path(supervisor_record) if supervisor_record else None
     worker_receipt_path = service.root / "swarm_workers" / f"{member_id}.json"
 

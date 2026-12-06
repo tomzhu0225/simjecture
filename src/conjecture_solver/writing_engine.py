@@ -21,6 +21,12 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .path_safety import (
+    assert_no_symlink_ancestors,
+    normalize_relative_path,
+    resolve_contained_path,
+)
+
 WRITING_STATE_DIR = ".simjecture_writing"
 LEDGER_FILENAME = "revision_ledger.json"
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
@@ -84,7 +90,10 @@ def _state_root(files_root: str | Path, state_root: str | Path | None = None) ->
     if root.is_symlink():
         raise ValueError("Workspace files root cannot be a symlink")
     root.mkdir(parents=True, exist_ok=True)
-    return root.resolve() / WRITING_STATE_DIR
+    state_dir = root.resolve() / WRITING_STATE_DIR
+    if state_dir.is_symlink():
+        raise ValueError("Writing state directory cannot be a symlink")
+    return state_dir
 
 
 def get_compiled_pdf_path(
@@ -94,19 +103,26 @@ def get_compiled_pdf_path(
     state_root: str | Path | None = None,
 ) -> Path | None:
     """Resolve an out-of-tree compiled PDF inside ``<state_root>/compiled/`` if present."""
-    cleaned = (pdf_relpath or "").strip().replace("\\", "/").lstrip("./")
-    rel = Path(cleaned)
-    if (
-        not cleaned
-        or rel.is_absolute()
-        or ".." in rel.parts
-        or any(p.startswith(".") for p in rel.parts)
-    ):
+    if not isinstance(pdf_relpath, str):
         raise ValueError("Specify a valid relative PDF path")
-    compiled_root = (_state_root(files_root, state_root) / "compiled").resolve()
-    candidate = (compiled_root / rel).resolve()
-    if not candidate.is_relative_to(compiled_root) or candidate.is_symlink():
+    rel = normalize_relative_path(
+        pdf_relpath.strip().replace("\\", "/"),
+        allow_hidden=False,
+        allow_root=False,
+    )
+    compiled_dir = _state_root(files_root, state_root) / "compiled"
+    if compiled_dir.is_symlink():
         raise ValueError("Invalid compiled PDF path")
+    if not compiled_dir.exists():
+        return None
+    assert_no_symlink_ancestors(compiled_dir, rel, check_root=True)
+    candidate = resolve_contained_path(
+        compiled_dir,
+        rel,
+        allow_root=False,
+        allow_hidden=False,
+        allow_symlinks=False,
+    )
     return candidate if candidate.is_file() else None
 
 
@@ -1267,23 +1283,30 @@ def render_pdf_pages(
     prefer_compiled: bool = False,
 ) -> dict[str, Any]:
     """Render any ``.pdf`` inside ``files_root`` (or out-of-tree compiled) to cached PNGs."""
+    if not isinstance(pdf_relpath, str):
+        raise ValueError("Specify a valid relative PDF path")
+    clean_pdf = normalize_relative_path(
+        pdf_relpath.strip().replace("\\", "/"),
+        allow_hidden=False,
+        allow_root=False,
+    ).as_posix()
     compiled_pdf = (
-        get_compiled_pdf_path(files_root, pdf_relpath, state_root=state_root)
+        get_compiled_pdf_path(files_root, clean_pdf, state_root=state_root)
         if state_root is not None
         else None
     )
     if prefer_compiled and compiled_pdf is not None:
         pdf_path = compiled_pdf
-        clean_pdf = pdf_relpath.strip().replace("\\", "/").lstrip("./")
     else:
-        try:
-            pdf_path, clean_pdf = resolve_writing_path(files_root, pdf_relpath, must_exist=True)
-        except ValueError:
-            if compiled_pdf is not None:
-                pdf_path = compiled_pdf
-                clean_pdf = pdf_relpath.strip().replace("\\", "/").lstrip("./")
-            else:
-                raise
+        candidate_path, clean_pdf = resolve_writing_path(
+            files_root, clean_pdf, must_exist=False
+        )
+        if candidate_path.is_file():
+            pdf_path = candidate_path
+        elif compiled_pdf is not None:
+            pdf_path = compiled_pdf
+        else:
+            raise FileNotFoundError(f"File not found: {clean_pdf}")
     if pdf_path.suffix.lower() != ".pdf":
         raise ValueError("Only .pdf files can be rendered")
     meta = _render_pdf_file_cached(
@@ -1333,9 +1356,19 @@ def get_render_artifact_path(
     page_num = int(page)
     if page_num < 1 or page_num > MAX_PDF_RENDER_PAGES:
         raise ValueError(f"Page number out of range: {page}")
-    renders_root = (_state_root(files_root, state_root) / "renders").resolve()
-    target = (renders_root / key / f"page_{page_num:03d}.png").resolve()
-    if not target.is_relative_to(renders_root) or target.is_symlink() or not target.is_file():
+    renders_dir = _state_root(files_root, state_root) / "renders"
+    if renders_dir.is_symlink():
+        raise ValueError("Rendered PDF page not found")
+    rel = Path(key) / f"page_{page_num:03d}.png"
+    assert_no_symlink_ancestors(renders_dir, rel, check_root=True)
+    target = resolve_contained_path(
+        renders_dir,
+        rel,
+        allow_root=False,
+        allow_hidden=False,
+        allow_symlinks=False,
+    )
+    if not target.is_file():
         raise ValueError("Rendered PDF page not found")
     return target
 
