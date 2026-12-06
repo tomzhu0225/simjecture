@@ -561,7 +561,7 @@ def test_p1_oauth_inlet_survives_peercred_oserror(tmp_path, monkeypatch):
     login.start_inlet()
     sock_path = str(store.root / ".oauth-inlet.sock")
     try:
-        # First connection triggers OSError on SO_PEERCRED — thread must NOT die.
+        # First connection triggers OSError on SO_PEERCRED, so thread must NOT die.
         with real_socket(socket.AF_UNIX, socket.SOCK_STREAM) as c1:
             c1.settimeout(3)
             c1.connect(sock_path)

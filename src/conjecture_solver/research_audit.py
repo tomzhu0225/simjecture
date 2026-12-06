@@ -132,15 +132,12 @@ def review_documents(workspace, record, *, require_document=True, review_root=No
                 or hashlib.sha256(data).hexdigest() != remote_metadata["sha256"]
             ):
                 raise ValueError("Remote review document changed from its recorded identity")
-            if not remote_metadata and expected_sha256 is not None:
-                if hashlib.sha256(data).hexdigest() != expected_sha256:
-                    raise ValueError("Review document changed from its recorded identity")
-                if (
-                    isinstance(local_metadata, dict)
-                    and "bytes" in local_metadata
-                    and len(data) != local_metadata["bytes"]
-                ):
-                    raise ValueError("Review document changed from its recorded identity")
+            if (
+                not remote_metadata
+                and expected_sha256 is not None
+                and hashlib.sha256(data).hexdigest() != expected_sha256
+            ):
+                raise ValueError("Review document changed from its recorded identity")
             documents[name] = data.decode("utf-8")
         except UnicodeError as error:
             raise ValueError(

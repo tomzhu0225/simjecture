@@ -89,7 +89,7 @@ def terminate_process_group(
 
     Unconditionally signals the child's process group even when ``child.poll()``
     is already non-None so surviving grandchildren holding stdout/stderr pipes
-    cannot hang ``ConsoleLog.join()`` (P0-30).
+    cannot hang ``ConsoleLog.join()``.
     """
     grace = max(0.0, float(timeout))
     if child.poll() is None:
