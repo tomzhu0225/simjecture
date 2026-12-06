@@ -129,7 +129,7 @@ def test_dispatch_recovers_malformed_reply_without_false_terminal_failure(tmp_pa
     monkeypatch.setattr("conjecture_solver.execution_pool.time.sleep", sleep)
     dispatch(service, record)
     assert methods == ["status", "status"]
-    assert waiting == [1]
+    assert waiting == [0.05]
     assert load(path)["status"] == "succeeded"
     assert load(path)["transport_status"] == "connected"
 

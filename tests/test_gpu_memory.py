@@ -1,6 +1,8 @@
 import os
 import resource
+import signal
 import sys
+from contextlib import suppress
 
 import pytest
 
@@ -28,15 +30,23 @@ def test_gpu_policy_allows_virtual_reservations_and_enforces_resident_budget(tmp
     )
     assert result.returncode == 0 and "reserved" in result.stdout
     # Actual resident allocation must still stop the process, including children.
-    result = sandbox._run_command(
-        [
-            sys.executable,
-            "-c",
-            "import subprocess,time,sys; "
-            "p=subprocess.Popen([sys.executable,'-c',"
-            "'import time; x=bytearray(250*1024**2); time.sleep(4)']); p.wait()",
-        ]
-    )
+    child_pid_file = tmp_path / "child.pid"
+    try:
+        result = sandbox._run_command(
+            [
+                sys.executable,
+                "-S",
+                "-c",
+                "import pathlib, subprocess, sys; "
+                "p = subprocess.Popen([sys.executable, '-S', '-c', "
+                "'import time; x = bytearray(250 * 1024**2); time.sleep(4)']); "
+                f"pathlib.Path({str(child_pid_file)!r}).write_text(str(p.pid)); p.wait()",
+            ]
+        )
+    finally:
+        if child_pid_file.exists():
+            with suppress(OSError, ValueError):
+                os.kill(int(child_pid_file.read_text().strip()), signal.SIGKILL)
     assert result.returncode == 137
     assert "Resident memory budget exceeded" in result.stderr
 

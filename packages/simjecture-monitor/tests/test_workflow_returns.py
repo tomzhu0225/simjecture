@@ -2,6 +2,7 @@
 
 import copy
 import json
+import shutil
 
 import pytest
 from simjecture_monitor.events import put
@@ -61,8 +62,9 @@ def export_episode(folder, plan, *, identity, role, context, decisions=0, starts
     return file_reference(path), rows
 
 
-@pytest.fixture
-def dataset(tmp_path):
+@pytest.fixture(scope="module")
+def _dataset_base(tmp_path_factory):
+    base = tmp_path_factory.mktemp("workflow_returns_base")
     context = dict(
         configuration_sha256="a" * 64,
         worker_config_sha256="b" * 64,
@@ -91,8 +93,8 @@ def dataset(tmp_path):
             )
         ],
     )
-    put(tmp_path / "PLAN.json", plan)
-    planref = file_reference(tmp_path / "PLAN.json")
+    put(base / "PLAN.json", plan)
+    planref = file_reference(base / "PLAN.json")
     manifest = dict(
         schema="parked-workflow-return-dataset/v1",
         plan=planref,
@@ -107,7 +109,7 @@ def dataset(tmp_path):
         ("wait-b", "wait", 0, 2),
     ]:
         reference, part = export_episode(
-            tmp_path,
+            base,
             planref,
             identity=name,
             role=role,
@@ -117,11 +119,20 @@ def dataset(tmp_path):
         )
         manifest["episodes"].append(reference)
         rows += part
-    put(tmp_path / "episodes.json", manifest)
-    ref = file_reference(tmp_path / "episodes.json")
+    put(base / "episodes.json", manifest)
+    ref = file_reference(base / "episodes.json")
     for row in rows:
         row["episode_manifest"] = ref
-    return rows
+    files = sorted(base.glob("*.json"))
+    return files, rows
+
+
+@pytest.fixture
+def dataset(tmp_path, _dataset_base):
+    files, rows = _dataset_base
+    for source in files:
+        shutil.copyfile(source, tmp_path / source.name)
+    return copy.deepcopy(rows)
 
 
 def rewrite_episode(tmp_path, rows, identity, transform):

@@ -12,9 +12,11 @@
 | `research/` | Campaign specifications, study proposals, and research inputs |
 | `packaging/` | Release installer scripts and distribution packaging assets |
 | `media/` | Media assets used across documentation and releases |
+| `ci/` | Committed CI test-timing baselines and ratcheting duration budgets |
 | `scripts/` | Deployment, qualification, audit, and maintenance utilities |
 | `tests/` | Deterministic, integration, replay, and scientific regression tests |
 | `docs/` | Curated documentation |
+| `AGENTS.md` | Contributor and coding-agent CI budget, test-isolation, and security-governance rules |
 
 Local runtimes, provider credentials, mutable ledgers, and bulk raw campaign
 artifacts are ignored by Git. A small release demo may commit a curated portable

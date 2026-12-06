@@ -49,6 +49,12 @@ additional dependencies only when they are needed for your contribution.
   coverage as appropriate. Follow nearby code, use clear names and consistent type
   annotations, and avoid unrelated reformatting. Ruff's rules are in
   [pyproject.toml](pyproject.toml)
+- **CI rules and test budgets:** run
+  `uv run python scripts/check_ci_rules.py --verify-pytest-collect` and
+  `uv run pytest tests/test_ci_rules.py`. See
+  [CI and testing](docs/development/ci-and-testing.md) and [AGENTS.md](AGENTS.md)
+  for `< 5-minute` duration budgets, LPT sharding, browser-fixture isolation, and
+  parallel-safety rules
 - **Public models:** regenerate with `uv run simjecture schemas --output schemas`,
   then run `uv run simjecture schemas --output schemas --check` and relevant tests
 - **Documentation:** use `uv sync --frozen --group docs`, then

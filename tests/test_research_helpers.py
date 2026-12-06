@@ -3,13 +3,35 @@
 import json
 import os
 import signal
+import sys
 import time
 
 import pytest
 
-from conjecture_solver.research_helpers import HelperAssignment, HelpReply, finish_helper
+from conjecture_solver.research_helpers import ACTIVE, HelperAssignment, HelpReply, finish_helper
 from conjecture_solver.research_service import ResearchService, put
 from tests.test_research_director import supervisor
+
+
+def _python_s_shebang():
+    if " " not in sys.executable and len(sys.executable) < 110:
+        return f"#!{sys.executable} -S\n"
+    return f"#!{sys.executable}\n"
+
+
+def _director_service(tmp_path):
+    s = ResearchService.create(tmp_path / "study", "A full physical trajectory", wall_seconds=900)
+    manifest = json.loads((s.root / "research.json").read_text())
+    manifest["director_policy"] = {
+        "enabled": True,
+        "interval_seconds": 300,
+        "review_seconds": None,
+        "unchanged_review_seconds": 900,
+    }
+    put(s.root / "research.json", manifest)
+    s = ResearchService(s.root)
+    (s.work / "calc.py").write_text("print(1)\n")
+    return s
 
 
 def request(service, **kwargs):
@@ -53,25 +75,33 @@ def result(service, task, *, status="completed", outputs=None, unresolved=None):
 
 def wait_until(predicate, timeout=15):
     until = time.monotonic() + timeout
+    delay = 0.005
     while time.monotonic() < until:
         value = predicate()
         if value:
             return value
-        time.sleep(0.05)
+        time.sleep(min(delay, max(0.0, until - time.monotonic())))
+        delay = min(delay * 2.0, 0.05)
     pytest.fail("Helper lifecycle did not reach the expected state")
 
 
 def fake_backend(tmp_path, body):
     executable = tmp_path / "helper-backend"
     executable.write_text(
-        "#!/usr/bin/env python3\nimport json,time,os\nfrom pathlib import Path\n"
+        _python_s_shebang()
+        + "import json,time,os\nfrom pathlib import Path\n"
         "print(json.dumps({'type':'thread.started','thread_id':Path.cwd().parent.name}),flush=True)\n"
         + body
         + "\nprint(json.dumps({'type':'turn.completed',"
         "'usage':{'input_tokens':31,'output_tokens':7}}),flush=True)\n"
     )
     executable.chmod(0o700)
-    return dict(backend="codex", model="fixture", executable=str(executable))
+    return dict(
+        backend="codex",
+        model="fixture",
+        executable=str(executable),
+        launch_poll_seconds=0.05,
+    )
 
 
 def director_response(directory, value):
@@ -197,7 +227,7 @@ def test_two_helpers_keep_separate_workspaces_and_wake_after_both_return(tmp_pat
     "failure", ["no_handoff", "missing_output", "changed_input", "changed_context", "symlink"]
 )
 def test_exit_zero_is_not_success_without_valid_handoff(tmp_path, failure):
-    s = supervisor(tmp_path).service
+    s = _director_service(tmp_path)
     item = request(s)
     task = s.assign_helpers([assignment(item["id"])], [], director="director_test")[0]
     work = s.root / s._read("helper_tasks", task)["workspace"]
@@ -229,7 +259,7 @@ def test_exit_zero_is_not_success_without_valid_handoff(tmp_path, failure):
 
 
 def test_blocked_handoff_returns_partial_work_and_preserves_hashes(tmp_path):
-    s = supervisor(tmp_path).service
+    s = _director_service(tmp_path)
     item = request(s)
     task = s.assign_helpers([assignment(item["id"])], [], director="director_test")[0]
     record = result(s, task, status="blocked", unresolved=["The required reference is unavailable"])
@@ -242,7 +272,7 @@ def test_blocked_handoff_returns_partial_work_and_preserves_hashes(tmp_path):
 
 
 def test_tampered_context_rejects_assignment_before_launch(tmp_path):
-    s = supervisor(tmp_path).service
+    s = _director_service(tmp_path)
     item = request(s)
     (s.root / item["context_file"]).write_text("{}")
     with pytest.raises(ValueError, match="Frozen help context changed"):
@@ -263,7 +293,7 @@ def test_real_processes_run_concurrently_resume_without_duplication_and_account_
     options = fake_backend(
         tmp_path,
         "Path('started').write_text('ready')\n"
-        f"while not Path({str(release)!r}).exists(): time.sleep(.02)\n"
+        f"while not Path({str(release)!r}).exists(): time.sleep(0.005)\n"
         "task=json.loads((Path.cwd().parents[2]/'helper_tasks'/(Path.cwd().parent.name+'.json')).read_text())\n"
         "name=task['outputs'][0]\nPath(name).write_text('tested result')\n"
         "Path('HELPER_RESULT.json').write_text(json.dumps({'status':'completed',"
@@ -295,10 +325,14 @@ def test_real_processes_run_concurrently_resume_without_duplication_and_account_
     finally:
         release.touch()
         s.cancel_helpers("Test cleanup")
+        wait_until(
+            lambda: all(t["status"] not in ACTIVE for t in s.help_status()["tasks"]),
+            timeout=5,
+        )
 
 
 def test_cancellation_stops_owned_helper_and_preserves_pending_context(tmp_path):
-    s = supervisor(tmp_path).service
+    s = _director_service(tmp_path)
     item = request(s)
     task = s.assign_helpers(
         [assignment(item["id"], timeout_seconds=30)], [], director="director_test"
@@ -312,12 +346,16 @@ def test_cancellation_stops_owned_helper_and_preserves_pending_context(tmp_path)
         assert s._read("helper_tasks", task)["status"] == "cancelled"
     finally:
         s.cancel_helpers("Test cleanup")
+        wait_until(
+            lambda: all(t["status"] not in ACTIVE for t in s.help_status()["tasks"]),
+            timeout=5,
+        )
 
 
 def test_lost_helper_controller_reaps_its_owned_native_agent(tmp_path):
     from conjecture_solver.mvp_launch import ProcessIdentity, process_identity_matches
 
-    s = supervisor(tmp_path).service
+    s = _director_service(tmp_path)
     item = request(s)
     task = s.assign_helpers(
         [assignment(item["id"], timeout_seconds=30)], [], director="director_test"
@@ -325,14 +363,20 @@ def test_lost_helper_controller_reaps_its_owned_native_agent(tmp_path):
     options = fake_backend(tmp_path, "Path('started').write_text('ready')\ntime.sleep(60)\n")
     try:
         s.dispatch_helpers(options)
-        wait_until(lambda: (s.root / "helpers" / task / "research/started").exists())
-        record = s._read("helper_tasks", task)
-        child = ProcessIdentity.model_validate_json(
-            (s.root / "helpers" / task / "turn-00001/child_identity.json").read_text()
+        child_id_path = s.root / "helpers" / task / "turn-00001/child_identity.json"
+        wait_until(
+            lambda: (s.root / "helpers" / task / "research/started").exists()
+            and child_id_path.exists()
         )
+        record = s._read("helper_tasks", task)
+        child = ProcessIdentity.model_validate_json(child_id_path.read_text())
         os.kill(record["process_identity"]["pid"], signal.SIGKILL)
         wait_until(lambda: s.help_status(item["id"])["status"] == "resolved")
         assert s._read("helper_tasks", task)["status"] == "failed"
         wait_until(lambda: not process_identity_matches(child))
     finally:
         s.cancel_helpers("Test cleanup")
+        wait_until(
+            lambda: all(t["status"] not in ACTIVE for t in s.help_status()["tasks"]),
+            timeout=5,
+        )

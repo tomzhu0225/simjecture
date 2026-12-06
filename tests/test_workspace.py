@@ -19,13 +19,16 @@ from conjecture_solver.web.server import create_server
 from conjecture_solver.web.workspace import Workspace, load, private_json
 
 
-@pytest.fixture
-def provider():
+@pytest.fixture(scope="module")
+def _provider_server():
     """Deterministic API peer, exercising the real smolagents/OpenAI transport."""
     pytest.importorskip("smolagents")
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
         def log_message(self, *_):
             pass
 
@@ -124,10 +127,17 @@ def provider():
                         "Path('euler.py').write_text(\"import json\\nfrom pathlib import Path\\n"
                         "Path('result.json').write_text(json.dumps({'h':2,'y0':1,'y1':-1}))\\n\")\n"
                         "experiment = lab.run('euler.py', outputs=['result.json'], key='h2')\n"
-                        "for _ in range(60):\n"
-                        "    status=lab.status()\n"
-                        "    if status['experiments'][0]['status']=='succeeded': break\n"
-                        "    time.sleep(.2)\n"
+                        "exp_path = Path('../experiments') / (experiment['id'] + '.json')\n"
+                        "for _ in range(600):\n"
+                        "    if exp_path.exists():\n"
+                        "        try:\n"
+                        "            st = json.loads(exp_path.read_text()).get('status')\n"
+                        "            if st == 'succeeded':\n"
+                        "                break\n"
+                        "        except Exception:\n"
+                        "            pass\n"
+                        "    time.sleep(.02)\n"
+                        "assert lab.status()['experiments'][0]['status'] == 'succeeded'\n"
                         "print(lab.review([experiment['id']], "
                         "'At h=2 Euler gives y1=-1 from y0=1, a counterexample.', "
                         "disposition='falsified'))\nPY"
@@ -220,11 +230,25 @@ def provider():
             self.wfile.write(body)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield f"http://127.0.0.1:{server.server_port}/v1", requests
-    server.shutdown()
-    server.server_close()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", requests
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+@pytest.fixture
+def provider(_provider_server):
+    url, requests = _provider_server
+    requests.clear()
+    try:
+        yield url, requests
+    finally:
+        requests.clear()
 
 
 def connect(workspace, url):
@@ -279,11 +303,13 @@ def wait_for(fn, seconds=30):
         result = fn()
         if result:
             return result
-        time.sleep(0.15)
+        time.sleep(0.02)
     raise AssertionError("Operation did not finish within its test deadline")
 
 
-def test_real_agent_chat_persists_files_brief_and_secret_boundary(tmp_path, provider):
+def test_real_agent_chat_persists_files_brief_and_secret_boundary(tmp_path, provider, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setattr("conjecture_solver.deployment.resolve_project_root", lambda *_: tmp_path)
     url, requests = provider
     workspace = Workspace(tmp_path / ".workspace")
     connect(workspace, url)
@@ -313,11 +339,15 @@ def test_real_agent_chat_persists_files_brief_and_secret_boundary(tmp_path, prov
         workspace.stop(project["id"])
 
 
-def test_autonomous_api_reuses_supervisor_and_accepts_negative_result(tmp_path, provider):
+def test_autonomous_api_reuses_supervisor_and_accepts_negative_result(
+    tmp_path, provider, monkeypatch
+):
     from conjecture_solver.execution import probe_execution_backend
 
     if not probe_execution_backend("bubblewrap")["available"]:
         pytest.skip("Linux namespaces unavailable")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setattr("conjecture_solver.deployment.resolve_project_root", lambda *_: tmp_path)
     url, requests = provider
     app = SimjectureWebApplication(runs_root=tmp_path, scan_roots=(tmp_path,))
     workspace = app.workspace
@@ -407,7 +437,7 @@ def test_workspace_http_blocks_mutations_readonly_and_path_escape(tmp_path):
         runs_root=tmp_path, scan_roots=(tmp_path,), allow_mutations=False
     )
     project = app.workspace.create({"name": "Permanent files"})
-    server = create_server(app, port=0)
+    server = create_server(app, port=0, background_maintenance=False)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -436,6 +466,7 @@ def test_workspace_http_blocks_mutations_readonly_and_path_escape(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+        thread.join(timeout=5)
 
 
 def test_upload_never_overwrites_existing_inputs(tmp_path):
@@ -464,6 +495,7 @@ def test_detected_cli_uses_existing_transport_and_persists_brief(
     binary = tmp_path / "bin"
     binary.mkdir()
     cli = binary / "codex"
+    cli_py = binary / "codex_stub.py"
     brief = dict(
         question="A clear testable claim",
         success_criteria="A recorded counterexample\n\nAn independent check",
@@ -475,8 +507,8 @@ def test_detected_cli_uses_existing_transport_and_persists_brief(
     if list_fields:
         for field in ("success_criteria", "constraints"):
             generated[field] = brief[field].split("\n\n")
-    cli.write_text(
-        f"#!{sys.executable}\nimport json,sys\nfrom pathlib import Path\n"
+    cli_py.write_text(
+        "import json,sys\nfrom pathlib import Path\n"
         "if '--version' in sys.argv:\n    print('fixture-cli 1.0');raise SystemExit(0)\n"
         "Path('cli-result.txt').write_text('Permanent CLI output')\n"
         "Path('cli-argv.json').write_text(json.dumps(sys.argv))\n"
@@ -485,8 +517,11 @@ def test_detected_cli_uses_existing_transport_and_persists_brief(
         "'text':'CLI preparation completed.'}}))\n"
         "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':2,'output_tokens':3}}))\n"
     )
+    cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S -B "{cli_py}" "$@"\n')
     cli.chmod(0o700)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     monkeypatch.setenv("PATH", str(binary) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr("conjecture_solver.deployment.resolve_project_root", lambda *_: tmp_path)
     workspace = Workspace(tmp_path / "runs/.workspace")
     assert next(c for c in workspace.settings()["clis"] if c["id"] == "codex")["path"] == str(cli)
     project = workspace.create({"name": "CLI project"})
@@ -994,7 +1029,8 @@ def test_progress_updates_are_durable_and_visible_in_conversation(tmp_path):
     assert result["messages"][-1]["last_activity_at"] > 0
 
 
-def test_uninstalled_tool_keeps_failed_install_report(tmp_path):
+def test_uninstalled_tool_keeps_failed_install_report(tmp_path, monkeypatch):
+    monkeypatch.setattr("conjecture_solver.deployment.resolve_project_root", lambda *_: tmp_path)
     workspace = Workspace(tmp_path / ".workspace")
     report = {"ready": False, "error": "Package download failed"}
     (workspace.root / "tools/warpx-cpu").mkdir(parents=True)
@@ -1049,9 +1085,17 @@ def test_long_build_command_is_monitored_after_tool_returns(tmp_path):
         for t in agent_tools(root, float("inf"), project["id"], workspace)
         if t.name == "run_command"
     )
+    gate = root / "go"
     result = json.loads(
-        tool.forward("Install fixture", "sleep 1; echo installed > installed.txt", 10)
+        tool.forward(
+            "Install fixture",
+            "while [ ! -f go ]; do sleep 0.02; done; echo installed > installed.txt",
+            10,
+        )
     )
+    active = workspace.simulation(project["id"], result["id"])
+    assert active["status"] in {"queued", "running"}
+    gate.write_text("ok\n")
     job = wait_for(
         lambda: (
             (j if j["status"] == "succeeded" else None)
@@ -1108,6 +1152,7 @@ def test_simulation_tool_can_select_inputs_in_large_projects(tmp_path):
 def test_registered_tool_can_be_checked_from_catalogue(tmp_path, monkeypatch):
     import conjecture_solver.web.workspace as module
 
+    monkeypatch.setattr("conjecture_solver.deployment.resolve_project_root", lambda *_: tmp_path)
     workspace = Workspace(tmp_path / ".workspace")
     descriptors = tmp_path / "capabilities"
     descriptors.mkdir()

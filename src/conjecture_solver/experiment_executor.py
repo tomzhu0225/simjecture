@@ -1,5 +1,7 @@
 """Shared, bounded numerical execution for local and SSH workers."""
 
+import math
+import os
 import signal
 import threading
 import time
@@ -8,6 +10,19 @@ from pathlib import Path
 
 from .mvp_agent import BubblewrapSandbox, MVPAgentConfig, MVPArtifactInput
 from .mvp_skills import MVPCapabilityRegistry
+
+
+def _monitor_heartbeat_seconds() -> float:
+    raw = os.environ.get("SIMJECTURE_MONITOR_HEARTBEAT_SECONDS")
+    if raw is None or not raw.strip():
+        return 5.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 5.0
+    if not math.isfinite(value) or value <= 0:
+        return 5.0
+    return max(0.05, value)
 
 
 @contextmanager
@@ -69,7 +84,7 @@ def _execute_frozen(
             max_workspace_bytes=max_workspace_bytes,
             max_file_bytes=max_workspace_bytes,
             max_memory_bytes=max_memory_bytes,
-            command_heartbeat_seconds=5 if monitor else 30,
+            command_heartbeat_seconds=_monitor_heartbeat_seconds() if monitor else 30,
         ),
         registry,
     )

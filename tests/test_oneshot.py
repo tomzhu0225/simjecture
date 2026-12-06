@@ -38,6 +38,12 @@ def test_readiness_failure_does_not_create_a_campaign(tmp_path, monkeypatch):
 def test_real_campaign_assignment_survives_process_reopen(tmp_path, monkeypatch):
     from conjecture_solver.mcp_server import CampaignMCPBridge
 
+    empty_skills = tmp_path / "empty-skills"
+    empty_caps = tmp_path / "empty-caps"
+    empty_skills.mkdir()
+    empty_caps.mkdir()
+    monkeypatch.setenv("SIMJECTURE_SKILLS", str(empty_skills))
+    monkeypatch.setenv("SIMJECTURE_CAPABILITIES", str(empty_caps))
     original_open = CampaignMCPBridge._open_kernel
 
     async def offline_open(bridge):
@@ -131,6 +137,13 @@ def test_real_campaign_assignment_survives_process_reopen(tmp_path, monkeypatch)
 
 def test_truncated_judge_packet_is_refused_before_review(tmp_path, monkeypatch):
     from conjecture_solver.mcp_server import CampaignMCPBridge
+
+    empty_skills = tmp_path / "empty-skills"
+    empty_caps = tmp_path / "empty-caps"
+    empty_skills.mkdir()
+    empty_caps.mkdir()
+    monkeypatch.setenv("SIMJECTURE_SKILLS", str(empty_skills))
+    monkeypatch.setenv("SIMJECTURE_CAPABILITIES", str(empty_caps))
 
     async def clipped_packet(bridge, name, args):
         assert name == "prepare_adjudication"

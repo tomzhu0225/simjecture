@@ -1,5 +1,15 @@
 """Local web interface for durable Simjecture campaigns."""
 
-from .server import run_web, serve_web
+from __future__ import annotations
+
+from typing import Any
 
 __all__ = ["run_web", "serve_web"]
+
+
+def __getattr__(name: str) -> Any:
+    if name in __all__:
+        from . import server
+
+        return getattr(server, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

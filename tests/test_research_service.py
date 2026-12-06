@@ -1,3 +1,4 @@
+import threading
 import time
 
 import pytest
@@ -5,8 +6,11 @@ import pytest
 from conjecture_solver.research_service import ResearchService, fingerprint
 
 
-def service(tmp_path, *, modern=False):
-    s = ResearchService.create(tmp_path / "study", "Every tested result is 4.", wall_seconds=120)
+def service(tmp_path, *, modern=False, max_experiment_bytes=None):
+    kwargs = {"wall_seconds": 120}
+    if max_experiment_bytes is not None:
+        kwargs["max_experiment_bytes"] = max_experiment_bytes
+    s = ResearchService.create(tmp_path / "study", "Every tested result is 4.", **kwargs)
     if not modern:
         from conjecture_solver.research_service import put
 
@@ -19,6 +23,21 @@ def service(tmp_path, *, modern=False):
     return s
 
 
+def inline_execute(s):
+    """Run ResearchService.execute() in-process with real bwrap (no cold CLI worker)."""
+    real_run = s.run
+    s._spawn_experiment = lambda record: None
+
+    def _run_inline(*args, **kwargs):
+        receipt = real_run(*args, **kwargs)
+        if receipt.get("status") == "queued":
+            s.execute(receipt["id"])
+        return s._read("experiments", receipt["id"])
+
+    s.run = _run_inline
+    return s
+
+
 def completed(s, **kwargs):
     receipt = s.run("calc.py", outputs=["result.json"], **kwargs)
     stop = time.time() + 20
@@ -27,7 +46,7 @@ def completed(s, **kwargs):
         if record["status"] not in ["queued", "running"]:
             assert record["status"] == "succeeded", record
             return record
-        time.sleep(0.05)
+        time.sleep(0.01)
     pytest.fail("Real sandbox experiment did not finish")
 
 
@@ -65,7 +84,7 @@ def test_real_execution_and_durable_review(tmp_path, monkeypatch):
 
 
 def test_mutated_evidence_is_rejected(tmp_path):
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     r = completed(s)
     p = s.root / "experiments" / r["id"] / "workspace/result.json"
     p.write_text('{"value":5}')
@@ -74,7 +93,7 @@ def test_mutated_evidence_is_rejected(tmp_path):
 
 
 def test_repair_requires_prior_exact_commitment(tmp_path):
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     old = completed(s)
     c = s.commit(
         "A repaired bounded assertion.",
@@ -90,7 +109,7 @@ def test_repair_requires_prior_exact_commitment(tmp_path):
 
 
 def test_falsification_alone_does_not_complete(tmp_path):
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     r = completed(s)
     request = s.review(
         [r["id"]],
@@ -112,14 +131,9 @@ def test_falsification_alone_does_not_complete(tmp_path):
 
 
 def test_missing_output_is_execution_failure(tmp_path):
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     r = s.run("calc.py", outputs=["absent.json"])
-    stop = time.time() + 20
-    while time.time() < stop:
-        final = s._read("experiments", r["id"])
-        if final["status"] == "failed":
-            break
-        time.sleep(0.05)
+    final = s._read("experiments", r["id"])
     assert final["status"] == "failed"
     with pytest.raises(ValueError, match="not a successful"):
         s.review([r["id"]], "An absent result cannot establish the claim.")
@@ -141,15 +155,10 @@ def test_deadline_survives_reopen_and_source_paths_are_scoped(tmp_path):
 
 
 def test_review_includes_entry_source_without_py_extension(tmp_path):
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     (s.work / "calc.code").write_text((s.work / "calc.py").read_text())
     receipt = s.run("calc.code", outputs=["result.json"])
-    deadline = time.time() + 20
-    while time.time() < deadline:
-        record = s._read("experiments", receipt["id"])
-        if record["status"] == "succeeded":
-            break
-        time.sleep(0.05)
+    assert receipt["status"] == "succeeded"
     body = dict(
         experiments=[receipt["id"]],
         conclusion="The recorded result equals four.",
@@ -160,7 +169,7 @@ def test_review_includes_entry_source_without_py_extension(tmp_path):
 
 
 def test_oversized_input_rejected_before_copy_or_launch(tmp_path):
-    s = service(tmp_path)
+    s = service(tmp_path, max_experiment_bytes=2 * 1024**2)
     # Sparse file exercises the limit without consuming the corresponding disk space.
     with (s.work / "large.bin").open("wb") as f:
         f.truncate(s.manifest["max_experiment_bytes"] + 1)
@@ -170,7 +179,7 @@ def test_oversized_input_rejected_before_copy_or_launch(tmp_path):
 
 
 def test_original_protocol_is_frozen_and_visible_to_reviewer(tmp_path):
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     protocol = "The finite decision requires a numerical control and all prescribed cases."
     s.freeze_protocol(protocol)
     r = completed(s)
@@ -191,7 +200,7 @@ def test_original_protocol_is_frozen_and_visible_to_reviewer(tmp_path):
 
 
 def test_protocol_cannot_be_added_after_observing_experiment(tmp_path):
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     completed(s)
     with pytest.raises(ValueError, match="retrospectively"):
         s.freeze_protocol("A decision rule chosen after seeing the data.")
@@ -200,22 +209,34 @@ def test_protocol_cannot_be_added_after_observing_experiment(tmp_path):
 def test_parallel_storage_reservations_fit_study_budget(tmp_path):
     s = service(tmp_path)
     (s.work / "calc.py").write_text(
-        "import time\nfrom pathlib import Path\ntime.sleep(.4)\n"
+        "import time\nfrom pathlib import Path\ntime.sleep(0.2)\n"
         'Path("result.json").write_text("{}")\n'
     )
-    first = s.run("calc.py", outputs=["result.json"], key="first")
-    second = s.run("calc.py", outputs=["result.json"], key="second")
-    assert (
-        first["workspace_limit_bytes"] + second["workspace_limit_bytes"]
-        <= s.manifest["max_total_bytes"]
-    )
-    assert second["workspace_limit_bytes"] > 3 * 1024**3
-    deadline = time.time() + 20
-    while time.time() < deadline:
-        if all(s._read("experiments", r["id"])["status"] == "succeeded" for r in [first, second]):
-            break
-        time.sleep(0.05)
-    assert all(s._read("experiments", r["id"])["status"] == "succeeded" for r in [first, second])
+    s._spawn_experiment = lambda record: None
+    threads = []
+    try:
+        first = s.run("calc.py", outputs=["result.json"], key="first")
+        t1 = threading.Thread(target=s.execute, args=(first["id"],), daemon=True)
+        t1.start()
+        threads.append(t1)
+        second = s.run("calc.py", outputs=["result.json"], key="second")
+        t2 = threading.Thread(target=s.execute, args=(second["id"],), daemon=True)
+        t2.start()
+        threads.append(t2)
+        assert (
+            first["workspace_limit_bytes"] + second["workspace_limit_bytes"]
+            <= s.manifest["max_total_bytes"]
+        )
+        assert second["workspace_limit_bytes"] > 3 * 1024**3
+        for t in threads:
+            t.join(timeout=20)
+        assert all(
+            s._read("experiments", r["id"])["status"] == "succeeded" for r in [first, second]
+        )
+    finally:
+        s.cancel_active()
+        for t in threads:
+            t.join(timeout=5)
 
 
 def test_supervisor_waits_for_experiment_before_relaunching_model(tmp_path, monkeypatch):
@@ -227,8 +248,13 @@ def test_supervisor_waits_for_experiment_before_relaunching_model(tmp_path, monk
     instructions = tmp_path / "instructions.txt"
     instructions.write_text("Check the finite arithmetic claim.")
     (s.work / "calc.py").write_text(
-        "import time\nfrom pathlib import Path\ntime.sleep(.4)\n"
+        "import time\nfrom pathlib import Path\ntime.sleep(0.15)\n"
         'Path("result.json").write_text("{}")\n'
+    )
+    orig_sleep = time.sleep
+    monkeypatch.setattr(
+        "conjecture_solver.research_supervisor.time.sleep",
+        lambda secs: orig_sleep(min(secs, 0.02)),
     )
     args = argparse.Namespace(
         campaign=s.root,
@@ -261,7 +287,7 @@ def test_supervisor_waits_for_experiment_before_relaunching_model(tmp_path, monk
 def test_repair_review_targets_repair_and_rejects_other_claim_id(tmp_path):
     from conjecture_solver.research_supervisor import research_review_prompt
 
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     c = s.commit(
         "The repaired finite result is four.",
         source="calc.py",
@@ -300,7 +326,7 @@ def challenge(record):
 
 
 def test_support_requires_actual_challenge_receipts(tmp_path):
-    s = service(tmp_path, modern=True)
+    s = inline_execute(service(tmp_path, modern=True))
     r = completed(s)
     with pytest.raises(ValueError, match="Support requires challenge"):
         s.review([r["id"]], "I claim that I searched for counterexamples.")
@@ -312,7 +338,7 @@ def test_support_requires_actual_challenge_receipts(tmp_path):
 
 
 def test_nested_repairs_keep_counterexamples_and_require_ancestor_failures(tmp_path):
-    s = service(tmp_path, modern=True)
+    s = inline_execute(service(tmp_path, modern=True))
     root = completed(s)
     fail = s.review(
         [root["id"]], "Synthetic root failure for transition test.", disposition="falsified"
@@ -361,7 +387,7 @@ def test_nested_repairs_keep_counterexamples_and_require_ancestor_failures(tmp_p
 
 
 def test_compact_status_keeps_receipts_and_full_details_available(tmp_path):
-    s = service(tmp_path, modern=True)
+    s = inline_execute(service(tmp_path, modern=True))
     r = completed(s)
     brief, full = s.status(compact=True), s.status()
     assert brief["experiments"][0]["id"] == r["id"]
@@ -380,7 +406,7 @@ def test_create_cannot_convert_existing_campaign(tmp_path):
 
 
 def test_reviewer_cannot_bypass_challenge_by_changing_disposition(tmp_path):
-    s = service(tmp_path, modern=True)
+    s = inline_execute(service(tmp_path, modern=True))
     r = completed(s)
     req = s.review(
         [r["id"]],
@@ -425,19 +451,13 @@ def test_resumed_agent_has_durable_guide_and_short_prompt(tmp_path):
 
 
 def test_binary_outputs_are_retained_but_not_decoded_by_reviewer(tmp_path):
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     (s.work / "calc.py").write_text(
         "from pathlib import Path\n"
         "Path('result.json').write_text('{\"value\":4}')\n"
         "Path('snapshots.npz').write_bytes(b'\\x00\\xff' * 200000)\n"
     )
     r = s.run("calc.py", outputs=["result.json", "snapshots.npz"])
-    deadline = time.time() + 20
-    while time.time() < deadline:
-        r = s._read("experiments", r["id"])
-        if r["status"] not in ["queued", "running"]:
-            break
-        time.sleep(0.05)
     assert r["status"] == "succeeded"
     req = s.review([r["id"]], "The compact numerical summary accompanies the raw data.")
     p = s.packet(s.review_body(req))["experiments"][0]
@@ -449,7 +469,7 @@ def test_binary_outputs_are_retained_but_not_decoded_by_reviewer(tmp_path):
 
 
 def test_exploration_cannot_be_relabelled_as_claim_evidence(tmp_path):
-    s = service(tmp_path)
+    s = inline_execute(service(tmp_path))
     r = completed(s, stage="exploration")
     with pytest.raises(ValueError, match="Exploration"):
         s.review([r["id"]], "A commissioning result is not scientific evidence.")
@@ -470,7 +490,7 @@ def test_recorded_source_mutation_is_an_execution_failure(tmp_path):
         r = s._read("experiments", r["id"])
         if r["status"] not in ["queued", "running"]:
             break
-        time.sleep(0.05)
+        time.sleep(0.01)
     assert r["status"] == "failed"
     # Sandboxed read-only inputs may reject the write before the host mutation check.
     assert r.get("input_mutations") or r["execution"]["returncode"] != 0

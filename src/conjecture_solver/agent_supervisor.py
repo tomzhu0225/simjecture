@@ -18,11 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .agent_routes import review_route
-from .campaign_kernel import CampaignKernel
-from .mvp_launch import MVPOutputLock
 from .provider_retry import ProviderFailure, provider_failure, provider_recovered, wait_for_provider
-from .role_assignments import AssignmentStore
 
 GROK_JUDGE_DISABLED_TOOLS = ",".join(
     [
@@ -146,8 +142,15 @@ def parse_judge_stream(
 
 
 class AgentSupervisor:
+    handoff_grace_seconds: float = 2.0
+    launch_poll_seconds: float = 1.0
+
     def __init__(self, args: argparse.Namespace):
         self.args = args
+        if getattr(args, "handoff_grace_seconds", None) is not None:
+            self.handoff_grace_seconds = float(args.handoff_grace_seconds)
+        if getattr(args, "launch_poll_seconds", None) is not None:
+            self.launch_poll_seconds = float(args.launch_poll_seconds)
         self.root = args.campaign.resolve(strict=True)
         self.directory = args.state_dir.resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -198,6 +201,9 @@ class AgentSupervisor:
         return getattr(self.args, "judge_backend", None) or getattr(self.args, "backend", "agy")
 
     def inspect(self):
+        from .campaign_kernel import CampaignKernel
+        from .mvp_launch import MVPOutputLock
+
         with MVPOutputLock(self.root):
             kernel = CampaignKernel.open_existing(root=self.root)
             if not kernel.host.config.enforce_repair_loop:
@@ -280,6 +286,8 @@ class AgentSupervisor:
         executable = getattr(self.args, "executable", worker_backend)
         provider_config = getattr(self.args, "provider_config", None)
         if judge:
+            from .agent_routes import review_route
+
             route = review_route(
                 worker_backend,
                 executable,
@@ -506,8 +514,12 @@ class AgentSupervisor:
                     handoff = (
                         not judge and getattr(self, "worker_checkpoint_requested", lambda: False)()
                     )
+                    handoff_grace = float(self.handoff_grace_seconds)
                     handoff_since = (handoff_since or time.monotonic()) if handoff else None
-                    handoff = handoff_since is not None and time.monotonic() - handoff_since >= 2
+                    handoff = (
+                        handoff_since is not None
+                        and time.monotonic() - handoff_since >= handoff_grace
+                    )
                     call_expired = (
                         getattr(self, "launch_deadline", None) is not None
                         and time.time() >= self.launch_deadline
@@ -541,7 +553,27 @@ class AgentSupervisor:
                         except subprocess.TimeoutExpired:
                             os.killpg(child.pid, signal.SIGKILL)
                         break
-                    time.sleep(0.2 if getattr(self.args, "interactive_activity", False) else 1)
+                    poll_interval = (
+                        min(0.2, float(self.launch_poll_seconds))
+                        if getattr(self.args, "interactive_activity", False)
+                        else float(self.launch_poll_seconds)
+                    )
+                    wait_for = max(0.0, poll_interval)
+                    now_mono = time.monotonic()
+                    next_mono = min(limit, slice_limit)
+                    if handoff_since is not None:
+                        next_mono = min(next_mono, handoff_since + handoff_grace)
+                    if next_mono < float("inf"):
+                        wait_for = min(wait_for, max(0.0, next_mono - now_mono))
+                    if getattr(self, "launch_deadline", None) is not None:
+                        wait_for = min(wait_for, max(0.0, self.launch_deadline - time.time()))
+                    if self.state["deadline"] is not None:
+                        wait_for = min(wait_for, max(0.0, self.state["deadline"] - time.time()))
+                    try:
+                        child.wait(timeout=wait_for)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
                 returncode = child.wait()
                 if interruption_reason == "direct_steering":
                     self.event(
@@ -673,6 +705,9 @@ class AgentSupervisor:
                 self.save()
 
     def assign(self, claims):
+        from .mvp_launch import MVPOutputLock
+        from .role_assignments import AssignmentStore
+
         with MVPOutputLock(self.root):
             store = AssignmentStore(self.root)
             current = self.state.get("assignment_id")
@@ -938,6 +973,9 @@ Host feedback: {self.state.get("next_test") or "No previous review."}
     def review(self, directory, record):
         import hashlib
 
+        from .campaign_kernel import CampaignKernel
+        from .mvp_launch import MVPOutputLock
+        from .role_assignments import AssignmentStore
         from .scientific_review import ReviewVerdict, ScientificReviews
 
         for stage in ("contract", "qualification"):
@@ -1054,6 +1092,8 @@ Host feedback: {self.state.get("next_test") or "No previous review."}
             owner = json.loads(owner_path.read_text())
             if not (entry / owner["name"]).exists():
                 continue  # interrupted enqueue before atomic rename; original remains in research
+            from .role_assignments import AssignmentStore
+
             record = AssignmentStore(self.root).data["assignments"][owner["assignment_id"]]
             try:
                 self.review(entry, record)
@@ -1107,7 +1147,7 @@ Host feedback: {self.state.get("next_test") or "No previous review."}
                         j["status"] in {"queued", "running", "starting", "cancelling"}
                         for j in snapshot.get("jobs", [])
                     ):
-                        time.sleep(1)
+                        time.sleep(min(1.0, max(0.0, float(self.launch_poll_seconds))))
                         continue
                     self.state["round"] += 1
                     self.save()
@@ -1166,6 +1206,8 @@ Host feedback: {self.state.get("next_test") or "No previous review."}
             # No new detached computations may survive a host budget/cancel boundary.
             if self.state["status"] in {"cancelled", "budget_exhausted"}:
                 try:
+                    from .campaign_kernel import CampaignKernel
+
                     kernel = CampaignKernel.open_existing(root=self.root)
                     cleanup = kernel.cancel_active_jobs()
                     self.state["cancellation"] = cleanup

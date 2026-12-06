@@ -162,6 +162,7 @@ reference/cli
 reference/default-limits
 reference/repository-map
 development/contributing
+development/ci-and-testing
 development/documentation
 development/releasing
 how-to/minimal-migration

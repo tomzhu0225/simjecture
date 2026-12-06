@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import signal
+import threading
 from pathlib import Path
 
 from .agent_routes import review_route
@@ -618,16 +619,30 @@ def _run(args):
         (args.state_dir / "control.json").unlink(missing_ok=True)
         supervisor.state["status"] = "running"
         supervisor.save()
-    signal.signal(signal.SIGTERM, lambda *_: setattr(supervisor, "cancelled", True))
-    signal.signal(signal.SIGINT, lambda *_: setattr(supervisor, "cancelled", True))
-    with TerminalProgress(args.campaign, quiet=getattr(args, "quiet", False)):
-        try:
-            return supervisor.run()
-        finally:
-            if mode == "minimal":
-                from .research_audit import write_report
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    previous_sigterm = previous_sigint = None
+    if in_main_thread:
+        previous_sigterm = signal.signal(
+            signal.SIGTERM, lambda *_: setattr(supervisor, "cancelled", True)
+        )
+        previous_sigint = signal.signal(
+            signal.SIGINT, lambda *_: setattr(supervisor, "cancelled", True)
+        )
+    try:
+        with TerminalProgress(args.campaign, quiet=getattr(args, "quiet", False)):
+            try:
+                return supervisor.run()
+            finally:
+                if mode == "minimal":
+                    from .research_audit import write_report
 
-                write_report(supervisor.service, supervisor.state)
+                    write_report(supervisor.service, supervisor.state)
+    finally:
+        if in_main_thread:
+            if previous_sigterm is not None:
+                signal.signal(signal.SIGTERM, previous_sigterm)
+            if previous_sigint is not None:
+                signal.signal(signal.SIGINT, previous_sigint)
 
 
 def main(argv=None):

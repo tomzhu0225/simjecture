@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -50,12 +51,45 @@ from conjecture_solver.research_swarm import (
 
 def _wait_until(predicate, timeout: float = 20.0):
     until = time.monotonic() + timeout
+    delay = 0.01
     while time.monotonic() < until:
         value = predicate()
         if value:
             return value
-        time.sleep(0.05)
+        time.sleep(min(delay, max(0.0, until - time.monotonic())))
+        delay = min(delay * 2.0, 0.05)
     pytest.fail("Condition did not become true before timeout")
+
+
+def _python_s_shebang() -> str:
+    if " " not in sys.executable and len(sys.executable) < 110:
+        return f"#!{sys.executable} -S\n"
+    return f"#!{sys.executable}\n"
+
+
+def _sleep_command(seconds: int = 60) -> list[str]:
+    sleep_bin = shutil.which("sleep")
+    if sleep_bin:
+        return [sleep_bin, str(seconds)]
+    return [sys.executable, "-S", "-c", f"import time; time.sleep({seconds})"]
+
+
+def _sh_backend(tmp_path: Path, body: str, *, name: str) -> dict:
+    executable = tmp_path / name
+    executable.write_text(
+        "#!/bin/sh\n"
+        'tid=$(basename "$(dirname "$PWD")")\n'
+        'printf \'{"type":"thread.started","thread_id":"%s"}\\n\' "$tid"\n'
+        + body,
+        encoding="utf-8",
+    )
+    executable.chmod(0o700)
+    return {
+        "backend": "codex",
+        "model": "fixture",
+        "executable": str(executable),
+        "launch_poll_seconds": 0.05,
+    }
 
 
 def _make_study(tmp_path: Path, *, wall_seconds: float = 600.0, **kwargs):
@@ -85,8 +119,8 @@ def _make_study(tmp_path: Path, *, wall_seconds: float = 600.0, **kwargs):
 def _fake_backend(tmp_path: Path, body: str, *, name: str = "swarm-backend") -> dict:
     executable = tmp_path / name
     executable.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, os, sys, time\n"
+        _python_s_shebang()
+        + "import json, os, sys, time\n"
         "from pathlib import Path\n"
         "tid = Path.cwd().parent.name\n"
         "print(json.dumps({'type': 'thread.started', 'thread_id': tid}), flush=True)\n"
@@ -96,7 +130,12 @@ def _fake_backend(tmp_path: Path, body: str, *, name: str = "swarm-backend") -> 
         encoding="utf-8",
     )
     executable.chmod(0o700)
-    return {"backend": "codex", "model": "fixture", "executable": str(executable)}
+    return {
+        "backend": "codex",
+        "model": "fixture",
+        "executable": str(executable),
+        "launch_poll_seconds": 0.05,
+    }
 
 
 def test_uncapped_35_worker_burst_dag_upstream_staging_and_usage_rollup(tmp_path):
@@ -492,9 +531,9 @@ def test_swarm_add_stop_and_zero_cap_pauses_dispatch(tmp_path):
                 "outputs": ["blocked2.txt"],
             },
         )
-    options = _fake_backend(
+    options = _sh_backend(
         tmp_path,
-        "Path('started').write_text('ready')\ntime.sleep(30)\n",
+        "printf ready > started\nsleep 30\n",
         name="sleep-backend",
     )
     try:
@@ -534,7 +573,7 @@ def test_multi_turn_stop_native_and_crash_recover_usage(tmp_path):
     try:
         for turn_dir in (turn1, turn2, cli_turn):
             p = subprocess.Popen(
-                [sys.executable, "-c", "import time; time.sleep(60)"],
+                _sleep_command(60),
                 start_new_session=True,
             )
             procs.append((turn_dir, p))
@@ -594,7 +633,7 @@ def test_supervisor_sigkill_triggers_swarm_worker_self_exit(tmp_path):
     _, service = _make_study(tmp_path)
     # Spawn a stand-in supervisor process and write operator_input/supervisor.json.
     fake_sup = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)"],
+        _sleep_command(60),
         start_new_session=True,
     )
     try:
@@ -618,13 +657,12 @@ def test_supervisor_sigkill_triggers_swarm_worker_self_exit(tmp_path):
         )
         worker_id = spawned["members"][0]["id"]
         work = service.root / service._read("swarm_workers", worker_id)["workspace"]
-        options = _fake_backend(
+        options = _sh_backend(
             tmp_path,
-            "Path('started').write_text('ready')\ntime.sleep(60)\n",
+            "printf ready > started\nsleep 60\n",
             name="sigkill-backend",
         )
         assert len(service.dispatch_swarms(options)) == 1
-        _wait_until(lambda: (work / "started").exists(), timeout=15.0)
         worker_rec = service._read("swarm_workers", worker_id)
         native_path = (
             service.root
@@ -633,6 +671,8 @@ def test_supervisor_sigkill_triggers_swarm_worker_self_exit(tmp_path):
             / "turn-00001"
             / "child_identity.json"
         )
+        _wait_until(lambda: (work / "started").exists() and native_path.exists(), timeout=15.0)
+        worker_rec = service._read("swarm_workers", worker_id)
         native_ident = ProcessIdentity.model_validate_json(native_path.read_text())
         assert owned_alive(worker_rec["process_identity"])
 
@@ -662,12 +702,14 @@ def test_local_compute_slot_single_gpu_mutual_exclusion_under_8_callers(tmp_path
     active_now = 0
     max_concurrent = 0
     lock = threading.Lock()
+    barrier = threading.Barrier(8)
     acquired_records: list[dict] = []
     errors: list[BaseException] = []
 
     def worker(idx: int) -> None:
         nonlocal active_now, max_concurrent
         try:
+            barrier.wait(timeout=10.0)
             with local_compute_slot(
                 tmp_path,
                 job_id=f"job-{idx}",
@@ -681,7 +723,7 @@ def test_local_compute_slot_single_gpu_mutual_exclusion_under_8_callers(tmp_path
                 assert lease["kind"] == "gpu"
                 assert lease["gpu_id"] == "0"
                 assert lease["slot_id"] == 0
-                time.sleep(0.05)
+                time.sleep(0.015)
                 with lock:
                     acquired_records.append(lease)
                     active_now -= 1
@@ -705,7 +747,7 @@ def test_local_compute_slot_single_gpu_mutual_exclusion_under_8_callers(tmp_path
                 tmp_path,
                 job_id="waiter-timeout",
                 needs_gpu=True,
-                deadline=time.time() + 0.05,
+                deadline=time.time() + 0.02,
                 poll_seconds=0.01,
             ),
         ):
@@ -757,6 +799,7 @@ def test_provider_429_retry_after_jitter_and_shared_cooldown(tmp_path, monkeypat
     assert provider_cooldown_remaining(study_dir)["remaining_seconds"] == 0.0
 
     # 4. End-to-end swarm worker hits HTTP 429 on attempt 1, records cooldown, retries & succeeds.
+    monkeypatch.setenv("SIMJECTURE_RETRY_BACKOFF_SCALE", "0.05")
     _, service = _make_study(tmp_path)
     spawned = service.swarm_spawn(
         [
@@ -775,29 +818,29 @@ def test_provider_429_retry_after_jitter_and_shared_cooldown(tmp_path, monkeypat
     worker_id = spawned["members"][0]["id"]
     executable = tmp_path / "backend-429"
     executable.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, sys\n"
-        "from pathlib import Path\n"
-        "flag = Path('attempt1_done')\n"
-        "if not flag.exists():\n"
-        "    flag.write_text('1')\n"
-        "    print('HTTP 429 rate limit Retry-After: 0.2', file=sys.stderr, flush=True)\n"
-        "    sys.exit(1)\n"
-        "print(json.dumps({'type': 'thread.started', 'thread_id': 'th429'}), flush=True)\n"
-        "Path('ok.txt').write_text('recovered after 429')\n"
-        "Path('HELPER_RESULT.json').write_text(json.dumps({\n"
-        "    'status': 'completed',\n"
-        "    'summary': 'Succeeded on second attempt after 429 backoff.',\n"
-        "    'artifacts': ['ok.txt'],\n"
-        "    'checks': ['retried'],\n"
-        "    'unresolved': [],\n"
-        "}))\n"
-        "print(json.dumps({'type': 'turn.completed', "
-        "'usage': {'input_tokens': 15, 'output_tokens': 4}}), flush=True)\n",
+        "#!/bin/sh\n"
+        "if [ ! -f attempt1_done ]; then\n"
+        "  printf '1' > attempt1_done\n"
+        "  printf 'HTTP 429 rate limit Retry-After: 0.2\\n' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        'printf \'{"type": "thread.started", "thread_id": "th429"}\\n\'\n'
+        "printf 'recovered after 429' > ok.txt\n"
+        "cat <<'EOF' > HELPER_RESULT.json\n"
+        '{"status": "completed", "summary": "Succeeded on second attempt after 429 backoff.", '
+        '"artifacts": ["ok.txt"], "checks": ["retried"], "unresolved": []}\n'
+        "EOF\n"
+        'printf \'{"type": "turn.completed", '
+        '"usage": {"input_tokens": 15, "output_tokens": 4}}\\n\'\n',
         encoding="utf-8",
     )
     executable.chmod(0o700)
-    options = {"backend": "codex", "model": "fixture", "executable": str(executable)}
+    options = {
+        "backend": "codex",
+        "model": "fixture",
+        "executable": str(executable),
+        "launch_poll_seconds": 0.05,
+    }
     try:
         assert len(service.dispatch_swarms(options)) == 1
         _wait_until(
@@ -911,34 +954,36 @@ def test_helper_zero_cap_pause_and_helper_429_retry(tmp_path, monkeypatch):
     assert service._read("helper_tasks", task_id)["status"] == "queued"
 
     # Now verify legacy execute_helper catches ProviderFailure (429) and retries cleanly.
+    monkeypatch.setenv("SIMJECTURE_RETRY_BACKOFF_SCALE", "0.05")
     configure_limits(service.root, {"helper_workers": None}, reason="Resume helper dispatch")
     executable = tmp_path / "helper-429"
     executable.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, sys\n"
-        "from pathlib import Path\n"
-        "flag = Path('h_attempt1')\n"
-        "if not flag.exists():\n"
-        "    flag.write_text('1')\n"
-        "    print('HTTP 429 rate limit Retry-After: 0.1', file=sys.stderr, flush=True)\n"
-        "    sys.exit(1)\n"
-        "print(json.dumps({'type': 'thread.started', 'thread_id': 'ht429'}), flush=True)\n"
-        "Path('helper_out.txt').write_text('helper recovered')\n"
-        "Path('HELPER_RESULT.json').write_text(json.dumps({\n"
-        "    'status': 'completed',\n"
-        "    'summary': 'Legacy helper retried after 429 cleanly.',\n"
-        "    'artifacts': ['helper_out.txt'],\n"
-        "    'checks': ['ok'],\n"
-        "    'unresolved': [],\n"
-        "}))\n"
-        "print(json.dumps({'type': 'turn.completed', "
-        "'usage': {'input_tokens': 11, 'output_tokens': 3}}), flush=True)\n",
+        "#!/bin/sh\n"
+        "if [ ! -f h_attempt1 ]; then\n"
+        "  printf '1' > h_attempt1\n"
+        "  printf 'HTTP 429 rate limit Retry-After: 0.1\\n' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        'printf \'{"type": "thread.started", "thread_id": "ht429"}\\n\'\n'
+        "printf 'helper recovered' > helper_out.txt\n"
+        "cat <<'EOF' > HELPER_RESULT.json\n"
+        '{"status": "completed", "summary": "Legacy helper retried after 429 cleanly.", '
+        '"artifacts": ["helper_out.txt"], "checks": ["ok"], "unresolved": []}\n'
+        "EOF\n"
+        'printf \'{"type": "turn.completed", '
+        '"usage": {"input_tokens": 11, "output_tokens": 3}}\\n\'\n',
         encoding="utf-8",
     )
     executable.chmod(0o700)
     try:
         assert orig_dispatch(
-            {"backend": "codex", "model": "fixture", "executable": str(executable)}, maximum=1
+            {
+                "backend": "codex",
+                "model": "fixture",
+                "executable": str(executable),
+                "launch_poll_seconds": 0.05,
+            },
+            maximum=1,
         ) == [task_id]
         _wait_until(
             lambda: service._read("helper_tasks", task_id)["status"] == "completed",
@@ -1001,6 +1046,7 @@ def test_handoff_tolerates_redundant_helper_result_and_enforces_guide_rules(tmp_
     probe = subprocess.run(
         [
             sys.executable,
+            "-S",
             "-c",
             "import swarm_lab as lab; from swarm_lab import lab as lab2; "
             "assert callable(lab.run) and callable(lab.swarm_post) and callable(lab2.run)",

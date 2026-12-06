@@ -245,15 +245,41 @@ def test_slide_order_and_speaker_notes(tmp_path):
     assert "Second slide" in parsed["sections"][1]["text"]
 
 
+def _minimal_pdf(text: str) -> bytes:
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET\n".encode("ascii")
+    objects = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+        b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        f"5 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode("ascii")
+        + stream
+        + b"endstream\nendobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objects:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+            "ascii"
+        )
+    )
+    return bytes(out)
+
+
 def test_pdf_page_citation_and_chinese_search(library):
     pytest.importorskip("pypdf")
-    import matplotlib.pyplot as plt
 
     _, workspace, folder, _ = library
-    fig = plt.figure()
-    fig.text(0.1, 0.5, "Magnetic diffusion reference")
-    fig.savefig(folder / "paper.pdf")
-    plt.close(fig)
+    (folder / "paper.pdf").write_bytes(_minimal_pdf("Magnetic diffusion reference"))
     workspace.knowledge.sync(force=True)
     result = hit(workspace.knowledge, "diffusion", kind="papers")
     assert workspace.knowledge.read(result["id"])["location"].startswith("Page 1")
@@ -280,9 +306,10 @@ def test_pdf_surrogates_are_reported_and_do_not_break_json(tmp_path, monkeypatch
 
 def test_http_tokens_scope_readonly_and_download(library):
     spaces, workspace, _, source = library
-    app = SimjectureWebApplication(runs_root=spaces.root)
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    app = SimjectureWebApplication(runs_root=spaces.root, scan_roots=(spaces.root,))
+    server = create_server(app, port=0, background_maintenance=False)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     try:
         with httpx.Client(
             base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False
@@ -313,6 +340,7 @@ def test_http_tokens_scope_readonly_and_download(library):
     finally:
         server.shutdown()
         server.server_close()
+        thread.join(timeout=5)
 
 
 def test_real_mcp_search_and_read(library):

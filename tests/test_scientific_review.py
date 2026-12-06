@@ -4,6 +4,7 @@ import pytest
 
 from conjecture_solver.campaign_kernel import CampaignKernel
 from conjecture_solver.mvp_agent import MVPAgentConfig, parse_mvp_action
+from conjecture_solver.mvp_skills import MVPCapabilityRegistry, MVPSkillCatalog
 from conjecture_solver.scientific_review import ScientificReviews
 
 
@@ -12,6 +13,8 @@ def setup_case(tmp_path, checks=()):
         workspace=tmp_path / "campaign",
         hypothesis="Every one of 18 cases meets the tolerance.",
         config=MVPAgentConfig(require_independent_contract_review=True),
+        skills=MVPSkillCatalog(),
+        capabilities=MVPCapabilityRegistry(),
     )
     kernel.claim_store.register_evidence_contract(
         claim_id="claim_root",

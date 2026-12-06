@@ -127,23 +127,20 @@ def solve_modes(
         for real in np.linspace(-2.0, 2.0, 9)
         for imaginary in np.linspace(-0.8, 0.6, 8)
     )
+    def residual_components(pair: np.ndarray) -> tuple[float, float]:
+        val = dielectric(
+            complex(float(pair[0]), float(pair[1])),
+            wavenumber,
+            distribution,
+        )
+        return (val.real, val.imag)
+
     modes: list[LinearMode] = []
     for guess in guesses:
         with warnings.catch_warnings(), np.errstate(all="ignore"):
             warnings.simplefilter("ignore", RuntimeWarning)
             solution = root(
-                lambda pair: (
-                    dielectric(
-                        complex(float(pair[0]), float(pair[1])),
-                        wavenumber,
-                        distribution,
-                    ).real,
-                    dielectric(
-                        complex(float(pair[0]), float(pair[1])),
-                        wavenumber,
-                        distribution,
-                    ).imag,
-                ),
+                residual_components,
                 (guess.real, guess.imag),
                 tol=1e-11,
             )

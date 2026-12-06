@@ -48,13 +48,14 @@ def test_rename_preserves_identity_files_and_other_metadata(tmp_path):
 
 
 def test_rename_http_requires_token_workspace_and_write_access(tmp_path):
-    app = SimjectureWebApplication(runs_root=tmp_path)
+    app = SimjectureWebApplication(runs_root=tmp_path, scan_roots=(tmp_path,))
     lab = app.workspaces.create({"name": "Lab", "id": "lab"})
     workspace = app.workspaces.open(lab["id"])
     conversation = workspace.create({"name": "Original"})
     values = {"project": conversation["id"], "name": "Renamed"}
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = create_server(app, port=0, background_maintenance=False)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False) as c:
             route = "/api/workspace/rename-conversation?workspace=lab"
@@ -81,6 +82,7 @@ def test_rename_http_requires_token_workspace_and_write_access(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+        thread.join(timeout=5)
 
 
 def test_delete_collection_keeps_conversations_files_and_archives_shared_inputs(tmp_path):

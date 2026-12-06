@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -12,13 +13,41 @@ import pytest
 from conjecture_solver.web.workspace import Workspace
 from conjecture_solver.workspace_agent import run_external
 from conjecture_solver.workspace_sessions import load_session, save_session
-from tests.test_workspace import connect, wait_for
-from tests.test_workspace import provider as protocol_provider
+from tests.test_workspace import _provider_server as protocol_provider_server
+from tests.test_workspace import connect
+
+
+@pytest.fixture(scope="module")
+def _provider_server():
+    yield from protocol_provider_server.__wrapped__()
 
 
 @pytest.fixture
-def provider():
-    yield from protocol_provider.__wrapped__()
+def provider(_provider_server):
+    url, requests = _provider_server
+    requests.clear()
+    try:
+        yield url, requests
+    finally:
+        requests.clear()
+
+
+def _wait_for(fn, seconds: float = 30.0):
+    deadline = time.monotonic() + seconds
+    delay = 0.01
+    while time.monotonic() < deadline:
+        result = fn()
+        if result:
+            return result
+        time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+        delay = min(delay * 2.0, 0.1)
+    raise AssertionError("Operation did not finish within its test deadline")
+
+
+def _python_s_shebang() -> str:
+    if " " not in sys.executable and len(sys.executable) < 110:
+        return f"#!{sys.executable} -S\n"
+    return f"#!{sys.executable}\n"
 
 
 def test_route_change_never_reuses_another_connection(tmp_path):
@@ -46,7 +75,7 @@ def test_native_cli_resumes_same_project_and_model(tmp_path, monkeypatch, backen
     binary.mkdir()
     command = binary / backend
     command.write_text(
-        f"#!{sys.executable}\n"
+        _python_s_shebang()
         + """
 import json,sys
 from pathlib import Path
@@ -108,7 +137,7 @@ def test_codex_reconnect_then_completion_preserves_answer_and_session(tmp_path, 
     ]
     stream = "\n".join(json.dumps(event) for event in events) + "\n"
     command = binary / "codex"
-    command.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write({stream!r})\n")
+    command.write_text(f"#!/bin/sh\ncat <<'EOF'\n{stream}EOF\n")
     command.chmod(0o755)
     monkeypatch.setenv("PATH", str(binary) + os.pathsep + os.environ["PATH"])
     w = Workspace(tmp_path / "runs/.workspace")
@@ -129,7 +158,10 @@ def test_api_preserves_structured_history_between_turns(tmp_path, provider):
     project = w.create({"name": "API continuity"})
     for message in ["Grill me to prepare a study.", "Grill me to prepare the next step."]:
         w.send(project["id"], {"message": message})
-        wait_for(lambda: not w.project(project["id"])["running"])
+        try:
+            _wait_for(lambda: not w.project(project["id"])["running"])
+        finally:
+            w.stop(project["id"])
     assert len(requests) == 2
     assert requests[0]["messages"][0] == requests[1]["messages"][0]
     assert requests[1]["messages"][: len(requests[0]["messages"])] == requests[0]["messages"]
@@ -162,7 +194,7 @@ def test_deepseek_thinking_tools_and_plain_answers_resume_privately(tmp_path, pr
     ]:
         workspace.send(project["id"], {"message": prompt})
         try:
-            result = wait_for(
+            result = _wait_for(
                 lambda: (
                     (p if not p["running"] else None)
                     if (p := workspace.project(project["id"]))

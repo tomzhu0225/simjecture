@@ -7,28 +7,139 @@ on:
 permissions:
   contents: read
 
+env:
+  UV_FROZEN: "1"
+
 jobs:
-  publish-pypi:
-    name: Publish Python distribution to PyPI
+  release-lint-and-tag:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    environment:
-      name: pypi
-      url: https://pypi.org/p/simjecture
+    timeout-minutes: 5
     permissions:
-      contents: write
-      id-token: write
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install build frontend
-        run: python -m pip install uv
-      - name: Install sandbox runtime
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
+      - name: Verify lockfile and install lint environment
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes bubblewrap libegl1 libegl-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core
+          env -u UV_FROZEN uv lock --check
+          uv sync --frozen
+      - name: Lint release source
+        run: uv run --no-sync ruff check .
+      - name: Verify committed schemas
+        run: uv run --no-sync simjecture schemas --output schemas --check
+      - name: Require the release tag to match the package version
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+
+          with open("pyproject.toml", "rb") as stream:
+              version = tomllib.load(stream)["project"]["version"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          expected = f"v{version}"
+          if tag != expected:
+              raise SystemExit(f"release tag {tag!r} does not match {expected!r}")
+          PY
+
+  release-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core-0
+            pool: core
+            shards: 4
+            index: 0
+            xdist: "-n 2 --dist=worksteal"
+          - name: core-1
+            pool: core
+            shards: 4
+            index: 1
+            xdist: "-n 2 --dist=worksteal"
+          - name: core-2
+            pool: core
+            shards: 4
+            index: 2
+            xdist: "-n 2 --dist=worksteal"
+          - name: core-3
+            pool: core
+            shards: 4
+            index: 3
+            xdist: "-n 2 --dist=worksteal"
+          - name: browser-0
+            pool: browser
+            shards: 3
+            index: 0
+            xdist: ""
+          - name: browser-1
+            pool: browser
+            shards: 3
+            index: 1
+            xdist: ""
+          - name: browser-2
+            pool: browser
+            shards: 3
+            index: 2
+            xdist: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Resolve shard capabilities
+        id: caps
+        env:
+          POOL: ${{ matrix.pool }}
+          SHARDS: ${{ matrix.shards }}
+          INDEX: ${{ matrix.index }}
+        run: >-
+          python scripts/ci_shard.py capabilities
+          --pool "${POOL}"
+          --shards "${SHARDS}"
+          --index "${INDEX}"
+          --github-output "${GITHUB_OUTPUT}"
+      - name: Ensure sandbox and shard runtime packages
+        env:
+          NEEDS_EGL: ${{ steps.caps.outputs.NEEDS_EGL }}
+          NEEDS_CJK_FONT: ${{ steps.caps.outputs.NEEDS_CJK_FONT }}
+        run: |
+          pkgs=()
+          if ! command -v bwrap > /dev/null 2>&1; then
+            pkgs+=(bubblewrap)
+          fi
+          if [ "${NEEDS_EGL}" = "true" ]; then
+            for pkg in libegl1 libegl-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core; do
+              if ! dpkg-query -W -f='${Status}\n' "${pkg}" 2>/dev/null | grep -qx 'install ok installed'; then
+                pkgs+=("${pkg}")
+              fi
+            done
+          fi
+          if [ "${NEEDS_CJK_FONT}" = "true" ]; then
+            if ! dpkg-query -W -f='${Status}\n' fonts-wqy-zenhei 2>/dev/null | grep -qx 'install ok installed'; then
+              pkgs+=(fonts-wqy-zenhei)
+            fi
+          fi
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+              apt-get install --yes --no-install-recommends "${pkgs[@]}"
+          fi
           if sysctl kernel.unprivileged_userns_clone > /dev/null 2>&1; then
             sudo sysctl -w kernel.unprivileged_userns_clone=1
           fi
@@ -40,20 +151,95 @@ jobs:
             --ro-bind /lib /lib \
             --ro-bind /lib64 /lib64 \
             /usr/bin/true
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
       - name: Install locked test environment
-        run: uv sync --frozen --extra mcp --extra workspace --extra public --group browser
-      - name: Install browser test runtime
-        run: uv run playwright install --with-deps chromium
-      - uses: actions/setup-node@v4
+        env:
+          POOL: ${{ matrix.pool }}
+        run: |
+          if [ "${POOL}" = "browser" ]; then
+            uv sync --frozen --extra mcp --extra workspace --extra public --group browser
+            uv run --no-sync playwright install --only-shell chromium
+          else
+            uv sync --frozen --extra mcp --extra workspace --extra public
+          fi
+      - name: Set up Node.js
+        if: steps.caps.outputs.NEEDS_NODE == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.23.1"
-      - name: Lint release source
-        run: uv run ruff check .
-      - name: Verify committed schemas
-        run: uv run simjecture schemas --output schemas --check
-      - name: Test release source
-        run: uv run pytest --cov=conjecture_solver --cov-report=term-missing
-      - name: Require the release tag to match the package version
+      - name: Test release source (${{ matrix.name }})
+        env:
+          POOL: ${{ matrix.pool }}
+          SHARDS: ${{ matrix.shards }}
+          INDEX: ${{ matrix.index }}
+          XDIST_ARGS: ${{ matrix.xdist }}
+          COVERAGE_CORE: sysmon
+          COVERAGE_FILE: .coverage.shard-${{ matrix.pool }}-${{ matrix.index }}
+        run: |
+          extra_args=()
+          if [ -n "${XDIST_ARGS}" ]; then
+            read -r -a extra_args <<< "${XDIST_ARGS}"
+          fi
+          uv run --no-sync python scripts/ci_shard.py run \
+            --pool "${POOL}" \
+            --shards "${SHARDS}" \
+            --index "${INDEX}" \
+            --junitxml "/tmp/pytest-junit-${POOL}-${INDEX}.xml" \
+            --ci-strict \
+            -- "${extra_args[@]}" --cov=conjecture_solver --cov-report= --durations=20
+
+  publish-pypi:
+    name: Publish Python distribution to PyPI
+    needs: [release-lint-and-tag, release-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/simjecture
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Ensure sandbox runtime
+        run: |
+          if ! command -v bwrap > /dev/null 2>&1; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+              apt-get install --yes --no-install-recommends bubblewrap
+          fi
+          if sysctl kernel.unprivileged_userns_clone > /dev/null 2>&1; then
+            sudo sysctl -w kernel.unprivileged_userns_clone=1
+          fi
+          if sysctl kernel.apparmor_restrict_unprivileged_userns > /dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --unshare-all --die-with-parent \
+            --ro-bind /usr /usr \
+            --ro-bind /lib /lib \
+            --ro-bind /lib64 /lib64 \
+            /usr/bin/true
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
+      - name: Verify lockfile and install packaging environment
+        run: |
+          env -u UV_FROZEN uv lock --check
+          uv sync --frozen --no-dev
+      - name: Re-verify release tag matches package version
         run: |
           python - <<'PY'
           import os
@@ -70,8 +256,8 @@ jobs:
         run: uv build --out-dir /tmp/simjecture-python-distributions
       - name: Package and verify the one-command workspace installer
         run: |
-          uv run python scripts/package_workspace.py --output dist
-          uv run python scripts/verify_workspace_install.py --release-dir dist --work-dir /tmp/simjecture-installer-validation
+          uv run --no-sync python scripts/package_workspace.py --output dist
+          uv run --no-sync python scripts/verify_workspace_install.py --release-dir dist --work-dir /tmp/simjecture-installer-validation
       - name: Attach installable release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,6 +268,6 @@ jobs:
           mkdir -p pypi-dist
           cp /tmp/simjecture-python-distributions/*.whl /tmp/simjecture-python-distributions/*.tar.gz pypi-dist/
       - name: Publish with PyPI Trusted Publishing
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: pypi-dist/

@@ -973,16 +973,20 @@ def test_snapshot_exposes_restart_discoverable_job_and_active_budget(
     )
 
     reopened = CampaignKernel.open(workspace=campaign)
-    snapshot = reopened.snapshot()
-    visible = {item["job_id"]: item for item in snapshot["jobs"]}
-    assert state.job_id in visible
-    assert visible[state.job_id]["operation_id"] == "snapshot-job"
-    assert not CampaignJobStatus(visible[state.job_id]["status"]).terminal
-    assert snapshot["budget"]["remaining_wall_seconds"] > 0
-    assert snapshot["budget"]["remaining_actions"] is None
+    try:
+        snapshot = reopened.snapshot()
+        visible = {item["job_id"]: item for item in snapshot["jobs"]}
+        assert state.job_id in visible
+        assert visible[state.job_id]["operation_id"] == "snapshot-job"
+        assert not CampaignJobStatus(visible[state.job_id]["status"]).terminal
+        assert snapshot["budget"]["remaining_wall_seconds"] > 0
+        assert snapshot["budget"]["remaining_actions"] is None
 
-    cancelled = reopened.cancel_job(state.job_id)
-    assert cancelled.status is CampaignJobStatus.CANCELLED
+        cancelled = reopened.cancel_job(state.job_id)
+        assert cancelled.status is CampaignJobStatus.CANCELLED
+    finally:
+        if not reopened.job_status(state.job_id).status.terminal:
+            reopened.cancel_job(state.job_id)
 
 
 def test_kernel_budget_ignores_calendar_downtime(tmp_path: Path) -> None:
@@ -1289,30 +1293,34 @@ def test_running_job_can_be_cancelled_without_admitting_a_second_writer(
             "timeout_seconds": 60,
         }
     )
-    with pytest.raises(CampaignWriterBusyError):
-        kernel.execute_operation(
-            "blocked-concurrent-write",
-            {
-                "action": "write_file",
-                "research_note": "A leased job must exclude a second writer.",
-                "path": "must-not-exist.txt",
-                "content": "blocked",
-            },
-        )
+    try:
+        with pytest.raises(CampaignWriterBusyError):
+            kernel.execute_operation(
+                "blocked-concurrent-write",
+                {
+                    "action": "write_file",
+                    "research_note": "A leased job must exclude a second writer.",
+                    "path": "must-not-exist.txt",
+                    "content": "blocked",
+                },
+            )
 
-    cancelled = kernel.execute_operation(
-        "cancel-long-running-writer",
-        {"action": "cancel_job", "job_id": state.job_id},
-    )
-    assert cancelled["status"] in {
-        CampaignJobStatus.CANCELLED.value,
-        CampaignJobStatus.CANCEL_REQUESTED.value,
-    }
-    terminal = kernel.job_status(state.job_id)
-    assert terminal.status is CampaignJobStatus.CANCELLED
-    assert not (campaign / "workspace" / "must-not-exist.txt").exists()
-    journal = json.loads((campaign / "action_journal.json").read_text())
-    assert journal["operations"]["cancel-long-running-writer"]["status"] == "succeeded"
+        cancelled = kernel.execute_operation(
+            "cancel-long-running-writer",
+            {"action": "cancel_job", "job_id": state.job_id},
+        )
+        assert cancelled["status"] in {
+            CampaignJobStatus.CANCELLED.value,
+            CampaignJobStatus.CANCEL_REQUESTED.value,
+        }
+        terminal = kernel.job_status(state.job_id)
+        assert terminal.status is CampaignJobStatus.CANCELLED
+        assert not (campaign / "workspace" / "must-not-exist.txt").exists()
+        journal = json.loads((campaign / "action_journal.json").read_text())
+        assert journal["operations"]["cancel-long-running-writer"]["status"] == "succeeded"
+    finally:
+        if not kernel.job_status(state.job_id).status.terminal:
+            kernel.cancel_job(state.job_id)
 
 
 def test_nonterminal_job_status_does_not_wait_for_campaign_writer_lock(

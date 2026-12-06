@@ -23,7 +23,7 @@ PNG_1X1 = base64.b64decode(
 @contextmanager
 def live_server(tmp_path: Path):
     app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
-    server = create_server(app, port=0)
+    server = create_server(app, port=0, background_maintenance=False)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

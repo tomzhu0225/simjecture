@@ -8,16 +8,26 @@ on:
 permissions:
   contents: read
 
+env:
+  UV_FROZEN: "1"
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   windows-application-boundary:
     runs-on: windows-latest
     timeout-minutes: 5
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.9", "3.12"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Test shared Windows process ownership without vendor applications
@@ -27,38 +37,112 @@ jobs:
 
   documentation:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install uv
-        run: python -m pip install uv
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
       - name: Install documentation environment
-        run: uv sync --frozen --group docs
+        run: uv sync --frozen --group docs --no-dev
       - name: Build documentation without warnings
-        run: uv run --group docs sphinx-build -W --keep-going -b html docs docs/_build/html
+        run: uv run --no-sync --group docs sphinx-build -j auto -W --keep-going -b html docs docs/_build/html
       - name: Check generated documentation links
-        run: uv run python scripts/check_docs_links.py docs/_build/html
+        run: uv run --no-sync python scripts/check_docs_links.py docs/_build/html
 
   deterministic-core-tests:
     runs-on: ubuntu-latest
-    # 4-way sharded pytest across all pyproject.toml testpaths (~6-9m per shard).
-    timeout-minutes: 20
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        include:
+          - name: core-0
+            pool: core
+            shards: 4
+            index: 0
+            xdist: "-n 2 --dist=worksteal"
+          - name: core-1
+            pool: core
+            shards: 4
+            index: 1
+            xdist: "-n 2 --dist=worksteal"
+          - name: core-2
+            pool: core
+            shards: 4
+            index: 2
+            xdist: "-n 2 --dist=worksteal"
+          - name: core-3
+            pool: core
+            shards: 4
+            index: 3
+            xdist: "-n 2 --dist=worksteal"
+          - name: browser-0
+            pool: browser
+            shards: 3
+            index: 0
+            xdist: ""
+          - name: browser-1
+            pool: browser
+            shards: 3
+            index: 1
+            xdist: ""
+          - name: browser-2
+            pool: browser
+            shards: 3
+            index: 2
+            xdist: ""
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install sandbox runtime
+      - name: Resolve shard capabilities
+        id: caps
+        env:
+          POOL: ${{ matrix.pool }}
+          SHARDS: ${{ matrix.shards }}
+          INDEX: ${{ matrix.index }}
+        run: >-
+          python scripts/ci_shard.py capabilities
+          --pool "${POOL}" --shards "${SHARDS}" --index "${INDEX}"
+          --github-output "${GITHUB_OUTPUT}"
+      - name: Ensure sandbox and shard runtime packages
+        env:
+          NEEDS_EGL: ${{ steps.caps.outputs.NEEDS_EGL }}
+          NEEDS_CJK_FONT: ${{ steps.caps.outputs.NEEDS_CJK_FONT }}
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes bubblewrap libegl1 libegl-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core
+          pkgs=()
+          if ! command -v bwrap > /dev/null 2>&1; then
+            pkgs+=(bubblewrap)
+          fi
+          if [ "${NEEDS_EGL}" = "true" ]; then
+            for pkg in libegl1 libegl-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core; do
+              if ! dpkg-query -W -f='${Status}\n' "${pkg}" 2>/dev/null | grep -qx 'install ok installed'; then
+                pkgs+=("${pkg}")
+              fi
+            done
+          fi
+          if [ "${NEEDS_CJK_FONT}" = "true" ]; then
+            if ! dpkg-query -W -f='${Status}\n' fonts-wqy-zenhei 2>/dev/null | grep -qx 'install ok installed'; then
+              pkgs+=(fonts-wqy-zenhei)
+            fi
+          fi
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+              apt-get install --yes --no-install-recommends "${pkgs[@]}"
+          fi
           if sysctl kernel.unprivileged_userns_clone > /dev/null 2>&1; then
             sudo sysctl -w kernel.unprivileged_userns_clone=1
           fi
@@ -66,53 +150,81 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --unshare-all --die-with-parent \
-            --ro-bind /usr /usr \
-            --ro-bind /lib /lib \
-            --ro-bind /lib64 /lib64 \
-            /usr/bin/true
-      - name: Install uv
-        run: python -m pip install uv
+            --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 /usr/bin/true
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
       - name: Install locked environment
-        run: uv sync --frozen --extra mcp --extra workspace --extra public --group browser
-      - name: Install browser test runtime
-        run: uv run playwright install --with-deps chromium
-      - uses: actions/setup-node@v4
+        env:
+          POOL: ${{ matrix.pool }}
+        run: |
+          if [ "${POOL}" = "browser" ]; then
+            uv sync --frozen --extra mcp --extra workspace --extra public --group browser
+            uv run --no-sync playwright install --only-shell chromium
+          else
+            uv sync --frozen --extra mcp --extra workspace --extra public
+          fi
+      - name: Set up Node.js
+        if: steps.caps.outputs.NEEDS_NODE == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.23.1"
-      - name: Test (shard ${{ matrix.shard }}/4)
+      - name: Test (${{ matrix.name }})
+        id: test
         env:
-          SHARD_INDEX: ${{ matrix.shard }}
-          SHARD_TOTAL: "4"
+          POOL: ${{ matrix.pool }}
+          SHARDS: ${{ matrix.shards }}
+          INDEX: ${{ matrix.index }}
+          XDIST_ARGS: ${{ matrix.xdist }}
+          COVERAGE_CORE: sysmon
+          COVERAGE_FILE: .coverage.shard-${{ matrix.pool }}-${{ matrix.index }}
         run: |
-          uv run python -c '
-          import os, subprocess, sys, tomllib
-          from pathlib import Path
-          idx = int(os.environ["SHARD_INDEX"])
-          total = int(os.environ["SHARD_TOTAL"])
-          roots = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]["testpaths"]
-          files = sorted(p.as_posix() for root in roots for p in Path(root).rglob("test_*.py"))
-          shard = [path for i, path in enumerate(files) if i % total == idx]
-          assert shard, f"Empty pytest shard {idx}/{total}"
-          print(f"Running {len(shard)}/{len(files)} test files in shard {idx}/{total}", flush=True)
-          sys.exit(subprocess.call([
-              sys.executable, "-m", "pytest",
-              "--cov=conjecture_solver", "--cov-report=term-missing", "--durations=20",
-              *shard,
-          ]))
-          '
+          extra_args=()
+          if [ -n "${XDIST_ARGS}" ]; then
+            read -r -a extra_args <<< "${XDIST_ARGS}"
+          fi
+          uv run --no-sync python scripts/ci_shard.py run \
+            --pool "${POOL}" --shards "${SHARDS}" --index "${INDEX}" \
+            --junitxml "/tmp/pytest-junit-${POOL}-${INDEX}.xml" \
+            --ci-strict \
+            -- "${extra_args[@]}" --cov=conjecture_solver --cov-report= --durations=20
+      - name: Upload shard coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-shard-${{ matrix.pool }}-${{ matrix.index }}
+          path: .coverage.shard-${{ matrix.pool }}-${{ matrix.index }}
+          if-no-files-found: error
+          retention-days: 3
+          include-hidden-files: true
+      - name: Upload shard JUnit report
+        if: steps.test.outcome == 'success' || steps.test.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-shard-${{ matrix.pool }}-${{ matrix.index }}
+          path: /tmp/pytest-junit-${{ matrix.pool }}-${{ matrix.index }}.xml
+          if-no-files-found: error
+          retention-days: 3
 
   deterministic-core-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 6
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install sandbox runtime
+      - name: Ensure sandbox runtime
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes bubblewrap libegl1 libegl-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core
+          if ! command -v bwrap > /dev/null 2>&1; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+              apt-get install --yes --no-install-recommends bubblewrap
+          fi
           if sysctl kernel.unprivileged_userns_clone > /dev/null 2>&1; then
             sudo sysctl -w kernel.unprivileged_userns_clone=1
           fi
@@ -120,74 +232,139 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --unshare-all --die-with-parent \
-            --ro-bind /usr /usr \
-            --ro-bind /lib /lib \
-            --ro-bind /lib64 /lib64 \
-            /usr/bin/true
-      - name: Install uv
-        run: python -m pip install uv
-      - name: Install locked environment
-        run: uv sync --frozen --extra mcp --extra workspace --extra public
-      - uses: actions/setup-node@v4
+            --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 /usr/bin/true
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          node-version: "22.23.1"
-      - name: Lint
-        run: uv run ruff check .
-      - name: Verify test shard coverage
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
+      - name: Verify lockfile and install locked environment
+        env:
+          UV_CACHE_DIR: /tmp/uv-installer-cache
         run: |
-          uv run python -c '
-          import tomllib
+          env -u UV_FROZEN uv lock --check
+          uv sync --frozen --extra mcp --extra workspace --extra public
+      - name: Lint and CI governance checks
+        run: |
+          uv run --no-sync ruff check .
+          uv run --no-sync python scripts/check_web_i18n.py --check
+          uv run --no-sync python scripts/check_ci_rules.py --verify-pytest-collect
+          uv run --no-sync python scripts/ci_shard.py verify --core-shards 4 --browser-shards 3 --verify-pytest-collect
+      - name: Run parallel packaging, benchmark, campaign, schema, and recorded-study checks
+        run: |
+          log_dir="$(mktemp -d /tmp/integration-tracks.XXXXXX)"
+
+          (
+            set -euo pipefail
+            uv run --no-sync python scripts/package_workspace.py --output dist
+            uv run --no-sync python scripts/verify_workspace_install.py \
+              --release-dir dist \
+              --work-dir /tmp/simjecture-installer-validation \
+              --uv-cache-dir /tmp/uv-installer-cache
+          ) > "${log_dir}/track1.log" 2>&1 &
+          pid1=$!
+
+          (
+            set -euo pipefail
+            uv run --no-sync simjecture benchmark kinetic-sufficiency --assert-falsified
+            uv run --no-sync simjecture benchmark electrostatic-pic --assert-falsified
+            uv run --no-sync simjecture search blinded --offline-ai-fixture \
+              --ledger /tmp/acs-blinded-ci.sqlite3 \
+              --output /tmp/acs-blinded-artifact
+          ) > "${log_dir}/track2.log" 2>&1 &
+          pid2=$!
+
+          (
+            set -euo pipefail
+            uv run --no-sync simjecture campaign planted --ledger /tmp/acs-ci.sqlite3 --output /tmp/acs-artifact
+            uv run --no-sync simjecture package verify /tmp/acs-artifact/discovery_package.json
+            uv run --no-sync simjecture campaign pic --ledger /tmp/acs-pic-ci.sqlite3 --output /tmp/acs-pic-artifact
+            uv run --no-sync simjecture package verify /tmp/acs-pic-artifact/discovery_package.json
+            uv run --no-sync simjecture orchestrate blinded --offline-ai-fixture \
+              --ledger /tmp/acs-multi-action-ci.sqlite3 \
+              --output /tmp/acs-multi-action-artifact
+          ) > "${log_dir}/track3.log" 2>&1 &
+          pid3=$!
+
+          (
+            set -euo pipefail
+            uv build --out-dir /tmp/simjecture-python-distributions
+            uv run --no-sync python - <<'PY'
+          import tarfile, zipfile
           from pathlib import Path
-          roots = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]["testpaths"]
-          unexpected = sorted(p.as_posix() for root in roots for p in Path(root).rglob("*_test.py"))
-          assert not unexpected, f"Test files outside test_*.py would be skipped by sharding: {unexpected}"
-          shard_files = sorted(p.as_posix() for root in roots for p in Path(root).rglob("test_*.py"))
-          assert shard_files, f"No test_*.py files found under {roots}"
-          print(f"Verified {len(shard_files)} test_*.py files across {roots} covered by 4-way shard")
-          '
-      - name: Build source distribution and wheel from it
-        run: uv build --out-dir /tmp/simjecture-python-distributions
-      - name: Validate packaged workspace install
-        run: |
-          uv run python scripts/package_workspace.py --output dist
-          uv run python scripts/verify_workspace_install.py --release-dir dist --work-dir /tmp/simjecture-installer-validation
-      - name: Reproduce planted benchmark
-        run: uv run simjecture benchmark kinetic-sufficiency --assert-falsified
-      - name: Reproduce independent PIC benchmark
-        run: uv run simjecture benchmark electrostatic-pic --assert-falsified
-      - name: Run recoverable planted campaign
-        run: uv run simjecture campaign planted --ledger /tmp/acs-ci.sqlite3 --output /tmp/acs-artifact
-      - name: Verify discovery package
-        run: uv run simjecture package verify /tmp/acs-artifact/discovery_package.json
-      - name: Run PIC discovery campaign
-        run: uv run simjecture campaign pic --ledger /tmp/acs-pic-ci.sqlite3 --output /tmp/acs-pic-artifact
-      - name: Verify PIC discovery package
-        run: uv run simjecture package verify /tmp/acs-pic-artifact/discovery_package.json
-      - name: Run blinded search and independent confirmation
-        run: >-
-          uv run simjecture search blinded --offline-ai-fixture
-          --ledger /tmp/acs-blinded-ci.sqlite3
-          --output /tmp/acs-blinded-artifact
-      - name: Run budgeted multi-action campaign
-        run: >-
-          uv run simjecture orchestrate blinded --offline-ai-fixture
-          --ledger /tmp/acs-multi-action-ci.sqlite3
-          --output /tmp/acs-multi-action-artifact
-      - name: Verify committed schemas
-        run: uv run simjecture schemas --output schemas --check
-      - name: Verify recorded studies
-        run: |
-          uv run python demos/qin1_multiphysics/verify_record.py
-          uv run python demos/fuze_mesh_solver_diagnostics/verify_record.py
-          uv run python demos/kepler_energy/verify_record.py
-          uv run python demos/resistive_mhd_island_coalescence/verify_minimal_record.py
-          uv run python scripts/verify_research_audit.py demos/resistive_mhd_island_coalescence/sol_medium_record
-          uv run python scripts/verify_research_audit.py demos/flash_warpx_kinetic_patch/record
-          uv run python scripts/verify_research_audit.py demos/flash_warpx_kinetic_patch/continuation_record
-          uv run python scripts/verify_research_audit.py demos/resistive_mhd_island_coalescence/continuation_record
-          uv run python scripts/verify_research_audit.py demos/resistive_mhd_island_coalescence/fresh_v070_record
-          uv run python scripts/verify_research_audit.py demos/flash_warpx_kinetic_patch/fresh_v070_record
-          uv run python demos/resistive_mhd_island_coalescence/postrun_coordinate_check.py
+
+          dist_dir = Path("/tmp/simjecture-python-distributions")
+          wheels = list(dist_dir.glob("*.whl"))
+          sdists = list(dist_dir.glob("*.tar.gz"))
+          assert len(wheels) == 1 and len(sdists) == 1, (wheels, sdists)
+
+          with zipfile.ZipFile(wheels[0]) as zf:
+              wheel_names = zf.namelist()
+          for prefix in (
+              "conjecture_solver/builtin_skills/",
+              "conjecture_solver/builtin_capabilities/",
+              "conjecture_solver/vendor/cylinder_lbm/data/",
+              "conjecture_solver/web/static/",
+              "conjecture_solver/public/static/",
+          ):
+              assert any(n.startswith(prefix) for n in wheel_names), f"Missing wheel prefix: {prefix}"
+          for name in wheel_names:
+              parts = Path(name).parts
+              assert parts[0] not in ("demos", "tests"), f"Forbidden wheel root: {name}"
+              for bad in (".private", ".runtime", ".env"):
+                  assert bad not in parts, f"Forbidden wheel member: {name}"
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              sdist_names = [m.name.split("/", 1)[1] for m in tf.getmembers() if "/" in m.name]
+          for prefix in (
+              "skills/",
+              "capabilities/",
+              "src/conjecture_solver/vendor/cylinder_lbm/data/",
+              "src/conjecture_solver/web/static/",
+              "src/conjecture_solver/public/static/",
+          ):
+              assert any(n.startswith(prefix) for n in sdist_names), f"Missing sdist prefix: {prefix}"
+          for name in sdist_names:
+              parts = Path(name).parts
+              assert parts[0] != "demos", f"Forbidden sdist root: {name}"
+              for bad in (".private", ".runtime", ".venv", ".env"):
+                  assert bad not in parts, f"Forbidden sdist member: {name}"
+          print(f"Verified wheel ({len(wheel_names)} files) and sdist ({len(sdist_names)} files).")
+          PY
+            uv run --no-sync simjecture schemas --output schemas --check
+            uv run --no-sync python demos/qin1_multiphysics/verify_record.py
+            uv run --no-sync python demos/fuze_mesh_solver_diagnostics/verify_record.py
+            uv run --no-sync python demos/kepler_energy/verify_record.py
+            uv run --no-sync python demos/resistive_mhd_island_coalescence/verify_minimal_record.py
+            uv run --no-sync python scripts/verify_research_audit.py demos/resistive_mhd_island_coalescence/sol_medium_record
+            uv run --no-sync python scripts/verify_research_audit.py demos/flash_warpx_kinetic_patch/record
+            uv run --no-sync python scripts/verify_research_audit.py demos/flash_warpx_kinetic_patch/continuation_record
+            uv run --no-sync python scripts/verify_research_audit.py demos/resistive_mhd_island_coalescence/continuation_record
+            uv run --no-sync python scripts/verify_research_audit.py demos/resistive_mhd_island_coalescence/fresh_v070_record
+            uv run --no-sync python scripts/verify_research_audit.py demos/flash_warpx_kinetic_patch/fresh_v070_record
+            uv run --no-sync python demos/resistive_mhd_island_coalescence/postrun_coordinate_check.py
+            uv run --no-sync python -c "import sys; sys.path.insert(0, 'scripts'); from render_fresh_plasma_examples import check_bundle; check_bundle('resistive_mhd_island_coalescence'); check_bundle('flash_warpx_kinetic_patch')"
+          ) > "${log_dir}/track4.log" 2>&1 &
+          pid4=$!
+
+          status=0
+          for spec in \
+            "1:${pid1}:packaging-and-installer" \
+            "2:${pid2}:benchmarks-and-blinded-search" \
+            "3:${pid3}:campaigns-and-orchestration" \
+            "4:${pid4}:distributions-schemas-and-studies"; do
+            IFS=: read -r idx pid label <<< "${spec}"
+            if wait "${pid}"; then
+              echo "=== PASS Track ${idx} (${label}) ==="
+            else
+              echo "=== FAIL Track ${idx} (${label}) ==="
+              status=1
+            fi
+            cat "${log_dir}/track${idx}.log"
+          done
+          rm -rf "${log_dir}"
+          exit "${status}"
 
   deterministic-core:
     runs-on: ubuntu-latest
@@ -205,66 +382,140 @@ jobs:
           if [ "${TESTS_RESULT}" != "success" ] || [ "${INTEGRATION_RESULT}" != "success" ]; then
             exit 1
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
+      - name: Download shard coverage artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-shard-*
+          path: /tmp/coverage-artifacts
+          merge-multiple: true
+      - name: Install locked coverage tooling
+        run: uv sync --frozen --only-group dev
+      - name: Combine and report full-suite coverage
+        run: |
+          uv run --no-sync python - <<'PY'
+          from pathlib import Path
+
+          root = Path("/tmp/coverage-artifacts")
+          expected = sorted(
+              [
+                  *(f".coverage.shard-core-{i}" for i in range(4)),
+                  *(f".coverage.shard-browser-{i}" for i in range(3)),
+              ]
+          )
+          entries = sorted(root.iterdir(), key=lambda p: p.name)
+          names = [p.name for p in entries]
+          if names != expected:
+              raise SystemExit(f"Expected 7 shard coverage files {expected}, got {names}")
+          for entry in entries:
+              if entry.is_symlink() or not entry.is_file():
+                  raise SystemExit(f"Rejected non-regular or symlinked coverage file: {entry}")
+          print(f"Verified {len(entries)} regular non-symlink shard coverage files.")
+          PY
+          uv run --no-sync coverage combine \
+            --data-file=/tmp/coverage-artifacts/.coverage \
+            /tmp/coverage-artifacts/.coverage.shard-*
+          uv run --no-sync coverage report \
+            --data-file=/tmp/coverage-artifacts/.coverage \
+            --skip-empty > /tmp/coverage-report.txt
+          cat /tmp/coverage-report.txt
+          {
+            echo "## Combined Coverage Report (7 Shards)"
+            echo '```text'
+            cat /tmp/coverage-report.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
 
   warpx-instrument:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 8
+    env:
+      CONDA_OVERRIDE_ARCHSPEC: x86_64_v3
     defaults:
       run:
         shell: bash -leo pipefail {0}
     steps:
-      - uses: actions/checkout@v7
-      - uses: mamba-org/setup-micromamba@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
         with:
           environment-file: environments/warpx-cpu.yml
           environment-name: acs-warpx-cpu-26-07
           cache-environment: true
+          cache-environment-key: warpx-env-v1-${{ runner.os }}-${{ runner.arch }}-x86_64_v3-${{ hashFiles('environments/warpx-cpu.yml') }}
+          cache-downloads: true
+          cache-downloads-key: warpx-dl-v1-${{ runner.os }}-${{ runner.arch }}-x86_64_v3-${{ hashFiles('environments/warpx-cpu.yml') }}
           init-shell: bash
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
       - name: Install project tooling
-        run: |
-          python -m pip install uv
-          uv sync --frozen
+        run: uv sync --frozen --no-dev --python "$CONDA_PREFIX/bin/python"
       - name: Verify the deployable WarpX CPU capability
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes bubblewrap libegl1 libegl-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core
+          if ! command -v bwrap > /dev/null 2>&1; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+              apt-get install --yes --no-install-recommends bubblewrap
+          fi
           if sysctl kernel.unprivileged_userns_clone > /dev/null 2>&1; then
             sudo sysctl -w kernel.unprivileged_userns_clone=1
           fi
           if sysctl kernel.apparmor_restrict_unprivileged_userns > /dev/null 2>&1; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+          bwrap --unshare-all --die-with-parent \
+            --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 /usr/bin/true
           mkdir -p .runtime
           ln -s "$CONDA_PREFIX" .runtime/warpx-cpu
-          uv run simjecture doctor --profile warpx-cpu
+          uv run --no-sync simjecture doctor --profile warpx-cpu
       - name: Compile restricted reference and candidate PICMI inputs
         run: >-
-          uv run python scripts/qualify_warpx.py
+          uv run --no-sync python scripts/qualify_warpx.py
           --python "$CONDA_PREFIX/bin/python"
           --work-directory /tmp/acs-warpx-qualification
           --output /tmp/acs-warpx-qualification.json
       - name: Qualify openPMD diagnostics and physics on the fixed matrix
         run: >-
-          uv run python scripts/qualify_warpx_physics.py
+          uv run --no-sync python scripts/qualify_warpx_physics.py
           --warpx-python "$CONDA_PREFIX/bin/python"
           --work-root /tmp/acs-warpx-physics-qualification
           --output /tmp/acs-warpx-physics-qualification.json
+          --workers 4
       - name: Run the durable analytic-to-qualified-WarpX campaign
         run: >-
-          uv run python scripts/run_qualified_warpx_campaign.py
+          uv run --no-sync python scripts/run_qualified_warpx_campaign.py
           /tmp/acs-warpx-physics-qualification.json
           --offline-ai-fixture
           --warpx-python "$CONDA_PREFIX/bin/python"
           --work-root /tmp/acs-warpx-confirmation
           --ledger /tmp/acs-qualified-warpx-campaign.sqlite3
           --output /tmp/acs-qualified-warpx-campaign
+          --workers 4
       - name: Verify qualified WarpX campaign package
         run: >-
-          uv run simjecture package verify
+          uv run --no-sync simjecture package verify
           /tmp/acs-qualified-warpx-campaign/qualified_warpx_campaign_package.json
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: warpx-instrument-records
+          if-no-files-found: error
+          retention-days: 14
           path: |
             /tmp/acs-warpx-qualification.json
             /tmp/acs-warpx-physics-qualification.json

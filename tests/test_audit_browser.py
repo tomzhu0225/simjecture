@@ -1,18 +1,17 @@
 """Visible recovery and usage details from the stagnation-audit fixes."""
 
-import threading
 import time
 from pathlib import Path
 
-import pytest
-
 from conjecture_solver.research_service import ResearchService, put
-from conjecture_solver.web.application import SimjectureWebApplication
-from conjecture_solver.web.server import create_server
+from tests.conftest import make_web_app, maybe_screenshot, serve_http
 
 
-def test_monitor_shows_credit_recovery_usage_and_alternative_instruments(tmp_path):
-    playwright = pytest.importorskip("playwright.sync_api")
+def test_monitor_shows_credit_recovery_usage_and_alternative_instruments(
+    tmp_path, chromium_browser
+):
+    from playwright.sync_api import expect
+
     study = ResearchService.create(tmp_path / "study", "An audit UI fixture", wall_seconds=3600)
     study.freeze_requirements({"required_capability_prefixes": ["flash-", "warpx-"]})
     manifest = study.manifest | {"capability_hashes": {"flash-fixture": "abc"}}
@@ -45,33 +44,22 @@ def test_monitor_shows_credit_recovery_usage_and_alternative_instruments(tmp_pat
             },
         ),
     )
-    app = SimjectureWebApplication(
-        initial_run=study.root, scan_roots=(tmp_path,), runs_root=tmp_path / "runs"
-    )
+    app = make_web_app(tmp_path, initial_run=study.root, runs_root=tmp_path / "runs")
     token = app.registry.register(study.root)
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
     errors = []
-    try:
-        with playwright.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    with serve_http(app) as base:
+        context = chromium_browser.new_context(viewport={"width": 1440, "height": 1100})
+        try:
+            page = context.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(f"http://127.0.0.1:{server.server_port}/monitor?campaign={token}")
-            playwright.expect(page.locator("#research-trace")).to_contain_text("Restore credit")
-            playwright.expect(page.locator("#research-trace")).to_contain_text("2 tracked requests")
-            playwright.expect(page.locator("#research-trace")).to_contain_text(
-                "any of flash- or warpx-"
-            )
-            playwright.expect(page.locator("#token-breakdown")).to_contain_text(
-                "Not fully reported"
-            )
+            page.goto(f"{base}/monitor?campaign={token}")
+            expect(page.locator("#research-trace")).to_contain_text("Restore credit")
+            expect(page.locator("#research-trace")).to_contain_text("2 tracked requests")
+            expect(page.locator("#research-trace")).to_contain_text("any of flash- or warpx-")
+            expect(page.locator("#token-breakdown")).to_contain_text("Not fully reported")
             shots = Path("artifacts/release-0.5.3rc1")
-            shots.mkdir(parents=True, exist_ok=True)
             page.locator("#trace-title").scroll_into_view_if_needed()
-            page.screenshot(path=str(shots / "usage-and-recovery.png"))
+            maybe_screenshot(page, shots / "usage-and-recovery.png")
             assert not errors
-            browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
+        finally:
+            context.close()

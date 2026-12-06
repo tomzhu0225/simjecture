@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import io
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from conjecture_solver import research_service as research_service_module
 from conjecture_solver.agent_supervisor import atomic_json
 from conjecture_solver.research_audit import _write_navigation, write_report
 from conjecture_solver.research_journal import sync_journal
@@ -81,6 +83,28 @@ def _invoke_cli(root: Path, flag: str, op: str, payload: dict, *extra: str) -> t
         timeout=30,
     )
     return proc.returncode, json.loads(proc.stdout)
+
+
+def _invoke_cli_inproc(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    root: Path,
+    flag: str,
+    op: str,
+    payload: dict,
+    *extra: str,
+) -> tuple[int, dict]:
+    argv = ["research_service", "--root", str(root), flag, op, *extra]
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "argv", argv)
+        patch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        rc = 0
+        try:
+            research_service_module.main()
+        except SystemExit as exc:
+            rc = int(exc.code) if isinstance(exc.code, int) else 1
+    out = capsys.readouterr().out
+    return rc, json.loads(out)
 
 
 def _sample_member(name: str = "analyst-1") -> dict:
@@ -171,35 +195,64 @@ def test_leader_swarm_works_with_and_without_director(
     assert "lab.swarm_spawn" in guide and "swarm_workers" in guide
 
     # Invoke real generated research/lab.py in a subprocess (same path used by all 5 backends).
-    script = (
-        "import json; from lab import lab; "
-        f"r = lab.swarm_spawn([{_sample_member()!r}], title='Explore'); "
-        "s = lab.swarm_status(r['id']); "
-        "p = lab.swarm_post(r['id'], 'Focus on edge cases'); "
-        "b = lab.swarm_read_board(r['id']); "
-        "print(json.dumps({'spawn': r, 'status': s, 'post': p, 'board': b}))"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=sup.service.work,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert proc.returncode == 0, proc.stderr
-    out = json.loads(proc.stdout)
-    swarm_id = out["spawn"]["id"]
-    assert out["status"]["id"] == swarm_id
-    assert any("Focus on edge cases" in m["content"] for m in out["board"]["messages"])
+    if not director_enabled:
+        script = (
+            "import json; from lab import lab; "
+            f"r = lab.swarm_spawn([{_sample_member()!r}], title='Explore'); "
+            "s = lab.swarm_status(r['id']); "
+            "p = lab.swarm_post(r['id'], 'Focus on edge cases'); "
+            "b = lab.swarm_read_board(r['id']); "
+            "print(json.dumps({'spawn': r, 'status': s, 'post': p, 'board': b}))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-S", "-c", script],
+            cwd=sup.service.work,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode == 0, proc.stderr
+        out = json.loads(proc.stdout)
+        swarm_id = out["spawn"]["id"]
+        assert out["status"]["id"] == swarm_id
+        assert any("Focus on edge cases" in m["content"] for m in out["board"]["messages"])
+    else:
+        script = (
+            "import json; from lab import lab; "
+            f"r = lab.swarm_spawn([{_sample_member()!r}], title='Explore'); "
+            "print(json.dumps({'spawn': r}))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-S", "-c", script],
+            cwd=sup.service.work,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode == 0, proc.stderr
+        swarm_id = json.loads(proc.stdout)["spawn"]["id"]
+        assert sup.service.swarm_status(swarm_id)["id"] == swarm_id
+        sup.service.swarm_post(swarm_id, "Focus on edge cases")
+        board = sup.service.swarm_read_board(swarm_id)
+        assert any("Focus on edge cases" in m["content"] for m in board["messages"])
 
     prompt_text = sup.prompt()
     assert "Swarm workers and unread board updates:" in prompt_text
     assert swarm_id in prompt_text
 
 
-def test_restricted_swarm_call_allowlist_and_hard_blocks(tmp_path: Path) -> None:
-    sup = _make_supervisor(tmp_path)
-    service = sup.service
+def test_restricted_swarm_call_allowlist_and_hard_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    service = ResearchService.create(
+        tmp_path / "study",
+        "Original physical conjecture under study",
+        wall_seconds=600,
+        report_reserve_seconds=200,
+    )
+    (service.work / "calc.py").write_text(
+        "import json; open('out.json', 'w').write('{\"v\": 1}')\n"
+    )
     spawned = service.swarm_spawn([_sample_member("worker-a")], title="Isolated swarm")
     swarm_id = spawned["id"]
     member_id = spawned["members"][0]["id"]
@@ -227,13 +280,27 @@ def test_restricted_swarm_call_allowlist_and_hard_blocks(tmp_path: Path) -> None
         "swarm_retry",
         "swarm_import",
     )
-    for op in blocked:
-        rc, body = _invoke_cli(
-            service.root, "--swarm-call", op, {}, "--swarm-id", swarm_id, "--member", member_id
+    # Keep a real subprocess smoke test for blocked --swarm-call, then run remaining via main().
+    rc, body = _invoke_cli(
+        service.root, "--swarm-call", blocked[0], {}, "--swarm-id", swarm_id, "--member", member_id
+    )
+    assert rc == 1 and not body["ok"] and "not permitted" in body["error"]
+    for op in blocked[1:]:
+        rc, body = _invoke_cli_inproc(
+            monkeypatch,
+            capsys,
+            service.root,
+            "--swarm-call",
+            op,
+            {},
+            "--swarm-id",
+            swarm_id,
+            "--member",
+            member_id,
         )
         assert rc == 1 and not body["ok"] and "not permitted" in body["error"]
 
-    # Leader --call must also block internal _-prefixed parameters.
+    # Leader --call must also block internal _-prefixed parameters (real subprocess smoke).
     rc, body = _invoke_cli(
         service.root,
         "--call",
@@ -242,7 +309,7 @@ def test_restricted_swarm_call_allowlist_and_hard_blocks(tmp_path: Path) -> None
     )
     assert rc == 1 and not body["ok"]
 
-    # Allowlisted ops work with forced restrictions.
+    # Allowlisted ops work with forced restrictions (real subprocess smoke for note).
     rc, note_res = _invoke_cli(
         service.root,
         "--swarm-call",
@@ -256,7 +323,9 @@ def test_restricted_swarm_call_allowlist_and_hard_blocks(tmp_path: Path) -> None
     assert rc == 0 and note_res["ok"]
     assert note_res["result"]["author"] == f"swarm:{swarm_id}:worker-a"
 
-    rc, post_res = _invoke_cli(
+    rc, post_res = _invoke_cli_inproc(
+        monkeypatch,
+        capsys,
         service.root,
         "--swarm-call",
         "swarm_post",
@@ -271,7 +340,9 @@ def test_restricted_swarm_call_allowlist_and_hard_blocks(tmp_path: Path) -> None
     assert post_res["result"]["message"]["sender_role"] == "analyst"
 
     # Cross-swarm access is rejected.
-    rc, cross = _invoke_cli(
+    rc, cross = _invoke_cli_inproc(
+        monkeypatch,
+        capsys,
         service.root,
         "--swarm-call",
         "swarm_read_board",
@@ -284,6 +355,7 @@ def test_restricted_swarm_call_allowlist_and_hard_blocks(tmp_path: Path) -> None
     assert rc == 1 and not cross["ok"]
 
     # Swarm worker run snapshots from worker workspace & forces stage='exploration'.
+    monkeypatch.setattr(service, "_spawn_experiment", lambda record: None)
     with pytest.raises(PermissionError, match="committed claim"):
         service.dispatch_swarm_call(
             "run",
@@ -309,7 +381,9 @@ def test_wait_swarm_workers_uncapped_and_director_replan_gate(tmp_path: Path) ->
     for idx in range(72):
         wid = f"sw_{idx:03d}"
         status = ("queued", "running", "waiting_deps")[idx % 3]
-        put(workers_dir / f"{wid}.json", {"id": wid, "swarm_id": "swarm_1", "status": status})
+        (workers_dir / f"{wid}.json").write_text(
+            json.dumps({"id": wid, "swarm_id": "swarm_1", "status": status})
+        )
         ids.append(wid)
 
     # More than 64 swarm worker IDs must succeed with zero artificial cap.
@@ -402,8 +476,21 @@ def test_finalize_report_drains_swarms_and_helpers_before_draft_report(
 def test_close_campaign_blocks_pending_swarm_and_helper_workers(
     tmp_path: Path, kind: str, active_status: str
 ) -> None:
-    sup = _make_supervisor(tmp_path, director_enabled=True)
-    service = sup.service
+    service = ResearchService.create(
+        tmp_path / "study",
+        "Original physical conjecture under study",
+        wall_seconds=600,
+        report_reserve_seconds=200,
+    )
+    manifest = json.loads((service.root / "research.json").read_text())
+    manifest["director_policy"] = {
+        "enabled": True,
+        "interval_seconds": 300,
+        "review_seconds": None,
+        "unchanged_review_seconds": 900,
+    }
+    put(service.root / "research.json", manifest)
+    service = ResearchService(service.root)
     (service.work / "RESULTS.md").write_text("Unresolved findings with concrete next test.")
     report = service.assess_report()
     report.update(

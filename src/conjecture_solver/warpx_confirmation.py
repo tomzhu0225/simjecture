@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
 from statistics import median
@@ -10,7 +12,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from .adapters.base import JobState, NormalizedResult, SimulatorAdapter
+from .adapters.base import JobReference, JobState, NormalizedResult, RunPackage, SimulatorAdapter
 from .adapters.warpx import (
     WARPX_ADAPTER_VERSION,
     WarpXExecutionProfile,
@@ -24,11 +26,13 @@ from .adapters.warpx import (
 )
 from .control import CampaignControl
 from .ledger import SQLiteEventLedger, StoredEvent
-from .models import StrictModel
+from .models import ExperimentSpec, StrictModel
 from .outbox import (
+    ExternalOperation,
     InjectedOutboxCrash,
     JournaledSimulatorAdapter,
     OutboxCrashPoint,
+    create_intent,
 )
 
 
@@ -393,6 +397,18 @@ class WarpXConfirmationProjection:
         return state
 
 
+@dataclass(frozen=True)
+class _PendingMatrixPoint:
+    ordinal: int
+    resolution: WarpXConfirmationResolution
+    seed: int
+    experiment_id: str
+    run: RunPackage
+    idempotency_key: str
+    intent_id: str
+    existing_job: JobReference | None = None
+
+
 class WarpXConfirmationRunner:
     """Restart-safe execution of every point in a frozen qualified matrix."""
 
@@ -408,14 +424,19 @@ class WarpXConfirmationRunner:
         crash_at: WarpXConfirmationCrashPoint | None = None,
         crash_ordinal: int | None = None,
         outbox_crash_at: OutboxCrashPoint | None = None,
+        max_workers: int = 1,
     ) -> None:
         if design.qualification_hash != instrument.qualification_hash:
             raise ValueError("confirmation design names a different qualified instrument")
         if adapter.capabilities().adapter_name != instrument.adapter_name:
             raise ValueError("confirmation adapter does not match the registered instrument")
+        if max_workers < 1:
+            raise ValueError("max_workers must be positive")
         self.campaign_id = campaign_id
         self.ledger = ledger
         self.instrument = instrument
+        self._raw_adapter = adapter
+        self._outbox_crash_at = outbox_crash_at
         self.adapter = JournaledSimulatorAdapter(
             campaign_id=campaign_id,
             ledger=ledger,
@@ -426,6 +447,7 @@ class WarpXConfirmationRunner:
         self.control = control
         self.crash_at = crash_at
         self.crash_ordinal = crash_ordinal
+        self.max_workers = max_workers
 
     def _state(self) -> WarpXConfirmationProjection:
         return WarpXConfirmationProjection.replay(self.ledger.load(self.campaign_id))
@@ -460,25 +482,86 @@ class WarpXConfirmationRunner:
             f"qualified-warpx-confirmation:{failure.resolution_id}:{failure.seed}:failed",
         )
 
-    def run(self) -> WarpXConfirmationReport:
-        state = self._state()
-        if state.design is not None and state.design != self.design:
-            raise ValueError("campaign already contains a different WarpX confirmation design")
-        if state.report is not None:
-            return state.report
-        if state.design is None:
-            self._append(
-                "qualified_warpx_confirmation_started",
-                "warpx_confirmation",
-                self.instrument.id,
-                {
-                    "instrument_id": self.instrument.id,
-                    "design": self.design.model_dump(mode="json"),
-                },
-                "qualified-warpx-confirmation:started",
-            )
-        self._crash(WarpXConfirmationCrashPoint.AFTER_CONFIRMATION_STARTED)
+    def _build_experiment(
+        self,
+        resolution: WarpXConfirmationResolution,
+        seed: int,
+    ) -> ExperimentSpec:
+        numerical = WarpXNumericalConfig(
+            grid_cells=resolution.grid_cells,
+            electron_macroparticles_per_cell=(resolution.electron_macroparticles_per_cell),
+            ion_macroparticles_per_cell=16,
+            time_step_omega_pe=resolution.time_step_omega_pe,
+            final_time_omega_pe=20.0,
+            diagnostic_interval_steps=resolution.diagnostic_interval_steps,
+            random_seed=seed,
+        )
+        return build_warpx_experiment(
+            physical=self.design.physical,
+            numerical=numerical,
+            experiment_id=f"warpx_confirmation_{resolution.id}_seed_{seed}_v1",
+        )
 
+    def _commit_submitted_job(
+        self,
+        *,
+        ordinal: int,
+        resolution: WarpXConfirmationResolution,
+        seed: int,
+        experiment_id: str,
+        job: JobReference,
+    ) -> None:
+        status = self.adapter.monitor(job)
+        if status.state is not JobState.COMPLETED:
+            kind = (
+                WarpXAttemptFailureKind.NUMERICAL
+                if status.state is JobState.FAILED
+                else WarpXAttemptFailureKind.INFRASTRUCTURE
+            )
+            self._record_failure(
+                WarpXConfirmationFailure(
+                    ordinal=ordinal,
+                    seed=seed,
+                    resolution_id=resolution.id,
+                    experiment_id=experiment_id,
+                    external_job_id=job.job_id,
+                    kind=kind,
+                    detail=(
+                        f"scheduler state {status.state.value}: {status.detail or 'no detail'}"
+                    ),
+                )
+            )
+            return
+        try:
+            normalized = self.adapter.normalize(self.adapter.retrieve(job))
+        except Exception as error:
+            self._record_failure(
+                WarpXConfirmationFailure(
+                    ordinal=ordinal,
+                    seed=seed,
+                    resolution_id=resolution.id,
+                    experiment_id=experiment_id,
+                    external_job_id=job.job_id,
+                    kind=WarpXAttemptFailureKind.VALIDITY,
+                    detail=f"{type(error).__name__}: {error}",
+                )
+            )
+            return
+        self._crash(WarpXConfirmationCrashPoint.AFTER_RESULT_RETRIEVED, ordinal)
+        attempt_report = build_warpx_confirmation_report(
+            design=self.design,
+            qualification=self.instrument.qualification,
+            results=(normalized,),
+        ).attempts[0]
+        self._append(
+            "qualified_warpx_confirmation_attempt_completed",
+            "warpx_confirmation_attempt",
+            experiment_id,
+            {"attempt": attempt_report.model_dump(mode="json")},
+            f"qualified-warpx-confirmation:{resolution.id}:{seed}:completed",
+        )
+
+    def _run_sequential(self) -> None:
         ordinal = 0
         for resolution in self.design.resolutions:
             for seed in self.design.seeds:
@@ -490,20 +573,7 @@ class WarpXConfirmationRunner:
                     continue
                 if self.control is not None:
                     self.control.require_processing_authority()
-                numerical = WarpXNumericalConfig(
-                    grid_cells=resolution.grid_cells,
-                    electron_macroparticles_per_cell=(resolution.electron_macroparticles_per_cell),
-                    ion_macroparticles_per_cell=16,
-                    time_step_omega_pe=resolution.time_step_omega_pe,
-                    final_time_omega_pe=20.0,
-                    diagnostic_interval_steps=resolution.diagnostic_interval_steps,
-                    random_seed=seed,
-                )
-                experiment = build_warpx_experiment(
-                    physical=self.design.physical,
-                    numerical=numerical,
-                    experiment_id=(f"warpx_confirmation_{resolution.id}_seed_{seed}_v1"),
-                )
+                experiment = self._build_experiment(resolution, seed)
                 validation = self.adapter.validate(experiment)
                 if not validation.valid:
                     raise ValueError("; ".join(validation.errors))
@@ -532,65 +602,197 @@ class WarpXConfirmationRunner:
                     )
                     continue
                 self._crash(WarpXConfirmationCrashPoint.AFTER_JOB_RECEIPT, ordinal)
-                status = self.adapter.monitor(job)
-                if status.state is not JobState.COMPLETED:
-                    kind = (
-                        WarpXAttemptFailureKind.NUMERICAL
-                        if status.state is JobState.FAILED
-                        else WarpXAttemptFailureKind.INFRASTRUCTURE
-                    )
-                    self._record_failure(
-                        WarpXConfirmationFailure(
-                            ordinal=ordinal,
-                            seed=seed,
-                            resolution_id=resolution.id,
-                            experiment_id=experiment.id,
-                            external_job_id=job.job_id,
-                            kind=kind,
-                            detail=(
-                                f"scheduler state {status.state.value}: "
-                                f"{status.detail or 'no detail'}"
-                            ),
-                        )
-                    )
-                else:
-                    try:
-                        normalized = self.adapter.normalize(self.adapter.retrieve(job))
-                    except Exception as error:
-                        self._record_failure(
-                            WarpXConfirmationFailure(
-                                ordinal=ordinal,
-                                seed=seed,
-                                resolution_id=resolution.id,
-                                experiment_id=experiment.id,
-                                external_job_id=job.job_id,
-                                kind=WarpXAttemptFailureKind.VALIDITY,
-                                detail=f"{type(error).__name__}: {error}",
-                            )
-                        )
-                    else:
-                        self._crash(
-                            WarpXConfirmationCrashPoint.AFTER_RESULT_RETRIEVED,
-                            ordinal,
-                        )
-                        attempt_report = build_warpx_confirmation_report(
-                            design=self.design,
-                            qualification=self.instrument.qualification,
-                            results=(normalized,),
-                        ).attempts[0]
-                        self._append(
-                            "qualified_warpx_confirmation_attempt_completed",
-                            "warpx_confirmation_attempt",
-                            experiment.id,
-                            {"attempt": attempt_report.model_dump(mode="json")},
-                            (f"qualified-warpx-confirmation:{resolution.id}:{seed}:completed"),
-                        )
+                self._commit_submitted_job(
+                    ordinal=ordinal,
+                    resolution=resolution,
+                    seed=seed,
+                    experiment_id=experiment.id,
+                    job=job,
+                )
                 self._crash(
                     WarpXConfirmationCrashPoint.AFTER_MATRIX_POINT_COMMITTED,
                     ordinal,
                 )
                 if self.control is not None:
                     self.control.require_processing_authority()
+
+    def _prepare_parallel_phase_a(self) -> list[_PendingMatrixPoint]:
+        state = self._state()
+        assert state.attempts is not None and state.failures is not None
+        compiled: list[tuple[int, WarpXConfirmationResolution, int, str, RunPackage, str]] = []
+        ordinal = 0
+        for resolution in self.design.resolutions:
+            for seed in self.design.seeds:
+                ordinal += 1
+                key = (seed, resolution.id)
+                if key in state.attempts or key in state.failures:
+                    continue
+                experiment = self._build_experiment(resolution, seed)
+                validation = self.adapter.validate(experiment)
+                if not validation.valid:
+                    raise ValueError("; ".join(validation.errors))
+                run = self.adapter.compile_input(experiment)
+                compiled.append(
+                    (ordinal, resolution, seed, experiment.id, run, f"{experiment.id}:submit")
+                )
+        if not compiled:
+            return []
+
+        adapter_name = self._raw_adapter.capabilities().adapter_name
+        pending: list[_PendingMatrixPoint] = []
+        for ordinal, resolution, seed, experiment_id, run, idempotency_key in compiled:
+            intent = create_intent(
+                campaign_id=self.campaign_id,
+                operation=ExternalOperation.SIMULATOR_SUBMISSION,
+                logical_action_id=run.experiment_id,
+                idempotency_key=idempotency_key,
+                payload={
+                    "run": run.model_dump(mode="json"),
+                    "adapter": adapter_name,
+                },
+                external_idempotency_supported=True,
+            )
+            intent_state = self.adapter.outbox.register(intent)
+            if intent_state.receipt is not None:
+                existing_job = JobReference.model_validate(intent_state.receipt.response["job"])
+                pending.append(
+                    _PendingMatrixPoint(
+                        ordinal=ordinal,
+                        resolution=resolution,
+                        seed=seed,
+                        experiment_id=experiment_id,
+                        run=run,
+                        idempotency_key=idempotency_key,
+                        intent_id=intent.id,
+                        existing_job=existing_job,
+                    )
+                )
+                continue
+            if intent_state.active_attempt is not None:
+                self.adapter.outbox.interrupt_active(
+                    intent.id,
+                    "controller restarted before the scheduler receipt committed; "
+                    "redispatch will use the same external idempotency key",
+                )
+            self.adapter.outbox.begin(intent.id)
+            pending.append(
+                _PendingMatrixPoint(
+                    ordinal=ordinal,
+                    resolution=resolution,
+                    seed=seed,
+                    experiment_id=experiment_id,
+                    run=run,
+                    idempotency_key=idempotency_key,
+                    intent_id=intent.id,
+                )
+            )
+        return pending
+
+    def _run_parallel(self) -> None:
+        pending = self._prepare_parallel_phase_a()
+        if not pending:
+            return
+
+        to_dispatch = [item for item in pending if item.existing_job is None]
+        dispatched: dict[int, tuple[JobReference | None, Exception | None]] = {}
+        if to_dispatch:
+            dispatch_order = sorted(
+                to_dispatch,
+                key=lambda item: (
+                    -(item.resolution.grid_cells / item.resolution.time_step_omega_pe),
+                    item.ordinal,
+                ),
+            )
+
+            def _submit_only(
+                item: _PendingMatrixPoint,
+            ) -> tuple[int, JobReference | None, Exception | None]:
+                try:
+                    job = self._raw_adapter.submit(
+                        item.run,
+                        idempotency_key=item.idempotency_key,
+                    )
+                except Exception as error:
+                    return item.ordinal, None, error
+                return item.ordinal, job, None
+
+            previous_omp = os.environ.get("OMP_NUM_THREADS")
+            os.environ["OMP_NUM_THREADS"] = "1"
+            try:
+                with ThreadPoolExecutor(
+                    max_workers=min(self.max_workers, len(dispatch_order))
+                ) as pool:
+                    futures = [pool.submit(_submit_only, item) for item in dispatch_order]
+                    for future in futures:
+                        item_ordinal, job, error = future.result()
+                        dispatched[item_ordinal] = (job, error)
+            finally:
+                if previous_omp is None:
+                    os.environ.pop("OMP_NUM_THREADS", None)
+                else:
+                    os.environ["OMP_NUM_THREADS"] = previous_omp
+
+        for item in pending:
+            if item.existing_job is not None:
+                job = item.existing_job
+            else:
+                submitted_job, submit_error = dispatched[item.ordinal]
+                if submit_error is not None:
+                    detail = f"{type(submit_error).__name__}: {submit_error}"
+                    self.adapter.outbox.fail(item.intent_id, detail)
+                    self._record_failure(
+                        WarpXConfirmationFailure(
+                            ordinal=item.ordinal,
+                            seed=item.seed,
+                            resolution_id=item.resolution.id,
+                            experiment_id=item.experiment_id,
+                            kind=WarpXAttemptFailureKind.INFRASTRUCTURE,
+                            detail=detail,
+                        )
+                    )
+                    continue
+                assert submitted_job is not None
+                receipt = self.adapter.outbox.succeed(
+                    item.intent_id,
+                    response={"job": submitted_job.model_dump(mode="json")},
+                    external_id=submitted_job.job_id,
+                )
+                job = JobReference.model_validate(receipt.response["job"])
+            self._commit_submitted_job(
+                ordinal=item.ordinal,
+                resolution=item.resolution,
+                seed=item.seed,
+                experiment_id=item.experiment_id,
+                job=job,
+            )
+
+    def run(self) -> WarpXConfirmationReport:
+        state = self._state()
+        if state.design is not None and state.design != self.design:
+            raise ValueError("campaign already contains a different WarpX confirmation design")
+        if state.report is not None:
+            return state.report
+        if state.design is None:
+            self._append(
+                "qualified_warpx_confirmation_started",
+                "warpx_confirmation",
+                self.instrument.id,
+                {
+                    "instrument_id": self.instrument.id,
+                    "design": self.design.model_dump(mode="json"),
+                },
+                "qualified-warpx-confirmation:started",
+            )
+        self._crash(WarpXConfirmationCrashPoint.AFTER_CONFIRMATION_STARTED)
+        if (
+            self.max_workers > 1
+            and self.crash_at is None
+            and self._outbox_crash_at is None
+            and self.control is None
+        ):
+            self._run_parallel()
+        else:
+            self._run_sequential()
 
         state = self._state()
         assert state.attempts is not None and state.failures is not None

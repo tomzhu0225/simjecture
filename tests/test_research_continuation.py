@@ -40,7 +40,12 @@ def test_operator_budget_is_live_atomic_and_separate_from_agent_requests(tmp_pat
     assert service.manifest["created_at"] == original["created_at"]
     from conjecture_solver.web.application import SimjectureWebApplication, WebApplicationError
 
-    app = SimjectureWebApplication(initial_run=service.root, allow_mutations=False)
+    app = SimjectureWebApplication(
+        initial_run=service.root,
+        runs_root=tmp_path / "runs",
+        scan_roots=(tmp_path,),
+        allow_mutations=False,
+    )
     with pytest.raises(WebApplicationError, match="read-only"):
         app.extend_study(app.initial_campaign, dict(hours=1, request_key="read-only"))
     assert budget_status(service.root)["revision"] == 1
@@ -263,11 +268,15 @@ def test_read_only_web_blocks_steering_and_continuation(tmp_path):
 
     parent = ResearchService.create(tmp_path / "parent", "Q")
     app = SimjectureWebApplication(
-        initial_run=parent.root, runs_root=tmp_path / "runs", allow_mutations=False
+        initial_run=parent.root,
+        runs_root=tmp_path / "runs",
+        scan_roots=(tmp_path,),
+        allow_mutations=False,
     )
     token = app.registry.register(parent.root)
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = create_server(app, port=0, background_maintenance=False)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}") as client:
             boot = client.get("/api/workspace/bootstrap").json()
@@ -283,3 +292,4 @@ def test_read_only_web_blocks_steering_and_continuation(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+        thread.join(timeout=5)

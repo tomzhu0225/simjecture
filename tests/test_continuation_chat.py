@@ -1,8 +1,11 @@
 """Agent-prepared continuations retain lineage across actual tool-calling chat turns."""
 
+import importlib.util
 import json
 import os
-import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,18 +14,133 @@ import pytest
 from conjecture_solver.research_continuation import MAX_FILE, InvalidInheritedFiles
 from conjecture_solver.research_service import ResearchService, put
 from conjecture_solver.web.application import SimjectureWebApplication
-from tests.test_workspace import connect, wait_for
-from tests.test_workspace import provider as protocol_provider
+
+
+def _wait_for(fn, seconds: float = 30.0):
+    deadline = time.monotonic() + seconds
+    delay = 0.01
+    while time.monotonic() < deadline:
+        result = fn()
+        if result:
+            return result
+        time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+        delay = min(delay * 2.0, 0.1)
+    raise AssertionError("Operation did not finish within its test deadline")
+
+
+def _connect(workspace, url):
+    workspace.save_settings(
+        dict(backend="builtin", base_url=url, model="fixture-model", api_key="test-secret")
+    )
+
+
+@pytest.fixture(scope="module")
+def _provider_server():
+    """Continuation-specific deterministic OpenAI peer (draft_study -> final_answer)."""
+    if importlib.util.find_spec("smolagents") is None:
+        pytest.skip("smolagents is not installed")
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            self.respond({"data": [{"id": "fixture-model"}]})
+
+        def do_POST(self):  # noqa: N802
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append(request)
+            tools = {t["function"]["name"] for t in request.get("tools", [])}
+            messages = request["messages"]
+            task_indices = [
+                i
+                for i, m in enumerate(messages)
+                if "CURRENT USER REQUEST:" in json.dumps(m.get("content", ""))
+            ]
+            current = messages[task_indices[-1] :] if task_indices else messages
+            calls = [
+                m
+                for m in current
+                if m.get("role") == "assistant"
+                and (m.get("tool_calls") or "Calling tools:" in json.dumps(m))
+            ]
+            if "connection_check" in tools:
+                name, args = "connection_check", {"value": "connected"}
+            elif "draft_study" in tools and len(calls) == 0:
+                name, args = (
+                    "draft_study",
+                    dict(
+                        question="Euler preserves positivity for every positive time step.",
+                        success_criteria="A recorded step with h=2 gives y1=-1 from y0=1.",
+                        constraints="Ordinary Python. A negative result is valid.",
+                        hours=0.05,
+                        completion_policy="answer",
+                    ),
+                )
+            else:
+                name, args = (
+                    "final_answer",
+                    {"answer": "The editable continuation study brief is ready."},
+                )
+            body = dict(
+                id="tool",
+                object="chat.completion",
+                model="fixture-model",
+                choices=[
+                    dict(
+                        index=0,
+                        finish_reason="tool_calls",
+                        message=dict(
+                            role="assistant",
+                            content=None,
+                            tool_calls=[
+                                dict(
+                                    id=f"call-{len(calls)}",
+                                    type="function",
+                                    function=dict(name=name, arguments=json.dumps(args)),
+                                )
+                            ],
+                        ),
+                    )
+                ],
+                usage=dict(prompt_tokens=10, completion_tokens=10, total_tokens=20),
+            )
+            self.respond(body)
+
+        def respond(self, value, status=200):
+            body = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", requests
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
 
 
 @pytest.fixture
-def provider():
-    yield from protocol_provider.__wrapped__()
+def provider(_provider_server):
+    url, requests = _provider_server
+    requests.clear()
+    try:
+        yield url, requests
+    finally:
+        requests.clear()
 
 
 def test_agent_prepares_continuation_without_launch_and_preserves_parent(tmp_path, provider):
     app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
-    connect(app.workspace, provider[0])
+    _connect(app.workspace, provider[0])
     parent = ResearchService.create(tmp_path / "parent", "Investigate energy conversion")
     parent.freeze_protocol("Measure boundary flux independently.")
     (parent.work / "calculation.py").write_text("print(1)\n")
@@ -43,11 +161,16 @@ def test_agent_prepares_continuation_without_launch_and_preserves_parent(tmp_pat
     )
     assert result["view"] == "interactive"
     identifier = result["project"]
-    project = wait_for(
-        lambda: (
-            (p if not p["running"] else None) if (p := app.workspace.project(identifier)) else None
+    try:
+        project = _wait_for(
+            lambda: (
+                (p if not p["running"] else None)
+                if (p := app.workspace.project(identifier))
+                else None
+            )
         )
-    )
+    finally:
+        app.workspace.stop(identifier)
     assert project["brief"]  # Generated by the real draft_study tool, not prepare_continuation.
     assert project["brief"]["capability_directory"] == parent.manifest["capabilities"]
     assert not project["studies"]
@@ -63,11 +186,16 @@ def test_agent_prepares_continuation_without_launch_and_preserves_parent(tmp_pat
     assert "Worker notes are unreviewed" in context["authority"]
     # Further conversation preserves the parent context through resumed sessions.
     app.workspace.send(identifier, {"message": "Refine the plan using axial structure."})
-    project = wait_for(
-        lambda: (
-            (p if not p["running"] else None) if (p := app.workspace.project(identifier)) else None
+    try:
+        project = _wait_for(
+            lambda: (
+                (p if not p["running"] else None)
+                if (p := app.workspace.project(identifier))
+                else None
+            )
         )
-    )
+    finally:
+        app.workspace.stop(identifier)
     assert project["continuation_draft"]["parent"] == str(parent.root)
     prompts = [
         p.read_text() for p in app.workspace.directory(identifier).glob("turns/*/prompt.txt")
@@ -88,7 +216,7 @@ def test_agent_prepares_continuation_without_launch_and_preserves_parent(tmp_pat
 
 def test_direct_draft_can_be_discussed_with_agent(tmp_path, provider):
     app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
-    connect(app.workspace, provider[0])
+    _connect(app.workspace, provider[0])
     parent = ResearchService.create(tmp_path / "parent", "Q")
     token = app.registry.register(parent.root)
     result = app.workspace.prepare_continuation(
@@ -96,11 +224,16 @@ def test_direct_draft_can_be_discussed_with_agent(tmp_path, provider):
     )
     identifier = result["project"]
     app.workspace.prepare(identifier, {"approach": "continuation"})
-    project = wait_for(
-        lambda: (
-            (p if not p["running"] else None) if (p := app.workspace.project(identifier)) else None
+    try:
+        project = _wait_for(
+            lambda: (
+                (p if not p["running"] else None)
+                if (p := app.workspace.project(identifier))
+                else None
+            )
         )
-    )
+    finally:
+        app.workspace.stop(identifier)
     assert project["brief"] and not project["studies"]
     assert project["continuation_draft"]["guidance"] == "Resolve 3D effects"
 
@@ -127,19 +260,21 @@ def test_native_continuation_keeps_revised_brief_when_an_inherited_file_is_too_l
     }
     binary = tmp_path / "codex"
     binary.write_text(
-        f"#!{sys.executable}\n"
-        "import json\nfrom pathlib import Path\n"
-        f"Path('STUDY_BRIEF.json').write_text({json.dumps(new_brief)!r})\n"
-        "print(json.dumps({'type': 'item.completed', 'item': "
-        "{'type': 'agent_message', 'text': 'I drafted the two-obstacle study.'}}))\n"
-        "print(json.dumps({'type': 'turn.completed', 'usage': "
-        "{'input_tokens': 1, 'output_tokens': 1}}))\n"
+        "#!/bin/sh\n"
+        f"cat <<'EOF' > STUDY_BRIEF.json\n{json.dumps(new_brief)}\nEOF\n"
+        'printf \'{"type": "item.completed", "item": '
+        '{"type": "agent_message", "text": "I drafted the two-obstacle study."}}\\n\'\n'
+        'printf \'{"type": "turn.completed", "usage": '
+        '{"input_tokens": 1, "output_tokens": 1}}\\n\'\n'
     )
     binary.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     app.workspace.select_agent(project_id, {"backend": "codex", "model": "fixture"})
     app.workspace.send(project_id, {"message": "Revise this brief for two obstacles."})
-    wait_for(lambda: not app.workspace.project(project_id)["running"])
+    try:
+        _wait_for(lambda: not app.workspace.project(project_id)["running"])
+    finally:
+        app.workspace.stop(project_id)
     project = app.workspace.project(project_id)
     assert project["brief"]["question"] == new_brief["question"]
     assert project["brief"]["success_criteria"] == new_brief["success_criteria"][0]
@@ -171,19 +306,21 @@ def test_native_non_continuation_saves_brief_without_inherited_files(tmp_path, m
     }
     binary = tmp_path / "codex"
     binary.write_text(
-        f"#!{sys.executable}\n"
-        "import json\nfrom pathlib import Path\n"
-        f"Path('STUDY_BRIEF.json').write_text({json.dumps(new_brief)!r})\n"
-        "print(json.dumps({'type': 'item.completed', 'item': "
-        "{'type': 'agent_message', 'text': 'Prepared the brief.'}}))\n"
-        "print(json.dumps({'type': 'turn.completed', 'usage': "
-        "{'input_tokens': 1, 'output_tokens': 1}}))\n"
+        "#!/bin/sh\n"
+        f"cat <<'EOF' > STUDY_BRIEF.json\n{json.dumps(new_brief)}\nEOF\n"
+        'printf \'{"type": "item.completed", "item": '
+        '{"type": "agent_message", "text": "Prepared the brief."}}\\n\'\n'
+        'printf \'{"type": "turn.completed", "usage": '
+        '{"input_tokens": 1, "output_tokens": 1}}\\n\'\n'
     )
     binary.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     app.workspace.select_agent(project_id, {"backend": "codex", "model": "fixture"})
     app.workspace.send(project_id, {"message": "Prepare a study brief."})
-    wait_for(lambda: not app.workspace.project(project_id)["running"])
+    try:
+        _wait_for(lambda: not app.workspace.project(project_id)["running"])
+    finally:
+        app.workspace.stop(project_id)
     project = app.workspace.project(project_id)
     assert project["brief"]["question"] == new_brief["question"]
     answer = project["messages"][-1]["content"]

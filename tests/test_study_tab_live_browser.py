@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import socket
-import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,64 +12,98 @@ from urllib.parse import urlencode
 import pytest
 
 from conjecture_solver.research_continuation import deliver, steering, submit
-from conjecture_solver.research_service import ResearchService, put
+from conjecture_solver.research_service import ResearchService
 from conjecture_solver.swarm_core import append_board
 from conjecture_solver.web.application import SimjectureWebApplication
 from conjecture_solver.web.server import create_server
 from conjecture_solver.web.workspace import load
+from tests.conftest import serve_asgi, serve_http
+
+_CACHED_WORKSPACE_EXECUTION: dict | None = None
+_CACHED_WORKSPACE_CATALOGUE: list[dict] | None = None
+_CACHED_WORKSPACE_MACHINES: dict | None = None
 
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _reuse_workspace_probes(app: SimjectureWebApplication, monkeypatch) -> None:
+    """Reuse one genuine execution probe, catalogue & machine list across study-tab UI tests."""
+    global _CACHED_WORKSPACE_EXECUTION, _CACHED_WORKSPACE_CATALOGUE, _CACHED_WORKSPACE_MACHINES
+    if _CACHED_WORKSPACE_EXECUTION is None:
+        _CACHED_WORKSPACE_EXECUTION = dict(app.workspace.execution)
+    else:
+        app.workspace.execution = dict(_CACHED_WORKSPACE_EXECUTION)
+    if _CACHED_WORKSPACE_CATALOGUE is None:
+        _CACHED_WORKSPACE_CATALOGUE = list(app.workspace.catalogue())
+    cached_catalogue = _CACHED_WORKSPACE_CATALOGUE
+    monkeypatch.setattr(app.workspace, "catalogue", lambda: cached_catalogue)
+    if _CACHED_WORKSPACE_MACHINES is None:
+        _CACHED_WORKSPACE_MACHINES = dict(app.workspace.machines())
+    cached_machines = _CACHED_WORKSPACE_MACHINES
+    monkeypatch.setattr(app.workspace, "machines", lambda: cached_machines)
+
+
 @contextmanager
-def serve(app: SimjectureWebApplication):
-    server = create_server(app, port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+def _serve_swappable(app: SimjectureWebApplication):
+    """Serve a local app whose server.application can be swapped within one test."""
+    import threading
+
+    server = create_server(app, port=0, background_maintenance=False)
+    ready = threading.Event()
+
+    def _run() -> None:
+        ready.set()
+        server.serve_forever(poll_interval=0.01)
+
+    thread = threading.Thread(target=_run, daemon=True)
     thread.start()
+    ready.wait(timeout=5.0)
     try:
-        yield f"http://127.0.0.1:{server.server_port}"
+        yield f"http://127.0.0.1:{server.server_port}", server
     finally:
         server.shutdown()
         server.server_close()
-        thread.join(timeout=5)
+        thread.join(timeout=5.0)
 
 
-@pytest.fixture(scope="module")
-def chromium_browser():
-    playwright = pytest.importorskip("playwright.sync_api")
-    with playwright.sync_playwright() as runtime:
-        executable = Path(runtime.chromium.executable_path)
-        if not executable.is_file():
-            pytest.skip(f"Playwright Chromium executable is not installed: {executable}")
-        browser = runtime.chromium.launch(headless=True)
+@contextmanager
+def _served_page(
+    app: SimjectureWebApplication,
+    make_context,
+    *,
+    poll_ms: int | None = None,
+):
+    """Serve app first, then open an isolated page so context closes before server shutdown."""
+    from playwright.sync_api import expect
+
+    with serve_http(app, background_maintenance=False) as base:
+        context = make_context(viewport={"width": 1440, "height": 1000})
+        errors: list[str] = []
+        context.on("page", lambda p: p.on("pageerror", lambda err: errors.append(str(err))))
+        if poll_ms is not None:
+            context.add_init_script(f"globalThis.__SIMJECTURE_TEST_POLL_MS__ = {int(poll_ms)};")
+        page = context.new_page()
         try:
-            yield browser
+            yield base, page, expect
+            assert not errors, f"Uncaught page errors: {errors}"
         finally:
-            browser.close()
-
-
-@pytest.fixture
-def page_expect(chromium_browser):
-    context = chromium_browser.new_context(viewport={"width": 1440, "height": 1000})
-    errors: list[str] = []
-    context.on("page", lambda p: p.on("pageerror", lambda err: errors.append(str(err))))
-    page = context.new_page()
-    try:
-        yield page, pytest.importorskip("playwright.sync_api").expect
-        assert not errors, f"Uncaught page errors: {errors}"
-    finally:
-        context.close()
+            context.close()
 
 
 @pytest.fixture
 def hosted_site(tmp_path):
-    uvicorn = pytest.importorskip("uvicorn")
     from conjecture_solver.public import server as public_server
 
-    (tmp_path / "hosted").mkdir(exist_ok=True)
-    (tmp_path / "hosted/provider.json").write_text(
+    hosted_root = tmp_path / "hosted"
+    hosted_root.mkdir(exist_ok=True)
+    (hosted_root / "provider.json").write_text(
         json.dumps(
             {
                 "api_key": "hosted-test-key",
@@ -81,23 +113,9 @@ def hosted_site(tmp_path):
             }
         )
     )
-    app = public_server.create_app(tmp_path / "hosted", dispatch=False, secure_cookies=False)
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
-    thread.start()
-    try:
-        deadline = time.monotonic() + 10
-        while not server.started and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert server.started
+    app = public_server.create_app(hosted_root, dispatch=False, secure_cookies=False)
+    with serve_asgi(app) as origin:
         yield origin, app
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        listener.close()
 
 
 def _make_35_worker_swarm_1_plus_34(swarm_id: str = "swarm_study_35") -> dict:
@@ -204,18 +222,12 @@ def _make_35_worker_swarm_1_plus_34(swarm_id: str = "swarm_study_35") -> dict:
     }
 
 
-def _create_owned_rich_study(
-    tmp_path: Path, monkeypatch, *, allow_mutations: bool = True
+def _add_owned_rich_study(
+    app: SimjectureWebApplication,
+    *,
+    name: str = "Live study tab E2E conversation",
 ) -> tuple[SimjectureWebApplication, str, str, ResearchService]:
-    app = SimjectureWebApplication(
-        runs_root=tmp_path / "runs",
-        scan_roots=(tmp_path,),
-        allow_mutations=allow_mutations,
-    )
-    monkeypatch.setattr(
-        app.workspace, "default_agent", lambda: {"backend": "builtin", "model": "fixture"}
-    )
-    project = app.workspace.create({"name": "Live study tab E2E conversation"})
+    project = app.workspace.create({"name": name})
     directory = app.workspace.directory(project["id"])
     now = time.time()
     base_ts = now - 600.0
@@ -224,7 +236,7 @@ def _create_owned_rich_study(
         "Verify live study console observability and steering",
         wall_seconds=7200,
     )
-    put(
+    _write_json(
         service.root / "research.json",
         service.manifest
         | {
@@ -235,7 +247,7 @@ def _create_owned_rich_study(
         },
     )
     (service.root / "supervisor").mkdir(exist_ok=True)
-    put(
+    _write_json(
         service.root / "supervisor/state.json",
         {
             "status": "running",
@@ -264,7 +276,7 @@ def _create_owned_rich_study(
     exp1_ws.mkdir(parents=True, exist_ok=True)
     res_bytes = json.dumps({"max_error": 0.0014}).encode("utf-8")
     (exp1_ws / "result.json").write_bytes(res_bytes)
-    put(
+    _write_json(
         service.root / "experiments/exp_001.json",
         {
             "id": "exp_001",
@@ -294,7 +306,7 @@ def _create_owned_rich_study(
     exp2_dir = service.root / "experiments/exp_002"
     (exp2_dir / "workspace").mkdir(parents=True, exist_ok=True)
     (exp2_dir / "stdout.log").write_text("LIVE STDOUT: step=42 residual=0.0008\n", encoding="utf-8")
-    put(
+    _write_json(
         service.root / "experiments/exp_002.json",
         {
             "id": "exp_002",
@@ -315,6 +327,21 @@ def _create_owned_rich_study(
     return _attach_director_swarm_and_guidance(app, project["id"], directory, service, base_ts)
 
 
+def _create_owned_rich_study(
+    tmp_path: Path, monkeypatch, *, allow_mutations: bool = True
+) -> tuple[SimjectureWebApplication, str, str, ResearchService]:
+    app = SimjectureWebApplication(
+        runs_root=tmp_path / "runs",
+        scan_roots=(tmp_path,),
+        allow_mutations=allow_mutations,
+    )
+    monkeypatch.setattr(
+        app.workspace, "default_agent", lambda: {"backend": "builtin", "model": "fixture"}
+    )
+    _reuse_workspace_probes(app, monkeypatch)
+    return _add_owned_rich_study(app)
+
+
 def _attach_director_swarm_and_guidance(
     app: SimjectureWebApplication,
     project_id: str,
@@ -326,7 +353,7 @@ def _attach_director_swarm_and_guidance(
     swarm_id = "swarm_live_browser"
     swarm_dir = root / "swarms" / swarm_id
     swarm_dir.mkdir(parents=True, exist_ok=True)
-    put(
+    _write_json(
         swarm_dir / "swarm.json",
         {
             "id": swarm_id,
@@ -341,7 +368,7 @@ def _attach_director_swarm_and_guidance(
         },
     )
     (root / "swarm_workers").mkdir(exist_ok=True)
-    put(
+    _write_json(
         root / "swarm_workers/sw_worker_1.json",
         {
             "id": "sw_worker_1",
@@ -368,7 +395,7 @@ def _attach_director_swarm_and_guidance(
         kind="finding",
     )
     (root / "director").mkdir(exist_ok=True)
-    put(
+    _write_json(
         root / "director/dir_001.json",
         {
             "id": "dir_001",
@@ -386,7 +413,7 @@ def _attach_director_swarm_and_guidance(
         },
     )
     (root / "director-acks").mkdir(exist_ok=True)
-    put(
+    _write_json(
         root / "director-acks/dir_001.json",
         {
             "id": "dir_001",
@@ -397,7 +424,7 @@ def _attach_director_swarm_and_guidance(
         },
     )
     (root / "swarm_imports").mkdir(exist_ok=True)
-    put(
+    _write_json(
         root / "swarm_imports/imp_001.json",
         {
             "id": "imp_001",
@@ -428,7 +455,7 @@ def _attach_director_swarm_and_guidance(
         "path": str(root),
         "question": service.manifest["hypothesis"],
     }
-    put(
+    _write_json(
         directory / "project.json",
         load(directory / "project.json") | {"studies": [study_entry], "brief_launched": campaign},
     )
@@ -439,7 +466,7 @@ def _study_route(project_id: str, campaign: str, view: str = "autonomous") -> st
     return "/workspace#" + urlencode({"project": project_id, "study": campaign, "view": view})
 
 
-def test_study_tab_context_aware_right_bar_and_status_header(tmp_path, monkeypatch, page_expect):
+def test_study_tab_context_aware_right_bar_and_status_header(tmp_path, monkeypatch, make_context):
     app, project_id, campaign, _service = _create_owned_rich_study(tmp_path, monkeypatch)
     # Seed a workspace file and second study so Files browser and Study selector are verified.
     directory = app.workspace.directory(project_id)
@@ -460,9 +487,8 @@ def test_study_tab_context_aware_right_bar_and_status_header(tmp_path, monkeypat
             "question": second_svc.manifest["hypothesis"],
         }
     )
-    put(directory / "project.json", proj_record)
+    _write_json(directory / "project.json", proj_record)
 
-    page, expect = page_expect
     swarm_35 = _make_35_worker_swarm_1_plus_34()
 
     def enrich_study_controls(route):
@@ -488,10 +514,13 @@ def test_study_tab_context_aware_right_bar_and_status_header(tmp_path, monkeypat
             }
         route.fulfill(json=body)
 
-    page.route("**/api/workspace/study?*", enrich_study_controls)
-    with serve(app) as base:
+    with _served_page(app, make_context) as (base, page, expect):
+        page.route("**/api/workspace/study?*", enrich_study_controls)
         # Start in Interactive mode: zero #study-navigation/#study-inspector-pane, Study tab hidden
-        page.goto(base + _study_route(project_id, campaign, view="interactive"))
+        page.goto(
+            base + _study_route(project_id, campaign, view="interactive"),
+            wait_until="domcontentloaded",
+        )
         expect(page.locator("#study-navigation")).to_have_count(0)
         expect(page.locator("#study-inspector-pane")).to_have_count(0)
         expect(page.locator("#study-files-slot")).to_have_count(0)
@@ -665,19 +694,18 @@ def test_study_tab_context_aware_right_bar_and_status_header(tmp_path, monkeypat
 
 
 def test_study_tab_chronological_packs_cross_pane_console_and_evidence(
-    tmp_path, monkeypatch, page_expect
+    tmp_path, monkeypatch, make_context
 ):
     app, project_id, campaign, _service = _create_owned_rich_study(tmp_path, monkeypatch)
-    page, expect = page_expect
     console_requests: list[str] = []
 
     def track_console(route):
         console_requests.append(route.request.url)
         route.continue_()
 
-    page.route("**/api/workspace/study-experiment?*", track_console)
-    with serve(app) as base:
-        page.goto(base + _study_route(project_id, campaign))
+    with _served_page(app, make_context) as (base, page, expect):
+        page.route("**/api/workspace/study-experiment?*", track_console)
+        page.goto(base + _study_route(project_id, campaign), wait_until="domcontentloaded")
         center = page.locator(f"#study-{campaign} .study-live-center")
         expect(center).to_be_visible(timeout=8000)
         expect(page.locator("#study-inspector-pane")).to_have_count(0)
@@ -788,9 +816,10 @@ def test_study_tab_chronological_packs_cross_pane_console_and_evidence(
         expect(page.locator("#project-files")).to_be_visible()
 
 
-def test_study_tab_embedded_35_worker_swarm_panel_and_controls(tmp_path, monkeypatch, page_expect):
+def test_study_tab_embedded_35_worker_swarm_panel_and_controls(
+    tmp_path, monkeypatch, make_context
+):
     app, project_id, campaign, _service = _create_owned_rich_study(tmp_path, monkeypatch)
-    page, expect = page_expect
     swarm_35 = _make_35_worker_swarm_1_plus_34()
     control_calls: list[dict] = []
 
@@ -814,10 +843,10 @@ def test_study_tab_embedded_35_worker_swarm_panel_and_controls(tmp_path, monkeyp
         control_calls.append(route.request.post_data_json)
         route.fulfill(json={"ok": True, "message": "ok"})
 
-    page.route("**/api/workspace/study?*", inject_swarm)
-    page.route("**/api/workspace/study-swarm-control", capture_control)
-    with serve(app) as base:
-        page.goto(base + _study_route(project_id, campaign))
+    with _served_page(app, make_context) as (base, page, expect):
+        page.route("**/api/workspace/study?*", inject_swarm)
+        page.route("**/api/workspace/study-swarm-control", capture_control)
+        page.goto(base + _study_route(project_id, campaign), wait_until="domcontentloaded")
         expect(page.locator("#study-inspector-pane")).to_have_count(0)
         expect(page.locator("#research-inspector")).to_have_attribute(
             "data-inspector-mode", "study", timeout=8000
@@ -894,10 +923,9 @@ def test_study_tab_embedded_35_worker_swarm_panel_and_controls(tmp_path, monkeyp
 
 
 def test_study_tab_pinned_composer_draft_preservation_lead_and_swarm(
-    tmp_path, monkeypatch, page_expect
+    tmp_path, monkeypatch, make_context
 ):
     app, project_id, campaign, service = _create_owned_rich_study(tmp_path, monkeypatch)
-    page, expect = page_expect
     control_calls: list[dict] = []
     study_fetches: list[str] = []
 
@@ -910,10 +938,10 @@ def test_study_tab_pinned_composer_draft_preservation_lead_and_swarm(
         control_calls.append(body)
         route.fulfill(json={"ok": True, "message": "Board message posted"})
 
-    page.route("**/api/workspace/study?*", track_study)
-    page.route("**/api/workspace/study-swarm-control", capture_swarm_control)
-    with serve(app) as base:
-        page.goto(base + _study_route(project_id, campaign))
+    with _served_page(app, make_context, poll_ms=100) as (base, page, expect):
+        page.route("**/api/workspace/study?*", track_study)
+        page.route("**/api/workspace/study-swarm-control", capture_swarm_control)
+        page.goto(base + _study_route(project_id, campaign), wait_until="domcontentloaded")
         center = page.locator(f"#study-{campaign} .study-live-center")
         composer = center.locator(".study-live-slot-composer .study-live-composer")
         expect(composer).to_be_visible(timeout=8000)
@@ -962,7 +990,7 @@ def test_study_tab_pinned_composer_draft_preservation_lead_and_swarm(
         box.fill(draft)
         box.evaluate("el => { el.focus(); el.setSelectionRange(10, 10); }")
         fetches_before = len(study_fetches)
-        put(
+        _write_json(
             service.root / "experiments/exp_poll_tick.json",
             {
                 "id": "exp_poll_tick",
@@ -1032,14 +1060,14 @@ def test_study_tab_pinned_composer_draft_preservation_lead_and_swarm(
 
 
 def test_cli_auto_attached_study_appears_in_sidebar_and_opens_study_tab(
-    tmp_path, monkeypatch, page_expect
+    tmp_path, monkeypatch, make_context
 ):
     cli_service = ResearchService.create(
         tmp_path / "cli-sidebar-study",
         "CLI autonomous turbulence spectrum study",
         wall_seconds=3600,
     )
-    put(
+    _write_json(
         cli_service.root / "study-launch.json",
         {
             "hours": 1.0,
@@ -1050,7 +1078,7 @@ def test_cli_auto_attached_study_appears_in_sidebar_and_opens_study_tab(
         },
     )
     (cli_service.root / "supervisor").mkdir(exist_ok=True)
-    put(
+    _write_json(
         cli_service.root / "supervisor/state.json",
         {
             "status": "running",
@@ -1059,7 +1087,7 @@ def test_cli_auto_attached_study_appears_in_sidebar_and_opens_study_tab(
             "activity": "Running CLI turbulence benchmark",
         },
     )
-    put(
+    _write_json(
         cli_service.root / "experiments/exp_cli_1.json",
         {
             "id": "exp_cli_1",
@@ -1077,11 +1105,20 @@ def test_cli_auto_attached_study_appears_in_sidebar_and_opens_study_tab(
     monkeypatch.setattr(
         app.workspace, "default_agent", lambda: {"backend": "builtin", "model": "fixture"}
     )
+    _reuse_workspace_probes(app, monkeypatch)
     campaign = app.registry.register(cli_service.root)
-    page, expect = page_expect
 
-    with serve(app) as base:
-        page.goto(base + "/workspace", wait_until="networkidle")
+    with _served_page(app, make_context) as (base, page, expect):
+        with (
+            page.expect_response(
+                lambda r: "/api/workspace/bootstrap" in r.url and r.ok, timeout=8000
+            ),
+            page.expect_response(
+                lambda r: "/api/workspace/machines" in r.url and r.ok, timeout=8000
+            ),
+        ):
+            page.goto(base + "/workspace", wait_until="domcontentloaded")
+        expect(page.locator("#view-home")).to_be_visible(timeout=8000)
         sidebar_item = page.locator("#project-list").get_by_text(
             "CLI autonomous turbulence spectrum study", exact=False
         )
@@ -1101,9 +1138,8 @@ def test_cli_auto_attached_study_appears_in_sidebar_and_opens_study_tab(
         ).to_be_visible()
 
 
-def test_study_tab_zh_cn_dark_theme_and_mobile_layout(tmp_path, monkeypatch, page_expect):
+def test_study_tab_zh_cn_dark_theme_and_mobile_layout(tmp_path, monkeypatch, make_context):
     app, project_id, campaign, _service = _create_owned_rich_study(tmp_path, monkeypatch)
-    page, expect = page_expect
     swarm_35 = _make_35_worker_swarm_1_plus_34()
 
     def inject_swarm(route):
@@ -1122,9 +1158,9 @@ def test_study_tab_zh_cn_dark_theme_and_mobile_layout(tmp_path, monkeypatch, pag
             }
         route.fulfill(json=body)
 
-    page.route("**/api/workspace/study?*", inject_swarm)
-    with serve(app) as base:
-        page.goto(base + _study_route(project_id, campaign))
+    with _served_page(app, make_context) as (base, page, expect):
+        page.route("**/api/workspace/study?*", inject_swarm)
+        page.goto(base + _study_route(project_id, campaign), wait_until="domcontentloaded")
         center = page.locator(f"#study-{campaign} .study-live-center")
         expect(center).to_be_visible(timeout=8000)
         expect(page.locator("#study-inspector-pane")).to_have_count(0)
@@ -1185,10 +1221,16 @@ def test_study_tab_zh_cn_dark_theme_and_mobile_layout(tmp_path, monkeypatch, pag
         page.evaluate("WorkspaceTheme.set('dark')")
         assert page.evaluate("document.documentElement.dataset.theme") == "dark"
         page.set_viewport_size({"width": 390, "height": 844})
-        page.wait_for_timeout(150)
+        page.wait_for_function("() => window.innerWidth === 390")
+        page.evaluate(
+            "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
         for tab in ("study", "files", "swarm", "simulations"):
             page.locator(f'#inspector-tabs wa-tab[panel="{tab}"]').click()
-            page.wait_for_timeout(100)
+            expect(page.locator("#inspector-tabs")).to_have_attribute("active", tab)
+            page.evaluate(
+                "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+            )
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
 
@@ -1201,8 +1243,8 @@ def test_study_tab_readonly_and_hosted_hide_controls(
     app, project_id, campaign, _service = _create_owned_rich_study(
         tmp_path / "ro-case", monkeypatch, allow_mutations=False
     )
-    with serve(app) as base:
-        page.goto(base + _study_route(project_id, campaign))
+    with serve_http(app, background_maintenance=False) as base:
+        page.goto(base + _study_route(project_id, campaign), wait_until="domcontentloaded")
         center = page.locator(f"#study-{campaign} .study-live-center")
         slim = center.locator(".study-slim-bar")
         expect(center).to_be_visible(timeout=8000)
@@ -1226,10 +1268,11 @@ def test_study_tab_readonly_and_hosted_hide_controls(
         expect(swarm_slot).to_be_visible()
         expect(swarm_slot.locator(".study-live-stop-swarm")).to_have_count(0)
         expect(swarm_slot.locator(".study-live-stop-worker")).to_have_count(0)
+        page.goto("about:blank")
 
     # Part 2: Hosted workspace hides Swarm tab/controls, composer, Pause/Resume, and guidance
     origin, hosted_app = hosted_site
-    page.goto(origin + "/workspace")
+    page.goto(origin + "/workspace", wait_until="domcontentloaded")
     expect(page.locator("#account-button")).to_be_enabled(timeout=8000)
     hosted_ids = page.evaluate(
         """async () => {
@@ -1255,7 +1298,7 @@ def test_study_tab_readonly_and_hosted_hide_controls(
     # Materialize hosted study experiment on disk so live stream populates cleanly
     study_root = hosted_app.state.store.root / "jobs" / h_campaign / "study"
     svc = ResearchService.create(study_root, "Verify hosted live study", wall_seconds=600)
-    put(
+    _write_json(
         svc.root / "experiments/exp_hosted_ui.json",
         {
             "id": "exp_hosted_ui",
@@ -1267,7 +1310,7 @@ def test_study_tab_readonly_and_hosted_hide_controls(
         },
     )
 
-    page.goto(origin + _study_route(h_pid, h_campaign))
+    page.goto(origin + _study_route(h_pid, h_campaign), wait_until="domcontentloaded")
     h_center = page.locator(f"#study-{h_campaign} .study-live-center")
     h_slim = h_center.locator(".study-slim-bar")
     expect(h_center).to_be_visible(timeout=8000)
@@ -1303,7 +1346,7 @@ def _mark_study_completed(
 ) -> None:
     now = time.time()
     (service.root / "supervisor").mkdir(exist_ok=True)
-    put(
+    _write_json(
         service.root / "supervisor/state.json",
         {
             "status": "completed",
@@ -1318,18 +1361,20 @@ def _mark_study_completed(
             "model": "gpt-5",
         },
     )
-    put(service.root / "report.json", {"status": "completed", "conclusion": conclusion})
+    _write_json(service.root / "report.json", {"status": "completed", "conclusion": conclusion})
 
 
 def test_study_tab_new_study_button_in_right_bar_not_top_header(
-    tmp_path, monkeypatch, page_expect
+    tmp_path, monkeypatch, make_context
 ):
     app, project_id, campaign, _service = _create_owned_rich_study(tmp_path, monkeypatch)
-    page, expect = page_expect
 
-    with serve(app) as base:
+    with _served_page(app, make_context) as (base, page, expect):
         # In Interactive mode: #new-study is NOT in the top header and remains hidden.
-        page.goto(base + _study_route(project_id, campaign, view="interactive"))
+        page.goto(
+            base + _study_route(project_id, campaign, view="interactive"),
+            wait_until="domcontentloaded",
+        )
         expect(page.locator("#interactive-mode")).to_have_attribute("aria-pressed", "true")
         expect(page.locator(".project-heading-controls #new-study")).to_have_count(0)
         expect(page.locator("#study-inspector-panel #new-study")).to_have_count(1)
@@ -1355,12 +1400,11 @@ def test_study_tab_new_study_button_in_right_bar_not_top_header(
 
 
 def test_study_tab_btw_side_chat_slash_autocomplete_and_fork_context(
-    tmp_path, monkeypatch, page_expect
+    tmp_path, monkeypatch, make_context
 ):
     import conjecture_solver.web.workspace as ws_mod
 
     monkeypatch.setattr(ws_mod, "spawn", lambda *args: {})
-    page, expect = page_expect
 
     # Part 1: Running study — `/` autocomplete + `/btw <question>` launches study-forked side chat.
     app, project_id, campaign, service = _create_owned_rich_study(
@@ -1379,11 +1423,10 @@ def test_study_tab_btw_side_chat_slash_autocomplete_and_fork_context(
         guidance_requests.append(route.request.url)
         route.continue_()
 
-    page.route("**/api/workspace/study-guidance", track_guidance)
-    page.route("**/api/workspace/steer-study", track_guidance)
-
-    with serve(app) as base:
-        page.goto(base + _study_route(project_id, campaign))
+    with _served_page(app, make_context) as (base, page, expect):
+        page.route("**/api/workspace/study-guidance", track_guidance)
+        page.route("**/api/workspace/steer-study", track_guidance)
+        page.goto(base + _study_route(project_id, campaign), wait_until="domcontentloaded")
         center = page.locator(f"#study-{campaign} .study-live-center")
         composer = center.locator(".study-live-composer")
         box = composer.locator(".study-live-composer-input")
@@ -1424,23 +1467,15 @@ def test_study_tab_btw_side_chat_slash_autocomplete_and_fork_context(
             "Verify live study console observability and steering"
         )
 
-    # Part 2: Completed study — `/btw` opens study-forked side chat (not continuation).
-    app2, pid2, camp2, svc2 = _create_owned_rich_study(tmp_path / "completed-btw", monkeypatch)
-    _mark_study_completed(svc2)
-    monkeypatch.setattr(
-        app2.workspace,
-        "project_connection",
-        lambda _: {"backend": "builtin", "model": "fixture", "api_key": "fixture"},
-    )
-    monkeypatch.setattr(app2.workspace, "inventory_context", lambda: "")
-    continuation_requests: list[str] = []
-    page.route(
-        "**/api/workspace/prepare-continuation",
-        lambda route: (continuation_requests.append(route.request.url), route.continue_()),
-    )
-
-    with serve(app2) as base:
-        page.goto(base + _study_route(pid2, camp2))
+        # Part 2: Completed study — `/btw` opens study-forked side chat (not continuation).
+        _, pid2, camp2, svc2 = _add_owned_rich_study(app, name="Completed study btw conversation")
+        _mark_study_completed(svc2)
+        continuation_requests: list[str] = []
+        page.route(
+            "**/api/workspace/prepare-continuation",
+            lambda route: (continuation_requests.append(route.request.url), route.continue_()),
+        )
+        page.goto(base + _study_route(pid2, camp2), wait_until="domcontentloaded")
         center2 = page.locator(f"#study-{camp2} .study-live-center")
         comp2 = center2.locator(".study-live-composer")
         box2 = comp2.locator(".study-live-composer-input")
@@ -1485,9 +1520,9 @@ def test_study_tab_followup_continue_investigation_from_chat_and_readonly_guards
         continuation_payloads.append(route.request.post_data_json)
         route.continue_()
 
-    page.route("**/api/workspace/prepare-continuation", track_continuation)
-    with serve(app) as base:
-        page.goto(base + _study_route(project_id, campaign))
+    with _serve_swappable(app) as (base, server):
+        page.route("**/api/workspace/prepare-continuation", track_continuation)
+        page.goto(base + _study_route(project_id, campaign), wait_until="domcontentloaded")
         center = page.locator(f"#study-{campaign} .study-live-center")
         composer = center.locator(".study-live-composer")
         box = composer.locator(".study-live-composer-input")
@@ -1522,27 +1557,30 @@ def test_study_tab_followup_continue_investigation_from_chat_and_readonly_guards
         assert continuation_payloads[0]["approach"] == "direct"
         assert continuation_payloads[0]["guidance"] == guidance
 
-    # Part 2: Local read-only mode never enables composer on active or finished studies.
-    ro_app, ro_pid, ro_camp, ro_svc = _create_owned_rich_study(
-        tmp_path / "followup-ro", monkeypatch, allow_mutations=False
-    )
-    with serve(ro_app) as base:
-        page.goto(base + _study_route(ro_pid, ro_camp))
+        # Part 2: Local read-only mode never enables composer on active or finished studies.
+        ro_app, ro_pid, ro_camp, ro_svc = _create_owned_rich_study(
+            tmp_path / "followup-ro", monkeypatch, allow_mutations=False
+        )
+        page.unroute("**/api/workspace/prepare-continuation", track_continuation)
+        server.application = ro_app
+        page.goto("about:blank")
+        page.goto(base + _study_route(ro_pid, ro_camp), wait_until="domcontentloaded")
         ro_center = page.locator(f"#study-{ro_camp} .study-live-center")
         expect(ro_center).to_be_visible(timeout=8000)
         expect(ro_center.locator(".study-live-composer-input")).to_have_count(0)
 
         _mark_study_completed(ro_svc)
-        page.reload()
+        page.reload(wait_until="domcontentloaded")
         expect(ro_center.locator(".study-live-status-pill")).to_have_attribute(
             "data-status", "completed", timeout=8000
         )
         expect(ro_center.locator(".study-live-composer")).to_have_count(0)
         expect(ro_center.locator(".study-live-composer-input")).to_have_count(0)
+        page.goto("about:blank")
 
     # Part 3: Hosted mode never enables composer on active or finished studies.
     origin, hosted_app = hosted_site
-    page.goto(origin + "/workspace")
+    page.goto(origin + "/workspace", wait_until="domcontentloaded")
     expect(page.locator("#account-button")).to_be_enabled(timeout=8000)
     hosted_ids = page.evaluate(
         """async () => {
@@ -1567,12 +1605,12 @@ def test_study_tab_followup_continue_investigation_from_chat_and_readonly_guards
     h_root = hosted_app.state.store.root / "jobs" / h_camp / "study"
     h_svc = ResearchService.create(h_root, "Verify hosted blocks follow-up composer")
     (h_root / "supervisor").mkdir(exist_ok=True)
-    put(
+    _write_json(
         h_root / "supervisor/state.json",
         {"status": "running", "round": 1, "deadline": time.time() + 600},
     )
     hosted_app.state.store.update(h_camp, status="running")
-    page.goto(origin + _study_route(h_pid, h_camp))
+    page.goto(origin + _study_route(h_pid, h_camp), wait_until="domcontentloaded")
     h_center = page.locator(f"#study-{h_camp} .study-live-center")
     expect(h_center.locator(".study-live-status-pill")).to_have_attribute(
         "data-status", "running", timeout=8000
@@ -1582,7 +1620,7 @@ def test_study_tab_followup_continue_investigation_from_chat_and_readonly_guards
 
     hosted_app.state.store.update(h_camp, status="completed", finished=time.time())
     _mark_study_completed(h_svc)
-    page.reload()
+    page.reload(wait_until="domcontentloaded")
     expect(h_center.locator(".study-live-status-pill")).to_have_attribute(
         "data-status", "completed", timeout=8000
     )
@@ -1591,7 +1629,7 @@ def test_study_tab_followup_continue_investigation_from_chat_and_readonly_guards
 
 
 def test_study_files_appear_in_files_tab_and_open_in_inline_viewer(
-    tmp_path, monkeypatch, page_expect
+    tmp_path, monkeypatch, make_context
 ):
     app, project_id, campaign, service = _create_owned_rich_study(tmp_path, monkeypatch)
     directory = app.workspace.directory(project_id)
@@ -1603,7 +1641,7 @@ def test_study_files_appear_in_files_tab_and_open_in_inline_viewer(
     synth_payload = json.dumps({"observed_order": 1.98, "r_squared": 0.9994}, indent=2) + "\n"
     synth_bytes = synth_payload.encode("utf-8")
     (service.root / "research/imported/synthesis.json").write_bytes(synth_bytes)
-    put(
+    _write_json(
         service.root / "swarm_imports/imp_002.json",
         {
             "id": "imp_002",
@@ -1618,11 +1656,10 @@ def test_study_files_appear_in_files_tab_and_open_in_inline_viewer(
             "overwrite": False,
         },
     )
-    put(service.root / "study-launch.json", {"mode": "minimal", "hours": 2.0})
+    _write_json(service.root / "study-launch.json", {"mode": "minimal", "hours": 2.0})
 
-    page, expect = page_expect
-    with serve(app) as base:
-        page.goto(base + _study_route(project_id, campaign))
+    with _served_page(app, make_context) as (base, page, expect):
+        page.goto(base + _study_route(project_id, campaign), wait_until="domcontentloaded")
         expect(page.locator(f"#study-{campaign} .study-live-center")).to_be_visible(timeout=8000)
         page.evaluate("WorkspacePanels.set('right', false)")
 

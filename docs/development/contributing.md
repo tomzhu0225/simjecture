@@ -48,6 +48,8 @@ to its material data, conversion checks, or radiation commissioning are welcome.
 
 [CONTRIBUTING.md](https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md)
 is the canonical guide for environment setup, checks, pull requests, and licensing.
+See [CI and testing](ci-and-testing.md) for `< 5-minute` CI sharding, duration
+budgets, browser fixture rules, and automated governance checks.
 Run the checks relevant to your change, note any unavailable prerequisites, and keep
 regression tests offline without paid model calls.
 

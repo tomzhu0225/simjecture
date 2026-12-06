@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 
 import pytest
 
@@ -10,10 +11,12 @@ from conjecture_solver.research_service import ResearchService, put, sha
 from conjecture_solver.review_evidence import EvidenceRequest, fetch_evidence
 
 
-def fixture(tmp_path, monkeypatch):
-    service = ResearchService.create(tmp_path / "study", "A finite hypothesis")
+@pytest.fixture(scope="module")
+def _base_study(tmp_path_factory):
+    root = tmp_path_factory.mktemp("receipt_indexes_base")
+    service = ResearchService.create(root / "study", "A finite hypothesis")
     (service.work / "calc.py").write_text("print('retained fixture')")
-    monkeypatch.setattr(service, "_spawn_experiment", lambda record: None)
+    service._spawn_experiment = lambda record: None
     record = service.run("calc.py", outputs=["result.json"], stage="exploration")
     workspace = service.root / "experiments" / record["id"] / "workspace"
     (workspace / "result.json").write_text('{"energy_error": 0.001}')
@@ -27,11 +30,22 @@ def fixture(tmp_path, monkeypatch):
     )
     path = service.root / "experiments" / (record["id"] + ".json")
     put(path, record)
+    return service.root, record["id"]
+
+
+@pytest.fixture
+def study_fixture(tmp_path, _base_study):
+    base_root, exp_id = _base_study
+    copied = tmp_path / "study"
+    shutil.copytree(base_root, copied)
+    service = ResearchService(copied)
+    path = service.root / "experiments" / (exp_id + ".json")
+    record = json.loads(path.read_text())
     return service, record, path
 
 
-def test_large_inventory_fits_method_packet_without_changing_receipt(tmp_path, monkeypatch):
-    service, record, path = fixture(tmp_path, monkeypatch)
+def test_large_inventory_fits_method_packet_without_changing_receipt(study_fixture):
+    service, record, path = study_fixture
     original = path.read_bytes()
     method = service.method(
         source="calc.py",
@@ -52,8 +66,8 @@ def test_large_inventory_fits_method_packet_without_changing_receipt(tmp_path, m
     assert projected["stage"] == "exploration" and projected["status"] == "succeeded"
 
 
-def test_selected_inventory_entries_are_verified_and_bounded(tmp_path, monkeypatch):
-    service, record, _ = fixture(tmp_path, monkeypatch)
+def test_selected_inventory_entries_are_verified_and_bounded(study_fixture):
+    service, record, _ = study_fixture
     reference = inventory_reference(service, record)
     request = EvidenceRequest(
         experiment=record["id"],
@@ -67,16 +81,16 @@ def test_selected_inventory_entries_are_verified_and_bounded(tmp_path, monkeypat
     assert "changed" in fetch_evidence(service, [request])[0]["error"]
 
 
-def test_wrong_inventory_hash_or_missing_entry_cannot_be_substituted(tmp_path, monkeypatch):
-    service, record, _ = fixture(tmp_path, monkeypatch)
+def test_wrong_inventory_hash_or_missing_entry_cannot_be_substituted(study_fixture):
+    service, record, _ = study_fixture
     reference = inventory_reference(service, record)
     for inventory in [dict(sha256="0" * 64), dict(sha256=reference["sha256"], names=["absent"])]:
         request = EvidenceRequest(experiment=record["id"], inventory=inventory).model_dump()
         assert "error" in fetch_evidence(service, [request])[0]
 
 
-def test_inventory_pagination_preserves_identity(tmp_path, monkeypatch):
-    service, record, _ = fixture(tmp_path, monkeypatch)
+def test_inventory_pagination_preserves_identity(study_fixture):
+    service, record, _ = study_fixture
     reference = inventory_reference(service, record)
     request = EvidenceRequest(
         experiment=record["id"], inventory=dict(sha256=reference["sha256"], offset=10, limit=3)
@@ -86,8 +100,8 @@ def test_inventory_pagination_preserves_identity(tmp_path, monkeypatch):
     assert result["index"] == reference
 
 
-def test_failure_and_large_console_output_remain_traceable(tmp_path, monkeypatch):
-    service, record, path = fixture(tmp_path, monkeypatch)
+def test_failure_and_large_console_output_remain_traceable(study_fixture):
+    service, record, path = study_fixture
     record.update(status="failed", error="The numerical control failed")
     record["execution"]["stderr"] = "diagnostic\n" * 10000
     put(path, record)

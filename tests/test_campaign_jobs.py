@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -23,7 +24,14 @@ from conjecture_solver.mvp_launch import (
 
 
 def _command(*source: str) -> tuple[str, ...]:
-    return (sys.executable, "-c", *source)
+    return (sys.executable, "-S", "-c", *source)
+
+
+def _sleep_command(seconds: float) -> tuple[str, ...]:
+    sleep_bin = shutil.which("sleep")
+    if sleep_bin:
+        return (sleep_bin, str(seconds))
+    return (sys.executable, "-S", "-c", f"import time; time.sleep({seconds})")
 
 
 def test_campaign_interprocess_lock_is_exclusive_and_reopens(tmp_path: Path) -> None:
@@ -68,11 +76,11 @@ def test_same_operation_id_replays_and_conflict_is_rejected(tmp_path: Path) -> N
     supervisor = CampaignJobSupervisor(tmp_path)
     first = supervisor.start(
         operation_id="same-operation",
-        argv=_command("import time; time.sleep(0.2)"),
+        argv=_sleep_command(0.2),
     )
     replay = supervisor.start(
         operation_id="same-operation",
-        argv=_command("import time; time.sleep(0.2)"),
+        argv=_sleep_command(0.2),
     )
     assert replay.job_id == first.job_id
     with pytest.raises(JobConflictError):
@@ -110,7 +118,7 @@ def test_cancel_refuses_mismatched_pid_without_signalling(tmp_path: Path) -> Non
     supervisor = CampaignJobSupervisor(tmp_path)
     initial = supervisor.start(
         operation_id="mismatched-pid",
-        argv=_command("import time; time.sleep(10)"),
+        argv=_sleep_command(10),
     )
     record_path = tmp_path / "jobs" / initial.job_id / "supervisor.json"
     payload = json.loads(record_path.read_text())
@@ -129,21 +137,27 @@ def test_reopened_supervisor_persists_verified_cancellation(tmp_path: Path) -> N
     supervisor = CampaignJobSupervisor(tmp_path)
     initial = supervisor.start(
         operation_id="restart-cancel",
-        argv=_command("import time; time.sleep(60)"),
+        argv=_sleep_command(60),
     )
-    reopened = supervisor.reopen()
-    state = reopened.cancel(
-        initial.job_id,
-        wait_interrupt_seconds=2,
-        wait_terminate_seconds=1,
-    )
+    process = supervisor._processes[initial.job_id]
+    try:
+        reopened = supervisor.reopen()
+        state = reopened.cancel(
+            initial.job_id,
+            wait_interrupt_seconds=0.25,
+            wait_terminate_seconds=0.5,
+        )
 
-    assert state.status is CampaignJobStatus.CANCELLED
-    receipt = reopened.result_record(initial.job_id)
-    assert receipt is not None
-    assert receipt.status is CampaignJobStatus.CANCELLED
-    assert "verified cancellation" in (receipt.detail or "")
-    assert reopened.reopen().status(initial.job_id).status is CampaignJobStatus.CANCELLED
+        assert state.status is CampaignJobStatus.CANCELLED
+        receipt = reopened.result_record(initial.job_id)
+        assert receipt is not None
+        assert receipt.status is CampaignJobStatus.CANCELLED
+        assert "verified cancellation" in (receipt.detail or "")
+        assert reopened.reopen().status(initial.job_id).status is CampaignJobStatus.CANCELLED
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        process.wait(timeout=5)
 
 
 def test_campaign_cancel_cascades_to_verified_detached_job(tmp_path: Path) -> None:
@@ -152,9 +166,9 @@ def test_campaign_cancel_cascades_to_verified_detached_job(tmp_path: Path) -> No
     jobs = CampaignJobSupervisor(campaign / "jobs")
     child = jobs.start(
         operation_id="active-simulation",
-        argv=_command("import time; time.sleep(60)"),
+        argv=_sleep_command(60),
     )
-    parent_argv = _command("import time; time.sleep(60)")
+    parent_argv = _sleep_command(60)
     parent = subprocess.Popen(list(parent_argv), start_new_session=True)  # noqa: S603
     child_process = jobs._processes[child.job_id]
     try:
@@ -180,8 +194,8 @@ def test_campaign_cancel_cascades_to_verified_detached_job(tmp_path: Path) -> No
 
         outcome = request_graceful_cancel(
             identity,
-            wait_interrupt_seconds=2,
-            wait_terminate_seconds=1,
+            wait_interrupt_seconds=0.25,
+            wait_terminate_seconds=0.5,
         )
         assert outcome in {"interrupted", "terminated"}
         parent.wait(timeout=3)

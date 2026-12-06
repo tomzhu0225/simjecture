@@ -299,12 +299,16 @@ def launch_swarm(workspace, project_id: str, payload: dict[str, Any]) -> dict[st
             parallel_bound = max(stage_budget, total_work / spec.max_concurrent)
             wait_budget = min(parallel_bound, total_work, 14400.0) + 30.0
         deadline = time.monotonic() + wait_budget
+        poll_delays = (0.02, 0.04, 0.08, 0.15, 0.2)
+        poll_step = 0
         while time.monotonic() < deadline:
             snap = swarm_snapshot(project_dir, swarm_id, include_board=False, include_files=False)
             terminal_swarm = {"completed", "partial", "failed", "cancelled"}
             if snap["status"] in terminal_swarm and not snap["live"]:
                 break
-            time.sleep(0.25)
+            delay = poll_delays[min(poll_step, len(poll_delays) - 1)]
+            poll_step += 1
+            time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
     return swarm_snapshot(project_dir, swarm_id, include_board=True, include_files=True)
 
 
@@ -779,6 +783,8 @@ def run_swarm_controller(swarm_dir: Path) -> int:
     announced_terminal: set[str] = set()
     from .workspace import Workspace
 
+    poll_delays = (0.02, 0.04, 0.08, 0.15, 0.2)
+    poll_step = 0
     while True:
         record = read(swarm_dir / "swarm.json")
         if not record:
@@ -916,7 +922,11 @@ def run_swarm_controller(swarm_dir: Path) -> int:
                 if read(proc_path).get("pid") == os.getpid():
                     proc_path.unlink(missing_ok=True)
             return 0 if final_status == "completed" else 1
-        time.sleep(0.25)
+        if changed:
+            poll_step = 0
+        delay = poll_delays[min(poll_step, len(poll_delays) - 1)]
+        poll_step += 1
+        time.sleep(delay)
 
 
 def main() -> int:

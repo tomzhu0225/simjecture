@@ -16,27 +16,29 @@ def await_finished(project, identifier):
         result = jobs.snapshot(project, identifier, include_files=True)
         if result["status"] in jobs.TERMINAL:
             return result
-        time.sleep(0.1)
+        time.sleep(0.01)
     raise AssertionError("Simulation did not finish")
 
 
 def test_runs_keep_inputs_logs_and_outputs_and_stop(tmp_path):
     (tmp_path / "files").mkdir()
     (tmp_path / "files/input.txt").write_text("permanent input")
+    timed_run = jobs.launch(
+        tmp_path, dict(name="Deadline", command="sleep 30", timeout_seconds=1)
+    )
     run = jobs.launch(
         tmp_path, dict(name="Wave decay", command="cat input.txt; printf result > result.txt")
     )
+    stopped_run = jobs.launch(tmp_path, dict(name="Stop", command="sleep 30"))
+    jobs.cancel(tmp_path, stopped_run["id"])
     result = await_finished(tmp_path, run["id"])
     assert result["status"] == "succeeded"
     assert result["output"] == "permanent input"
     assert {f["name"] for f in result["files"]} == {"input.txt", "result.txt"}
     assert "wave-decay" in result["path"]
     assert not (tmp_path / "files/result.txt").exists()
-    run = jobs.launch(tmp_path, dict(name="Deadline", command="sleep 30", timeout_seconds=1))
-    assert await_finished(tmp_path, run["id"])["status"] == "timed_out"
-    run = jobs.launch(tmp_path, dict(name="Stop", command="sleep 30"))
-    jobs.cancel(tmp_path, run["id"])
-    assert await_finished(tmp_path, run["id"])["status"] == "cancelled"
+    assert await_finished(tmp_path, stopped_run["id"])["status"] == "cancelled"
+    assert await_finished(tmp_path, timed_run["id"])["status"] == "timed_out"
 
 
 def test_run_files_separate_copied_results_and_changed_inputs(tmp_path):
@@ -314,7 +316,7 @@ def test_controller_registers_identity_if_parent_cannot_read_it(tmp_path, monkey
     while time.monotonic() < deadline:
         if jobs.snapshot(tmp_path, run["id"])["live"]:
             break
-        time.sleep(0.05)
+        time.sleep(0.01)
     assert jobs.snapshot(tmp_path, run["id"])["live"]
     jobs.cancel(tmp_path, run["id"])
     assert await_finished(tmp_path, run["id"])["status"] == "cancelled"

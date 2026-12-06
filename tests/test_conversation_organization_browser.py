@@ -1,18 +1,14 @@
 """Browser regressions for drag-and-drop and conversation context menus."""
 
-import threading
-
-import pytest
-
 from conjecture_solver.web.application import SimjectureWebApplication
-from conjecture_solver.web.server import create_server
+from tests.conftest import maybe_screenshot, serve_http
 
 
-def test_conversation_organization(tmp_path):
-    playwright = pytest.importorskip("playwright.sync_api")
-    sync_playwright, expect = playwright.sync_playwright, playwright.expect
+def test_conversation_organization(tmp_path, chromium_browser):
+    from playwright.sync_api import expect
+
     root = tmp_path
-    app = SimjectureWebApplication(runs_root=root)
+    app = SimjectureWebApplication(runs_root=root, scan_roots=(root,))
     w = app.workspace
     conv = w.create({"name": "Drag me"})
     group = w.save_collection({"name": "Destination"})
@@ -29,15 +25,13 @@ def test_conversation_organization(tmp_path):
     assert w.rename_conversation(id, "  标题 <test>  ")["name"] == "标题 <test>"
     assert w.directory(id) == directory
     w.rename_conversation(id, "Drag me")
-    server = create_server(app, port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    errors = []
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1440, "height": 1000})
-            page.on("pageerror", lambda e: errors.append(str(e)))
-            page.goto(f"http://127.0.0.1:{server.server_port}/workspace")
+    errors: list[str] = []
+    with serve_http(app) as base:
+        context = chromium_browser.new_context(viewport={"width": 1440, "height": 1000})
+        context.on("page", lambda p: p.on("pageerror", lambda e: errors.append(str(e))))
+        page = context.new_page()
+        try:
+            page.goto(f"{base}/workspace", wait_until="domcontentloaded")
             row = page.locator(".conversation-row").filter(has_text="Drag me")
             row.wait_for()
             target = page.locator("#collection-list .collection-link").filter(
@@ -63,14 +57,14 @@ def test_conversation_organization(tmp_path):
             row.dispatch_event("dragend", {"dataTransfer": data})
             row.drag_to(target)
             expect(page.locator("#organization-confirm-dialog")).to_be_visible()
-            page.locator("#organization-confirm-accept").click()
+            with page.expect_response(
+                lambda r: "/api/workspace/assign-collection" in r.url and r.ok
+            ):
+                page.locator("#organization-confirm-accept").click()
             expect(page.locator("#organization-confirm-dialog")).to_have_count(0)
-            for _ in range(100):
-                if w.project(id).get("collection") == group["id"]:
-                    break
-                page.wait_for_timeout(50)
             assert w.project(id)["collection"] == group["id"]
-            page.reload(wait_until="networkidle")
+            with page.expect_response(lambda r: "/api/workspace/machines" in r.url and r.ok):
+                page.reload(wait_until="domcontentloaded")
             target.wait_for()
             target.click()
             card = page.locator("#collection-conversations .collection-conversation").filter(
@@ -99,12 +93,13 @@ def test_conversation_organization(tmp_path):
             page.locator("#rename-conversation-dialog button[type=submit]").click()
             expect(page.locator("#rename-conversation-dialog")).to_have_count(0)
             expect(page.locator("#project-list .project-link")).to_have_text("改名 <b>安全</b>")
-            page.reload(wait_until="networkidle")
+            with page.expect_response(lambda r: "/api/workspace/machines" in r.url and r.ok):
+                page.reload(wait_until="domcontentloaded")
             expect(page.locator("#project-list .project-link")).to_have_text("改名 <b>安全</b>")
             page.locator("#project-list .project-link").click()
             expect(page.locator("#project-title")).to_have_text("改名 <b>安全</b>")
             assert (directory / "files" / "keep.txt").read_text() == "preserve"
-            page.screenshot(path=str(root / "navigation.png"))
+            maybe_screenshot(page, root / "navigation.png")
             # Keyboard opening, Escape dismissal, and delete confirmation cancellation.
             title = page.locator("#project-list .project-link")
             title.focus()
@@ -123,7 +118,8 @@ def test_conversation_organization(tmp_path):
             expect(page.locator("#conversation-context-menu")).to_have_count(0)
             # The same menu is available inside a project, and remains within the viewport.
             w.assign_collection(id, group["id"])
-            page.reload(wait_until="networkidle")
+            with page.expect_response(lambda r: "/api/workspace/machines" in r.url and r.ok):
+                page.reload(wait_until="domcontentloaded")
             page.locator("#collection-list .collection-link").click()
             page.locator("#collection-conversations .collection-conversation").click(button="right")
             expect(page.locator("#conversation-context-menu")).to_be_visible()
@@ -142,7 +138,7 @@ def test_conversation_organization(tmp_path):
                     return r.left>=0 && r.right<=innerWidth
                         && r.top>=0 && r.bottom<=innerHeight; }"""
                 )
-                page.screenshot(path=str(root / f"menu-{name}.png"))
+                maybe_screenshot(page, root / f"menu-{name}.png")
                 page.keyboard.press("Escape")
             page.set_viewport_size({"width": 1440, "height": 1000})
             page.locator("#collection-conversations .collection-conversation").click(button="right")
@@ -154,7 +150,5 @@ def test_conversation_organization(tmp_path):
             ).to_have_count(0)
             assert not directory.exists()
             assert not errors, errors
-            browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
+        finally:
+            context.close()

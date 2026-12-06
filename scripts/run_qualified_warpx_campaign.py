@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -25,6 +26,20 @@ from conjecture_solver.search import (
 )
 from conjecture_solver.warpx_campaign import build_qualified_warpx_campaign_package
 from conjecture_solver.warpx_confirmation import register_qualified_warpx_instrument
+
+
+def _parse_workers(raw: str) -> int:
+    if raw.strip().lower() == "auto":
+        return os.cpu_count() or 1
+    try:
+        parsed = int(raw)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"workers must be a non-negative integer or 'auto', got {raw!r}"
+        ) from error
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("workers must be >= 0 or 'auto'")
+    return (os.cpu_count() or 1) if parsed == 0 else parsed
 
 
 def main() -> int:
@@ -60,7 +75,21 @@ def main() -> int:
         "--campaign-id",
         default="campaign_blinded_qualified_warpx_v1",
     )
+    parser.add_argument(
+        "--workers",
+        type=_parse_workers,
+        default=1,
+        help="Parallel confirmation pair workers (default: 1; 0 or 'auto' uses CPU count)",
+    )
+    parser.add_argument(
+        "--case-workers",
+        type=int,
+        default=1,
+        help="Parallel case workers inside each WarpX pair (default: 1)",
+    )
     args = parser.parse_args()
+    if args.case_workers < 1:
+        parser.error("--case-workers must be positive")
 
     project_root = Path(__file__).resolve().parents[1]
     qualification = WarpXPhysicsQualificationRecord.model_validate_json(
@@ -76,14 +105,19 @@ def main() -> int:
         else SearchStrategy.model_validate_json(args.strategy.read_text())
     )
     graph = build_qualified_warpx_campaign_graph(request, strategy, instrument)
+    runner_command = [
+        sys.executable,
+        str(project_root / "scripts" / "run_warpx_pair.py"),
+        "--warpx-python",
+        str(args.warpx_python.resolve()),
+        "--omp-threads",
+        "1",
+    ]
+    if args.case_workers > 1:
+        runner_command.extend(["--case-workers", str(args.case_workers)])
     scheduler = SubprocessWarpXScheduler(
         work_root=args.work_root.resolve() / "jobs",
-        command=(
-            sys.executable,
-            str(project_root / "scripts" / "run_warpx_pair.py"),
-            "--warpx-python",
-            str(args.warpx_python.resolve()),
-        ),
+        command=tuple(runner_command),
         profile=instrument.execution_profile,
         timeout_seconds=300,
     )
@@ -97,6 +131,7 @@ def main() -> int:
             handlers=qualified_warpx_campaign_handlers(
                 instrument=instrument,
                 adapter=adapter,
+                max_workers=args.workers,
             ),
         ).run()
         package = build_qualified_warpx_campaign_package(

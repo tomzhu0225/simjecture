@@ -1,5 +1,6 @@
 import argparse
 import json
+import sys
 import time
 
 import pytest
@@ -8,6 +9,12 @@ from conjecture_solver.research_control import ExperimentMonitor, read_monitor
 from conjecture_solver.research_director import DirectorVerdict
 from conjecture_solver.research_service import ResearchService, put
 from conjecture_solver.research_supervisor import ResearchSupervisor
+
+
+def _python_s_shebang():
+    if " " not in sys.executable and len(sys.executable) < 110:
+        return f"#!{sys.executable} -S\n"
+    return f"#!{sys.executable}\n"
 
 
 def supervisor(tmp_path, *, wall_seconds=900):
@@ -222,6 +229,8 @@ def test_replan_interrupts_old_turn_but_successor_can_acknowledge(
     import sys
 
     sup = supervisor(tmp_path)
+    sup.handoff_grace_seconds = 0.1
+    sup.launch_poll_seconds = 0.02
     directive = dict(
         id="director_recovery",
         decision="replan",
@@ -240,8 +249,8 @@ def test_replan_interrupts_old_turn_but_successor_can_acknowledge(
         "from conjecture_solver.research_service import ResearchService\n"
         "print(json.dumps({'type':'thread.started','thread_id':'replan-worker'}),flush=True)\n"
         "if 'Start before the new directive' in sys.argv[-1]: time.sleep(60)\n"
-        # The broken harness kills this worker after two seconds, before it can respond.
-        "time.sleep(4)\n"
+        # The broken harness kills this worker after handoff_grace_seconds, before it can respond.
+        "time.sleep(0.25)\n"
         f"service=ResearchService({str(sup.root)!r})\n"
         "pending=service.pending_director_replan()\n"
         "try: service.check_director('evidence',None,600)\n"
@@ -610,18 +619,23 @@ def test_director_launch_policy_is_explicit_and_boolean():
         NativeStudyRequest(**arguments, director_enabled="false")
 
 
-def test_pre_director_launch_resumes_with_its_old_policy(tmp_path):
-    import sys
-
+def test_pre_director_launch_resumes_with_its_old_policy(tmp_path, monkeypatch):
+    from conjecture_solver import execution
     from conjecture_solver.research_service import put
     from conjecture_solver.study_launch import NativeStudyRequest, materialize_native, resume_native
 
+    monkeypatch.setattr(
+        execution,
+        "require_execution_backend",
+        lambda backend="auto": {"selected": "bubblewrap"},
+    )
     request = NativeStudyRequest(
         hypothesis="A finite claim.",
         campaign_id="legacy",
         output_directory=str(tmp_path / "study"),
         model="fixture",
         agent_executable=sys.executable,
+        capability_directory="none",
         director_enabled=False,
     )
     materialize_native(request)
@@ -637,11 +651,12 @@ def test_pre_director_launch_resumes_with_its_old_policy(tmp_path):
         materialize_native(request.model_copy(update={"director_enabled": True}), resume=True)
 
 
-def test_real_live_monitor_and_targeted_stop_preserve_partial_data(tmp_path):
+def test_real_live_monitor_and_targeted_stop_preserve_partial_data(tmp_path, monkeypatch):
     import os
 
     if os.geteuid() == 0:
         pytest.skip("Native cooperative execution requires an unprivileged account")
+    monkeypatch.setenv("SIMJECTURE_MONITOR_HEARTBEAT_SECONDS", "0.1")
     s = ResearchService.create(
         tmp_path / "native",
         "A complete trajectory",
@@ -670,7 +685,7 @@ def test_real_live_monitor_and_targeted_stop_preserve_partial_data(tmp_path):
             r = s._read("experiments", first["id"])
             if r.get("telemetry", {}).get("available"):
                 break
-            time.sleep(0.1)
+            time.sleep(0.02)
         assert r["telemetry"]["value"] == 2
         assert r["telemetry"]["estimated_additional_seconds"] > 0
         s.cancel(first["id"], reason="Measured trajectory exceeds the remaining budget.")
@@ -679,7 +694,7 @@ def test_real_live_monitor_and_targeted_stop_preserve_partial_data(tmp_path):
             other = s._read("experiments", second["id"])
             if r["status"] == "cancelled" and other["status"] == "succeeded":
                 break
-            time.sleep(0.1)
+            time.sleep(0.02)
         assert r["cancellation_confirmed"]
         assert r["execution"]["cancelled"]
         assert "progress.json" in r["artifacts"]
@@ -711,14 +726,13 @@ def test_legacy_worker_request_identity_omits_absent_monitor():
 
 
 def test_native_uuid_usage_retains_its_director_role(tmp_path):
-    import sys
-
     from conjecture_solver.study_status import study_status
 
     sup = supervisor(tmp_path)
     agent = tmp_path / "codex-fixture"
     agent.write_text(
-        f"#!{sys.executable}\nimport json\n"
+        _python_s_shebang()
+        + "import json\n"
         "print(json.dumps({'type':'thread.started','thread_id':'native-uuid'}))\n"
         "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':123,'output_tokens':7}}))\n"
     )
@@ -736,13 +750,12 @@ def test_native_uuid_usage_retains_its_director_role(tmp_path):
 
 
 def test_director_and_reviewer_use_separate_read_only_models(tmp_path):
-    import sys
-
     sup = supervisor(tmp_path)
     capture = tmp_path / "argv.jsonl"
     agent = tmp_path / "codex-fixture"
     agent.write_text(
-        f"#!{sys.executable}\nimport json, sys\n"
+        _python_s_shebang()
+        + "import json, sys\n"
         f"with open({str(capture)!r}, 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "print(json.dumps({'type':'turn.completed','usage':{}}))\n"
     )

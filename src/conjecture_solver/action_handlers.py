@@ -253,12 +253,16 @@ class QualifiedWarpXConfirmationActionHandler:
         crash_at: WarpXConfirmationCrashPoint | None = None,
         crash_ordinal: int | None = None,
         outbox_crash_at: OutboxCrashPoint | None = None,
+        max_workers: int = 1,
     ) -> None:
+        if max_workers < 1:
+            raise ValueError("max_workers must be positive")
         self.instrument = instrument
         self.adapter = adapter
         self.crash_at = crash_at
         self.crash_ordinal = crash_ordinal
         self.outbox_crash_at = outbox_crash_at
+        self.max_workers = max_workers
 
     def execute(
         self,
@@ -302,6 +306,7 @@ class QualifiedWarpXConfirmationActionHandler:
                 crash_at=self.crash_at,
                 crash_ordinal=self.crash_ordinal,
                 outbox_crash_at=self.outbox_crash_at,
+                max_workers=self.max_workers,
             ).run()
         except (KeyError, TypeError, ValueError, ValidationError) as error:
             raise ActionExecutionError(
@@ -347,6 +352,7 @@ def qualified_warpx_campaign_handlers(
     crash_at: WarpXConfirmationCrashPoint | None = None,
     crash_ordinal: int | None = None,
     outbox_crash_at: OutboxCrashPoint | None = None,
+    max_workers: int = 1,
 ) -> dict[str, ActionHandler]:
     return {
         BLINDED_SEARCH_ACTION: BlindedSearchActionHandler(),
@@ -356,6 +362,7 @@ def qualified_warpx_campaign_handlers(
             crash_at=crash_at,
             crash_ordinal=crash_ordinal,
             outbox_crash_at=outbox_crash_at,
+            max_workers=max_workers,
         ),
     }
 

@@ -7,8 +7,13 @@ import pytest
 from conjecture_solver.llm_bench.official import dashboard, export_page, tariff, valuation
 
 
-def test_official_edition_has_two_tasks_not_qualification_versions():
-    result = dashboard()
+@pytest.fixture(scope="module")
+def official_dashboard():
+    return dashboard()
+
+
+def test_official_edition_has_two_tasks_not_qualification_versions(official_dashboard):
+    result = official_dashboard
     assert result["attempts"] == 252
     assert [task["id"] for task in result["tasks"]] == ["rz-diagnostics", "csv-energy"]
     assert all(task["cohort"]["pack_version"] == "0.3.0" for task in result["tasks"])
@@ -17,8 +22,8 @@ def test_official_edition_has_two_tasks_not_qualification_versions():
     assert sum(r["passes"] for r in result["tasks"][1]["rows"]) == 100
 
 
-def test_unit_tariff_and_attempt_cost_are_separate_with_no_success():
-    csv = dashboard()["tasks"][1]
+def test_unit_tariff_and_attempt_cost_are_separate_with_no_success(official_dashboard):
+    csv = official_dashboard["tasks"][1]
     row = next(r for r in csv["rows"] if r["model"] == "mimo-v2.6-flash")
     assert row["passes"] == 0
     assert row["tariff"]["input"] > 0 and row["tariff"]["output"] > 0
@@ -27,8 +32,10 @@ def test_unit_tariff_and_attempt_cost_are_separate_with_no_success():
     assert "ranked_cost_per_attempt" not in row["ranks"]
 
 
-def test_time_ranking_requires_verified_completion_and_cost_bounds_are_not_ranks():
-    for task in dashboard()["tasks"]:
+def test_time_ranking_requires_verified_completion_and_cost_bounds_are_not_ranks(
+    official_dashboard,
+):
+    for task in official_dashboard["tasks"]:
         timed = [r for r in task["rows"] if "median_verified_seconds" in r["ranks"]]
         ordered = sorted(timed, key=lambda r: r["median_verified_seconds"])
         assert ordered[0]["ranks"]["median_verified_seconds"] == 1
@@ -41,8 +48,8 @@ def test_time_ranking_requires_verified_completion_and_cost_bounds_are_not_ranks
         )
 
 
-def test_agy_estimates_are_labelled_and_effort_tariffs_match():
-    result = dashboard()["tasks"][0]
+def test_agy_estimates_are_labelled_and_effort_tariffs_match(official_dashboard):
+    result = official_dashboard["tasks"][0]
     variants = [r for r in result["rows"] if r["family"] == "agy/gemini-3.8-flash"]
     assert {r["effort"] for r in variants} == {"low", "medium", "high"}
     assert all(r["cost_per_attempt"] > 0 and r["cost_coverage"] == "estimated" for r in variants)
@@ -68,17 +75,23 @@ def test_cache_math_and_reasoning_are_not_double_counted():
     assert valuation(altered, rate) == valuation(entry, rate)
 
 
-def test_standalone_publication_ranks_and_effort_connections(tmp_path):
-    playwright = pytest.importorskip("playwright.sync_api")
+def test_standalone_publication_ranks_and_effort_connections(
+    tmp_path, monkeypatch, official_dashboard, chromium_browser
+):
+    from playwright.sync_api import expect
+
+    monkeypatch.setattr(
+        "conjecture_solver.llm_bench.official.dashboard", lambda: official_dashboard
+    )
     path = tmp_path / "leaderboard.html"
     assert export_page(path)["attempts"] == 252
     errors = []
-    with playwright.sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page(viewport={"width": 1400, "height": 1100})
+    context = chromium_browser.new_context(viewport={"width": 1400, "height": 1100})
+    try:
+        page = context.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(path.as_uri())
-        playwright.expect(page.locator("#benchmark-task-tabs button")).to_have_count(2)
+        expect(page.locator("#benchmark-task-tabs button")).to_have_count(2)
         assert page.locator(".benchmark-effort-line").count() == 6
         for kind in ("time", "cost"):
             bars = page.locator(f"#benchmark-{kind}-bars .benchmark-bar-row")
@@ -131,9 +144,9 @@ def test_standalone_publication_ranks_and_effort_connections(tmp_path):
             == 1
         )
         first = page.locator("#benchmark-leaderboard > div > table > tbody > tr").first
-        playwright.expect(first).to_contain_text("DeepSeek Flash")
+        expect(first).to_contain_text("DeepSeek Flash")
         page.locator("#benchmark-sort").select_option("cost")
-        playwright.expect(first).to_contain_text("GPT-6 Luna")
+        expect(first).to_contain_text("GPT-6 Luna")
         page.locator("#benchmark-search").fill("gpt 6.1")
         assert page.locator(".benchmark-effort-line").count() == 1
         assert page.locator("#benchmark-leaderboard > div > table > tbody > tr").count() == 6
@@ -146,8 +159,7 @@ def test_standalone_publication_ranks_and_effort_connections(tmp_path):
         page.set_viewport_size({"width": 390, "height": 1000})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
         page.evaluate("() => SimjectureI18n.setLanguage('zh-CN')")
-        playwright.expect(page.locator("#benchmark-task-tabs button").first).to_have_text(
-            "RZ 等离子体诊断"
-        )
+        expect(page.locator("#benchmark-task-tabs button").first).to_have_text("RZ 等离子体诊断")
         assert not errors
-        browser.close()
+    finally:
+        context.close()

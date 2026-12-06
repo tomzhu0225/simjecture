@@ -33,12 +33,6 @@ def _mesh_scalar_component(record):
     return record[io.Mesh_Record_Component.SCALAR]
 
 
-def _load_component(series, component) -> np.ndarray:
-    buffer = component.load_chunk()
-    series.flush()
-    return np.array(buffer, dtype=float) * component.unit_SI
-
-
 def _field_diagnostics(
     case_directory: Path,
     physical: dict[str, float],
@@ -46,50 +40,71 @@ def _field_diagnostics(
 ) -> tuple[np.ndarray, np.ndarray, float, float]:
     pattern = case_directory / "diags" / "fields" / "openpmd_%T.h5"
     series = io.Series(str(pattern), io.Access.read_only)
-    steps = sorted(series.iterations)
-    expected_samples = (
-        int(round(float(numerical["final_time_omega_pe"]) / numerical["time_step_omega_pe"]))
-        // int(numerical["diagnostic_interval_steps"])
-        + 1
-    )
-    if len(steps) != expected_samples or steps[0] != 0:
-        series.close()
-        raise ValueError("field diagnostic iteration set is incomplete")
-    omega_pe = math.sqrt(
-        float(physical["reference_density_m3"])
-        * ELECTRON_CHARGE_C**2
-        / (ELECTRON_MASS_KG * VACUUM_PERMITTIVITY_F_M)
-    )
-    times: list[float] = []
-    modes: list[complex] = []
-    gauss_residuals: list[float] = []
-    charge_imbalances: list[float] = []
-    for step in steps:
-        iteration = series.iterations[step]
-        if "E" not in iteration.meshes or "rho" not in iteration.meshes:
-            series.close()
-            raise ValueError("required E or rho mesh is missing")
-        electric_mesh = iteration.meshes["E"]
-        charge_mesh = iteration.meshes["rho"]
-        if list(electric_mesh.axis_labels) != ["z"] or len(electric_mesh.grid_spacing) != 1:
-            series.close()
-            raise ValueError("field diagnostic is not the expected one-dimensional z mesh")
-        electric = _load_component(series, electric_mesh["z"])
-        charge = _load_component(series, _mesh_scalar_component(charge_mesh))
-        if electric.shape != (int(numerical["grid_cells"]),) or charge.shape != electric.shape:
-            series.close()
-            raise ValueError("field diagnostic shape does not match the run package")
-        modes.append(2.0 * np.fft.rfft(electric)[1] / len(electric))
-        times.append(float(iteration.time * iteration.time_unit_SI * omega_pe))
-        gauss = periodic_centered_gauss_assessment(
-            electric,
-            charge,
-            cell_size=float(electric_mesh.grid_spacing[0]),
-            vacuum_permittivity=VACUUM_PERMITTIVITY_F_M,
+    try:
+        steps = sorted(series.iterations)
+        expected_samples = (
+            int(round(float(numerical["final_time_omega_pe"]) / numerical["time_step_omega_pe"]))
+            // int(numerical["diagnostic_interval_steps"])
+            + 1
         )
-        gauss_residuals.append(gauss.relative_residual)
-        charge_imbalances.append(gauss.relative_charge_imbalance)
-    series.close()
+        if len(steps) != expected_samples or steps[0] != 0:
+            raise ValueError("field diagnostic iteration set is incomplete")
+        omega_pe = math.sqrt(
+            float(physical["reference_density_m3"])
+            * ELECTRON_CHARGE_C**2
+            / (ELECTRON_MASS_KG * VACUUM_PERMITTIVITY_F_M)
+        )
+        expected_shape = (int(numerical["grid_cells"]),)
+        queued: list[tuple[np.ndarray, float, np.ndarray, float, float, float]] = []
+        for step in steps:
+            iteration = series.iterations[step]
+            if "E" not in iteration.meshes or "rho" not in iteration.meshes:
+                raise ValueError("required E or rho mesh is missing")
+            electric_mesh = iteration.meshes["E"]
+            charge_mesh = iteration.meshes["rho"]
+            if list(electric_mesh.axis_labels) != ["z"] or len(electric_mesh.grid_spacing) != 1:
+                raise ValueError("field diagnostic is not the expected one-dimensional z mesh")
+            electric_component = electric_mesh["z"]
+            charge_component = _mesh_scalar_component(charge_mesh)
+            queued.append(
+                (
+                    electric_component.load_chunk(),
+                    float(electric_component.unit_SI),
+                    charge_component.load_chunk(),
+                    float(charge_component.unit_SI),
+                    float(iteration.time * iteration.time_unit_SI * omega_pe),
+                    float(electric_mesh.grid_spacing[0]),
+                )
+            )
+        series.flush()
+        times: list[float] = []
+        modes: list[complex] = []
+        gauss_residuals: list[float] = []
+        charge_imbalances: list[float] = []
+        for (
+            electric_buffer,
+            electric_unit_si,
+            charge_buffer,
+            charge_unit_si,
+            sample_time,
+            cell_size,
+        ) in queued:
+            electric = np.array(electric_buffer, dtype=float) * electric_unit_si
+            charge = np.array(charge_buffer, dtype=float) * charge_unit_si
+            if electric.shape != expected_shape or charge.shape != electric.shape:
+                raise ValueError("field diagnostic shape does not match the run package")
+            modes.append(2.0 * np.fft.rfft(electric)[1] / len(electric))
+            times.append(sample_time)
+            gauss = periodic_centered_gauss_assessment(
+                electric,
+                charge,
+                cell_size=cell_size,
+                vacuum_permittivity=VACUUM_PERMITTIVITY_F_M,
+            )
+            gauss_residuals.append(gauss.relative_residual)
+            charge_imbalances.append(gauss.relative_charge_imbalance)
+    finally:
+        series.close()
     return (
         np.array(times),
         np.array(modes),
@@ -106,33 +121,49 @@ def _initial_moments(
 ) -> tuple[float, float, float]:
     pattern = case_directory / "diags" / "particles" / "openpmd_%T.h5"
     series = io.Series(str(pattern), io.Access.read_only)
-    steps = sorted(series.iterations)
-    max_steps = round(
-        float(numerical["final_time_omega_pe"]) / float(numerical["time_step_omega_pe"])
-    )
-    if steps != [0, max_steps]:
-        series.close()
-        raise ValueError("particle diagnostics must contain exactly the initial and final steps")
-    iteration = series.iterations[0]
-    expected_species = 1 if case_name == "unit_maxwellian_reference" else 4
-    if len(iteration.particles) != expected_species:
-        series.close()
-        raise ValueError("electron species count does not match the compiled case")
-    momenta: list[np.ndarray] = []
-    masses: list[np.ndarray] = []
-    weights: list[np.ndarray] = []
-    for _, species in iteration.particles.items():
-        momentum_component = species["momentum"]["z"]
-        mass_component = _particle_scalar_component(species["mass"])
-        weight_component = _particle_scalar_component(species["weighting"])
-        momentum_buffer = momentum_component.load_chunk()
-        mass_buffer = mass_component.load_chunk()
-        weight_buffer = weight_component.load_chunk()
+    try:
+        steps = sorted(series.iterations)
+        max_steps = round(
+            float(numerical["final_time_omega_pe"]) / float(numerical["time_step_omega_pe"])
+        )
+        if steps != [0, max_steps]:
+            raise ValueError(
+                "particle diagnostics must contain exactly the initial and final steps"
+            )
+        iteration = series.iterations[0]
+        expected_species = 1 if case_name == "unit_maxwellian_reference" else 4
+        if len(iteration.particles) != expected_species:
+            raise ValueError("electron species count does not match the compiled case")
+        queued: list[tuple[np.ndarray, float, np.ndarray, float, np.ndarray, float]] = []
+        for _, species in iteration.particles.items():
+            momentum_component = species["momentum"]["z"]
+            mass_component = _particle_scalar_component(species["mass"])
+            weight_component = _particle_scalar_component(species["weighting"])
+            queued.append(
+                (
+                    momentum_component.load_chunk(),
+                    float(momentum_component.unit_SI),
+                    mass_component.load_chunk(),
+                    float(mass_component.unit_SI),
+                    weight_component.load_chunk(),
+                    float(weight_component.unit_SI),
+                )
+            )
         series.flush()
-        momenta.append(np.array(momentum_buffer, dtype=float) * momentum_component.unit_SI)
-        masses.append(np.array(mass_buffer, dtype=float) * mass_component.unit_SI)
-        weights.append(np.array(weight_buffer, dtype=float) * weight_component.unit_SI)
-    series.close()
+        momenta = [
+            np.array(momentum_buffer, dtype=float) * momentum_unit_si
+            for momentum_buffer, momentum_unit_si, _, _, _, _ in queued
+        ]
+        masses = [
+            np.array(mass_buffer, dtype=float) * mass_unit_si
+            for _, _, mass_buffer, mass_unit_si, _, _ in queued
+        ]
+        weights = [
+            np.array(weight_buffer, dtype=float) * weight_unit_si
+            for _, _, _, _, weight_buffer, weight_unit_si in queued
+        ]
+    finally:
+        series.close()
     moments = weighted_velocity_moments(
         np.concatenate(momenta),
         np.concatenate(masses),

@@ -22,6 +22,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ._atomic_json import fingerprint, put
 from .mvp_agent import BubblewrapSandbox
 from .mvp_skills import MVPCapabilityRegistry
 from .research_artifacts import ArtifactService
@@ -78,21 +79,6 @@ def sha(path):
         for block in iter(lambda: f.read(1024 * 1024), b""):
             h.update(block)
     return h.hexdigest()
-
-
-def fingerprint(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
-
-
-def put(path, value):
-    path = Path(path)
-    temp = path.with_name("." + path.name + "." + uuid.uuid4().hex)
-    with temp.open("w") as f:
-        json.dump(value, f, indent=2, allow_nan=False)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(temp, path)
 
 
 def _positive_finite_seconds(value):

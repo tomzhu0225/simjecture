@@ -3234,6 +3234,10 @@ sizeInspector();
 let polling = false,
   ticks = 0, organizationTicks = 0;
 function workspacePollIntervalMs() {
+  const raw = globalThis.__SIMJECTURE_TEST_POLL_MS__;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.max(25, Math.min(60000, Math.round(raw)));
+  }
   return state.view === "project" && state.mode === "autonomous" && state.studyLiveActive
     ? 1500
     : 2000;
@@ -3282,7 +3286,7 @@ async function pollWorkspaceTick() {
     setTimeout(pollWorkspaceTick, workspacePollIntervalMs());
   }
 }
-setTimeout(pollWorkspaceTick, 2000);
+setTimeout(pollWorkspaceTick, workspacePollIntervalMs());
 boot().then(async () => {
   window.WorkspaceTour?.maybeStart();
   if(!hosted)await refreshMachines();

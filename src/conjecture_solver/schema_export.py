@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TypeAlias
 
@@ -222,7 +223,7 @@ PUBLIC_MODELS: tuple[ModelType, ...] = (
 )
 
 
-def rendered_schemas() -> dict[str, str]:
+def rendered_schemas(models: Iterable[ModelType] = PUBLIC_MODELS) -> dict[str, str]:
     return {
         model.__name__: json.dumps(
             model.model_json_schema(),
@@ -230,20 +231,30 @@ def rendered_schemas() -> dict[str, str]:
             sort_keys=True,
         )
         + "\n"
-        for model in PUBLIC_MODELS
+        for model in models
     }
 
 
-def export_schemas(output: Path, *, check: bool = False) -> list[str]:
-    rendered = rendered_schemas()
+def export_schemas(
+    output: Path,
+    *,
+    check: bool = False,
+    models: Iterable[ModelType] = PUBLIC_MODELS,
+) -> list[str]:
+    rendered = rendered_schemas(models)
     mismatches: list[str] = []
     if not check:
         output.mkdir(parents=True, exist_ok=True)
+    expected: set[Path] = set()
     for name, content in rendered.items():
         path = output / f"{name}.schema.json"
+        expected.add(path)
         if check:
             if not path.exists() or path.read_text() != content:
                 mismatches.append(str(path))
         else:
             path.write_text(content)
+    if check and output.exists():
+        stale = sorted(set(output.glob("*.schema.json")) - expected)
+        mismatches.extend(str(path) for path in stale)
     return mismatches

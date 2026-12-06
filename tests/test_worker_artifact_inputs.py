@@ -1,8 +1,10 @@
 """Synthetic same-worker artifact staging; no remote services or scientific claims."""
 
 import base64
+import copy
 import hashlib
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -10,20 +12,52 @@ import pytest
 from pydantic import ValidationError
 
 from conjecture_solver.execution_worker import Worker
-from conjecture_solver.worker_protocol import CHUNK_BYTES, PROTOCOL, Experiment, fingerprint, put
+from conjecture_solver.worker_protocol import (
+    ACTIVE,
+    CHUNK_BYTES,
+    PROTOCOL,
+    Experiment,
+    fingerprint,
+    put,
+)
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+@pytest.fixture(scope="session")
+def _configured_worker_template(tmp_path_factory):
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    previous = os.environ.get("PYTHONPATH")
+    os.environ["PYTHONPATH"] = src
+    try:
+        root = tmp_path_factory.mktemp("artifact-worker-template") / "worker"
+        worker = Worker(root)
+        result = worker.configure({"execution_backend": "process-cooperative"})
+        assert result["features"]["artifact_inputs"] is True
+        return root
+    finally:
+        if previous is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = previous
+
+
 @pytest.fixture
-def worker(tmp_path, monkeypatch):
+def worker(tmp_path, monkeypatch, _configured_worker_template):
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "src"))
-    worker = Worker(tmp_path / "worker")
-    result = worker.configure({"execution_backend": "process-cooperative"})
-    assert result["features"]["artifact_inputs"] is True
-    return worker
+    root = tmp_path / "worker"
+    (root / "jobs").mkdir(parents=True)
+    for name in ("config.json", "identity.json"):
+        shutil.copyfile(_configured_worker_template / name, root / name)
+    instance = Worker(root)
+    try:
+        yield instance
+    finally:
+        for record in instance.jobs():
+            if record.get("status") in ACTIVE and record.get("process"):
+                instance.cancel(record["id"])
 
 
 def specification(worker, job, code, inputs=None, remote_inputs=None, workspace_bytes=4 * 1024**3):
@@ -51,7 +85,7 @@ def wait(worker, job):
         state = worker.status(job)
         if state["status"] not in {"staging", "queued", "running"}:
             return state
-        time.sleep(0.05)
+        time.sleep(0.01)
     pytest.fail("Synthetic worker did not finish")
 
 
@@ -64,6 +98,33 @@ def producer(worker):
     state = wait(worker, job)
     assert state["status"] == "succeeded", state
     return job, state["artifacts"]["result.bin"]
+
+
+@pytest.fixture(scope="session")
+def _executed_producer_template(tmp_path_factory, _configured_worker_template):
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    previous = os.environ.get("PYTHONPATH")
+    os.environ["PYTHONPATH"] = src
+    try:
+        root = tmp_path_factory.mktemp("artifact-producer-template") / "worker"
+        (root / "jobs").mkdir(parents=True)
+        for name in ("config.json", "identity.json"):
+            shutil.copyfile(_configured_worker_template / name, root / name)
+        template_worker = Worker(root)
+        job, meta = producer(template_worker)
+        return template_worker.directory(job), job, meta
+    finally:
+        if previous is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = previous
+
+
+@pytest.fixture
+def executed_producer(worker, _executed_producer_template):
+    source_dir, job, meta = _executed_producer_template
+    shutil.copytree(source_dir, worker.directory(job))
+    return job, copy.deepcopy(meta)
 
 
 def consumer(worker, producer_job, meta):
@@ -86,8 +147,8 @@ def consumer(worker, producer_job, meta):
     return job, request
 
 
-def test_producer_to_consumer_copies_locally_and_preserves_source(worker):
-    parent, meta = producer(worker)
+def test_producer_to_consumer_copies_locally_and_preserves_source(worker, executed_producer):
+    parent, meta = executed_producer
     job, request = consumer(worker, parent, meta)
     staged = worker.call(
         {
@@ -110,12 +171,12 @@ def test_producer_to_consumer_copies_locally_and_preserves_source(worker):
     assert sha(original.read_bytes()) == meta["sha256"]
 
 
-def test_resident_copy_stops_at_destination_deadline(worker, monkeypatch):
+def test_resident_copy_stops_at_destination_deadline(worker, executed_producer, monkeypatch):
     from types import SimpleNamespace
 
     import conjecture_solver.execution_worker as module
 
-    parent, meta = producer(worker)
+    parent, meta = executed_producer
     job, request = consumer(worker, parent, meta)
     clock = [time.time()]
     monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: clock[0]))

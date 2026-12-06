@@ -6,6 +6,7 @@ import pytest
 
 from conjecture_solver.public.lab import HostedLab, agent_tools
 from conjecture_solver.research_service import ResearchService, put, sha
+from tests.conftest import serve_asgi
 from tests.test_public_workspace import app as workspace_app
 from tests.test_public_workspace import project, session
 
@@ -107,15 +108,11 @@ def test_tool_schema_accepts_explicit_kind_and_rejects_invalid_values(app, monke
         HostedLab(app.state.store, job, service).run("true", [], kind="plot")
 
 
-def test_browser_custom_setup_and_isolated_command_outputs(app):
+def test_browser_custom_setup_and_isolated_command_outputs(app, chromium_browser):
     import re
-    import socket
-    import threading
-    import time
 
-    import uvicorn
+    from playwright.sync_api import expect
 
-    playwright = pytest.importorskip("playwright.sync_api")
     store = app.state.store
     registry = store.root / "tools.json"
     put(
@@ -133,84 +130,70 @@ def test_browser_custom_setup_and_isolated_command_outputs(app):
             ]
         },
     )
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-    put(
-        store.root / "settings.json",
-        {"public_origin": origin, "executor_qualified": True, "tools_registry": str(registry)},
-    )
-    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
-    thread.start()
     errors = []
-    try:
-        deadline = time.monotonic() + 10
-        while not server.started and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert server.started
-        with playwright.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+    with serve_asgi(
+        app,
+        before_start=lambda origin: put(
+            store.root / "settings.json",
+            {
+                "public_origin": origin,
+                "executor_qualified": True,
+                "tools_registry": str(registry),
+            },
+        ),
+    ) as origin:
+        context = chromium_browser.new_context(viewport={"width": 1440, "height": 1000})
+        try:
+            page = context.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(origin)
             page.locator("[data-example]").nth(2).click()
-            playwright.expect(page.locator("#first-request")).to_have_value(
+            expect(page.locator("#first-request")).to_have_value(
                 re.compile(r"10-minute autonomous research.*stiff oscillator")
             )
-            playwright.expect(page.locator(".home-modes")).to_contain_text("Interactive")
-            playwright.expect(page.locator(".home-modes")).to_contain_text(
+            expect(page.locator(".home-modes")).to_contain_text("Interactive")
+            expect(page.locator(".home-modes")).to_contain_text(
                 "reviews the evidence independently"
             )
             assert page.locator(".setup-strip").count() == 0
             page.locator('[data-view="benchmarks"]').click()
             page.locator("#benchmark-leaderboard tbody tr").first.wait_for()
-            playwright.expect(page.locator("#benchmark-ranked-charts")).to_be_visible()
-            playwright.expect(
-                page.locator("#benchmark-time-bars .benchmark-bar-row").first
-            ).to_be_visible()
-            playwright.expect(
-                page.locator("#benchmark-cost-bars .benchmark-bar-row").first
-            ).to_be_visible()
-            playwright.expect(page.locator("#benchmark-tradeoff svg")).to_be_visible()
-            playwright.expect(page.locator("#benchmark-run")).to_be_disabled()
-            playwright.expect(page.locator("#benchmark-import")).to_be_disabled()
+            expect(page.locator("#benchmark-ranked-charts")).to_be_visible()
+            expect(page.locator("#benchmark-time-bars .benchmark-bar-row").first).to_be_visible()
+            expect(page.locator("#benchmark-cost-bars .benchmark-bar-row").first).to_be_visible()
+            expect(page.locator("#benchmark-tradeoff svg")).to_be_visible()
+            expect(page.locator("#benchmark-run")).to_be_disabled()
+            expect(page.locator("#benchmark-import")).to_be_disabled()
             assert page.locator('#benchmark-source option[value="local"]').evaluate(
                 "o => o.disabled"
             )
             page.locator("#benchmark-task-tabs").get_by_role(
                 "button", name="Radiation energy accounting"
             ).click()
-            playwright.expect(page.locator("#benchmark-task-brief")).to_contain_text("CSV")
+            expect(page.locator("#benchmark-task-brief")).to_contain_text("CSV")
             with page.expect_download() as result:
                 page.locator("#benchmark-export").click()
             assert result.value.suggested_filename.startswith("simjecture-official-results-")
             page.locator("#benchmark-your-work > summary").click()
-            playwright.expect(page.locator("#benchmark-tasks button").first).to_be_disabled()
+            expect(page.locator("#benchmark-tasks button").first).to_be_disabled()
             page.get_by_role("button", name="Research tools", exact=True).click()
             assert page.locator(".research-tools-intro").count() == 0
             card = page.locator('[data-tool="flash"]')
             card.get_by_role("button", name="View FLASH details", exact=True).click()
             dialog = page.get_by_role("dialog", name="FLASH", exact=True)
-            playwright.expect(dialog).to_be_visible()
+            expect(dialog).to_be_visible()
             choice = dialog.get_by_label("FLASH 4.8 study setup")
             assert choice.input_value() == "custom-study"
             assert dialog.locator('optgroup[label="Starter presets"]').count() == 1
             assert "custom applications" in dialog.inner_text()
             choice.select_option("flash-2d")
-            playwright.expect(
-                dialog.get_by_role("button", name="Run preset", exact=True)
-            ).to_be_visible()
+            expect(dialog.get_by_role("button", name="Run preset", exact=True)).to_be_visible()
             choice.select_option("custom-study")
             dialog.get_by_role("button", name="Prepare in chat", exact=True).click()
-            playwright.expect(dialog).not_to_be_visible()
-            playwright.expect(page.locator("#chat-input")).to_have_value(
-                re.compile(r"custom .*study")
-            )
-            playwright.expect(page.locator("#study-navigation")).to_have_count(0)
-            playwright.expect(page.locator("#interactive-mode")).to_have_attribute(
-                "aria-pressed", "true"
-            )
+            expect(dialog).not_to_be_visible()
+            expect(page.locator("#chat-input")).to_have_value(re.compile(r"custom .*study"))
+            expect(page.locator("#study-navigation")).to_have_count(0)
+            expect(page.locator("#interactive-mode")).to_have_attribute("aria-pressed", "true")
             cookie = next(
                 c["value"] for c in page.context.cookies() if c["name"] == "simjecture_visitor"
             )
@@ -236,15 +219,13 @@ def test_browser_custom_setup_and_isolated_command_outputs(app):
                 {"tool": "project-command", "name": "Analyze fields"},
             )
             page.evaluate("async id => openProject(id)", project_id)
-            playwright.expect(page.locator("#simulation-count")).to_have_text("1")
-            playwright.expect(page.locator("#command-count")).to_have_text("1")
-            playwright.expect(page.locator("#sidebar-run-list")).not_to_contain_text(
-                "Analyze fields"
-            )
+            expect(page.locator("#simulation-count")).to_have_text("1")
+            expect(page.locator("#command-count")).to_have_text("1")
+            expect(page.locator("#sidebar-run-list")).not_to_contain_text("Analyze fields")
             page.locator('wa-tab[panel="commands"]').click()
             page.locator("#command-list a").click()
-            playwright.expect(page.locator("#command-detail h4")).to_have_text("Command outputs")
-            playwright.expect(page.locator("#command-detail")).to_contain_text("isolated workspace")
+            expect(page.locator("#command-detail h4")).to_have_text("Command outputs")
+            expect(page.locator("#command-detail")).to_contain_text("isolated workspace")
             assert page.locator("#command-detail .run-shared-files").count() == 0
             with page.expect_download() as info:
                 page.locator("#command-detail a").filter(has_text="generated/diags.json").click()
@@ -256,13 +237,10 @@ def test_browser_custom_setup_and_isolated_command_outputs(app):
                 "menuitem", name="Delete conversation", exact=True
             ).click()
             page.locator("#confirm-delete").click()
-            playwright.expect(page.locator("#delete-dialog")).not_to_be_visible()
-            playwright.expect(page.locator("#view-home")).to_be_visible()
+            expect(page.locator("#delete-dialog")).not_to_be_visible()
+            expect(page.locator("#view-home")).to_be_visible()
             assert store.project(project_id) is None
             assert not (store.root / "jobs" / job["id"]).exists()
             assert errors == []
-            browser.close()
-    finally:
-        server.should_exit = True
-        thread.join(10)
-        listener.close()
+        finally:
+            context.close()

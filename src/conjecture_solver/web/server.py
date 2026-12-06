@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import ipaddress
 import json
 import mimetypes
+import os
 import re
 import secrets
+import sys
 import threading
 import time
 import webbrowser
@@ -23,10 +26,85 @@ from .application import (
     SimjectureWebApplication,
     WebApplicationError,
 )
-from .assets import render_i18n_messages
+from .assets import render_i18n_messages as _render_i18n_messages
 
 STATIC_ROOT = Path(__file__).with_name("static")
 MAX_REQUEST_BYTES = 64 * 1024
+_CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+_VERSIONED_VENDOR_RE = re.compile(r"-\d+\.\d+")
+_STATIC_CACHE_LOCK = threading.Lock()
+_STATIC_CACHE_MAX_ENTRIES = 512
+_STATIC_CACHE: dict[tuple[Any, ...], tuple[bytes, str]] = {}
+render_i18n_messages = _render_i18n_messages
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    target = etag[2:] if etag.startswith("W/") else etag
+    for raw_part in if_none_match.split(","):
+        candidate = raw_part.strip()
+        if not candidate:
+            continue
+        if candidate == "*":
+            return True
+        if candidate.startswith("W/"):
+            candidate = candidate[2:]
+        if candidate == target:
+            return True
+    return False
+
+
+def _file_stat_key(stat_result: os.stat_result) -> tuple[int, int, int, int]:
+    return (
+        stat_result.st_mtime_ns,
+        stat_result.st_ctime_ns,
+        stat_result.st_size,
+        stat_result.st_ino,
+    )
+
+
+def _cached_i18n_messages(static_root: Path, template_stat: os.stat_result) -> tuple[bytes, str]:
+    if render_i18n_messages is not _render_i18n_messages:
+        body = render_i18n_messages(static_root)
+        return body, f'W/"{len(body):x}-{hashlib.sha256(body).hexdigest()[:16]}"'
+    en_path = static_root / "language/en.json"
+    try:
+        en_key: tuple[int, int, int, int] | None = _file_stat_key(en_path.stat())
+    except OSError:
+        en_key = None
+    cache_key = (
+        "i18n",
+        str(static_root / "i18n-messages.js"),
+        _file_stat_key(template_stat),
+        en_key,
+    )
+    with _STATIC_CACHE_LOCK:
+        cached = _STATIC_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    body = render_i18n_messages(static_root)
+    entry = (body, f'W/"{len(body):x}-{hashlib.sha256(body).hexdigest()[:16]}"')
+    with _STATIC_CACHE_LOCK:
+        if len(_STATIC_CACHE) >= _STATIC_CACHE_MAX_ENTRIES:
+            _STATIC_CACHE.clear()
+        _STATIC_CACHE[cache_key] = entry
+    return entry
+
+
+def _cached_static_file(path: Path, stat_result: os.stat_result) -> tuple[bytes, str]:
+    cache_key = ("file", str(path), _file_stat_key(stat_result))
+    with _STATIC_CACHE_LOCK:
+        cached = _STATIC_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    body = path.read_bytes()
+    entry = (body, f'W/"{stat_result.st_size:x}-{stat_result.st_mtime_ns:x}"')
+    with _STATIC_CACHE_LOCK:
+        if len(_STATIC_CACHE) >= _STATIC_CACHE_MAX_ENTRIES:
+            _STATIC_CACHE.clear()
+        _STATIC_CACHE[cache_key] = entry
+    return entry
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -129,10 +207,12 @@ class SimjectureHTTPServer(ThreadingHTTPServer):
         application: SimjectureWebApplication,
         *,
         verbose: bool = False,
+        background_maintenance: bool = True,
     ) -> None:
         self.application = application
         self.control_token = secrets.token_urlsafe(32)
         self.verbose = verbose
+        self.background_maintenance = background_maintenance
         self._handoff_at = 0
         self._handoff_thread = None
         self._machine_poll_at = 0
@@ -141,7 +221,14 @@ class SimjectureHTTPServer(ThreadingHTTPServer):
         self._knowledge_thread = None
         super().__init__(address, SimjectureRequestHandler)
 
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if isinstance(sys.exc_info()[1], _CLIENT_DISCONNECT_ERRORS):
+            return
+        super().handle_error(request, client_address)
+
     def service_actions(self):
+        if not self.background_maintenance:
+            return
         from ..machine_availability import POLL_SECONDS
 
         if (
@@ -235,7 +322,7 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         except WebApplicationError as error:
             self.close_connection = True
             self._error(error.status, str(error), error.payload)
-        except (BrokenPipeError, ConnectionResetError):
+        except _CLIENT_DISCONNECT_ERRORS:
             self.close_connection = True
             return
         except Exception:
@@ -264,7 +351,7 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         except WebApplicationError as error:
             self.close_connection = True
             self._error(error.status, str(error), error.payload)
-        except (BrokenPipeError, ConnectionResetError):
+        except _CLIENT_DISCONNECT_ERRORS:
             self.close_connection = True
             return
         except Exception:
@@ -339,6 +426,10 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         if relative not in STATIC_ASSETS:
             raise WebApplicationError("static resource not found", status=404)
         path = STATIC_ROOT / relative
+        try:
+            stat_result = path.stat()
+        except OSError as error:
+            raise WebApplicationError("web assets are not installed", status=500) from error
         if not path.is_file():
             raise WebApplicationError("web assets are not installed", status=500)
         content_type = {
@@ -349,12 +440,22 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             ".svg": "image/svg+xml",
             ".ico": "image/x-icon",
         }.get(path.suffix, "application/octet-stream")
-        body = (
-            render_i18n_messages(STATIC_ROOT)
-            if relative == "i18n-messages.js"
-            else path.read_bytes()
+        cache = (
+            "public, max-age=31536000, immutable"
+            if request_path.startswith("/assets/vendor/")
+            and relative.startswith("vendor/")
+            and _VERSIONED_VENDOR_RE.search(relative)
+            else "no-cache"
         )
-        self._begin(HTTPStatus.OK, content_type, len(body), cache="no-cache")
+        body, etag = (
+            _cached_i18n_messages(STATIC_ROOT, stat_result)
+            if relative == "i18n-messages.js"
+            else _cached_static_file(path, stat_result)
+        )
+        if _etag_matches(self.headers.get("If-None-Match"), etag):
+            self._not_modified(cache=cache, etag=etag)
+            return
+        self._begin(HTTPStatus.OK, content_type, len(body), cache=cache, etag=etag)
         self.wfile.write(body)
 
     def _handle_study_writing_get(self, workspace, endpoint: str, query: dict) -> bool:
@@ -807,7 +908,7 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                         self.wfile.write(chunk)
             else:
                 raise WebApplicationError("Workspace endpoint not found", status=404)
-        except (BrokenPipeError, ConnectionResetError):
+        except _CLIENT_DISCONNECT_ERRORS:
             self.close_connection = True
             raise
         except (ValueError, OSError) as error:
@@ -991,7 +1092,7 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                 result = workspace.launch(payload.get("project"), payload, self.server.application)
             else:
                 raise WebApplicationError("Workspace endpoint not found", status=404)
-        except (BrokenPipeError, ConnectionResetError):
+        except _CLIENT_DISCONNECT_ERRORS:
             self.close_connection = True
             raise
         except (ValueError, OSError, TypeError) as error:
@@ -1041,13 +1142,36 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         body: dict[str, Any] = {"error": message, "status": status}
         if payload:
             body.update(payload)
-        self._json(body, status=status)
+        try:
+            self._json(body, status=status)
+        except _CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
-    def _begin(self, status: int, content_type: str, length: int, *, cache: str) -> None:
+    def _begin(
+        self,
+        status: int,
+        content_type: str,
+        length: int,
+        *,
+        cache: str,
+        etag: str | None = None,
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", cache)
+        if etag is not None:
+            self.send_header("ETag", etag)
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        for key, value in SECURITY_HEADERS.items():
+            self.send_header(key, value)
+        self.end_headers()
+
+    def _not_modified(self, *, cache: str, etag: str) -> None:
+        self.send_response(HTTPStatus.NOT_MODIFIED)
+        self.send_header("Cache-Control", cache)
+        self.send_header("ETag", etag)
         if self.close_connection:
             self.send_header("Connection", "close")
         for key, value in SECURITY_HEADERS.items():
@@ -1071,11 +1195,17 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     verbose: bool = False,
+    background_maintenance: bool = True,
 ) -> SimjectureHTTPServer:
     _validate_loopback(host)
     if not 0 <= port <= 65_535:
         raise ValueError("port must be between 0 and 65535")
-    return SimjectureHTTPServer((host, port), application, verbose=verbose)
+    return SimjectureHTTPServer(
+        (host, port),
+        application,
+        verbose=verbose,
+        background_maintenance=background_maintenance,
+    )
 
 
 def serve_web(

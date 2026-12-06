@@ -38,7 +38,7 @@ def _tree_hash(root: Path) -> str:
 @contextmanager
 def live_server(tmp_path: Path):
     app = SimjectureWebApplication(runs_root=tmp_path / "runs", scan_roots=(tmp_path,))
-    server = create_server(app, port=0)
+    server = create_server(app, port=0, background_maintenance=False)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -274,11 +274,23 @@ def test_git_head_diff_turn_diff_and_ignore_rules(tmp_path: Path):
     repo = tmp_path / "git-paper"
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
     (repo / "main.tex").write_text("alpha\nbeta\n", encoding="utf-8")
     subprocess.run(["git", "add", "main.tex"], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+        cwd=repo,
+        check=True,
+    )
     (repo / "node_modules").mkdir()
     (repo / "node_modules/x.js").write_text("ignore me\n", encoding="utf-8")
     (repo / "__pycache__").mkdir()
