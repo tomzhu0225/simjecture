@@ -35,6 +35,7 @@ except ImportError:  # pragma: no cover - retained for importability on Windows
 
 from pydantic import Field, model_validator
 
+from .fs_atomic import LockBusyError, ReentrantFileLock, atomic_write_text
 from .models import StrictModel, utc_now
 from .mvp_launch import (
     ProcessIdentity,
@@ -42,6 +43,7 @@ from .mvp_launch import (
     read_process_identity,
     request_graceful_cancel,
 )
+from .path_safety import resolve_contained_path
 
 JOB_SCHEMA_VERSION = "0.1.0"
 KERNEL_WORKER_SCHEMA_VERSION = "0.1.0"
@@ -296,6 +298,8 @@ class CampaignJobSupervisor:
         self.popen = popen
         self._processes: dict[str, Any] = {}
         self._streams: dict[str, tuple[Any, Any]] = {}
+        self._lock = ReentrantFileLock(self.root / CAMPAIGN_LOCK_FILE, wait_seconds=5.0)
+        self._spawning_jobs: set[str] = set()
         self._operations = self._load_operation_index()
 
     # ---- public lifecycle -------------------------------------------------
@@ -329,6 +333,11 @@ class CampaignJobSupervisor:
             timeout_seconds=timeout_seconds,
             metadata=metadata,
         )
+        with self._lock.hold(wait_seconds=5.0):
+            return self._start_locked(normalized)
+
+    def _start_locked(self, normalized: CampaignJobRequest) -> CampaignJobState:
+        self._operations = self._load_operation_index()
         existing_job_id = self._operations.get(normalized.operation_id)
         if existing_job_id is None:
             # Recover the idempotency key if a supervisor crashed after the
@@ -345,7 +354,7 @@ class CampaignJobSupervisor:
                     f"operation_id {normalized.operation_id!r} already names a "
                     "different request"
                 )
-            return self.status(existing_job_id)
+            return self.reconcile(existing_job_id)
 
         job_id = "job_" + normalized.request_sha256[:32]
         job_dir = self._job_dir(job_id)
@@ -357,9 +366,21 @@ class CampaignJobSupervisor:
                 raise JobConflictError(f"job id collision for {job_id}")
             self._operations[normalized.operation_id] = job_id
             self._persist_operation_index()
-            return self.status(job_id)
+            return self.reconcile(job_id)
 
         job_dir.mkdir(parents=True, exist_ok=False)
+        self._spawning_jobs.add(job_id)
+        try:
+            return self._spawn_job_locked(job_id, job_dir, normalized)
+        finally:
+            self._spawning_jobs.discard(job_id)
+
+    def _spawn_job_locked(
+        self,
+        job_id: str,
+        job_dir: Path,
+        normalized: CampaignJobRequest,
+    ) -> CampaignJobState:
         created = utc_now()
         self._write_request(job_id, normalized)
         state = CampaignJobState(
@@ -450,31 +471,80 @@ class CampaignJobSupervisor:
         self._write_state(running)
         return running
 
-    def status(self, job_id: str) -> CampaignJobState:
-        """Return and reconcile one durable job state."""
+    def peek_status(self, job_id: str) -> CampaignJobState:
+        """Read-only projection of one durable job state (never mutates disk)."""
 
         state = self._load_state(job_id)
         if state.status.terminal:
             return state
         supervisor = self._load_supervisor(job_id)
         if supervisor is None:
-            return self._mark_unknown(state, "missing supervisor receipt")
-
+            if state.status == CampaignJobStatus.QUEUED:
+                return state
+            return state.model_copy(
+                update={
+                    "status": CampaignJobStatus.OUTCOME_UNKNOWN,
+                    "reconciliation_note": "missing supervisor receipt",
+                }
+            )
         process = self._processes.get(job_id)
         if process is not None:
             returncode = self._poll(process)
             if returncode is not None:
-                # Only receipt a result for a process owned by this supervisor
-                # instance.  A restarted supervisor has no such receipt and
-                # intentionally takes the unknown path below.
-                # ``Popen.poll`` is a receipt held by this supervisor instance;
-                # process_identity_matches naturally becomes false after the
-                # child is reaped.  A reopened supervisor has no process handle
-                # and therefore takes the explicit outcome_unknown path below.
-                return self._receipt_process_result(
+                projected = (
+                    CampaignJobStatus.CANCELLED
+                    if state.cancellation_requested_at is not None
+                    else CampaignJobStatus.SUCCEEDED
+                    if returncode == 0
+                    else CampaignJobStatus.FAILED
+                )
+                return state.model_copy(update={"status": projected})
+            return state
+        if not process_identity_matches(supervisor.identity):
+            return state.model_copy(
+                update={
+                    "status": CampaignJobStatus.OUTCOME_UNKNOWN,
+                    "reconciliation_note": (
+                        "process identity is absent, dead, or no longer matches "
+                        "pid/starttime/argv"
+                    ),
+                }
+            )
+        return state
+
+    def reconcile(self, job_id: str, *, wait_seconds: float = 0.0) -> CampaignJobState:
+        """Acquire the supervisor lock, reconcile durable state, and persist transitions."""
+
+        with self._lock.hold(wait_seconds=wait_seconds):
+            state = self._load_state(job_id)
+            if state.status.terminal:
+                return state
+            supervisor = self._load_supervisor(job_id)
+            if supervisor is None:
+                if state.status == CampaignJobStatus.QUEUED and job_id in self._spawning_jobs:
+                    return state
+                return self._mark_unknown(state, "missing supervisor receipt")
+
+            process = self._processes.get(job_id)
+            if process is not None:
+                returncode = self._poll(process)
+                if returncode is not None:
+                    return self._receipt_process_result(state, supervisor, returncode)
+                if state.status not in {
+                    CampaignJobStatus.RUNNING,
+                    CampaignJobStatus.CANCEL_REQUESTED,
+                }:
+                    state = state.model_copy(
+                        update={"status": CampaignJobStatus.RUNNING, "updated_at": utc_now()}
+                    )
+                    self._write_state(state)
+                return state
+
+            verified = process_identity_matches(supervisor.identity)
+            if not verified:
+                return self._mark_unknown(
                     state,
-                    supervisor,
-                    returncode,
+                    "process identity is absent, dead, or no longer matches pid/starttime/argv",
                 )
             if state.status not in {
                 CampaignJobStatus.RUNNING,
@@ -486,21 +556,13 @@ class CampaignJobSupervisor:
                 self._write_state(state)
             return state
 
-        verified = process_identity_matches(supervisor.identity)
-        if not verified:
-            return self._mark_unknown(
-                state,
-                "process identity is absent, dead, or no longer matches pid/starttime/argv",
-            )
-        if state.status not in {
-            CampaignJobStatus.RUNNING,
-            CampaignJobStatus.CANCEL_REQUESTED,
-        }:
-            state = state.model_copy(
-                update={"status": CampaignJobStatus.RUNNING, "updated_at": utc_now()}
-            )
-            self._write_state(state)
-        return state
+    def status(self, job_id: str) -> CampaignJobState:
+        """Return one durable job state, reconciling only when the writer lock is free."""
+
+        try:
+            return self.reconcile(job_id, wait_seconds=0.0)
+        except LockBusyError:
+            return self.peek_status(job_id)
 
     def cancel(
         self,
@@ -512,23 +574,30 @@ class CampaignJobSupervisor:
     ) -> CampaignJobState:
         """Request cancellation only after verifying process identity."""
 
-        state = self._load_state(job_id)
-        if state.status.terminal:
-            return state
-        supervisor = self._load_supervisor(job_id)
-        if supervisor is None or not process_identity_matches(supervisor.identity):
-            return self._mark_unknown(
-                state,
-                "cancel refused: process identity does not match; no signal sent",
+        with self._lock.hold(wait_seconds=5.0):
+            state = self._load_state(job_id)
+            if state.status.terminal:
+                return state
+            supervisor = self._load_supervisor(job_id)
+            if supervisor is None or not process_identity_matches(supervisor.identity):
+                if (
+                    supervisor is None
+                    and state.status == CampaignJobStatus.QUEUED
+                    and job_id in self._spawning_jobs
+                ):
+                    return state
+                return self._mark_unknown(
+                    state,
+                    "cancel refused: process identity does not match; no signal sent",
+                )
+            requested = state.model_copy(
+                update={
+                    "status": CampaignJobStatus.CANCEL_REQUESTED,
+                    "updated_at": utc_now(),
+                    "cancellation_requested_at": utc_now(),
+                }
             )
-        requested = state.model_copy(
-            update={
-                "status": CampaignJobStatus.CANCEL_REQUESTED,
-                "updated_at": utc_now(),
-                "cancellation_requested_at": utc_now(),
-            }
-        )
-        self._write_state(requested)
+            self._write_state(requested)
         # request_graceful_cancel performs its own check immediately before
         # each signal and will not signal a reused PID.
         detail = request_graceful_cancel(
@@ -538,22 +607,22 @@ class CampaignJobSupervisor:
             sleep=sleep,
         )
         if detail in {"interrupted", "terminated"}:
-            # A fresh supervisor has no Popen object to reap, but the signal
-            # helper verified the durable pid/starttime/argv identity before
-            # signalling and observed that exact identity disappear. Persist
-            # that known administrative outcome instead of degrading it to an
-            # unactionable unknown state after an MCP restart.
-            return self._receipt_verified_cancellation(
-                requested,
-                supervisor,
-                detail=detail,
-            )
-        current = self.status(job_id)
+            with self._lock.hold(wait_seconds=5.0):
+                return self._receipt_verified_cancellation(
+                    requested,
+                    supervisor,
+                    detail=detail,
+                )
+        current = self.reconcile(job_id, wait_seconds=5.0)
         if current.status in {CampaignJobStatus.RUNNING, CampaignJobStatus.CANCEL_REQUESTED}:
-            current = current.model_copy(
-                update={"status": CampaignJobStatus.CANCEL_REQUESTED, "reconciliation_note": detail}
-            )
-            self._write_state(current)
+            with self._lock.hold(wait_seconds=5.0):
+                current = current.model_copy(
+                    update={
+                        "status": CampaignJobStatus.CANCEL_REQUESTED,
+                        "reconciliation_note": detail,
+                    }
+                )
+                self._write_state(current)
         return current
 
     def reopen(self) -> CampaignJobSupervisor:
@@ -575,7 +644,6 @@ class CampaignJobSupervisor:
     start_job = start
     job_status = status
     cancel_job = cancel
-    reconcile = status
 
     # ---- durable record helpers ------------------------------------------
 
@@ -607,51 +675,52 @@ class CampaignJobSupervisor:
         replacing a normal supervisor-owned result.
         """
 
-        state = self._load_state(job_id)
-        if state.status != CampaignJobStatus.OUTCOME_UNKNOWN:
-            raise ValueError(
-                "an external result can only reconcile an outcome_unknown job"
+        with self._lock.hold(wait_seconds=5.0):
+            state = self._load_state(job_id)
+            if state.status != CampaignJobStatus.OUTCOME_UNKNOWN:
+                raise ValueError(
+                    "an external result can only reconcile an outcome_unknown job"
+                )
+            supervisor = self._load_supervisor(job_id)
+            stdout = ""
+            stderr = ""
+            if supervisor is not None:
+                job_dir = self._job_dir(job_id)
+                stdout = self._read_log(job_dir / supervisor.stdout_path)
+                stderr = self._read_log(job_dir / supervisor.stderr_path)
+            if receipt_text and receipt_text not in stdout:
+                stdout = f"{stdout.rstrip()}\n{receipt_text}\n" if stdout else receipt_text + "\n"
+            status = (
+                CampaignJobStatus.CANCELLED
+                if state.cancellation_requested_at is not None
+                else CampaignJobStatus.SUCCEEDED
+                if returncode == 0
+                else CampaignJobStatus.FAILED
             )
-        supervisor = self._load_supervisor(job_id)
-        stdout = ""
-        stderr = ""
-        if supervisor is not None:
-            job_dir = self._job_dir(job_id)
-            stdout = self._read_log(job_dir / supervisor.stdout_path)
-            stderr = self._read_log(job_dir / supervisor.stderr_path)
-        if receipt_text and receipt_text not in stdout:
-            stdout = f"{stdout.rstrip()}\n{receipt_text}\n" if stdout else receipt_text + "\n"
-        status = (
-            CampaignJobStatus.CANCELLED
-            if state.cancellation_requested_at is not None
-            else CampaignJobStatus.SUCCEEDED
-            if returncode == 0
-            else CampaignJobStatus.FAILED
-        )
-        finished = utc_now()
-        self._write_result(
-            CampaignJobResult(
-                job_id=state.job_id,
-                operation_id=state.operation_id,
-                status=status,
-                outcome=status,
-                returncode=returncode,
-                stdout=stdout,
-                stderr=stderr,
-                started_at=state.created_at,
-                finished_at=finished,
-                detail=detail,
+            finished = utc_now()
+            self._write_result(
+                CampaignJobResult(
+                    job_id=state.job_id,
+                    operation_id=state.operation_id,
+                    status=status,
+                    outcome=status,
+                    returncode=returncode,
+                    stdout=stdout,
+                    stderr=stderr,
+                    started_at=state.created_at,
+                    finished_at=finished,
+                    detail=detail,
+                )
             )
-        )
-        updated = state.model_copy(
-            update={
-                "status": status,
-                "updated_at": finished,
-                "reconciliation_note": detail,
-            }
-        )
-        self._write_state(updated)
-        return updated
+            updated = state.model_copy(
+                update={
+                    "status": status,
+                    "updated_at": finished,
+                    "reconciliation_note": detail,
+                }
+            )
+            self._write_state(updated)
+            return updated
 
     def reject_unverified_success(self, job_id: str, *, detail: str) -> CampaignJobState:
         """Downgrade a process-level success lacking a valid worker receipt.
@@ -661,35 +730,38 @@ class CampaignJobSupervisor:
         only for its own worker jobs after receipt authentication fails.
         """
 
-        state = self._load_state(job_id)
-        if state.status != CampaignJobStatus.SUCCEEDED:
-            return state
-        previous = self.result_record(job_id)
-        finished = utc_now()
-        self._write_result(
-            CampaignJobResult(
-                job_id=state.job_id,
-                operation_id=state.operation_id,
-                status=CampaignJobStatus.OUTCOME_UNKNOWN,
-                outcome=CampaignJobStatus.OUTCOME_UNKNOWN,
-                returncode=previous.returncode if previous is not None else None,
-                stdout=previous.stdout if previous is not None else "",
-                stderr=previous.stderr if previous is not None else "",
-                timed_out=previous.timed_out if previous is not None else False,
-                started_at=(previous.started_at if previous is not None else state.created_at),
-                finished_at=finished,
-                detail=detail,
+        with self._lock.hold(wait_seconds=5.0):
+            state = self._load_state(job_id)
+            if state.status != CampaignJobStatus.SUCCEEDED:
+                return state
+            previous = self.result_record(job_id)
+            finished = utc_now()
+            self._write_result(
+                CampaignJobResult(
+                    job_id=state.job_id,
+                    operation_id=state.operation_id,
+                    status=CampaignJobStatus.OUTCOME_UNKNOWN,
+                    outcome=CampaignJobStatus.OUTCOME_UNKNOWN,
+                    returncode=previous.returncode if previous is not None else None,
+                    stdout=previous.stdout if previous is not None else "",
+                    stderr=previous.stderr if previous is not None else "",
+                    timed_out=previous.timed_out if previous is not None else False,
+                    started_at=(
+                        previous.started_at if previous is not None else state.created_at
+                    ),
+                    finished_at=finished,
+                    detail=detail,
+                )
             )
-        )
-        updated = state.model_copy(
-            update={
-                "status": CampaignJobStatus.OUTCOME_UNKNOWN,
-                "updated_at": finished,
-                "reconciliation_note": detail,
-            }
-        )
-        self._write_state(updated)
-        return updated
+            updated = state.model_copy(
+                update={
+                    "status": CampaignJobStatus.OUTCOME_UNKNOWN,
+                    "updated_at": finished,
+                    "reconciliation_note": detail,
+                }
+            )
+            self._write_state(updated)
+            return updated
 
     def _coerce_request(
         self,
@@ -787,19 +859,17 @@ class CampaignJobSupervisor:
             # In particular, a crafted receipt cannot turn this job into a
             # handle for an unrelated process.
             job_dir = self._job_dir(job_id)
-            stdout_path = Path(record.stdout_path)
-            stderr_path = Path(record.stderr_path)
-            if not stdout_path.is_absolute():
-                stdout_path = (job_dir / stdout_path).resolve()
-            if not stderr_path.is_absolute():
-                stderr_path = (job_dir / stderr_path).resolve()
+            raw_stdout = Path(record.stdout_path)
+            raw_stderr = Path(record.stderr_path)
+            if raw_stdout.is_symlink() or raw_stderr.is_symlink():
+                return None
+            resolve_contained_path(job_dir, record.stdout_path, allow_root=False)
+            resolve_contained_path(job_dir, record.stderr_path, allow_root=False)
             if (
                 record.job_id != job_id
                 or record.operation_id != request.operation_id
                 or identity.argv != request.argv
                 or identity.run_directory != str(job_dir)
-                or not stdout_path.is_relative_to(job_dir)
-                or not stderr_path.is_relative_to(job_dir)
             ):
                 return None
             return record
@@ -825,17 +895,15 @@ class CampaignJobSupervisor:
 
     @staticmethod
     def _atomic_write(path: Path, payload: Mapping[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.tmp.{os.getpid()}")
         encoded = json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n"
-        with temporary.open("w") as stream:
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        atomic_write_text(path, encoded, fsync=True)
 
     def _mark_unknown(self, state: CampaignJobState, note: str) -> CampaignJobState:
         if state.status.terminal and state.status != CampaignJobStatus.OUTCOME_UNKNOWN:
+            return state
+        if state.status == CampaignJobStatus.QUEUED and (
+            self._lock.depth <= 0 or state.job_id in self._spawning_jobs
+        ):
             return state
         updated = state.model_copy(
             update={
@@ -949,6 +1017,8 @@ class CampaignJobSupervisor:
     @staticmethod
     def _read_log(path: Path) -> str:
         with suppress(OSError):
+            if path.is_symlink() or not path.is_file():
+                return ""
             return path.read_text(errors="replace")
         return ""
 

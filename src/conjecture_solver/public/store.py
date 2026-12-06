@@ -206,7 +206,19 @@ class Store(Identities):
                 "VALUES(?,?,?,?,?,?)",
                 (identifier, self.digest(token), csrf, time.time(), ip_hash, time.time()),
             )
-        return token, self.visitor(token)
+        row = self.visitor(token)
+        if row is None:
+            raise RuntimeError("Failed to load created visitor")
+        return token, row
+
+    def revoke_visitor(self, visitor_id):
+        with self.connect(write=True) as db:
+            db.execute(
+                "UPDATE visitors SET token_hash=?,csrf='',expired=1 WHERE id=?",
+                (self.digest(secrets.token_urlsafe(32)), visitor_id),
+            )
+            db.execute("DELETE FROM oauth_states WHERE visitor=?", (visitor_id,))
+            db.execute("DELETE FROM visitor_leases WHERE visitor=?", (visitor_id,))
 
     @staticmethod
     def owner_clause(column="owner"):

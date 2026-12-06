@@ -1404,7 +1404,7 @@ def run_agent(
     session_root = (
         Path(session_dir)
         if session_dir is not None
-        else (root.parent if workspace and project else None)
+        else (workspace.directory(project) if (workspace and project) else None)
     )
     session_config = {**config, "model": model or config["model"]}
     session = load_session(session_root, session_config) if session_root is not None else {}
@@ -1663,7 +1663,7 @@ def run_external(
                 )
     finally:
         if workspace and supervisor.state.get("worker_cursor"):
-            save_session(root.parent, config, cursor=supervisor.state["worker_cursor"])
+            save_session(project_dir, config, cursor=supervisor.state["worker_cursor"])
     messages = []
     for line in (output / "response.json").read_text().splitlines():
         try:
@@ -1782,6 +1782,10 @@ def main(argv=None):
         signal.signal(signal.SIGINT, expired)
         if hasattr(signal, "SIGUSR1"):
             signal.signal(signal.SIGUSR1, on_steer_interrupt)
+            if turn_dir is not None:
+                from .web.steering import mark_sigusr1_ready
+
+                mark_sigusr1_ready(turn_dir)
         if args.wall_seconds is not None:
             signal.alarm(max(1, int(args.wall_seconds)))
         if config.get("backend", "builtin") != "builtin":
@@ -1835,6 +1839,10 @@ def main(argv=None):
         emit("result", subtype="error", is_error=True, result=str(error))
         return 124
     finally:
+        if turn_dir is not None:
+            from .web.steering import clear_sigusr1_ready
+
+            clear_sigusr1_ready(turn_dir)
         signal.alarm(0)
         for pid in ACTIVE_COMMANDS.copy():
             with contextlib.suppress(ProcessLookupError):

@@ -22,12 +22,16 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from .fs_atomic import LockBusyError, ReentrantFileLock, atomic_write_text
+from .path_safety import resolve_contained_path
 
 if TYPE_CHECKING:
     from .mvp_agent import MVPAgentAction
@@ -88,8 +92,8 @@ class CampaignKernel:
             raise TypeError("CampaignKernel requires an execution host")
         self.host = host
         self._job_supervisor: Any | None = None
-        self._writer_lock_depth = 0
-        self._writer_lock_handle: Any | None = None
+        self._writer_locks: dict[Path, ReentrantFileLock] = {}
+        self._writer_locks_guard = threading.Lock()
         self._authenticated_worker_jobs: set[str] = set()
         self._memory_journal: dict[str, Any] = {
             "schema_version": RUNTIME_SCHEMA_VERSION,
@@ -779,48 +783,50 @@ class CampaignKernel:
             return None
         return Path(output).expanduser().resolve()
 
+    def _get_writer_lock(self, root: Path) -> ReentrantFileLock:
+        from .campaign_jobs import CAMPAIGN_LOCK_FILE
+
+        lock_path = root / CAMPAIGN_LOCK_FILE
+        with self._writer_locks_guard:
+            lock = self._writer_locks.get(lock_path)
+            if lock is None:
+                lock = ReentrantFileLock(lock_path, wait_seconds=0.0)
+                self._writer_locks[lock_path] = lock
+            return lock
+
+    @property
+    def _writer_lock_depth(self) -> int:
+        root = self._campaign_root
+        if root is None:
+            return 0
+        from .campaign_jobs import CAMPAIGN_LOCK_FILE
+
+        with self._writer_locks_guard:
+            lock = self._writer_locks.get(root / CAMPAIGN_LOCK_FILE)
+        return lock.depth if lock is not None else 0
+
     @contextmanager
     def _writer_lock(self, *, wait_seconds: float = 0.0):
-        """Hold the campaign mutation lock, re-entrant within one kernel."""
+        """Hold the campaign mutation lock, re-entrant and thread-safe within one kernel."""
 
         root = self._campaign_root
         if root is None:
             yield
             return
-        if self._writer_lock_depth:
-            self._writer_lock_depth += 1
-            try:
-                yield
-            finally:
-                self._writer_lock_depth -= 1
-            return
-        from .campaign_jobs import (
-            CampaignInterprocessLock,
-            CampaignLockBusyError,
-        )
+        from .campaign_jobs import CampaignLockBusyError
 
-        deadline = time.monotonic() + max(0.0, wait_seconds)
-        while True:
-            try:
-                handle = CampaignInterprocessLock(root).acquire()
-                break
-            except CampaignLockBusyError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
-        self._writer_lock_handle = handle
-        self._writer_lock_depth = 1
+        lock = self._get_writer_lock(root)
+        try:
+            lock.acquire(wait_seconds=max(0.0, wait_seconds))
+        except LockBusyError as exc:
+            raise CampaignLockBusyError(f"campaign writer lock is held: {lock.path}") from exc
         try:
             yield
         finally:
-            self._writer_lock_depth = 0
-            self._writer_lock_handle = None
-            handle.release()
+            lock.release()
 
     @staticmethod
     def _atomic_json_write(path: Path, payload: Mapping[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.tmp.{os.getpid()}")
         encoded = (
             json.dumps(
                 payload,
@@ -832,11 +838,7 @@ class CampaignKernel:
             )
             + "\n"
         )
-        with temporary.open("w", encoding="utf-8") as stream:
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        atomic_write_text(path, encoded, fsync=True, encoding="utf-8")
 
     def _load_action_journal(self) -> dict[str, Any]:
         root = self._campaign_root
@@ -1067,16 +1069,21 @@ class CampaignKernel:
             raise ValueError("timeout_seconds must be positive and finite")
         return min(selected, max_command, remaining)
 
-    def _reserve_sequence(self) -> tuple[int, dict[str, Any], dict[str, Any]]:
+    def _reserve_sequence(
+        self,
+        *,
+        enforce_budget: bool = True,
+    ) -> tuple[int, dict[str, Any], dict[str, Any]]:
         journal = self._load_action_journal()
         budget = self._load_budget()
         max_actions = budget.get("max_actions")
         count = int(budget.get("action_count", 0))
-        if max_actions is not None and count >= int(max_actions):
+        if enforce_budget and max_actions is not None and count >= int(max_actions):
             raise CampaignBudgetExceededError("campaign action budget is exhausted")
         sequence = int(journal["next_sequence"])
         journal["next_sequence"] = sequence + 1
-        budget["action_count"] = count + 1
+        if enforce_budget:
+            budget["action_count"] = count + 1
         return sequence, journal, budget
 
     def _update_operation_record(
@@ -1109,11 +1116,16 @@ class CampaignKernel:
             return
         jobs = self._jobs()
         listing = getattr(jobs, "jobs", None)
+        reconciler = getattr(jobs, "reconcile", None)
         status_reader = getattr(jobs, "status", None)
-        if not callable(listing) or not callable(status_reader):
+        if not callable(listing) or (not callable(reconciler) and not callable(status_reader)):
             return
         for item in tuple(listing()):
-            current = status_reader(item.job_id)
+            current = (
+                reconciler(item.job_id, wait_seconds=2.0)
+                if callable(reconciler)
+                else status_reader(item.job_id)
+            )
             current = self._reconcile_worker_receipt(item.job_id, current)
             current = self._reject_unverified_worker_success(current)
             if getattr(current, "status", None) is not None and current.status.terminal:
@@ -1369,6 +1381,8 @@ class CampaignKernel:
                 )
             sequence = int(existing["sequence"])
             budget = self._load_budget()
+            effective_timeout = self._effective_timeout(timeout_seconds, budget=budget)
+            journal["operations"][operation_id]["effective_timeout_seconds"] = effective_timeout
             journal["operations"][operation_id]["status"] = "running"
             journal["operations"][operation_id]["updated_at"] = datetime.now(UTC).isoformat()
             self._persist_action_journal(journal)
@@ -1391,10 +1405,6 @@ class CampaignKernel:
                 "updated_at": now,
             }
             self._persist_budget(budget)
-            self._persist_action_journal(journal)
-        if existing is not None:
-            effective_timeout = self._effective_timeout(timeout_seconds, budget=budget)
-            journal["operations"][operation_id]["effective_timeout_seconds"] = effective_timeout
             self._persist_action_journal(journal)
 
         call_iteration = sequence if legacy_iteration is None else legacy_iteration
@@ -2147,11 +2157,18 @@ class CampaignKernel:
 
     def _existing_terminal_report(self, *, final_answer: str) -> dict[str, Any] | None:
         path = getattr(self.host, "report_path", None)
-        if path is None or not Path(path).is_file():
+        if path is None:
+            return None
+        report_path = Path(path)
+        if report_path.is_symlink():
+            raise ValueError("campaign report path must not be a symlink")
+        if not report_path.is_file():
             return None
         from .mvp_agent import MVPAgentReport
 
-        report = MVPAgentReport.model_validate_json(Path(path).read_text(encoding="utf-8"))
+        report = MVPAgentReport.model_validate_json(report_path.read_text(encoding="utf-8"))
+        if report.status != "completed":
+            return None
         if report.hypothesis != self.hypothesis:
             raise ValueError("completed campaign report has a different hypothesis")
         if report.final_answer != final_answer:
@@ -2192,8 +2209,15 @@ class CampaignKernel:
                 raise CampaignOperationInProgressError(
                     f"operation {operation_id!r} is already in progress"
                 )
-            sequence, journal, budget = self._reserve_sequence()
-            effective = self._effective_timeout(timeout_seconds, budget=budget)
+            sequence, journal, budget = self._reserve_sequence(enforce_budget=False)
+            max_command = float(budget["max_command_seconds"])
+            if timeout_seconds is None:
+                effective = max_command
+            else:
+                selected = float(timeout_seconds)
+                if not math.isfinite(selected) or selected <= 0:
+                    raise ValueError("timeout_seconds must be positive and finite")
+                effective = min(selected, max_command)
             now = datetime.now(UTC).isoformat()
             journal["operations"][operation_id] = {
                 "operation_id": operation_id,
@@ -2208,10 +2232,13 @@ class CampaignKernel:
             }
             self._persist_budget(budget)
             self._persist_action_journal(journal)
-            active_started = time.monotonic()
-            try:
-                state = self.cancel_job(job_id)
-            except Exception as error:
+
+        active_started = time.monotonic()
+        try:
+            state = self.cancel_job(job_id)
+        except Exception as error:
+            with self._writer_lock(wait_seconds=30.0):
+                journal = self._load_action_journal()
                 self._update_operation_record(
                     journal,
                     operation_id,
@@ -2220,10 +2247,12 @@ class CampaignKernel:
                 )
                 self._persist_action_journal(journal)
                 self._charge_active_seconds(time.monotonic() - active_started)
-                raise
-            result = state.model_dump(mode="json") if hasattr(state, "model_dump") else dict(state)
-            status = getattr(getattr(state, "status", None), "value", "failed")
-            operation_status = "failed" if status in {"outcome_unknown", "failed"} else "succeeded"
+            raise
+        result = state.model_dump(mode="json") if hasattr(state, "model_dump") else dict(state)
+        status = getattr(getattr(state, "status", None), "value", "failed")
+        operation_status = "failed" if status in {"outcome_unknown", "failed"} else "succeeded"
+        with self._writer_lock(wait_seconds=30.0):
+            journal = self._load_action_journal()
             self._update_operation_record(
                 journal,
                 operation_id,
@@ -2232,7 +2261,7 @@ class CampaignKernel:
             )
             self._persist_action_journal(journal)
             self._charge_active_seconds(time.monotonic() - active_started)
-            return result
+        return result
 
     # Named aliases are useful to non-MVP front-ends and make the safety
     # boundary discoverable without reaching into private host helpers.
@@ -2703,6 +2732,14 @@ class CampaignKernel:
             )
         ):
             return state
+        if (
+            state.status == CampaignJobStatus.SUCCEEDED
+            and not (
+                worker_receipt.get("ok") is True
+                and worker_receipt.get("action_executed") is True
+            )
+        ):
+            return state
         self._authenticated_worker_jobs.add(job_id)
         updated = state
         if state.status == CampaignJobStatus.OUTCOME_UNKNOWN:
@@ -2739,14 +2776,21 @@ class CampaignKernel:
         # performs a short startup/finalization mutation.  Terminal transitions
         # still take the lock before authenticating receipts and refreshing
         # scientific state.
-        state = self._jobs().status(job_id)
+        jobs = self._jobs()
+        peek = getattr(jobs, "peek_status", None)
+        state = peek(job_id) if callable(peek) else jobs.status(job_id)
         if not state.status.terminal:
             return state
 
         with self._writer_lock(wait_seconds=2.0):
             # Re-read after acquiring the lock: another reconciler may have
             # completed or corrected the durable lifecycle meanwhile.
-            state = self._jobs().status(job_id)
+            reconciler = getattr(jobs, "reconcile", None)
+            state = (
+                reconciler(job_id, wait_seconds=2.0)
+                if callable(reconciler)
+                else jobs.status(job_id)
+            )
             state = self._reconcile_worker_receipt(job_id, state)
             state = self._reject_unverified_worker_success(state)
             if getattr(state, "status", None) is not None and state.status.terminal:
@@ -2890,6 +2934,11 @@ class CampaignKernel:
             or len(feasibility_assessment) > 8_000
         ):
             raise ValueError("feasibility_assessment must contain 16 to 8,000 characters")
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("terminal observation path must be a non-empty relative path")
+        sandbox_root = Path(self.host.sandbox.root)
+        resolved_target = resolve_contained_path(sandbox_root, path, allow_root=False)
+        normalized_path = resolved_target.relative_to(sandbox_root.resolve()).as_posix()
 
         # Reconcile each receipt before taking the campaign writer lock.  The
         # terminal reports are immutable after reconciliation, while avoiding
@@ -2934,9 +2983,10 @@ class CampaignKernel:
                     raise ValueError(
                         "terminal observations require the newest active evidence contract"
                     )
+                resolved_target = resolve_contained_path(sandbox_root, path, allow_root=False)
                 try:
-                    self.host.sandbox.artifact_metadata(path)
-                except ValueError:
+                    os.lstat(resolved_target)
+                except FileNotFoundError:
                     pass
                 else:
                     raise ValueError("terminal observation path already exists; use a fresh path")
@@ -3076,7 +3126,7 @@ class CampaignKernel:
             )
             program = (
                 "from pathlib import Path\n"
-                f"target = Path({path!r})\n"
+                f"target = Path({normalized_path!r})\n"
                 "target.parent.mkdir(parents=True, exist_ok=True)\n"
                 f"target.write_text({encoded!r}, encoding='utf-8')\n"
             )
@@ -3096,7 +3146,7 @@ class CampaignKernel:
                 timeout_seconds=30.0,
                 progress_callback=None,
             )
-            metadata = self.host.sandbox.artifact_metadata(path)
+            metadata = self.host.sandbox.artifact_metadata(normalized_path)
             provenance = self.host._evidence_provenance(metadata)
             if not (
                 provenance.tracked

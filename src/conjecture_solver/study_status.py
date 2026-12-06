@@ -15,6 +15,10 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from .fs_atomic import read_json_safe, sha256_file
+from .path_safety import resolve_contained_file, validate_identifier
+
+USAGE_COST_NOTE = "Token counts only; check your provider for billing."
 MAX_STUDY_EXPERIMENT_CONSOLE_BYTES = 64 * 1024
 _EXPERIMENT_ID_RE = re.compile(r"[\w.-]{1,120}")
 
@@ -28,13 +32,8 @@ def read(path):
 
 
 def _read_non_symlink_json(path: Path) -> dict[str, Any] | None:
-    try:
-        if path.is_symlink() or not path.is_file():
-            return None
-        value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else None
-    except (OSError, ValueError):
-        return None
+    value = read_json_safe(path, default=None, reject_symlink=True)
+    return value if isinstance(value, dict) else None
 
 
 def _timestamp_seconds(value: Any) -> float | None:
@@ -388,7 +387,16 @@ def _read_director_decisions_readonly(root: Path) -> list[dict[str, Any]]:
         rec_id = str(entry.get("id") or path.stem)
         entry["id"] = rec_id
         if "acknowledgement" not in entry and acks_dir.is_dir() and not acks_dir.is_symlink():
-            ack = _read_non_symlink_json(acks_dir / f"{rec_id}.json")
+            ack = None
+            try:
+                safe_rec_id = validate_identifier(rec_id, label="director decision id")
+                ack_path = resolve_contained_file(acks_dir, f"{safe_rec_id}.json")
+            except (FileNotFoundError, ValueError, OSError):
+                ack_path = None
+            if ack_path is not None:
+                loaded_ack = read_json_safe(ack_path, default=None, reject_symlink=True)
+                if isinstance(loaded_ack, dict):
+                    ack = loaded_ack
             if ack:
                 entry["acknowledgement"] = ack
         decisions.append(entry)
@@ -893,6 +901,131 @@ def _empty_swarm_status(limits=None):
     )
 
 
+def _project_report_assessments_readonly(root: Path) -> list[dict[str, Any]]:
+    """Project report assessment reconciliation in memory without locking or writing."""
+    req_dir = Path(root) / "report_requests"
+    if not req_dir.is_dir() or req_dir.is_symlink():
+        return []
+    records: list[dict[str, Any]] = []
+    for path in sorted(req_dir.glob("*.json")):
+        rec = _read_non_symlink_json(path)
+        if rec is not None:
+            records.append(dict(rec))
+    if not records:
+        return records
+    final = _read_non_symlink_json(Path(root) / "finalization.json")
+    verdict: dict[str, Any] | None = None
+    if final and final.get("report_status") in {"reviewed", "needs_revision"}:
+        from .research_finalization import ReportAssessment
+
+        try:
+            verdict = ReportAssessment.model_validate(final["assessment"]).model_dump(mode="json")
+            for key in ("report", "packet"):
+                rel = final.get(key)
+                if not isinstance(rel, str):
+                    verdict = None
+                    break
+                target = resolve_contained_file(Path(root), rel)
+                if sha256_file(target) != final[key + "_sha256"]:
+                    verdict = None
+                    break
+        except (FileNotFoundError, OSError, KeyError, ValueError):
+            verdict = None
+    if verdict is None or final is None:
+        return records
+    projected: list[dict[str, Any]] = []
+    for record in records:
+        if (
+            record.get("status") in {"queued", "running", "failed", "deferred"}
+            and record.get("report_sha256") == final.get("report_sha256")
+            and record.get("packet_sha256") == final.get("packet_sha256")
+            and record.get("report") == final.get("report")
+            and record.get("packet") == final.get("packet")
+        ):
+            item = dict(record)
+            if item.get("error"):
+                prev = list(item.get("previous_errors") or [])
+                prev.append(item.pop("error"))
+                item["previous_errors"] = prev
+            item.update(
+                status="resolved",
+                assessment=verdict,
+                resolved_at=final.get("finished_at") or final.get("updated_at"),
+                reviewed_during_finalization=True,
+            )
+            projected.append(item)
+        else:
+            projected.append(record)
+    return projected
+
+
+def _project_worker_wait_readonly(
+    root: Path,
+    *,
+    projected_reports: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Project effective worker wait state in memory without locking or writing."""
+    root_path = Path(root)
+    try:
+        wait_path = resolve_contained_file(root_path, "worker_wait.json")
+    except (FileNotFoundError, ValueError, OSError):
+        return dict(status="active")
+    value = _read_non_symlink_json(wait_path)
+    if value is None:
+        return dict(status="active")
+    if value.get("status") != "waiting":
+        return dict(value)
+    report_map = {
+        str(rec["id"]): rec
+        for rec in (projected_reports or ())
+        if isinstance(rec, dict) and isinstance(rec.get("id"), str)
+    }
+    changes: list[dict[str, Any]] = []
+    subjects = value.get("subjects")
+    if isinstance(subjects, dict):
+        for kind, identifiers in subjects.items():
+            if not isinstance(kind, str) or not isinstance(identifiers, list):
+                continue
+            try:
+                clean_kind = validate_identifier(kind, label="wait subject kind")
+            except ValueError:
+                continue
+            for identifier in identifiers:
+                try:
+                    clean_id = validate_identifier(identifier, label="wait subject id")
+                except ValueError:
+                    continue
+                record = report_map.get(clean_id) if clean_kind == "report_requests" else None
+                if record is None:
+                    try:
+                        rec_path = resolve_contained_file(
+                            root_path, Path(clean_kind) / f"{clean_id}.json"
+                        )
+                    except (FileNotFoundError, ValueError, OSError):
+                        continue
+                    record = _read_non_symlink_json(rec_path)
+                if isinstance(record, dict) and record.get("status") not in {
+                    "queued",
+                    "running",
+                    "waiting_deps",
+                }:
+                    changes.append(
+                        dict(kind=clean_kind, id=clean_id, status=record.get("status"))
+                    )
+    messages_dir = root_path / "operator_steering" / "messages"
+    operator_ids: set[str] = set()
+    if messages_dir.is_dir() and not messages_dir.is_symlink():
+        operator_ids = {p.stem for p in messages_dir.glob("*.json")}
+    seen_ids = set(value["operator_ids"]) if isinstance(value.get("operator_ids"), list) else set()
+    if operator_ids - seen_ids:
+        changes.append(dict(kind="operator_steering", status="new_guidance"))
+    if changes:
+        projected = dict(value)
+        projected.update(status="woken", wake_events=changes, woken_at=time.time())
+        return projected
+    return dict(value)
+
+
 def study_status(root):
     root = Path(root)
     manifest = read(root / "research.json") or read(root / "mvp_manifest.json")
@@ -950,13 +1083,12 @@ def study_status(root):
     activity = state.get("activity", "Starting backend")
     if state.get("waiting_for"):
         activity = "Running numerical experiments"
+    report_assessments = _project_report_assessments_readonly(root)
     worker_wait = {}
     if mode == "minimal" and (root / "worker_wait.json").exists():
-        from .research_service import ResearchService
-
-        worker_wait = ResearchService(root).waiting_status()
+        worker_wait = _project_worker_wait_readonly(root, projected_reports=report_assessments)
         if worker_wait.get("status") == "waiting":
-            activity = "Waiting for feedback · " + worker_wait["reason"]
+            activity = "Waiting for feedback · " + str(worker_wait.get("reason") or "")
     if status != "running":
         activity = status.replace("_", " ")
         if status == "completed" and (root / "campaign_closeout.json").exists():
@@ -1044,7 +1176,7 @@ def study_status(root):
             u.get("reasoning_usage_complete", "reasoning_output_tokens" in u) for u in counters
         ),
         cost_status="unavailable",
-        cost_note="Token counts only; check your provider for billing.",
+        cost_note=USAGE_COST_NOTE,
         unreported_native_threads=len(state.get("usage_unreported_threads", {}))
         if "usage_unreported_threads" in state
         else None,
@@ -1082,7 +1214,6 @@ def study_status(root):
         from .research_service import ResearchService
 
         service = ResearchService(root)
-        service.reconcile_report_assessments()
         # Read-only usage/status also supports historical or partial study manifests.
         # Missing allowances are unknown; do not invent admission limits for these records.
         if all(k in manifest for k in ("max_experiment_bytes", "max_total_bytes")):
@@ -1145,7 +1276,7 @@ def study_status(root):
         swarm=swarm,
         swarm_policy=swarm_policy,
         finalization=report_status(root, manifest),
-        report_assessments=[read(p) for p in sorted((root / "report_requests").glob("*.json"))],
+        report_assessments=report_assessments,
         campaign_closeout=read(root / "campaign_closeout.json"),
         worker_wait=worker_wait,
         director_policy=manifest.get("director_policy", {"enabled": False}),
@@ -1567,15 +1698,29 @@ def native_snapshot_overlay(root, snapshot):
         phase = RunPhase(status["status"])
     usage = status["usage"]
     jobs = []
+    jobs_dir = Path(root) / "jobs" / "jobs"
     for number, job in enumerate(status.get("raw_experiments", []), 1):
         identifier = job.get("job_id")
         if not identifier:
             continue
-        request = read(Path(root) / "jobs/jobs" / identifier / "request.json")
-        meta = request.get("metadata", {})
+        try:
+            safe_id = validate_identifier(identifier, label="job_id")
+        except ValueError:
+            continue
+        request: dict[str, Any] = {}
+        try:
+            request_path = resolve_contained_file(jobs_dir, Path(safe_id) / "request.json")
+        except (FileNotFoundError, ValueError, OSError):
+            request_path = None
+        if request_path is not None:
+            loaded_req = read_json_safe(request_path, default=None, reject_symlink=True)
+            if isinstance(loaded_req, dict):
+                request = loaded_req
+        raw_meta = request.get("metadata")
+        meta = raw_meta if isinstance(raw_meta, dict) else {}
         jobs.append(
             ComputeExecutionSummary(
-                id=identifier,
+                id=safe_id,
                 iteration=number,
                 status=job["status"],
                 action_name=meta.get("action", "run_python"),

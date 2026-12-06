@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, TypedDict
 
 import numpy as np
 from pydantic import Field, model_validator
@@ -107,6 +107,20 @@ class PICTrace(StrictModel):
         if len(lengths) != 1 or not self.times:
             raise ValueError("PIC diagnostic traces must be non-empty and aligned")
         return self
+
+
+class _PICDynamicsResult(TypedDict):
+    particle_count: int
+    initial_moments: DistributionMoments
+    early_rms_amplitude: float
+    late_rms_amplitude: float
+    amplitude_ratio: float
+    effective_growth_rate: float
+    classification: Literal["damped", "unstable", "ambiguous"]
+    relative_energy_drift: float
+    maximum_gauss_residual: float
+    validity_passed: bool
+    trace: PICTrace
 
 
 class PICCaseResult(StrictModel):
@@ -333,8 +347,9 @@ def _deposit_and_field(
     length = 2.0 * np.pi / config.wavenumber
     cell_width = length / config.grid_cells
     coordinate = positions / cell_width
-    left = np.floor(coordinate).astype(np.int64) % config.grid_cells
-    fraction = coordinate - left
+    floor_coord = np.floor(coordinate)
+    fraction = coordinate - floor_coord
+    left = floor_coord.astype(np.int64) % config.grid_cells
     density = (
         np.bincount(left, weights=1.0 - fraction, minlength=config.grid_cells)
         + np.bincount(
@@ -349,7 +364,7 @@ def _deposit_and_field(
     field_modes = np.zeros(config.grid_cells, dtype=complex)
     nonzero = wave_numbers != 0
     field_modes[nonzero] = charge_modes[nonzero] / (1j * wave_numbers[nonzero])
-    electric_field = np.fft.ifft(field_modes * config.grid_cells).real
+    electric_field = np.real(np.fft.ifft(field_modes * config.grid_cells))
     gauss_residual = float(
         np.max(np.abs(1j * wave_numbers[nonzero] * field_modes[nonzero] - charge_modes[nonzero]))
     )
@@ -364,8 +379,9 @@ def _interpolate_field(
     length = 2.0 * np.pi / config.wavenumber
     cell_width = length / config.grid_cells
     coordinate = positions / cell_width
-    left = np.floor(coordinate).astype(np.int64) % config.grid_cells
-    fraction = coordinate - left
+    floor_coord = np.floor(coordinate)
+    fraction = coordinate - floor_coord
+    left = floor_coord.astype(np.int64) % config.grid_cells
     return (
         electric_field[left] * (1.0 - fraction)
         + electric_field[(left + 1) % config.grid_cells] * fraction
@@ -398,7 +414,7 @@ def _run_pic_dynamics(
     positions: np.ndarray,
     initial_velocities: np.ndarray,
     config: PICNumericalConfig,
-) -> dict[str, object]:
+) -> _PICDynamicsResult:
     initial_moments = DistributionMoments(
         density=1.0,
         mean_velocity=float(np.mean(initial_velocities)),

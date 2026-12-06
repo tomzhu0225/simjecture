@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from ..linked_folders import STUDY_ROOT_PREFIX
+from ..path_safety import normalize_relative_path
 from ..research_service import put
 
 STUDY_TOP_LEVEL_REPORTS = frozenset(
@@ -302,14 +303,11 @@ def resolve_safe_file(root: Path, requested: str) -> tuple[Path, str]:
     """Validate and resolve a relative path strictly inside ``root`` without symlinks."""
     if not isinstance(requested, str) or not requested.strip() or "\x00" in requested:
         raise ValueError("Specify a valid relative file path")
-    cleaned = requested.strip().lstrip("./")
-    if not cleaned:
-        raise ValueError("Specify a valid relative file path")
-    relative = Path(cleaned)
-    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
-        raise ValueError("File path must remain inside the workspace directory")
-    if any(part.startswith(".") for part in relative.parts):
-        raise ValueError("Hidden workspace files cannot be viewed inline")
+    relative = normalize_relative_path(
+        requested.strip().replace("\\", "/"),
+        allow_hidden=False,
+        allow_root=False,
+    )
     resolved_root = root.resolve()
     if root.is_symlink():
         raise ValueError("Workspace root cannot be a symlink")
@@ -846,14 +844,18 @@ def read_file_view(
         comp_pdf = get_compiled_pdf_path(root, rel_path, state_root=state_root)
         if prefer_compiled and comp_pdf is not None:
             resolved = comp_pdf
-            clean_path = rel_path.strip().replace("\\", "/").lstrip("./")
+            clean_path = normalize_relative_path(
+                rel_path.strip().replace("\\", "/"), allow_hidden=False, allow_root=False
+            ).as_posix()
         else:
             try:
                 resolved, clean_path = resolve_safe_file(root, rel_path)
             except ValueError:
                 if comp_pdf is not None:
                     resolved = comp_pdf
-                    clean_path = rel_path.strip().replace("\\", "/").lstrip("./")
+                    clean_path = normalize_relative_path(
+                        rel_path.strip().replace("\\", "/"), allow_hidden=False, allow_root=False
+                    ).as_posix()
                     prefer_compiled = True
                 else:
                     raise
@@ -919,7 +921,7 @@ def read_file_view(
             simulation=simulation,
             workspace_space=workspace_space,
             root_id=root_id,
-            base_dir=root,
+            base_dir=root if source == "files" else (project_dir / "files"),
             state_root=state_root,
             prefer_compiled=prefer_compiled,
         )

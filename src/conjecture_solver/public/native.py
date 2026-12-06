@@ -27,14 +27,17 @@ def digest(path):
 
 
 def registry(root):
-    settings = root / "settings.json"
+    root_path = Path(root).resolve()
+    settings = root_path / "settings.json"
     config = json.loads(settings.read_text()) if settings.exists() else {}
     path = config.get("tools_registry")
     if not path:
         return []
     value = json.loads(Path(path).read_text())
+    default_gpu_lock = str(root_path / "gpu.lock")
     return [
-        entry for entry in value["tools"]
+        {"gpu_lock": default_gpu_lock, **entry}
+        for entry in value["tools"]
         if entry.get("qualified") is True
         and (not entry.get("runtime_only") or config.get("executor_qualified") is True)
     ]
@@ -61,7 +64,31 @@ def validate(entry, parameters):
     return result
 
 
-def materialize(entry, parameters, destination):
+def _infer_public_root(start):
+    resolved = Path(start).resolve()
+    for parent in (resolved, *resolved.parents):
+        if (parent / "public.sqlite3").exists() or (parent / "settings.json").exists():
+            return parent
+    return None
+
+
+def gpu_lock_path(case=None, *, root=None):
+    if root is not None:
+        return Path(root).resolve() / "gpu.lock"
+    if isinstance(case, dict):
+        if case.get("gpu_lock"):
+            return Path(case["gpu_lock"])
+        if case.get("root"):
+            return Path(case["root"]).resolve() / "gpu.lock"
+    env_root = os.environ.get("SIMJECTURE_PUBLIC_ROOT")
+    if env_root:
+        return Path(env_root).resolve() / "gpu.lock"
+    cwd = Path.cwd().resolve()
+    inferred = _infer_public_root(cwd)
+    return (inferred or cwd) / "gpu.lock"
+
+
+def materialize(entry, parameters, destination, *, root=None):
     if entry.get("runtime_only"):
         raise ValueError("This tool uses custom scripts through run_command, not a starter preset")
     values = validate(entry, parameters)
@@ -78,6 +105,15 @@ def materialize(entry, parameters, destination):
         raise ValueError("Unresolved operator template parameter")
     destination.mkdir(parents=True, exist_ok=True)
     (destination / "native-input.txt").write_text(text)
+    lock_path = None
+    if root is not None:
+        lock_path = str(Path(root).resolve() / "gpu.lock")
+    elif entry.get("gpu_lock"):
+        lock_path = str(Path(entry["gpu_lock"]))
+    else:
+        inferred = _infer_public_root(destination)
+        if inferred is not None:
+            lock_path = str(inferred / "gpu.lock")
     case = {
         "tool": entry["id"],
         "name": entry["name"],
@@ -94,6 +130,8 @@ def materialize(entry, parameters, destination):
         "qualification": entry["qualification"],
         "timeout": entry.get("timeout", 120),
     }
+    if lock_path is not None:
+        case["gpu_lock"] = lock_path
     (destination / "native-case.json").write_text(json.dumps(case, indent=2) + "\n")
     return case
 
@@ -102,7 +140,8 @@ def reduced_table(path, total_label):
     """Select the realized total by name; never double-count component totals."""
     import numpy as np
 
-    header = path.open().readline().strip()
+    with path.open() as stream:
+        header = stream.readline().strip()
     labels = re.findall(r"\[\d+\]([^\s]+)", header)
     if labels[:2] != ["step()", "time(s)"] or total_label not in labels:
         raise ValueError("Unknown reduced energy schema: " + header)
@@ -167,7 +206,10 @@ def analyze_flash(case):
     outputs = []
     for path in Path(".").glob("*hdf5_plt_cnt_*"):
         with h5py.File(path, "r") as data:
-            scalars = {row[0].decode().strip(): float(row[1]) for row in data["real scalars"]}
+            scalars = {
+                row[0].decode().strip(): float(row[1])
+                for row in np.asarray(data["real scalars"])
+            }
         if not math.isfinite(scalars["time"]):
             raise ValueError("FLASH snapshot time is non-finite")
         outputs.append((scalars["time"], path))
@@ -175,7 +217,10 @@ def analyze_flash(case):
     if len(outputs) < 2 or outputs[0][0] == outputs[-1][0]:
         raise ValueError("Initial and final FLASH plotfiles are required")
     with h5py.File(outputs[-1][1], "r") as data:
-        scalars = {row[0].decode().strip(): float(row[1]) for row in data["real scalars"]}
+        scalars = {
+            row[0].decode().strip(): float(row[1])
+            for row in np.asarray(data["real scalars"])
+        }
         if abs(scalars["time"] - case["parameters"]["end_time"]) > max(
             1e-10, 1e-7 * case["parameters"]["end_time"]
         ):
@@ -192,7 +237,15 @@ def analyze_flash(case):
             axis.set(xlabel="x (code length)", ylabel="Density (code units)")
         else:
             image = axis.imshow(
-                density, origin="lower", aspect="equal", extent=[*bounds[0], *bounds[1]]
+                density,
+                origin="lower",
+                aspect="equal",
+                extent=(
+                    float(bounds[0, 0]),
+                    float(bounds[0, 1]),
+                    float(bounds[1, 0]),
+                    float(bounds[1, 1]),
+                ),
             )
             axis.set(
                 xlabel="R" if case["geometry"] == "RZ" else "x",
@@ -216,11 +269,13 @@ def analyze_flash(case):
 
 
 @contextmanager
-def gpu_lease(case):
+def gpu_lease(case, *, root=None):
     if case["family"] in {"warpx", "lbm"}:
         import fcntl
 
-        with open("/srv/simjecture-public/gpu.lock", "a") as lock:
+        lock_path = gpu_lock_path(case, root=root)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield
     else:

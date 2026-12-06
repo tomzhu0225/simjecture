@@ -11,6 +11,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+from .process_identity import is_self_or_own_session, is_valid_pid, proc_available
+
 
 @contextmanager
 def regular_file(path, *, maximum=None):
@@ -30,6 +32,8 @@ def file_sha(path):
 
 
 def process_stat(pid):
+    if not is_valid_pid(pid) or not proc_available():
+        return None
     try:
         path = Path(f"/proc/{pid}")
         if path.stat().st_uid != os.getuid():
@@ -43,8 +47,14 @@ def process_stat(pid):
 
 
 def owned_alive(identity):
-    current = process_stat(identity["pid"]) if identity else None
-    return bool(current and current["starttime"] == str(identity["starttime"]))
+    if not isinstance(identity, dict):
+        return False
+    pid = identity.get("pid")
+    starttime = identity.get("starttime")
+    if not is_valid_pid(pid) or starttime is None:
+        return False
+    current = process_stat(pid)
+    return bool(current and current["starttime"] == str(starttime))
 
 
 def supervisor_alive(record_path: Path | None) -> bool:
@@ -68,7 +78,7 @@ def supervisor_alive(record_path: Path | None) -> bool:
         return False
     pid = data.get("pid")
     starttime = data.get("starttime")
-    if not isinstance(pid, int) or pid < 1 or starttime is None:
+    if not is_valid_pid(pid) or starttime is None:
         return False
     if str(starttime) == "unavailable":
         return process_stat(pid) is not None
@@ -118,11 +128,19 @@ def stop_native(directory: Path, *, turn: str | None = None) -> None:
             continue
         pid = identity.get("pid")
         starttime = identity.get("starttime")
-        if not isinstance(pid, int) or starttime is None:
+        if (
+            isinstance(pid, bool)
+            or not isinstance(pid, int)
+            or pid < 1
+            or starttime is None
+            or isinstance(starttime, bool)
+        ):
             continue
         try:
             start_int = int(starttime)
         except (TypeError, ValueError):
+            continue
+        if start_int < 0 or is_self_or_own_session(pid):
             continue
         leader = process_stat(pid)
         if leader and leader["starttime"] != str(starttime):
@@ -130,20 +148,36 @@ def stop_native(directory: Path, *, turn: str | None = None) -> None:
         targets.append((pid, start_int))
     if not targets:
         return
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return
     members: list[dict[str, Any]] = []
-    for proc_entry in Path("/proc").iterdir():
+    try:
+        proc_entries = list(proc_root.iterdir())
+    except OSError:
+        return
+    for proc_entry in proc_entries:
         if not proc_entry.name.isdigit():
             continue
-        current = process_stat(int(proc_entry.name))
+        entry_pid = int(proc_entry.name)
+        if is_self_or_own_session(entry_pid):
+            continue
+        current = process_stat(entry_pid)
         if not current:
             continue
+        try:
+            current_start = int(current["starttime"])
+        except (TypeError, ValueError):
+            continue
         for pid, start_int in targets:
-            if current["session"] == pid and int(current["starttime"]) >= start_int:
+            if current["session"] == pid and current_start >= start_int:
                 members.append(current)
                 break
     for member in members:
+        if is_self_or_own_session(member["pid"]):
+            continue
         if owned_alive(member):
-            with suppress(ProcessLookupError):
+            with suppress(ProcessLookupError, PermissionError):
                 os.kill(member["pid"], signal.SIGKILL)
 
 

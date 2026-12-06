@@ -1306,49 +1306,78 @@ def cancel_remote(service, record):
         state = transport.call("cancel", identifier=job)
         if state.get("id") != job:
             raise ValueError("Worker returned a different job identity")
-        if resident and state["status"] in TERMINAL:
+        if state["status"] in TERMINAL:
             if state.get("request_sha256") and state["request_sha256"] != fingerprint(
                 _specification(service, record)
             ):
                 raise ValueError("Terminal receipt binds a different experiment request")
-            save_progress(
-                service,
-                record,
-                remote_job=job,
-                remote_terminal_status=state["status"],
-                cancel_requested=True,
-                cancellation_confirmed=True,
+            if resident:
+                save_progress(
+                    service,
+                    record,
+                    remote_job=job,
+                    remote_terminal_status=state["status"],
+                    cancel_requested=True,
+                    cancellation_confirmed=True,
+                )
+                return import_result(
+                    service, record, transport, state | {"cancellation_confirmed": True}
+                )
+            if state["status"] == "succeeded":
+                # Completion raced with cancellation; the dispatcher must still import it.
+                return save_progress(
+                    service,
+                    record,
+                    remote_job=job,
+                    remote_terminal_status="succeeded",
+                    remote_artifacts=state.get("artifacts", {}),
+                    collection_cancel_requested=True,
+                    cancel_requested=True,
+                    cancellation_confirmed=True,
+                )
+            from .worker_protocol import validate_artifact_receipt
+
+            validate_artifact_receipt(state)
+            preserved = {
+                key: state[key]
+                for key in (
+                    "execution",
+                    "missing_outputs",
+                    "input_mutations",
+                    "output_findings",
+                    "scientific_status",
+                    "error",
+                    "started_at",
+                    "assigned_gpu_ids",
+                    "cancellation_reason",
+                    "telemetry",
+                    "execution_heartbeat",
+                )
+                if key in state
+            }
+            finished_at = (
+                state["finished_at"] if state.get("finished_at") is not None else time.time()
             )
-            return import_result(
-                service, record, transport, state | {"cancellation_confirmed": True}
-            )
-        if state["status"] == "succeeded":
-            if state.get("request_sha256") and state["request_sha256"] != fingerprint(
-                _specification(service, record)
-            ):
-                raise ValueError("Terminal receipt binds a different experiment request")
-            # Completion raced with cancellation; the dispatcher must still import it.
             return save_progress(
                 service,
                 record,
+                status=state["status"],
                 remote_job=job,
-                remote_terminal_status="succeeded",
+                remote_terminal_status=state["status"],
                 remote_artifacts=state.get("artifacts", {}),
-                collection_cancel_requested=True,
+                finished_at=finished_at,
+                transport_status="connected",
+                transport_error=None,
                 cancel_requested=True,
                 cancellation_confirmed=True,
+                **preserved,
             )
         return save_progress(
             service,
             record,
             status="running" if state["status"] == "cancelling" else state["status"],
-            **(
-                {"finished_at": state.get("finished_at", time.time())}
-                if state["status"] in TERMINAL
-                else {}
-            ),
             cancel_requested=True,
-            cancellation_confirmed=state["status"] in TERMINAL,
+            cancellation_confirmed=False,
         )
     except WorkerUnavailable as error:
         return save_progress(

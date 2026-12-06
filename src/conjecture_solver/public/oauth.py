@@ -1,6 +1,7 @@
 """GitHub identity verification with an ephemeral, local credential inlet."""
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -24,6 +25,8 @@ class GitHubLogin:
 
     def start_inlet(self):
         """Credentials stay in RAM. This socket is never routed through HTTP."""
+        if self.socket is not None:
+            self.close()
         path = self.store.root / ".oauth-inlet.sock"
         path.unlink(missing_ok=True)
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -33,23 +36,23 @@ class GitHubLogin:
         self.socket = listener
 
         def receive():
-            while self.socket:
+            while self.socket is listener:
                 try:
                     connection, _ = listener.accept()
                 except OSError:
                     return
                 with connection:
-                    connection.settimeout(5)
-                    _, uid, _ = struct.unpack(
-                        "3i",
-                        connection.getsockopt(
-                            socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
-                        ),
-                    )
-                    if uid not in {0, os.getuid()}:
-                        continue
-                    body = bytearray()
                     try:
+                        connection.settimeout(5)
+                        _, uid, _ = struct.unpack(
+                            "iII",
+                            connection.getsockopt(
+                                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII")
+                            ),
+                        )
+                        if uid not in {0, os.getuid()}:
+                            continue
+                        body = bytearray()
                         while b"\n" not in body and len(body) <= 4096:
                             chunk = connection.recv(1024)
                             if not chunk:
@@ -62,7 +65,7 @@ class GitHubLogin:
                             raise ValueError()
                         self.credentials = data
                         connection.sendall(b"OAuth credentials loaded in memory\n")
-                    except (ValueError, OSError):
+                    except (ValueError, OSError, struct.error):
                         pass  # Never log credential payloads or parser exceptions.
 
         threading.Thread(target=receive, daemon=True).start()
@@ -70,7 +73,10 @@ class GitHubLogin:
     def close(self):
         listener, self.socket = self.socket, None
         if listener:
-            listener.close()
+            with contextlib.suppress(OSError):
+                listener.shutdown(socket.SHUT_RDWR)
+            with contextlib.suppress(OSError):
+                listener.close()
             (self.store.root / ".oauth-inlet.sock").unlink(missing_ok=True)
         self.credentials = {}
 
@@ -100,12 +106,16 @@ class GitHubLogin:
     async def callback(self, state, cookie, code):
         import httpx
 
-        if not state or len(state) > 128 or not cookie or not hmac.compare_digest(state, cookie):
+        if (
+            not state
+            or len(state) > 128
+            or not cookie
+            or not hmac.compare_digest(state.encode("utf-8"), cookie.encode("utf-8"))
+        ):
             raise ValueError("Sign-in state does not match this browser")
         pending = self.store.oauth_consume(state)
         if not pending or not code or len(code) > 512 or not self.ready():
             raise ValueError("Sign-in expired; please start again")
-        self.store.oauth_hold(pending["visitor"])
         credentials = self.credentials.copy()
         # The provider token is used only during this request, then discarded.
         async with httpx.AsyncClient(timeout=20, trust_env=False) as client:

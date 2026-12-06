@@ -150,34 +150,49 @@ class TinEOS:
             raise ValueError("mode must be calibrated or printed")
         self.mode, self.params = mode, params
         self.ions = Ionic(params)
-        self.electrons = electrons or ThomasFermi(params.atomic_weight, params.z)
+        self._owns_electrons = electrons is None
+        self.electrons = (
+            ThomasFermi(params.atomic_weight, params.z) if electrons is None else electrons
+        )
         p = params
-        self.e0 = self.electrons.evaluate(p.rho0, p.t0)
-        self.ec0 = self.electrons.evaluate(p.rho0, 0.0)
-        self.i0, _, bi0, _ = self.ions.evaluate(p.rho0, p.t0)
-        be0 = self.electrons.bulk_modulus(p.rho0, p.t0)
-        # Match total pressure and bulk modulus at the reference point.
-        pbase = self.e0[0] + self.i0.pressure
-        self.morse_b = 3 * (be0 + bi0 - p.bulk0) / pbase - 2
-        if abs(self.morse_b) < 1e-12:
-            raise ValueError("Degenerate Morse calibration")
-        self.morse_energy = 3 * pbase / (p.rho0 * self.morse_b)
-        # Electron energy has already been shifted by E_e(rho0,T0).
-        self.morse_offset = -self.i0.energy
-        # In FEOS the low-density soft sphere replaces the TF cold curve.
-        # Refit n, A, B with m and Ecoh fixed, satisfying P0, E0, B0.
-        bec0 = self.electrons.bulk_modulus(p.rho0, 0.0)
-        self.soft_e0 = -self.i0.energy - (self.e0[1] - self.ec0[1])
-        self.soft_p0 = -self.i0.pressure - (self.e0[0] - self.ec0[0])
-        k = (p.bulk0 - bi0 - (be0 - bec0)) / p.rho0
-        q = self.soft_p0 / p.rho0
-        d = self.soft_e0 - p.cohesive_energy
-        m = p.soft_m
-        self.soft_n = (k - (m + 1) * q) / (q - m * d)
-        self.soft_x = (q - m * d) / (self.soft_n - m)  # A*rho0^n, SI J/kg
-        self.soft_y = self.soft_x - d  # B*rho0^m
-        if not (self.soft_n > m > 0 and self.soft_x > 0 and self.soft_y > 0):
-            raise ValueError("Unphysical calibrated soft-sphere coefficients")
+        try:
+            self.e0 = self.electrons.evaluate(p.rho0, p.t0)
+            self.ec0 = self.electrons.evaluate(p.rho0, 0.0)
+            self.i0, _, bi0, _ = self.ions.evaluate(p.rho0, p.t0)
+            be0 = self.electrons.bulk_modulus(p.rho0, p.t0)
+            # Match total pressure and bulk modulus at the reference point.
+            pbase = self.e0[0] + self.i0.pressure
+            if not math.isfinite(pbase) or abs(pbase) < 1e-12:
+                raise ValueError("Degenerate Morse calibration")
+            self.morse_b = 3 * (be0 + bi0 - p.bulk0) / pbase - 2
+            if not math.isfinite(self.morse_b) or abs(self.morse_b) < 1e-12:
+                raise ValueError("Degenerate Morse calibration")
+            self.morse_energy = 3 * pbase / (p.rho0 * self.morse_b)
+            # Electron energy has already been shifted by E_e(rho0,T0).
+            self.morse_offset = -self.i0.energy
+            # In FEOS the low-density soft sphere replaces the TF cold curve.
+            # Refit n, A, B with m and Ecoh fixed, satisfying P0, E0, B0.
+            bec0 = self.electrons.bulk_modulus(p.rho0, 0.0)
+            self.soft_e0 = -self.i0.energy - (self.e0[1] - self.ec0[1])
+            self.soft_p0 = -self.i0.pressure - (self.e0[0] - self.ec0[0])
+            k = (p.bulk0 - bi0 - (be0 - bec0)) / p.rho0
+            q = self.soft_p0 / p.rho0
+            d = self.soft_e0 - p.cohesive_energy
+            m = p.soft_m
+            denom_n = q - m * d
+            if not math.isfinite(denom_n) or abs(denom_n) < 1e-12:
+                raise ValueError("Unphysical calibrated soft-sphere coefficients")
+            self.soft_n = (k - (m + 1) * q) / denom_n
+            if not math.isfinite(self.soft_n) or abs(self.soft_n - m) < 1e-12:
+                raise ValueError("Unphysical calibrated soft-sphere coefficients")
+            self.soft_x = denom_n / (self.soft_n - m)  # A*rho0^n, SI J/kg
+            self.soft_y = self.soft_x - d  # B*rho0^m
+            if not (self.soft_n > m > 0 and self.soft_x > 0 and self.soft_y > 0):
+                raise ValueError("Unphysical calibrated soft-sphere coefficients")
+        except Exception:
+            if self._owns_electrons:
+                self.electrons.close()
+            raise
         self.calibration = {
             "mode": mode,
             "parameters_SI": asdict(params),
@@ -196,6 +211,19 @@ class TinEOS:
             "soft_Ecoh_J_kg": p.cohesive_energy,
             "TF_reference_bulk_Pa": be0,
         }
+
+    def close(self):
+        if getattr(self, "_owns_electrons", False):
+            self.electrons.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+    def __del__(self):
+        self.close()
 
     def soft_sphere(self, rho, printed=False):
         p = self.params

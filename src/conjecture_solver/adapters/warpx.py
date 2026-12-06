@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import platform
+import re
 import subprocess
 from collections.abc import Sequence
 from datetime import datetime
@@ -95,8 +96,13 @@ class WarpXExecutionProfile(StrictModel):
         if self.runner_kind is WarpXRunnerKind.CONTRACT_FIXTURE:
             if self.qualified_for_scientific_evidence or self.qualification_hash is not None:
                 raise ValueError("a contract fixture can never be qualified as scientific evidence")
-        elif self.qualified_for_scientific_evidence and self.qualification_hash is None:
-            raise ValueError("an evidence-qualified profile requires a qualification hash")
+        elif self.qualified_for_scientific_evidence:
+            if self.qualification_hash is None:
+                raise ValueError("an evidence-qualified profile requires a qualification hash")
+            if re.fullmatch(r"[0-9a-f]{64}", self.qualification_hash) is None:
+                raise ValueError("qualification_hash must match ^[0-9a-f]{64}$")
+        elif self.qualification_hash is not None:
+            raise ValueError("an unqualified execution profile cannot carry a qualification hash")
         return self
 
 
@@ -821,7 +827,16 @@ class SubprocessWarpXScheduler:
         return f"warpx-{identity[:20]}"
 
     def _job_dir(self, job_id: str) -> Path:
-        return self.work_root / job_id
+        if not isinstance(job_id, str) or re.fullmatch(r"warpx-[0-9a-f]{20}", job_id) is None:
+            raise ValueError(f"invalid WarpX job identifier: {job_id!r}")
+        work_root = self.work_root.resolve()
+        candidate = work_root / job_id
+        if candidate.is_symlink():
+            raise ValueError(f"WarpX job directory must not be a symlink: {job_id!r}")
+        resolved = candidate.resolve()
+        if resolved.parent != work_root:
+            raise ValueError(f"WarpX job directory escapes work root: {job_id!r}")
+        return resolved
 
     @staticmethod
     def _archive_interrupted_outputs(job_dir: Path) -> None:
@@ -1177,6 +1192,19 @@ class WarpXAdapter:
     def submit(self, run: RunPackage, *, idempotency_key: str) -> JobReference:
         if run.adapter_name != "warpx_picmi":
             raise ValueError("run package belongs to a different adapter")
+        if run.package_hash != _sha256_text(_canonical_json(run.payload)):
+            raise ValueError("WarpX run-package hash does not match its payload")
+        expected_version = run.payload.get("expected_warpx_version")
+        if not isinstance(expected_version, str) or not _warpx_versions_equivalent(
+            expected_version, self.scheduler.profile.warpx_version
+        ):
+            raise ValueError("run package WarpX version does not match scheduler profile")
+        physical = WarpXPhysicalConfig.model_validate(run.payload["physical"])
+        numerical = WarpXNumericalConfig.model_validate(run.payload["numerical"])
+        if self.physics_qualification is not None:
+            scope_errors = self.physics_qualification.scope.validation_errors(physical, numerical)
+            if scope_errors:
+                raise ValueError("; ".join(scope_errors))
         return self.scheduler.submit(run, idempotency_key=idempotency_key)
 
     def monitor(self, job: JobReference) -> JobStatus:
@@ -1193,6 +1221,8 @@ class WarpXAdapter:
         physical = WarpXPhysicalConfig.model_validate(payload["physical"])
         numerical = WarpXNumericalConfig.model_validate(payload["numerical"])
         profile = WarpXExecutionProfile.model_validate(payload["execution_profile"])
+        if profile != self.scheduler.profile:
+            raise ValueError("WarpX raw-result execution profile does not match adapter profile")
         summary = WarpXPairSummary.model_validate(payload["pair_summary"])
         reference = summary.reference
         candidate = summary.candidate
@@ -1266,7 +1296,13 @@ class WarpXAdapter:
         raw_witness = (
             numerical_validity and opposite and separation > numerical.outcome_tolerance_omega_pe
         )
-        eligible = numerical_validity and profile.qualified_for_scientific_evidence
+        eligible = (
+            numerical_validity
+            and profile.qualified_for_scientific_evidence
+            and self.physics_qualification is not None
+            and self.physics_qualification.passed
+            and not self.physics_qualification.scope.validation_errors(physical, numerical)
+        )
         diagnostics = {
             "contract_version": WARPX_CONTRACT_VERSION,
             "run_package_hash": str(payload["run_package_hash"]),
@@ -1335,9 +1371,13 @@ def qualify_warpx_picmi_compiler(
     else:
         observed_version = version.stdout.strip() if version.returncode == 0 else None
         checks["runtime_import"] = version.returncode == 0
-        checks["runtime_version"] = bool(observed_version) and _warpx_versions_equivalent(
-            observed_version,
-            expected_version,
+        checks["runtime_version"] = (
+            observed_version is not None
+            and bool(observed_version)
+            and _warpx_versions_equivalent(
+                observed_version,
+                expected_version,
+            )
         )
 
     for case_payload in run.payload["cases"]:

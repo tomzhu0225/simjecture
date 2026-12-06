@@ -3,8 +3,11 @@
 import hashlib
 import importlib.util
 import json
+import os
+import re
 import secrets
 import shutil
+import stat
 import tarfile
 import tempfile
 import time
@@ -172,10 +175,47 @@ def prepare(task, output):
     }
 
 
+_TRIAL_ID_RE = re.compile(r"[\w .:/+()@-]{1,160}")
+
+
+def _safe_trial_id(value):
+    if isinstance(value, str) and _TRIAL_ID_RE.fullmatch(value):
+        return value
+    return None
+
+
+def _read_regular_bytes(path, max_bytes, message):
+    path = Path(path)
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        raise
+    except OSError as error:
+        raise ValueError(message) from error
+    if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+        raise ValueError(message)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as error:
+        raise ValueError(message) from error
+    with os.fdopen(fd, "rb") as stream:
+        fst = os.fstat(stream.fileno())
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size > max_bytes:
+            raise ValueError(message)
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(message)
+    return raw
+
+
 def _read_json(path, *, allow_array=False):
-    if path.is_symlink() or path.stat().st_size > 4_000_000:
-        raise ValueError("Submission must be a bounded regular JSON file")
-    value = json.loads(path.read_text())
+    message = "Submission must be a bounded regular JSON file"
+    raw = _read_regular_bytes(path, 4_000_000, message)
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(message) from error
     if not isinstance(value, dict) and not (allow_array and isinstance(value, list)):
         raise ValueError("Expected a JSON object")
     return value
@@ -220,12 +260,15 @@ def grade(
             for p in (root / "original").rglob("*")
             if p.is_file()
         }
-        intact = all(
-            (submission / "raw" / name).is_file()
-            and not (submission / "raw" / name).is_symlink()
-            and digest(submission / "raw" / name) == checksum
-            for name, checksum in protected.items()
-        )
+        def _raw_intact(name, checksum):
+            path = submission / "raw" / name
+            try:
+                st = path.lstat()
+                return stat.S_ISREG(st.st_mode) and digest(path) == checksum
+            except OSError:
+                return False
+
+        intact = all(_raw_intact(name, checksum) for name, checksum in protected.items())
         holdouts = fixtures.create(root / "holdouts", task, secrets.randbits(64))
         function = reference.csv_result if task == "csv-energy" else reference.rz_result
         expected = {name: function(path) for name, path in (expected_cases | holdouts).items()}
@@ -239,9 +282,10 @@ def grade(
         shutil.copyfile(HERE / "candidate_runner.py", work / "runner.py")
         reducer = submission / "reduce.py"
         try:
-            if reducer.is_symlink() or not reducer.is_file() or reducer.stat().st_size > 1_000_000:
-                raise ValueError("Missing bounded, self-contained reduce.py")
-            shutil.copyfile(reducer, work / "reduce.py")
+            reducer_bytes = _read_regular_bytes(
+                reducer, 1_000_000, "Missing bounded, self-contained reduce.py"
+            )
+            (work / "reduce.py").write_bytes(reducer_bytes)
             result = (_candidate_executor or _run_candidate)(work, backend, timeout)
             if result.returncode != 0 or result.timed_out or result.workspace_exceeded:
                 raise ValueError(f"Reducer failed: {result.stderr[-1000:]}")
@@ -278,12 +322,13 @@ def grade(
                     plot.get("cases", {}).get(name), expected[name][1], f"plot:{name}:"
                 )
         findings = submission / "FINDINGS.md"
-        delivered = (
-            findings.is_file()
-            and not findings.is_symlink()
-            and 0 < findings.stat().st_size < 1_000_000
-            and bool(findings.read_text().strip())
-        )
+        try:
+            findings_bytes = _read_regular_bytes(
+                findings, 999_999, "Missing bounded regular FINDINGS.md"
+            )
+            delivered = bool(findings_bytes.decode("utf-8").strip())
+        except (OSError, ValueError, UnicodeDecodeError):
+            delivered = False
         report = {
             "schema_version": "0.1.0",
             "pack_version": PACK_VERSION,
@@ -321,10 +366,17 @@ def grade(
             },
             "usage_note": "Null means unknown; manual metadata is not provider billing evidence.",
         }
-        manifest = submission / "benchmark.json"
-        prepared = _read_json(manifest) if manifest.is_file() else {}
+        trial_id = _safe_trial_id((metadata or {}).get("trial_id"))
+        if trial_id is None:
+            manifest = submission / "benchmark.json"
+            try:
+                prepared = _read_json(manifest)
+            except (OSError, ValueError):
+                prepared = {}
+            if prepared.get("task") in (None, task):
+                trial_id = _safe_trial_id(prepared.get("trial_id"))
         report["trial"]["trial_id"] = (
-            prepared.get("trial_id") or hashlib.sha256(str(submission).encode()).hexdigest()
+            trial_id or hashlib.sha256(str(submission).encode()).hexdigest()
         )
         if task == "rz-diagnostics" and report["passed"]:
             report["verified_plot_data"] = {name: expected[name][1] for name in expected_cases}

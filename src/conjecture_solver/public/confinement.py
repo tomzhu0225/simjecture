@@ -54,7 +54,10 @@ def confine(work, read_only, devices=()):
         # CUDA enumerates device names. Grant listing without read access to
         # unrelated device nodes; leaf device permissions remain explicit.
         paths.append(("/dev", 8))
-        paths += [(str(path), 2 | 4) for path in devices]
+        # Include LANDLOCK_ACCESS_FS_TRUNCATE (1 << 14) so shell redirections
+        # like `> /dev/null` succeed on Linux 6.2+ (Landlock ABI >= 3); on
+        # ABI < 3, `access & rights` automatically masks out bit 14.
+        paths += [(str(path), 2 | 4 | (1 << 14)) for path in devices]
         for name, access in paths:
             path = Path(name)
             if not path.exists():

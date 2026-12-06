@@ -11,6 +11,8 @@ import uuid
 from collections import Counter
 from pathlib import Path
 
+from .path_safety import resolve_contained_file
+
 TEXT_SUFFIXES = {".json", ".txt", ".md", ".csv", ".log"}
 
 
@@ -28,13 +30,17 @@ def strict_json(text):
 
 
 def output_findings(workspace, outputs):
+    workspace = Path(workspace)
     findings = []
     for name in outputs:
-        path = workspace / name
-        if not path.is_file() or path.suffix != ".json" or path.stat().st_size > 262144:
+        try:
+            path = resolve_contained_file(workspace, name)
+        except FileNotFoundError:
+            continue
+        if path.suffix != ".json" or path.stat().st_size > 262144:
             continue
         try:
-            obj = strict_json(path.read_text())
+            obj = strict_json(path.read_text(encoding="utf-8"))
         except (ValueError, UnicodeError) as error:
             findings.append(dict(path=name, kind="invalid_json", detail=str(error)))
             continue
@@ -67,35 +73,52 @@ def output_findings(workspace, outputs):
 
 def review_documents(workspace, record, *, require_document=True, review_root=None):
     """Read compact text only. Raw arrays stay hashed, listed, and explicitly uninspected."""
+    workspace = Path(workspace)
     selected = record.get("review_documents")
     if selected is None:
-        selected = [
-            p
-            for p in record["outputs"]
-            if Path(p).suffix.lower() in TEXT_SUFFIXES and (workspace / p).is_file()
-        ]
+        selected = []
+        for p in record["outputs"]:
+            if Path(p).suffix.lower() not in TEXT_SUFFIXES:
+                continue
+            try:
+                resolve_contained_file(workspace, p)
+            except FileNotFoundError:
+                continue
+            selected.append(p)
     documents = {}
     for name in selected:
-        path = workspace / name
-        if not path.is_file():
+        try:
+            path = resolve_contained_file(workspace, name)
+        except FileNotFoundError as error:
             raise ValueError(
                 "Review documents must exist; fetch compact remote documents with lab.fetch_remote"
-            )
+            ) from error
         remote_metadata = record.get("remote_artifacts", {}).get(name)
+        local_metadata = record.get("artifacts", {}).get(name)
         if record.get("remote_job") and remote_metadata is None:
             raise ValueError("Remote review document is absent from the recorded artifact index")
+        expected_meta = remote_metadata or local_metadata
+        expected_sha256 = (
+            expected_meta.get("sha256") if isinstance(expected_meta, dict) else None
+        )
         if path.stat().st_size > 32768:
             from .review_assets import freeze_file
 
             reference = freeze_file(
                 review_root or workspace,
                 path,
-                expected_sha256=(remote_metadata or record.get("artifacts", {}).get(name, {})).get(
-                    "sha256"
-                ),
+                expected_sha256=expected_sha256,
+                source_root=workspace,
             )
             if remote_metadata and reference["bytes"] != remote_metadata["bytes"]:
                 raise ValueError("Remote review document changed from its recorded size")
+            if (
+                not remote_metadata
+                and isinstance(local_metadata, dict)
+                and "bytes" in local_metadata
+                and reference["bytes"] != local_metadata["bytes"]
+            ):
+                raise ValueError("Review document changed from its recorded size")
             documents[name] = dict(
                 reference=reference,
                 inspected=False,
@@ -109,6 +132,15 @@ def review_documents(workspace, record, *, require_document=True, review_root=No
                 or hashlib.sha256(data).hexdigest() != remote_metadata["sha256"]
             ):
                 raise ValueError("Remote review document changed from its recorded identity")
+            if not remote_metadata and expected_sha256 is not None:
+                if hashlib.sha256(data).hexdigest() != expected_sha256:
+                    raise ValueError("Review document changed from its recorded identity")
+                if (
+                    isinstance(local_metadata, dict)
+                    and "bytes" in local_metadata
+                    and len(data) != local_metadata["bytes"]
+                ):
+                    raise ValueError("Review document changed from its recorded identity")
             documents[name] = data.decode("utf-8")
         except UnicodeError as error:
             raise ValueError(

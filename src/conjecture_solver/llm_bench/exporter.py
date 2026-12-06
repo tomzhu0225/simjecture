@@ -21,8 +21,10 @@ DRIVER = r'''"""Trusted separate-container driver. Submitted code runs as an unp
 import json
 import os
 import resource
+import signal
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,7 +37,9 @@ def execute(work, backend, timeout):
     # Expected answers and test code are not accessible to the candidate UID.
     Path("/tests").chmod(0o700)
     work.parent.chmod(0o711)
-    work.chmod(0o777)
+    work.chmod(0o1777)
+    stdout_path = work.parent / "candidate-stdout.log"
+    stderr_path = work.parent / "candidate-stderr.log"
     def limits():
         os.setgroups([])
         os.setgid(1000)
@@ -44,22 +48,50 @@ def execute(work, backend, timeout):
         resource.setrlimit(resource.RLIMIT_AS, (3 * 1024**3, 3 * 1024**3))
         resource.setrlimit(resource.RLIMIT_FSIZE, (4_000_000, 4_000_000))
         resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
-    with (work / "stdout.log").open("w") as out, (work / "stderr.log").open("w") as err:
-        result = subprocess.run(
+    timed_out = False
+    with stdout_path.open("w") as out, stderr_path.open("w") as err:
+        proc = subprocess.Popen(
             [sys.executable, "runner.py", "reduce.py", "cases.json", "actual.json"],
-            cwd=work, timeout=timeout, preexec_fn=limits, stdout=out, stderr=err,
+            cwd=work, start_new_session=True, preexec_fn=limits, stdout=out, stderr=err,
             env={"PATH":"/usr/local/bin:/usr/bin:/bin", "HOME":str(work),
                  "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1"},
         )
-    return SimpleNamespace(returncode=result.returncode, timed_out=False,
-                           workspace_exceeded=False,
-                           stderr=(work / "stderr.log").read_text()[-1000:])
+        try:
+            returncode = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+            returncode = 124
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if proc.poll() is None:
+                proc.wait()
+    stderr_text = ""
+    if stderr_path.is_file() and not stderr_path.is_symlink():
+        stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")[-1000:]
+    return SimpleNamespace(returncode=returncode, timed_out=timed_out,
+                           workspace_exceeded=False, stderr=stderr_text)
 
 task = sys.argv[1]
 logs = Path("/logs/verifier")
 logs.mkdir(parents=True, exist_ok=True)
 try:
     report = grade(task, "/app", backend="harbor-separate-verifier",
+                   metadata={"trial_id": uuid.uuid4().hex},
                    _candidate_executor=execute)
     render_verified_plots(task, "/app", report, logs / "verified-plots")
 except Exception as error:

@@ -79,13 +79,78 @@ def _emit_turn_event(turn_dir: Path, kind: str, **fields: Any) -> None:
         stream.write(json.dumps({"type": kind, "time": time.time(), **fields}) + "\n")
 
 
+def _sigusr1_ready_path(directory: Path, pid: int) -> Path:
+    return directory / f".sigusr1-ready-{pid}"
+
+
+def mark_sigusr1_ready(directory: Path | None, pid: int | None = None) -> None:
+    """Advertise that *pid* (default: current process) has installed its SIGUSR1 handler."""
+    if directory is None:
+        return
+    target_pid = os.getpid() if pid is None else pid
+    if isinstance(target_pid, bool) or not isinstance(target_pid, int) or target_pid <= 1:
+        return
+    path = _sigusr1_ready_path(Path(directory), target_pid)
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        put(path, {"pid": target_pid, "ready_at": time.time()})
+
+
+def clear_sigusr1_ready(directory: Path | None, pid: int | None = None) -> None:
+    """Remove the SIGUSR1 readiness marker for *pid* before tearing down its handler."""
+    if directory is None:
+        return
+    target_pid = os.getpid() if pid is None else pid
+    if isinstance(target_pid, bool) or not isinstance(target_pid, int) or target_pid <= 1:
+        return
+    with contextlib.suppress(OSError):
+        _sigusr1_ready_path(Path(directory), target_pid).unlink(missing_ok=True)
+
+
+def is_sigusr1_ready(directory: Path | None, pid: int) -> bool:
+    """Return True only when *pid* has recorded SIGUSR1 handler readiness in *directory*."""
+    if directory is None or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        return False
+    path = _sigusr1_ready_path(Path(directory), pid)
+    if path.is_symlink() or not path.is_file():
+        return False
+    data = _load_json(path)
+    return isinstance(data, dict) and data.get("pid") == pid
+
+
+def _process_catches_sigusr1(pid: int) -> bool | None:
+    """Inspect Linux ``/proc/<pid>/status`` ``SigCgt`` bitmask for ``SIGUSR1`` if available."""
+    if (
+        not hasattr(signal, "SIGUSR1")
+        or isinstance(pid, bool)
+        or not isinstance(pid, int)
+        or pid <= 1
+    ):
+        return None
+    status_path = Path(f"/proc/{pid}/status")
+    try:
+        text = status_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("SigCgt:"):
+            try:
+                mask = int(line.split(":", 1)[1].strip(), 16)
+            except ValueError:
+                return None
+            return bool(mask & (1 << (int(signal.SIGUSR1) - 1)))
+    return None
+
+
 def _signal_interrupt(turn_dir: Path) -> bool:
     """Ask a live builtin agent process to immediately wake up for an interrupt steer."""
     record = _load_json(turn_dir / "process.json")
     if not _is_alive(record):
         return False
     pid = record.get("pid")
-    if not isinstance(pid, int) or pid <= 1:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        return False
+    if not is_sigusr1_ready(turn_dir, pid):
         return False
     if hasattr(signal, "SIGUSR1"):
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
@@ -348,6 +413,26 @@ def pop_next_queued(project_dir: Path) -> dict[str, Any] | None:
                 put(_queue_path(project_dir), {"items": items})
                 return dict(item)
     return None
+
+
+def requeue_steering(project_dir: Path, steer_id: str) -> bool:
+    """Restore a dispatched follow-up back to queued if dispatch failed before spawning."""
+    if not isinstance(steer_id, str) or not steer_id:
+        return False
+    with _lock_file(project_dir):
+        data = _load_json(_queue_path(project_dir), {"items": []})
+        items = data.get("items", []) if isinstance(data, dict) else []
+        for item in items:
+            if (
+                isinstance(item, dict)
+                and item.get("id") == steer_id
+                and item.get("status") == "dispatched"
+            ):
+                item["status"] = "queued"
+                item["delivered_at"] = None
+                put(_queue_path(project_dir), {"items": items})
+                return True
+    return False
 
 
 def format_steering_injection(records: list[dict[str, Any]]) -> str:

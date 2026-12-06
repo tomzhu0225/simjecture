@@ -16,6 +16,7 @@ import os
 import pwd
 import select
 import shutil
+import signal
 import socket
 import socketserver
 import stat
@@ -34,6 +35,8 @@ from .confinement import landlock_abi
 MAX_FRAME = 256 * 1024**2
 MAX_FILES = 50000
 MAX_BYTES = 512 * 1024**2
+MAX_FILE_BYTES = 128 * 1024**2
+UNPACK_CHUNK_BYTES = 64 * 1024
 
 
 def safe_name(name):
@@ -54,26 +57,58 @@ def safe_name(name):
 
 def unpack(data, directory, uid):
     total = 0
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        if len(archive.infolist()) > MAX_FILES:
-            raise ValueError("Too many input files")
-        for entry in archive.infolist():
-            name = safe_name(entry.filename)
-            mode = entry.external_attr >> 16
-            if entry.is_dir() or stat.S_ISLNK(mode) or (stat.S_IFMT(mode) not in (0, stat.S_IFREG)):
-                raise ValueError("Only regular input files are allowed")
-            total += entry.file_size
-            if total > MAX_BYTES or entry.file_size > 128 * 1024**2:
-                raise ValueError("Input size limit exceeded")
-            path = directory / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(entry) as source, path.open("xb") as target:
-                shutil.copyfileobj(source, target, length=1024 * 1024)
-            path.chmod(0o700 if mode & 0o111 else 0o600)
-    for path in [directory, *directory.rglob("*")]:
-        os.chown(path, uid, uid, follow_symlinks=False)
-        if path.is_dir():
-            path.chmod(0o700)
+    created_files = []
+    try:
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                if len(archive.infolist()) > MAX_FILES:
+                    raise ValueError("Too many input files")
+                for entry in archive.infolist():
+                    name = safe_name(entry.filename)
+                    mode = entry.external_attr >> 16
+                    if (
+                        entry.is_dir()
+                        or stat.S_ISLNK(mode)
+                        or (stat.S_IFMT(mode) not in (0, stat.S_IFREG))
+                    ):
+                        raise ValueError("Only regular input files are allowed")
+                    if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                        raise ValueError("Only stored or deflated input files are allowed")
+                    if entry.file_size > MAX_FILE_BYTES or total + entry.file_size > MAX_BYTES:
+                        raise ValueError("Input size limit exceeded")
+                    path = directory / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    written = 0
+                    with archive.open(entry) as source, path.open("xb") as target:
+                        created_files.append(path)
+                        while True:
+                            chunk = source.read(UNPACK_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            total += len(chunk)
+                            if written > MAX_FILE_BYTES or total > MAX_BYTES:
+                                raise ValueError("Input size limit exceeded")
+                            target.write(chunk)
+                    path.chmod(0o700 if mode & 0o111 else 0o600)
+        except zipfile.BadZipFile as error:
+            raise ValueError("Invalid input archive") from error
+        for path in [directory, *directory.rglob("*")]:
+            os.chown(path, uid, uid, follow_symlinks=False)
+            if path.is_dir():
+                path.chmod(0o700)
+    except BaseException:
+        for created in reversed(created_files):
+            with suppress(OSError):
+                created.unlink(missing_ok=True)
+            parent = created.parent
+            while parent != directory and parent.is_relative_to(directory):
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+                parent = parent.parent
+        raise
 
 
 def processes(uid):
@@ -82,7 +117,8 @@ def processes(uid):
     rows = []
     for p in psutil.process_iter(("pid", "uids", "memory_info", "create_time")):
         try:
-            if p.info["uids"].real == uid:
+            uids = p.info.get("uids")
+            if uids is not None and uids.real == uid:
                 rows.append(p)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             pass
@@ -95,10 +131,17 @@ def stop_uid(uid):
 
     rows = processes(uid)
     for p in rows:
-        with suppress(psutil.NoSuchProcess):
+        with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
             p.kill()
     _, alive = psutil.wait_procs(rows, timeout=5)
-    if any(p.status() != psutil.STATUS_ZOMBIE for p in alive):
+    still_running = False
+    for p in alive:
+        try:
+            if p.status() != psutil.STATUS_ZOMBIE:
+                still_running = True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    if still_running:
         raise RuntimeError("Unable to stop all executor processes")
 
 
@@ -107,7 +150,10 @@ def collect(directory, outputs):
     total, count = 0, 0
     with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(directory.rglob("*")):
-            relative = path.relative_to(directory).as_posix()
+            rel_path = path.relative_to(directory)
+            if any(part.startswith(".executor-") for part in rel_path.parts):
+                continue
+            relative = rel_path.as_posix()
             if not any(
                 fnmatch.fnmatchcase(relative, p) or relative.startswith(p.rstrip("/") + "/")
                 for p in outputs
@@ -182,6 +228,8 @@ def execute(request, config, uid, connection=None):
     parent.mkdir(parents=True, exist_ok=True)
     parent.chmod(0o711)
     directory = Path(tempfile.mkdtemp(prefix="lab-", dir=parent))
+    trace_dir = None
+    trace_path = None
     started = time.time()
     process = None
     try:
@@ -193,6 +241,7 @@ def execute(request, config, uid, connection=None):
             path.chmod(0o700)
         gpu_ids = config.get("gpu_ids") or [""]
         gpu = gpu_ids[uid % len(gpu_ids)]
+        cpus = max(1, int(config.get("cpus", 4)))
         environment = {
             "PATH": config["path"],
             "HOME": str(directory / ".home"),
@@ -200,7 +249,7 @@ def execute(request, config, uid, connection=None):
             "XDG_CACHE_HOME": str(directory / ".cache"),
             "MPLCONFIGDIR": str(directory / ".mpl"),
             "MPLBACKEND": "Agg",
-            "OMP_NUM_THREADS": str(config.get("cpus", 4)),
+            "OMP_NUM_THREADS": str(cpus),
             "OPENBLAS_NUM_THREADS": "1",
             "PYTHONUNBUFFERED": "1",
             "LANG": "C.UTF-8",
@@ -229,7 +278,7 @@ def execute(request, config, uid, connection=None):
                 {
                     "uid": uid,
                     "work": str(directory),
-                    "cpus": config.get("cpus", 4),
+                    "cpus": cpus,
                     "timeout": timeout,
                     "read_only": config["read_only"],
                     "devices": devices,
@@ -239,13 +288,18 @@ def execute(request, config, uid, connection=None):
         )
         policy.chmod(0o600)
         argv = [sys.executable, "-I", "-m", "conjecture_solver.public.lab_child", str(policy)]
-        trace_this = config.get("operator_trace") and "warpx" in command
+        trace_this = bool(config.get("operator_trace") and "warpx" in command)
         if trace_this:
+            # Keep strace output in a root-owned 0o700 directory outside the
+            # job-owned workdir so the job cannot symlink-swap the trace file.
+            trace_dir = Path(tempfile.mkdtemp(prefix="lab-trace-", dir=parent))
+            trace_dir.chmod(0o700)
+            trace_path = trace_dir / ".executor-trace"
             argv = [
                 "/usr/bin/strace",
                 "-f",
                 "-o",
-                str(directory / ".executor-trace"),
+                str(trace_path),
                 "-e",
                 "trace=all",
                 *argv,
@@ -266,30 +320,41 @@ def execute(request, config, uid, connection=None):
                 start_new_session=True,
                 close_fds=True,
             )
-            process.stdin.write(command.encode() + b"\n")
-            process.stdin.close()
+            if process.stdin is not None:
+                with suppress(BrokenPipeError, OSError):
+                    process.stdin.write(command.encode() + b"\n")
+                with suppress(BrokenPipeError, OSError):
+                    process.stdin.close()
             reason = None
             last_storage_check = 0
             while process.poll() is None:
                 rows = processes(uid)
-                rss = sum(p.info["memory_info"].rss for p in rows)
+                rss = sum(
+                    mem.rss
+                    for p in rows
+                    if (mem := p.info.get("memory_info")) is not None
+                )
                 if time.time() - started > timeout:
                     reason = "time_limit"
                 elif rss > config.get("memory_bytes", 4 * 1024**3):
                     reason = "memory_limit"
-                elif (
-                    connection
-                    and select.select([connection], [], [], 0)[0]
-                    and not connection.recv(1, socket.MSG_PEEK)
-                ):
-                    reason = "caller_disconnected"
+                elif connection is not None:
+                    try:
+                        if select.select([connection], [], [], 0)[0] and not connection.recv(
+                            1, socket.MSG_PEEK
+                        ):
+                            reason = "caller_disconnected"
+                    except (OSError, ValueError):
+                        reason = "caller_disconnected"
                 if time.time() - last_storage_check > 1:
                     last_storage_check = time.time()
                     count, size = 0, 0
                     for path in directory.rglob("*"):
-                        if path.is_file() and not path.is_symlink():
-                            count += 1
-                            size += path.stat().st_size
+                        with suppress(OSError):
+                            info = path.lstat()
+                            if stat.S_ISREG(info.st_mode):
+                                count += 1
+                                size += info.st_size
                     for path in Path("/dev/shm").rglob("*"):
                         with suppress(OSError):
                             info = path.lstat()
@@ -300,12 +365,26 @@ def execute(request, config, uid, connection=None):
                         reason = "storage_limit"
                 if reason:
                     stop_uid(uid)
+                    if process.poll() is None:
+                        with suppress(ProcessLookupError, OSError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                        with suppress(ProcessLookupError, OSError):
+                            process.kill()
                     break
                 time.sleep(0.15)
-            process.wait(timeout=5)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError, OSError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                with suppress(ProcessLookupError, OSError):
+                    process.kill()
+                process.wait(timeout=5)
             stop_uid(uid)
             stdout, stderr = console_text(out), console_text(err)
         stop_uid(uid)
+        with suppress(OSError):
+            policy.unlink(missing_ok=True)
         payload = collect(directory, outputs)
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             names = archive.namelist()
@@ -317,6 +396,13 @@ def execute(request, config, uid, connection=None):
                 for name in names
             )
         ]
+        trace_payload = {}
+        if trace_this:
+            trace_text = ""
+            if trace_path is not None and trace_path.is_file() and not trace_path.is_symlink():
+                with trace_path.open("r", encoding="utf-8", errors="replace") as trace_stream:
+                    trace_text = trace_stream.read(2000000)
+            trace_payload = {"operator_trace": trace_text}
         return {
             "returncode": process.returncode,
             "stop_reason": reason,
@@ -333,25 +419,39 @@ def execute(request, config, uid, connection=None):
             "stderr": stderr,
             "outputs": base64.b64encode(payload).decode(),
             "missing": missing,
-            **(
-                {"operator_trace": (directory / ".executor-trace").read_text()[:2000000]}
-                if trace_this
-                else {}
-            ),
+            **trace_payload,
         }
     finally:
-        stop_uid(uid)
-        for path in sorted(Path("/dev/shm").rglob("*"), key=lambda p: len(p.parts), reverse=True):
-            with suppress(OSError):
-                if path.lstat().st_uid == uid:
-                    if path.is_dir() and not path.is_symlink():
-                        path.rmdir()
-                    else:
-                        path.unlink()
-        if process:
+        cleanup_error = None
+        if process is not None:
+            if process.poll() is None:
+                with suppress(ProcessLookupError, OSError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                with suppress(ProcessLookupError, OSError):
+                    process.kill()
             with suppress(Exception):
                 process.wait(timeout=5)
-        shutil.rmtree(directory)
+        try:
+            stop_uid(uid)
+        except Exception as error:
+            cleanup_error = error
+        with suppress(OSError):
+            for path in sorted(
+                Path("/dev/shm").rglob("*"), key=lambda p: len(p.parts), reverse=True
+            ):
+                with suppress(OSError):
+                    if path.lstat().st_uid == uid:
+                        if path.is_dir() and not path.is_symlink():
+                            path.rmdir()
+                        else:
+                            path.unlink()
+        if trace_dir is not None:
+            with suppress(OSError):
+                shutil.rmtree(trace_dir)
+        with suppress(OSError):
+            shutil.rmtree(directory)
+        if cleanup_error is not None:
+            raise cleanup_error
 
 
 class Broker(socketserver.ThreadingUnixStreamServer):
@@ -373,10 +473,15 @@ class Broker(socketserver.ThreadingUnixStreamServer):
 
 
 class Handler(socketserver.BaseRequestHandler):
+    server: Broker  # pyright: ignore[reportIncompatibleVariableOverride]
+
     def handle(self):
-        _, peer, _ = struct.unpack(
-            "3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-        )
+        try:
+            _, peer, _ = struct.unpack(
+                "iII", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+            )
+        except (OSError, struct.error):
+            return
         if peer not in {0, self.server.config["gateway_uid"]}:
             return
         self.request.settimeout(30)

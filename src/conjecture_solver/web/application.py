@@ -296,9 +296,76 @@ class SimjectureWebApplication:
         self.workspaces = WorkspaceDirectory(self.runs_root)
         self.workspace = self.workspaces.open()
         for project in self.all_conversations():
-            for study in project.get("studies", []):
-                if Path(study["path"]).is_dir():
-                    self.registry.register(study["path"])
+            for _study, root in self._iter_verified_project_studies(project):
+                with suppress(OSError, ValueError):
+                    self.registry.register(root)
+
+    def _iter_verified_project_studies(self, project: Any):
+        """Yield verified ``(study, resolved_root)`` pairs with containment and symlink checks."""
+        if not isinstance(project, dict):
+            return
+        raw_project_path = project.get("path")
+        if not isinstance(raw_project_path, str) or not raw_project_path:
+            return
+        project_path = Path(raw_project_path)
+        if project_path.is_symlink():
+            return
+        try:
+            studies_root = project_path.resolve() / "studies"
+        except (OSError, RuntimeError):
+            return
+        studies = project.get("studies")
+        if not isinstance(studies, list):
+            return
+        allowed_external_roots = tuple(dict.fromkeys((*self.registry.scan_roots, self.runs_root)))
+        for study in studies:
+            if not isinstance(study, dict):
+                continue
+            raw_path = study.get("path")
+            if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
+                continue
+            raw_root = Path(raw_path)
+            if raw_root.is_symlink():
+                continue
+            try:
+                root = raw_root.resolve()
+            except (OSError, RuntimeError):
+                continue
+            if not root.is_dir():
+                continue
+            in_studies = False
+            if (
+                not studies_root.is_symlink()
+                and root.is_relative_to(studies_root)
+                and root != studies_root
+            ):
+                rel = None
+                for base in (studies_root, project_path / "studies"):
+                    try:
+                        rel = raw_root.relative_to(base)
+                        break
+                    except ValueError:
+                        continue
+                if rel is not None:
+                    cur = studies_root
+                    has_sym = False
+                    for part in rel.parts:
+                        cur = cur / part
+                        if cur.is_symlink():
+                            has_sym = True
+                            break
+                    in_studies = not has_sym
+            verified_external = (
+                project.get("cli_attached") is True
+                and study.get("external_cli") is True
+                and _is_contained_without_symlinks(root, allowed_external_roots)
+                and (root / "research.json").is_file()
+                and not (root / "research.json").is_symlink()
+                and (root / "study-launch.json").is_file()
+                and not (root / "study-launch.json").is_symlink()
+            )
+            if in_studies or verified_external:
+                yield study, root
 
     def all_conversations(self):
         return [p for workspace in self.workspaces.all() for p in workspace.projects()]
@@ -310,26 +377,9 @@ class SimjectureWebApplication:
                 return self.registry.resolve(token)
             except WebApplicationError:
                 for project in self.all_conversations():
-                    studies_root = Path(project["path"]).resolve() / "studies"
-                    for study in project.get("studies", []):
-                        if study.get("campaign") != token or not isinstance(study.get("path"), str):
-                            continue
-                        raw_root = Path(study["path"])
-                        if raw_root.is_symlink():
-                            continue
-                        root = raw_root.resolve()
-                        in_studies = root.is_relative_to(studies_root)
-                        verified_external = (
-                            project.get("cli_attached") is True
-                            and study.get("external_cli") is True
-                            and (root / "research.json").is_file()
-                            and not (root / "research.json").is_symlink()
-                            and (root / "study-launch.json").is_file()
-                            and not (root / "study-launch.json").is_symlink()
-                        )
+                    for study, root in self._iter_verified_project_studies(project):
                         if (
-                            (in_studies or verified_external)
-                            and root.is_dir()
+                            study.get("campaign") == token
                             and self.registry.token_for(root) == token
                         ):
                             self.registry.register(root)
@@ -454,14 +504,9 @@ class SimjectureWebApplication:
             # Native/operator launches can add a study after the server starts.
             # Reconcile the same workspace records used during initialization.
             for project in self.all_conversations():
-                studies = project.get("studies")
-                for study in studies if isinstance(studies, list) else []:
-                    if not isinstance(study, dict) or not isinstance(study.get("path"), str):
-                        continue
-                    try:
-                        self.registry.register(study["path"])
-                    except (OSError, ValueError):
-                        continue
+                for _study, root in self._iter_verified_project_studies(project):
+                    with suppress(OSError, ValueError):
+                        self.registry.register(root)
             cards: list[dict[str, Any]] = []
             for token, path in self.registry.items():
                 try:
