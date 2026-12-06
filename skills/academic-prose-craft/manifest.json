@@ -1,0 +1,8 @@
+{
+  "schema_version": "0.1.0",
+  "name": "academic-prose-craft",
+  "version": "0.1.0",
+  "description": "Edit and audit English and Chinese academic prose, CVs, cover letters, emails, and DOCX/LaTeX/PPTX files for clear style and factual parity.",
+  "entrypoint": "SKILL.md",
+  "capability_names": []
+}

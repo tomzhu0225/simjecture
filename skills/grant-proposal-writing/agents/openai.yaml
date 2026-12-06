@@ -1,0 +1,4 @@
+interface:
+  display_name: "Grant Proposal Writing"
+  short_description: "Draft, revise, and audit scientific grant proposals"
+  default_prompt: "Use $grant-proposal-writing to draft, revise, and panel-audit Chinese (本子) or bilingual scientific grant and compute proposals while keeping official templates and feasibility claims intact."

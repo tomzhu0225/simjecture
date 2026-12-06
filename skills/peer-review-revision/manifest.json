@@ -1,0 +1,8 @@
+{
+  "schema_version": "0.1.0",
+  "name": "peer-review-revision",
+  "version": "0.1.0",
+  "description": "Run peer-review revisions with dependency triage, point-by-point response letters, marked-up diffs, and galley-proof audits.",
+  "entrypoint": "SKILL.md",
+  "capability_names": []
+}

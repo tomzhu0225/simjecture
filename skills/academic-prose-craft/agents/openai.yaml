@@ -1,0 +1,4 @@
+interface:
+  display_name: "Academic Prose Craft"
+  short_description: "Edit and audit English/Chinese academic prose and correspondence"
+  default_prompt: "Use $academic-prose-craft to edit, de-slop, or audit English or Chinese academic prose, CVs, cover letters, and research emails."
