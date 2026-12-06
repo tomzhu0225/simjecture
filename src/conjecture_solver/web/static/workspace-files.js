@@ -631,7 +631,7 @@ window.WorkspaceFiles = (() => {
         open(switcher.value, {
           source: "files",
           root: rootId,
-          preferredView: activeFile?.viewMode === "diff" ? "diff" : null,
+          preferredView: activeFile?.viewMode === "diff" && activeFile?.against ? "diff" : null,
         });
       titleBox.append(switcher);
     } else {

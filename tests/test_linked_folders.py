@@ -472,9 +472,11 @@ def test_interactive_agent_cwd_prompt_and_os_ro_enforcement(tmp_path: Path, monk
             return {}
 
         monkeypatch.setattr("conjecture_solver.web.workspace.spawn", fake_spawn)
+        monkeypatch.setattr(ws, "inventory_context", lambda: "")
         ws.save_api(
             {"base_url": "http://127.0.0.1:9999/v1", "api_key": "test", "model": "test-model"}
         )
+        ws.select_agent(cid, {"backend": "builtin", "model": "test-model"})
         ws.send(cid, {"message": "Check draft.tex"})
         cmd = captured["command"]
         assert cmd[cmd.index("--cwd") + 1] == str(rw_dir.resolve())

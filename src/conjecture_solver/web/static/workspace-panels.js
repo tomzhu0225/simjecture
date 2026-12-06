@@ -63,6 +63,12 @@ window.WorkspacePanels = (() => {
   }
   let widthMode = "normal"; // normal | wide | focus
   let savedNormalRight = 380;
+  function canFocus() {
+    return Boolean(
+      window.WorkspacePlugins?.isEnabled?.("writing") &&
+      document.querySelector("#file-viewer-pane .writing-split-grid, #file-viewer-pane .writing-pdf-wrap"),
+    );
+  }
   function syncWideButton() {
     document.documentElement.dataset.inspectorWidth = widthMode;
     const btn = $("inspector-wide-toggle");
@@ -73,7 +79,7 @@ window.WorkspacePanels = (() => {
     const key =
       widthMode === "focus"
         ? "workspace.panels.widthFocus"
-        : widthMode === "wide"
+        : widthMode === "wide" && canFocus()
           ? "workspace.panels.widthWide"
           : "workspace.files.toggleWide";
     SimjectureI18n.attribute(btn, "title", () => SimjectureI18n.t(key));
@@ -116,7 +122,11 @@ window.WorkspacePanels = (() => {
   }
   function toggleWide() {
     const next =
-      widthMode === "normal" ? "wide" : widthMode === "wide" ? "focus" : "normal";
+      widthMode === "normal"
+        ? "wide"
+        : widthMode === "wide" && canFocus()
+          ? "focus"
+          : "normal";
     const result = setWideMode(next);
     return result === "normal" ? false : result;
   }

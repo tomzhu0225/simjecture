@@ -423,6 +423,9 @@ def test_pdf_page_high_dpi_rendering_and_clamping(tmp_path: Path):
     with live_server(tmp_path) as (app, client, headers):
         conv = app.workspace.create({"name": "DPI Zoom Test"})
         pid = conv["id"]
+        status = client.get(f"/api/workspace/writing/status?project_id={pid}").json()
+        if not status["can_compile"] or not status["can_render_pdf"]:
+            pytest.skip("No local TeX engine or PDF renderer available")
         seeded = client.post(
             "/api/workspace/writing/seed-sample",
             headers=headers,
