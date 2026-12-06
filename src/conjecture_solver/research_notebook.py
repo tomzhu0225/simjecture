@@ -12,12 +12,19 @@ import os
 import time
 import uuid
 from collections import Counter
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .evidence_paths import evidence_value
 from .research_audit import strict_json
+from .research_storage import dispatch_put as put
+from .research_storage import fingerprint, sha
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _NotebookServiceBase
+else:
+    _NotebookServiceBase = object
 
 
 class ResearchNote(BaseModel):
@@ -39,12 +46,12 @@ def shorten(value, length=400):
     return text if len(text) <= length else text[:length] + "… [abridged]"
 
 
-class NotebookService:
+class NotebookService(_NotebookServiceBase):
     def note(self, statement, *, kind="observation", author=None, **kwargs):
         """Append a research note; corrections supersede rather than erase history."""
-        from .research_service import fingerprint, put
-
-        body = ResearchNote(statement=statement, kind=kind, **kwargs).model_dump(mode="json")
+        body = ResearchNote.model_validate(
+            {"statement": statement, "kind": kind, **kwargs}
+        ).model_dump(mode="json")
         if author is not None:
             if not isinstance(author, str) or not 1 <= len(author.strip()) <= 200:
                 raise ValueError("Note author must be a compact non-empty string")
@@ -123,8 +130,6 @@ class NotebookService:
 
     def compare(self, experiments, metrics):
         """Read scalar metrics from verified recorded JSON; never rank scientific truth."""
-        from .research_service import sha
-
         if not 1 <= len(experiments) <= 32 or len(set(experiments)) != len(experiments):
             raise ValueError("Compare 1..32 distinct experiments")
         if not isinstance(metrics, dict) or not 1 <= len(metrics) <= 12:
@@ -141,7 +146,9 @@ class NotebookService:
             values = {}
             documents = {}
             for name, (output, path) in metrics.items():
-                cell = dict(value=None, status="unavailable", output=output, path=path)
+                cell: dict[str, Any] = dict(
+                    value=None, status="unavailable", output=output, path=path
+                )
                 if r["status"] != "succeeded":
                     cell["reason"] = f"Experiment execution is {r['status']}"
                 elif output not in r["outputs"] or output not in r.get("artifacts", {}):
@@ -234,7 +241,7 @@ class NotebookService:
             row = rows[0]
             return {k: row[k] for k in ("id", "status") if k in row}
 
-        brief = dict(
+        brief: dict[str, Any] = dict(
             hypothesis=shorten(self.manifest["hypothesis"], min(900, max_bytes // 16)),
             authority="Worker notes are unreviewed.",
             remaining_seconds=snapshot["remaining_seconds"],
@@ -473,7 +480,7 @@ class NotebookService:
                 key=lambda e: e["created_at"],
                 reverse=True,
             )
-            body = dict(
+            body: dict[str, Any] = dict(
                 hypothesis=shorten(self.manifest["hypothesis"], 250),
                 authority="Fallback recovery summary.",
                 remaining_seconds=snapshot["remaining_seconds"],
@@ -513,8 +520,6 @@ class NotebookService:
             return body
 
     def write_brief(self):
-        from .research_service import put
-
         body = self.brief()
         put(self.root / "research_brief.json", body)
         target = self.work / "RESEARCH_BRIEF.md"

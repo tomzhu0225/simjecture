@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import re
 import time
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .mvp_skills import MVPCapabilityRegistry
 from .research_registration import RegistrationService
+from .research_storage import dispatch_put as put
+from .research_storage import fingerprint, sha
 
 
 def experiment_ids(values, field):
@@ -54,8 +57,6 @@ def instrument_requirement(manifest, *, capability=None, available=()):
 
 class MethodService(RegistrationService):
     def freeze_requirements(self, requirements):
-        from .research_service import put
-
         value = StudyRequirements.model_validate(requirements).model_dump()
         if any(not p.strip() for p in value["required_capability_prefixes"]):
             raise ValueError("Capability prefixes cannot be empty")
@@ -90,7 +91,7 @@ class MethodService(RegistrationService):
                 capabilities[record["name"]] = remote
         return pool | {"capabilities": capabilities}
 
-    def _remote_registration(self, name, machine):
+    def _remote_registration(self, name, machine) -> tuple[str, dict[str, Any]]:
         from .execution_pool import MachineRegistry
 
         pool = self.execution_pool()
@@ -138,8 +139,6 @@ class MethodService(RegistrationService):
 
     def register_capability(self, name, *, machine=None, development=None):
         """Append a newly built runtime without changing any existing capability identity."""
-        from .research_service import fingerprint, put
-
         development = self.validate_development(development) if development is not None else None
         remote = None
         if machine is not None or not self.manifest.get("capabilities"):
@@ -247,8 +246,6 @@ class MethodService(RegistrationService):
         remote_inputs=None,
     ):
         """Freeze the method and actual commissioning evidence for host-triggered review."""
-        from .research_service import fingerprint, put
-
         blockers = experiment_ids(blockers, "blockers")
         blocker_experiments = experiment_ids(blocker_experiments, "blocker_experiments")
         if blockers and blocker_experiments:
@@ -296,7 +293,6 @@ class MethodService(RegistrationService):
         )
         evidence = []
         from .research_audit import review_documents
-        from .research_service import sha
 
         for identifier in dict.fromkeys([*validation_experiments, *blockers]):
             try:

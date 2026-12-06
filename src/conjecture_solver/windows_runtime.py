@@ -82,6 +82,8 @@ def adapter(application):
         raise ValueError("Unknown Windows application: " + str(application))
     path = Path(__file__).resolve().with_name(ADAPTERS[application])
     spec = importlib.util.spec_from_file_location("simjecture_windows_" + application, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Unable to load Windows application adapter: " + str(path))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

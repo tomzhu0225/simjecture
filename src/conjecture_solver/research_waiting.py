@@ -4,9 +4,17 @@ from __future__ import annotations
 
 import json
 import time
+from typing import TYPE_CHECKING
+
+from .research_storage import dispatch_put as put
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _WaitingServiceBase
+else:
+    _WaitingServiceBase = object
 
 
-class WaitingService:
+class WaitingService(_WaitingServiceBase):
     def _operator_ids(self):
         return sorted(p.stem for p in (self.root / "operator_steering/messages").glob("*.json"))
 
@@ -63,8 +71,6 @@ class WaitingService:
         swarm_workers=(),
         for_operator=False,
     ):
-        from .research_service import put
-
         if not isinstance(reason, str) or not 8 <= len(reason.strip()) <= 2400:
             raise ValueError("Waiting requires a concrete reason of 8 to 2400 characters")
         if type(for_operator) is not bool:
@@ -122,8 +128,6 @@ class WaitingService:
         return self.waiting_status()
 
     def waiting_status(self):
-        from .research_service import put
-
         path = self.root / "worker_wait.json"
         if not path.exists():
             return dict(status="active")
@@ -148,8 +152,6 @@ class WaitingService:
             return value
 
     def wake_worker(self, reason):
-        from .research_service import put
-
         path = self.root / "worker_wait.json"
         with self.lock():
             if path.exists():

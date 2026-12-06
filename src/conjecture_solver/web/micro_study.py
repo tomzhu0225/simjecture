@@ -101,8 +101,8 @@ def review_work(workspace, identifier: str, payload: dict) -> dict:
                 raise ValueError(f"Evidence file {rel} must be a regular project file")
             frozen = freeze_file(review_dir, source)
             manifest[rel] = frozen
-            if frozen["bytes"] <= INLINE_SOURCE_BYTES:
-                content = (review_dir / frozen["path"]).read_text(
+            if int(frozen["bytes"]) <= INLINE_SOURCE_BYTES:
+                content = (review_dir / str(frozen["path"])).read_text(
                     encoding="utf-8", errors="replace"
                 )
                 size = len(json.dumps(content).encode())

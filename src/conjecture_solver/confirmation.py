@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal, cast
 
 from pydantic import Field, model_validator
 
@@ -129,12 +130,15 @@ def run_confirmation_attempt(
     config: PICNumericalConfig,
     ordinal: int,
 ) -> PICConfirmationAttempt:
-    reference = run_pic_mixture_case(
+    run_case: Callable[[str, GaussianMixture, PICNumericalConfig], PICMixtureCaseResult] = cast(
+        Any, run_pic_mixture_case
+    )
+    reference = run_case(
         "unit_maxwellian_reference",
         design.reference_distribution,
         config,
     )
-    candidate = run_pic_mixture_case(
+    candidate = run_case(
         design.candidate_id,
         design.candidate.distribution(),
         config,

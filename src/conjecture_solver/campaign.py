@@ -254,6 +254,7 @@ class CampaignRunner:
             )
         self._crash(CrashPoint.AFTER_ATTEMPT_RECORDED)
         state = self._state()
+        assert state.run_package is not None
         assert state.attempt is not None
 
         # Re-submission is intentional: a real scheduler must treat this as an
@@ -274,6 +275,8 @@ class CampaignRunner:
             )
         self._crash(CrashPoint.AFTER_JOB_COMMITTED)
         state = self._state()
+        assert state.run_package is not None
+        assert state.attempt is not None
         assert state.job is not None
 
         if state.normalized_result is None:
@@ -294,6 +297,9 @@ class CampaignRunner:
             )
         self._crash(CrashPoint.AFTER_RESULT_COMMITTED)
         state = self._state()
+        assert state.run_package is not None
+        assert state.attempt is not None
+        assert state.job is not None
         assert state.normalized_result is not None
 
         if state.attempt.outcome is None:
@@ -313,7 +319,9 @@ class CampaignRunner:
             )
         self._crash(CrashPoint.AFTER_ATTEMPT_COMPLETED)
         state = self._state()
+        assert state.run_package is not None
         assert state.attempt is not None
+        assert state.normalized_result is not None
 
         if self.control is not None:
             self.control.require_processing_authority()
@@ -358,6 +366,7 @@ class CampaignRunner:
         self._crash(CrashPoint.AFTER_EVIDENCE_COMMIT)
         state = self._state()
         assert state.evidence is not None
+        assert state.normalized_result is not None
 
         if state.claim is None:
             falsified = state.evidence.eligible and bool(

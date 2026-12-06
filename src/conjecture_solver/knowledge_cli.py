@@ -1,12 +1,16 @@
 """JSON knowledge tools usable by any local agent, independently of the browser."""
 
+from __future__ import annotations
+
+import argparse
 import json
 from pathlib import Path
+from typing import Any
 
 from .workspace_projects import WorkspaceDirectory
 
 
-def configure(parser):
+def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--runs-root", type=Path, default=Path("artifacts"))
     parser.add_argument("--workspace", default="personal")
     parser.add_argument("--conversation", help="Apply this conversation's source selection")
@@ -30,13 +34,14 @@ def configure(parser):
     parser.set_defaults(handler=run)
 
 
-def run(args):
+def run(args: argparse.Namespace) -> int:
     try:
         knowledge = WorkspaceDirectory(args.runs_root).open(args.workspace).knowledge
         if args.action == "mcp":
             from .knowledge_mcp import run as run_mcp
 
             return run_mcp(knowledge, args.conversation)
+        result: Any
         if args.action == "status":
             result = knowledge.status()
         elif args.action == "add":

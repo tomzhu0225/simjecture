@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -42,22 +44,26 @@ class DiscoveryPackage(StrictModel):
         return self.package_hash == self.calculated_hash()
 
     @classmethod
-    def create(cls, **values: object) -> DiscoveryPackage:
-        unhashed = cls.model_construct(package_hash="0" * 64, **values)
-        return cls.model_validate(
-            {
-                **unhashed.model_dump(mode="json", exclude={"package_hash"}),
-                "package_hash": unhashed.calculated_hash(),
-            }
-        )
+    def create(cls, **values: Any) -> DiscoveryPackage:
+        validated = cls.model_validate({**values, "package_hash": "0" * 64})
+        return validated.model_copy(update={"package_hash": validated.calculated_hash()})
 
     def write(self, output_directory: str | Path) -> Path:
         output = Path(output_directory)
         output.mkdir(parents=True, exist_ok=True)
         path = output / "discovery_package.json"
-        temporary = output / ".discovery_package.json.tmp"
-        temporary.write_text(self.model_dump_json(indent=2) + "\n")
-        os.replace(temporary, path)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=".discovery_package.", suffix=".tmp", dir=output
+        )
+        temporary = Path(temp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(self.model_dump_json(indent=2) + "\n")
+            os.replace(temporary, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
+            raise
         return path
 
     @classmethod

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from pydantic import Field, model_validator
@@ -219,8 +219,9 @@ def discovery_design(
     physical = [
         parameter for parameter in space.parameters if parameter.role is ParameterRole.PHYSICAL
     ]
+    lhs_factory: Any = qmc.LatinHypercube
     samples = (
-        qmc.LatinHypercube(d=len(physical), seed=design_seed).random(count - 1)
+        lhs_factory(d=len(physical), seed=design_seed).random(count - 1)
         if physical and count > 1
         else np.empty((0, len(physical)))
     )

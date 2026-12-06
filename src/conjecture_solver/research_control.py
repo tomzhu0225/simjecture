@@ -10,9 +10,16 @@ import signal
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .research_storage import dispatch_put as put
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _ControlServiceBase
+else:
+    _ControlServiceBase = object
 
 
 class ExperimentMonitor(BaseModel):
@@ -89,12 +96,11 @@ def read_monitor(view, specification, elapsed):
     return result
 
 
-class ControlService:
+class ControlService(_ControlServiceBase):
     def cancel(self, experiment, *, reason):
         """Request a stop for this study's receipt; keep partial data and claim state."""
         from .execution_pool import cancel_remote
         from .mvp_launch import ProcessIdentity, process_identity_matches
-        from .research_service import put
 
         if not isinstance(reason, str) or not 8 <= len(reason.strip()) <= 2400:
             raise ValueError("Give a concise reason for stopping this experiment")
@@ -161,8 +167,6 @@ class ControlService:
 
     def director_ack(self, decision, *, response, reason, plan=None):
         """A replan needs a recorded next-test plan or an explicit reasoned challenge."""
-        from .research_service import put
-
         if (
             response not in {"plan", "challenge"}
             or not isinstance(reason, str)

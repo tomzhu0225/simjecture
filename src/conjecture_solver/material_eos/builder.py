@@ -314,6 +314,7 @@ def build(
         }
         np.savez_compressed(
             work / "table_si.npz",
+            allow_pickle=True,
             rho_kg_m3=rho,
             T_K=temp[keep],
             flags=flags[:, keep],

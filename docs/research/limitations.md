@@ -39,7 +39,7 @@ and expert comparison.
 
 ## Current scope
 
-Simjecture v0.8.0 supports evidence-governed autonomous computation across Python,
+Simjecture v0.9.0 supports evidence-governed autonomous computation across Python,
 plasma solvers (FLASH, WarpX), CAD/FEM (FreeCAD, Gmsh, Elmer), DFT (Quantum
 ESPRESSO), and formal verification (Lean 4). See [evaluation status](status.md) for
 completed studies and active research priorities.

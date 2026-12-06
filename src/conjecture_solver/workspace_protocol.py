@@ -8,6 +8,7 @@ interactive conversations retain their existing completion policy.
 
 import copy
 import json
+from typing import Any
 
 
 class ProviderRequestFailure(BaseException):
@@ -79,7 +80,7 @@ def agent_type(*, native_tools=False, checkpoint=False, steering_dir=None):
     from smolagents import ToolCallingAgent
     from smolagents.agents import ActionOutput, ToolOutput
     from smolagents.memory import TaskStep
-    from smolagents.models import ChatMessage
+    from smolagents.models import ChatMessage, MessageRole
 
     if not native_tools and not checkpoint and steering_dir is None:
         return ToolCallingAgent
@@ -133,7 +134,8 @@ def agent_type(*, native_tools=False, checkpoint=False, steering_dir=None):
                     yield event
             finally:
                 if calls:
-                    memory_step.native_receipts = [
+                    step_any: Any = memory_step
+                    step_any.native_receipts = [
                         {
                             "role": "assistant",
                             "content": chat_message.content,
@@ -163,7 +165,7 @@ def agent_type(*, native_tools=False, checkpoint=False, steering_dir=None):
             # is a saved-work checkpoint, never a successful or accepted result.
             emit("checkpoint", reason="action_limit", generated_summary=False)
             return ChatMessage(
-                role="assistant",
+                role=MessageRole.ASSISTANT,
                 content=(
                     "Action limit reached; this turn is incomplete. Saved files and tool results "
                     "are preserved—send a follow-up to continue."

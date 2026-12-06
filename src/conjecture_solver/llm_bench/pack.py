@@ -13,6 +13,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from typing import Any, Literal, overload
 
 from . import PACK_VERSION, fixtures, reference
 
@@ -61,7 +62,10 @@ def unpack(root, task):
                 continue
             path = root / entry.name
             path.parent.mkdir(parents=True, exist_ok=True)
-            with bundle.extractfile(entry) as stream:
+            extracted = bundle.extractfile(entry)
+            if extracted is None:
+                raise ValueError("Unexpected benchmark archive member")
+            with extracted as stream:
                 path.write_bytes(stream.read())
             if digest(path) != provenance["files"][entry.name]["sha256"]:
                 raise ValueError("Benchmark input checksum mismatch")
@@ -209,7 +213,15 @@ def _read_regular_bytes(path, max_bytes, message):
     return raw
 
 
-def _read_json(path, *, allow_array=False):
+@overload
+def _read_json(path: str | Path, *, allow_array: Literal[False] = False) -> dict[str, Any]: ...
+
+
+@overload
+def _read_json(path: str | Path, *, allow_array: Literal[True]) -> dict[str, Any] | list[Any]: ...
+
+
+def _read_json(path: str | Path, *, allow_array: bool = False) -> dict[str, Any] | list[Any]:
     message = "Submission must be a bounded regular JSON file"
     raw = _read_regular_bytes(path, 4_000_000, message)
     try:

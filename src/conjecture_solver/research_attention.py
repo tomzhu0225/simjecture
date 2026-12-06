@@ -8,8 +8,9 @@ import math
 import time
 import uuid
 from pathlib import Path
+from typing import Any, Literal
 
-from .research_service import put
+from .research_storage import dispatch_put as put
 
 
 def configure(supervisor):
@@ -111,7 +112,15 @@ class StudyAttention:
         now = time.time()
         evidence = []
 
-        def append(name, body, *, kind="receipt", origin="host"):
+        def append(
+            name: str,
+            body: Any,
+            *,
+            kind: Literal[
+                "progress", "measurement", "tool_result", "expectation", "assistance", "receipt"
+            ] = "receipt",
+            origin: Literal["instrument", "host", "worker", "operator"] = "host",
+        ) -> None:
             text = (
                 body
                 if isinstance(body, str)
@@ -226,13 +235,21 @@ class StudyAttention:
                 phase_elapsed = round((now - started) * 1000)
             heartbeat = active.get("execution_heartbeat") or {}
             observed = heartbeat.get("observed_at") if isinstance(heartbeat, dict) else None
-            if type(observed) in (int, float) and math.isfinite(observed) and observed <= now:
+            if (
+                isinstance(observed, (int, float))
+                and not isinstance(observed, bool)
+                and math.isfinite(observed)
+                and observed <= now
+            ):
                 heartbeat_age = round((now - observed) * 1000)
             telemetry = active.get("telemetry") or {}
             if isinstance(telemetry, dict) and telemetry.get("available") is True:
                 measurement = {k: telemetry.get(k) for k in ("value", "step")}
-                if type(measurement["value"]) in (int, float) and math.isfinite(
-                    measurement["value"]
+                m_value = measurement["value"]
+                if (
+                    isinstance(m_value, (int, float))
+                    and not isinstance(m_value, bool)
+                    and math.isfinite(m_value)
                 ):
                     sample = dict(id=active.get("id"), measurement=measurement)
                     previous = state.get("progress_sample", {})

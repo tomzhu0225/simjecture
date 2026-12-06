@@ -1,16 +1,26 @@
 """Visible machine onboarding, live availability and agent-guided preparation."""
 
+from __future__ import annotations
+
 import sys
 import time
 import uuid
+from typing import TYPE_CHECKING
 
 from ..execution_pool import MachineRegistry
 from ..machine_availability import POLL_SECONDS, check_availability, poll_machines
 from ..machine_setup import MAINTENANCE, basic_profile
 from ..worker_protocol import Machine, contained, load, private_put
 
+if TYPE_CHECKING:
+    from ..research_protocols import WorkspaceHostProtocol
 
-class MachineWorkspace:
+    _MachineWorkspaceBase = WorkspaceHostProtocol
+else:
+    _MachineWorkspaceBase = object
+
+
+class MachineWorkspace(_MachineWorkspaceBase):
     @property
     def machine_registry(self):
         return MachineRegistry(self.root / "machines")

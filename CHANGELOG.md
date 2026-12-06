@@ -4,19 +4,44 @@ This project follows semantic versioning. Dates use ISO 8601.
 
 ## Unreleased
 
-- Organize existing conversations by dragging them to a highlighted project or
-  back to Conversations, with confirmation before changing membership. Add a
-  right-click menu for renaming and deleting conversations without inline action
-  buttons; renaming preserves IDs, files and history, and deletion still requires
-  confirmation. Add project rename/delete context menus; deleting a project
-  ungroups its conversations and archives local shared files. Support keyboard
-  menus with Shift+F10 and Escape.
+## 0.9.0 - 2026-12-06
 
-- Fix new conversations with long Chinese and other multibyte titles failing
-  with `File name too long`. Bound generated folder names by UTF-8 bytes and
-  use short temporary filenames for private connection records, including
-  existing conversations with long folder names. Preserve displayed titles
-  and existing conversation paths.
+- **Workspace organization, writing plugin, linked folders, and `/btw` side chat:**
+  add project and conversation context menus with drag-and-drop organization,
+  collapsible project folders in the sidebar, remembered right-sidebar state,
+  the LaTeX/PDF writing plugin with comments and live preview, linked local
+  folders with `@` references, and browser-style `/btw` side chat tabs. Fix
+  `File name too long` errors on multibyte conversation titles by bounding
+  folder names in UTF-8 bytes.
+
+- **Autonomous Study redesign and default-on swarm workers:** redesign the
+  Autonomous Study view with a live role-bubble stream, Study tab, native Study
+  files, and `/btw` side chat. Enable autonomous swarm workers by default and
+  remove artificial swarm size caps.
+
+- **Strict TypeScript frontend, standardized UI tokens, and motion system:**
+  migrate the workspace and public portal frontend into strict TypeScript under
+  `frontend/` compiled with `esbuild` into deterministic classic browser
+  bundles (zero Node runtime required for Python installs). Add shared design
+  tokens (`tokens.css`), reduced-motion-safe animations (`motion.css`), shared
+  UI primitives (`primitives.css`), 46 inline SVG icons replacing font glyphs,
+  complete English and Simplified Chinese UI translations, WCAG AA contrast in
+  light and dark themes, and fixes for 14 frontend security and state bugs.
+
+- **Python modularization, strict static typing, and security hardening:** add
+  shared Layer-0 primitives (`path_safety`, `fs_atomic` with reentrant
+  thread/process locking, `process_identity`, `research_storage`,
+  `research_protocols`, `web/_runtime_common`), fix 51 verified backend
+  security, containment, locking, physics, and runtime bugs, decompose 16
+  large Python modules behind backwards-compatible facades, optimize hot-path
+  polling, fsync, and message assembly, and reach zero `pyright` errors across
+  `src/conjecture_solver`.
+
+- **Repository slimming and fast CI:** slim checked-in `demos/` and docs assets
+  in place (-253 MB repository size, -1.88M text lines) while keeping all 11 CI
+  demo gates self-contained and passing, shrink wheel (11 MiB to 9.0 MiB) and
+  sdist (16 MiB to 11.5 MiB) distributions, and cut CI wall-clock time under 5
+  minutes with sharded execution and self-enforcing security governance checks.
 
 ## 0.8.0 — 2026-11-22
 

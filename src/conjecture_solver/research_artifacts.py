@@ -1,9 +1,18 @@
 """Worker-resident data identities, review views, and logical storage accounting."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from .worker_protocol import TERMINAL, contained, safe_relative
 
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _ArtifactServiceBase
+else:
+    _ArtifactServiceBase = object
 
-class ArtifactService:
+
+class ArtifactService(_ArtifactServiceBase):
     def artifact_policy(self):
         # An absent field is a historical eager-collection contract, never a migration.
         return self.manifest.get("artifact_policy", "eager")

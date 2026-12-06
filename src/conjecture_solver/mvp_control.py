@@ -7,7 +7,6 @@ runner consults them only at action boundaries. They never use SIGSTOP.
 from __future__ import annotations
 
 import json
-import os
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -15,6 +14,7 @@ from typing import Any, Literal
 
 from pydantic import Field
 
+from .fs_atomic import atomic_write_json
 from .models import StrictModel
 
 CONTROL_RELATIVE = Path("operator_input") / "control.json"
@@ -342,7 +342,4 @@ def _write_clock(run_directory: str | Path, clock: RunClock) -> None:
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-    os.replace(temporary, path)
+    atomic_write_json(path, payload, fsync=False, indent=2, sort_keys=True)

@@ -1,0 +1,431 @@
+"""I/O, stream parsing, boundary checks, and assignment helpers for AgentSupervisor."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol
+
+GROK_JUDGE_DISABLED_TOOLS = ",".join(
+    [
+        "run_terminal_command",
+        "read_file",
+        "search_replace",
+        "list_dir",
+        "grep",
+        "kill_command_or_subagent",
+        "todo_write",
+        "get_command_or_subagent_output",
+        "spawn_subagent",
+        "scheduler_create",
+        "scheduler_delete",
+        "scheduler_list",
+        "monitor",
+        "search_tool",
+        "use_tool",
+        "workflow",
+        "enter_plan_mode",
+        "exit_plan_mode",
+        "ask_user_question",
+        "send_feedback",
+        "image_gen",
+        "image_edit",
+        "image_to_video",
+        "reference_to_video",
+        "write",
+    ]
+)
+
+
+if TYPE_CHECKING:
+
+    class AgentSupervisorHost(Protocol):
+        args: argparse.Namespace
+        root: Path
+        directory: Path
+        path: Path
+        cancelled: bool
+        workflow: str
+        state: dict[str, Any]
+        handoff_grace_seconds: float
+        launch_poll_seconds: float
+        launch_deadline: float | None
+        record_review_identity: bool
+
+        def save(self) -> None: ...
+        def event(self, kind: str, **fields: Any) -> None: ...
+        def review_backend(self) -> str: ...
+        def boundary(self) -> str | None: ...
+        def call(
+            self,
+            tool: str | None,
+            arguments: dict[str, Any] | None = None,
+            *,
+            flags: Sequence[str] = (),
+        ) -> Any: ...
+        def launch(
+            self,
+            directory: Path,
+            prompt: str,
+            *,
+            judge: bool = False,
+            director: bool = False,
+        ) -> int: ...
+        def researcher_prompt(
+            self, directory: Path, spec: dict[str, Any], script: Path
+        ) -> str: ...
+        def judge_case(
+            self, directory: Path, packet: Any, schema: dict[str, Any], purpose: str
+        ) -> tuple[dict[str, Any], Path]: ...
+        def review(self, directory: Path, record: dict[str, Any]) -> None: ...
+
+
+def resolve_agent_supervisor_attr(name: str, default: Any) -> Any:
+    facade = sys.modules.get("conjecture_solver.agent_supervisor")
+    return getattr(facade, name, default) if facade is not None else default
+
+
+def atomic_json(path: Path, value: Any) -> None:
+    path = Path(path)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(value, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def next_assignment(claims: list[dict[str, Any]]) -> tuple[str, str]:
+    """Repairs follow falsification; uncertainty never becomes completion."""
+    scientific = [c for c in claims if c["kind"] == "scientific"]
+    parents = {c.get("parent_id") for c in scientific if c.get("relation") == "repairs"}
+    frontier = [c for c in scientific if c["id"] not in parents]
+    for c in frontier:
+        if c["status"] == "falsified":
+            return c["id"], "repair_scientist"
+    for c in scientific:
+        if c["status"] == "open":
+            return c["id"], "falsifier"
+    raise RuntimeError("No open claims remain to work on. Reopen or add a claim to continue.")
+
+
+def parse_judge_stream(
+    path: Path, backend: str = "agy", *, allow_readonly_tools: bool = False
+) -> dict[str, Any]:
+    """Parse verdicts; native inspection requires an explicitly read-only launch."""
+    result: str | None = None
+    response_text: str | None = None
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if backend == "agy":
+            payload = event.get(event.get("event", ""), {})
+            if event.get("event") == "step_update" and payload.get("step_type") == "tool":
+                raise ValueError("Independent judge used a tool; verdict rejected")
+            terminal = event.get("event") == "result"
+            success = payload.get("status") == "SUCCESS"
+            response = payload.get("response")
+        elif backend in {"codex", "codex-glm"}:
+            item = event.get("item") or {}
+            allowed = {"agent_message", "reasoning", "error"}
+            if allow_readonly_tools:
+                allowed.update({"command_execution", "web_search"})
+            if item and item.get("type") not in allowed:
+                raise ValueError("Independent judge used a tool; verdict rejected")
+            if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+                reply = item.get("text", "")
+                if isinstance(reply, str) and reply.strip():
+                    response_text = reply
+            if event.get("type") in {"error", "turn.failed"}:
+                raise ValueError("Judge did not return a successful complete result")
+            terminal = event.get("type") == "turn.completed"
+            success = terminal
+            response = response_text
+        else:
+            message = event.get("message", {})
+            blocks = message.get("content", []) if isinstance(message, dict) else []
+            if any(b.get("type") in {"tool_use", "tool_result"} for b in blocks):
+                raise ValueError("Independent judge used a tool; verdict rejected")
+            if event.get("type") in {"tool_use", "tool_result"}:
+                raise ValueError("Independent judge used a tool; verdict rejected")
+            terminal = event.get("type") == "result"
+            success = not event.get("is_error", False) and event.get("subtype") == "success"
+            response = event.get("result")
+        if terminal:
+            if result is not None:
+                raise ValueError("Multiple judge results")
+            if not success or not isinstance(response, str):
+                raise ValueError("Judge did not return a successful complete result")
+            result = response.strip()
+    if result is None:
+        raise ValueError("Judge did not return a successful complete result")
+    if result.startswith("```json\n") and result.endswith("\n```"):
+        result = result[8:-4]
+    elif result.startswith("```\n") and result.endswith("\n```"):
+        result = result[4:-4]
+    verdict = json.loads(result)
+    if not isinstance(verdict, dict):
+        raise ValueError("Judge verdict must be an object")
+    return verdict
+
+
+def inspect_campaign(root: Path) -> tuple[str | None, list[dict[str, Any]], dict[str, Any]]:
+    from .campaign_kernel import CampaignKernel
+    from .mvp_launch import MVPOutputLock
+
+    with MVPOutputLock(root):
+        kernel = CampaignKernel.open_existing(root=root)
+        if not kernel.host.config.enforce_repair_loop:
+            raise RuntimeError("Persistent supervision requires enforce_repair_loop=true")
+        if not kernel.host.config.require_independent_contract_review:
+            raise RuntimeError(
+                "New persistent runs require independent contract review enabled"
+            )
+        snapshot = kernel.snapshot()
+        return (
+            kernel.host._finish_gate_error(),
+            [c.model_dump(mode="json") for c in kernel.claim_store.ledger.claims],
+            snapshot,
+        )
+
+
+def call_oneshot(
+    root: Path,
+    directory: Path,
+    tool: str | None,
+    arguments: dict[str, Any] | None = None,
+    *,
+    flags: Sequence[str] = (),
+) -> Any:
+    path = directory / "host-arguments.json"
+    resolve_agent_supervisor_attr("atomic_json", atomic_json)(path, arguments or {})
+    command = [
+        sys.executable,
+        "-m",
+        "conjecture_solver.oneshot",
+        "--workspace",
+        str(root.parent),
+        "--campaign",
+        root.name,
+        *flags,
+    ]
+    if tool:
+        command += [tool, "--arguments-file", str(path)]
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    payload = json.loads(completed.stdout)
+    if completed.returncode or not payload.get("ok"):
+        raise RuntimeError(str(payload.get("error") or completed.stderr or payload))
+    return payload["result"]
+
+
+def check_boundary(supervisor: AgentSupervisorHost) -> str | None:
+    heartbeat_at = float(supervisor.state.get("heartbeat_at", 0) or 0)
+    if time.time() - heartbeat_at >= 5:
+        supervisor.state["heartbeat_at"] = time.time()
+        supervisor.save()
+    if supervisor.cancelled:
+        return "cancelled"
+    control = supervisor.directory / "control.json"
+    if control.exists():
+        action = json.loads(control.read_text()).get("command")
+        if action in {"pause", "cancel"}:
+            return "paused" if action == "pause" else "cancelled"
+    deadline = supervisor.state.get("deadline")
+    if deadline is not None and time.time() >= float(deadline):
+        return "budget_exhausted"
+    return None
+
+
+def assign_worker(
+    supervisor: AgentSupervisorHost, claims: list[dict[str, Any]]
+) -> dict[str, Any]:
+    from .mvp_launch import MVPOutputLock
+    from .role_assignments import AssignmentStore
+
+    with MVPOutputLock(supervisor.root):
+        store = AssignmentStore(supervisor.root)
+        current = supervisor.state.get("assignment_id")
+        record = store.data["assignments"].get(current)
+        next_fn = resolve_agent_supervisor_attr("next_assignment", next_assignment)
+        claim, role = (
+            ("claim_root", "researcher")
+            if supervisor.workflow == "frontier"
+            else next_fn(claims)
+        )
+        if record and not record.get("handoff"):
+            if (
+                len(record["operations"]) < record["spec"]["max_operations"]
+                and record["spec"]["claim_id"] == claim
+                and record["spec"]["role"] == role
+            ):
+                return record
+            store.handoff(
+                record,
+                dict(
+                    assignment_id=current,
+                    claim_id=record["spec"]["claim_id"],
+                    outcome="inconclusive",
+                    evidence_paths=[],
+                    next_test="Continue from receipts after the local worker allowance.",
+                ),
+                claims,
+            )
+        if record and record.get("handoff"):
+            supervisor.state["next_test"] = "\n".join(
+                filter(None, [supervisor.state.get("next_test"), record["handoff"]["next_test"]])
+            )[-12000:]
+            supervisor.event("handoff_continuation", handoff=record["handoff"])
+        assignment = f"persistent-{supervisor.state['run_id']}-{supervisor.state['round']}"
+        record = store.issue(
+            dict(
+                assignment_id=assignment,
+                agent_id=f"{getattr(supervisor.args, 'backend', 'agy')}-persistent",
+                role=role,
+                claim_id=claim,
+                max_operations=80,
+            )
+        )
+        # A new operation allowance must not discard established instrument ownership.
+        # Carry only grants from the same claim/role; unrelated branches remain private.
+        owned = {claim}
+        for previous in store.data["assignments"].values():
+            if (previous["spec"]["claim_id"], previous["spec"]["role"]) == (claim, role):
+                owned.update(previous["children"])
+        while True:
+            expanded = owned | {
+                c["id"]
+                for c in claims
+                if c.get("parent_id") in owned
+                and (role == "researcher" or c.get("kind") != "scientific")
+            }
+            if expanded == owned:
+                break
+            owned = expanded
+        record["children"] = sorted(owned - {claim})
+        store.save()
+        supervisor.state["assignment_id"] = assignment
+        supervisor.save()
+        return record
+
+
+def record_launch_usage(
+    supervisor: AgentSupervisorHost,
+    directory: Path,
+    backend: str,
+    *,
+    judge: bool,
+    child_returncode: int | None,
+    turn_timed_out: bool,
+    interruption_reason: str | None,
+) -> None:
+    if backend in {"codex", "codex-glm"}:
+        thread_id: str | None = None
+        usage: dict[str, Any] | None = None
+        for line in (directory / "response.json").read_text().splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "thread.started" and event.get("thread_id"):
+                thread_id = event["thread_id"]
+            if event.get("type") == "turn.completed":
+                usage = event.get("usage")
+        if thread_id and not judge:
+            supervisor.state["worker_cursor"] = thread_id
+        if not usage:
+            supervisor.state["usage_incomplete_turns"] = (
+                int(supervisor.state.get("usage_incomplete_turns", 0) or 0) + 1
+            )
+        if thread_id and usage:
+            supervisor.state.setdefault("usage_by_thread", {})[thread_id] = usage
+            role = (
+                "memory"
+                if directory.name.startswith("journal-summary-")
+                else "director"
+                if directory.name.startswith("director-")
+                else "reviewer"
+                if judge
+                else "worker"
+            )
+            supervisor.state.setdefault("usage_roles_by_thread", {})[thread_id] = role
+            supervisor.state["usage_updated_at"] = time.time()
+        from .provider_usage import invocation_accounting
+
+        role = (
+            "memory"
+            if directory.name.startswith("journal-summary-")
+            else "director"
+            if directory.name.startswith("director-")
+            else "report_reviewer"
+            if directory.name.startswith("judge-report-")
+            else "reviewer"
+            if judge
+            else "worker"
+        )
+        invocation_accounting(
+            supervisor.state,
+            directory,
+            role=role,
+            thread_id=thread_id,
+            usage=usage,
+            backend=backend,
+            returncode=child_returncode,
+            effective_returncode=124 if turn_timed_out else child_returncode,
+            interruption_reason=interruption_reason,
+        )
+    elif (
+        backend in {"grok", "agy"}
+        and getattr(supervisor.args, "interactive_activity", False)
+        and not judge
+    ):
+        for line in (directory / "response.json").read_text().splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("parent_tool_use_id"):
+                continue
+            session_id = (
+                event.get("session_id") if backend == "grok" else event.get("conversation_id")
+            )
+            if backend == "agy":
+                payload = event.get(event.get("event", ""), {})
+                if isinstance(payload, dict):
+                    session_id = payload.get("conversation_id") or session_id
+            if isinstance(session_id, str) and session_id:
+                supervisor.state["worker_cursor"] = session_id
+    elif backend == "builtin":
+        from .provider_usage import request_accounting
+
+        usage = request_accounting(directory / "response.json")
+        if usage is not None:
+            usage_key = directory.relative_to(supervisor.directory).as_posix()
+            supervisor.state.setdefault("usage_by_thread", {})[usage_key] = usage
+            supervisor.state["usage_updated_at"] = time.time()
+            role = (
+                "director"
+                if directory.name.startswith("director-")
+                else "memory"
+                if directory.name.startswith("journal-summary-")
+                else "reviewer"
+                if judge
+                else "worker"
+            )
+            supervisor.state.setdefault("usage_roles_by_thread", {})[usage_key] = role
+        if usage is None or usage.get("requests_without_usage", 0):
+            supervisor.state["usage_incomplete_turns"] = (
+                int(supervisor.state.get("usage_incomplete_turns", 0) or 0) + 1
+            )

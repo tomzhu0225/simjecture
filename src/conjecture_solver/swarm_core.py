@@ -278,10 +278,10 @@ def swarm_lock(swarm_dir: Path) -> Iterator[None]:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def _iter_board_entries(swarm_dir: Path) -> list[dict[str, Any]]:
+def _iter_board_entries_with_head(swarm_dir: Path) -> tuple[int, list[dict[str, Any]]]:
     path = Path(swarm_dir) / "board.jsonl"
     if not path.is_file() or path.is_symlink():
-        return []
+        return 0, []
     entries: list[dict[str, Any]] = []
     seq_cursor = 0
     with path.open("r", encoding="utf-8", errors="replace") as stream:
@@ -302,21 +302,32 @@ def _iter_board_entries(swarm_dir: Path) -> list[dict[str, Any]]:
                 seq_cursor += 1
                 item = {**item, "seq": seq_cursor}
             entries.append(item)
-    return entries
+    return seq_cursor, entries
+
+
+def _iter_board_entries(swarm_dir: Path) -> list[dict[str, Any]]:
+    return _iter_board_entries_with_head(swarm_dir)[1]
 
 
 def board_head_seq(swarm_dir: Path) -> int:
-    entries = _iter_board_entries(swarm_dir)
-    return max((entry["seq"] for entry in entries), default=0)
+    return _iter_board_entries_with_head(swarm_dir)[0]
+
+
+def read_board_with_head(
+    swarm_dir: Path, *, since_seq: int = 0, limit: int = 120
+) -> tuple[int, list[dict[str, Any]]]:
+    head, entries = _iter_board_entries_with_head(swarm_dir)
+    if limit <= 0:
+        return head, []
+    if since_seq > 0:
+        return head, [entry for entry in entries if entry["seq"] > since_seq][:limit]
+    return head, entries[-limit:]
 
 
 def read_board(swarm_dir: Path, *, since_seq: int = 0, limit: int = 120) -> list[dict[str, Any]]:
     if limit <= 0:
         return []
-    entries = _iter_board_entries(swarm_dir)
-    if since_seq > 0:
-        return [entry for entry in entries if entry["seq"] > since_seq][:limit]
-    return entries[-limit:]
+    return read_board_with_head(swarm_dir, since_seq=since_seq, limit=limit)[1]
 
 
 def append_board(

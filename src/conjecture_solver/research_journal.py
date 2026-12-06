@@ -9,14 +9,20 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .agent_supervisor import parse_judge_stream
 from .provider_retry import ProviderFailure
 from .research_audit import strict_json
-from .research_service import fingerprint, put, sha
+from .research_storage import dispatch_put as put
+from .research_storage import fingerprint, sha
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchSupervisorHost as _AutomaticJournalBase
+else:
+    _AutomaticJournalBase = object
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
@@ -135,7 +141,7 @@ class JournalSynthesis(BaseModel):
     notes: list[SummaryNote] = Field(max_length=6)
 
 
-class AutomaticJournal:
+class AutomaticJournal(_AutomaticJournalBase):
     def maintain_journal(self):
         sync_journal(self.service)
         entries = journal_entries(self.service)
@@ -163,7 +169,7 @@ class AutomaticJournal:
         # Small tasks use deterministic bookkeeping only. Synthesis cannot consume the run.
         if not meaningful or time.time() - since < 300 or allowance < 15 or remaining < 90:
             return
-        packet = dict(
+        packet: dict[str, Any] = dict(
             hypothesis=self.service.manifest["hypothesis"],
             attempts=completed[:8],
             source_scope="Receipts and results only",

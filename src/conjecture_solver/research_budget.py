@@ -9,6 +9,14 @@ import uuid
 from datetime import UTC, datetime
 from getpass import getuser
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from .research_storage import dispatch_put as put
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _BudgetRequestsBase
+else:
+    _BudgetRequestsBase = object
 
 TERMINAL = {"completed", "cancelled", "budget_exhausted"}
 
@@ -85,7 +93,7 @@ def extend_budget(
     root, *, hours, key, reason="", request_id=None, actor=None, expected_deadline=None
 ):
     """Explicit operator operation. Not exposed on the worker's Lab API."""
-    from .research_service import ResearchService, put
+    from .research_service import ResearchService
     from .study_status import supervisor_directory
 
     seconds = _hours(hours)
@@ -164,11 +172,9 @@ def extend_budget(
     return event
 
 
-class BudgetRequests:
+class BudgetRequests(_BudgetRequestsBase):
     def request_time(self, *, hours, reason, key=None, requested_by="worker"):
         """Request additional study time from the operator."""
-        from .research_service import put
-
         _hours(hours)
         reason = _text(reason, "a reason", 2400, required=True)
         if key is not None:
@@ -183,7 +189,7 @@ class BudgetRequests:
                     if request["hours"] != hours or request["reason"] != reason:
                         raise ValueError("Request key already used for a different time request")
                     return request
-            record = dict(
+            record: dict[str, Any] = dict(
                 id="time_" + uuid.uuid4().hex,
                 created_at=time.time(),
                 hours=hours,

@@ -347,7 +347,8 @@ def execute(job, request, context):
         active.ClearSelection2(True)
         exported = []
         for extension in request["arguments"]["exports"]:
-            target = project.with_suffix("." + {"iges": "igs"}.get(extension, extension))
+            suffix = "igs" if extension == "iges" else str(extension)
+            target = project.with_suffix("." + suffix)
             errors, warnings = integer(), integer()
             export_data = client.VARIANT(pythoncom.VT_DISPATCH, None)
             if not active.Extension.SaveAs(str(target), 0, 1, export_data, errors, warnings):
@@ -375,7 +376,7 @@ def execute(job, request, context):
         }
     finally:
         try:
-            if owned:
+            if owned and application is not None:
                 application.ExitApp()
         finally:
             model = active = dimension = None

@@ -213,6 +213,37 @@ class _SessionChromiumPool:
                 with suppress(Exception):
                     runtime.stop()
 
+    @staticmethod
+    def _is_disposed_error(exc: BaseException) -> bool:
+        message = str(exc)
+        return any(
+            marker in message
+            for marker in (
+                "Response has been disposed",
+                "Target page, context or browser has been closed",
+                "Browser has been closed",
+                "Connection closed",
+            )
+        )
+
+    def open_context(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return self.ensure_browser().new_context(*args, **kwargs)
+        except Exception as exc:
+            if not self._is_disposed_error(exc):
+                raise
+            self.shutdown()
+            return self.ensure_browser().new_context(*args, **kwargs)
+
+    def open_page(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return self.ensure_browser().new_page(*args, **kwargs)
+        except Exception as exc:
+            if not self._is_disposed_error(exc):
+                raise
+            self.shutdown()
+            return self.ensure_browser().new_page(*args, **kwargs)
+
 
 class _SessionBrowserProxy:
     """Session-scoped Browser handle that self-heals on unexpected disconnects."""
@@ -224,10 +255,10 @@ class _SessionBrowserProxy:
         return self._pool.ensure_browser()
 
     def new_context(self, *args: Any, **kwargs: Any) -> Any:
-        return self._live().new_context(*args, **kwargs)
+        return self._pool.open_context(*args, **kwargs)
 
     def new_page(self, *args: Any, **kwargs: Any) -> Any:
-        return self._live().new_page(*args, **kwargs)
+        return self._pool.open_page(*args, **kwargs)
 
     def is_connected(self) -> bool:
         return bool(self._live().is_connected())
@@ -251,7 +282,7 @@ class _PooledBrowser:
         return self._pool.ensure_browser()
 
     def new_context(self, *args: Any, **kwargs: Any) -> Any:
-        context = self._live().new_context(*args, **kwargs)
+        context = self._pool.open_context(*args, **kwargs)
         self._contexts.append(context)
         return context
 

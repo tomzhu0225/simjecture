@@ -5,9 +5,18 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from typing import TYPE_CHECKING
+
+from .research_storage import dispatch_put as put
+from .research_storage import fingerprint, sha
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _ReportServiceBase
+else:
+    _ReportServiceBase = object
 
 
-class ReportService:
+class ReportService(_ReportServiceBase):
     def campaign_closeout(self):
         path = self.root / "campaign_closeout.json"
         return json.loads(path.read_text()) if path.exists() else {}
@@ -19,7 +28,6 @@ class ReportService:
         The accepted report must describe the current retained scientific record.
         """
         from .research_continuation import steering
-        from .research_service import put, sha
 
         if not isinstance(reason, str) or not 16 <= len(reason.strip()) <= 3000:
             raise ValueError(
@@ -81,7 +89,6 @@ class ReportService:
     def reconcile_report_assessments(self):
         """Recover a queued request already fulfilled by the bound final assessor."""
         from .research_finalization import ReportAssessment
-        from .research_service import put, sha
 
         path = self.root / "finalization.json"
         if not path.exists():
@@ -126,8 +133,6 @@ class ReportService:
                     put(self.root / "report_requests" / (record["id"] + ".json"), record)
 
     def freeze_report(self, report="RESULTS.md"):
-        from .research_service import fingerprint, put, sha
-
         if (
             isinstance(report, str)
             and report.startswith("research/")
@@ -186,8 +191,6 @@ class ReportService:
         *,
         reason="Assess the current scientific findings and limitations",
     ):
-        from .research_service import put, sha
-
         if not isinstance(reason, str) or not 8 <= len(reason.strip()) <= 2400:
             raise ValueError("Report assessment requires a concrete reason")
         if time.time() >= self.manifest["deadline"]:
@@ -217,8 +220,6 @@ class ReportService:
         return self.report_assessment_status(identifier)
 
     def report_assessment_status(self, identifier):
-        from .research_service import sha
-
         record = self._read("report_requests", identifier)
         for key in ("report", "packet"):
             path = (self.root / record[key]).resolve()

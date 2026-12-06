@@ -165,16 +165,16 @@ class _DuckDuckGoParser(HTMLParser):
     def handle_starttag(
         self,
         tag: str,
-        attributes: list[tuple[str, str | None]],
+        attrs: list[tuple[str, str | None]],
     ) -> None:
-        classes = self._classes(attributes)
+        classes = self._classes(attrs)
         if tag == "a" and "result__a" in classes:
             if self._pending_result is not None:
                 self.results.append(self._pending_result)
             self._pending_result = {}
             self._active = "title"
             self._href = next(
-                (value for name, value in attributes if name == "href" and value),
+                (value for name, value in attrs if name == "href" and value),
                 None,
             )
             self._text = []

@@ -166,8 +166,8 @@ def safe_relative(name):
         raise ValueError("Use a contained relative file path")
     path = Path(name)
     if (
-        not isinstance(name, str)
-        or not name
+        not name
+        or not path.parts
         or path.is_absolute()
         or ".." in path.parts
         or name in {".", ""}

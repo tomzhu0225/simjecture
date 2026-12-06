@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .server import run_web as run_web
+    from .server import serve_web as serve_web
 
 __all__ = ["run_web", "serve_web"]
 

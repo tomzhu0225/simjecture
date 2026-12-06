@@ -19,8 +19,10 @@ def process_tree_rss(pid):
                     break
             # A child may be forked by any thread, rather than the main thread.
             for task in (root / "task").iterdir():
-                with suppress(FileNotFoundError, ProcessLookupError):
+                with suppress(
+                    FileNotFoundError, ProcessLookupError, PermissionError, NotADirectoryError
+                ):
                     pending.extend(int(value) for value in (task / "children").read_text().split())
-        except (FileNotFoundError, ProcessLookupError):
-            pass  # Short-lived children can disappear between observations.
+        except (FileNotFoundError, ProcessLookupError, PermissionError, NotADirectoryError):
+            pass  # Short-lived or non-dumpable children can disappear between observations.
     return total

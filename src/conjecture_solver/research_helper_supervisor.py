@@ -8,18 +8,36 @@ import time
 import uuid
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from .process_identity import is_self_or_own_session
 from .research_helper_runtime import owned_alive, process_stat, stop_native
 from .research_helpers import ACTIVE
 from .research_limits import operating_limits
+from .research_storage import dispatch_put
 from .research_swarm import (
     SWARM_WORKER_ACTIVE,
     _effective_swarm_limits,
     _read_json_safe,
 )
 from .swarm_core import read_board
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchSupervisorHost
+
+    class _HelperSupervisionHost(ResearchSupervisorHost, Protocol):
+        _next_helper_poll: float
+        _supervisor_boot_id: str
+
+    class _SwarmSupervisionHost(ResearchSupervisorHost, Protocol):
+        _next_swarm_poll: float
+        _supervisor_boot_id: str
+
+    _HelperBase = _HelperSupervisionHost
+    _SwarmBase = _SwarmSupervisionHost
+else:
+    _HelperBase = object
+    _SwarmBase = object
 
 
 def _supervisor_boot_id(supervisor: Any) -> str:
@@ -74,8 +92,8 @@ def _wait_for_reaped(identities: list[dict[str, Any]], timeout: float = 2.0) -> 
         time.sleep(0.05)
 
 
-class HelperSupervision:
-    def process_helpers(self, *, dispatch=True):
+class HelperSupervision(_HelperBase):
+    def process_helpers(self, *, dispatch: bool = True) -> None:
         if not (self.root / "help_requests").is_dir():
             return
         now = time.time()
@@ -139,7 +157,7 @@ class HelperSupervision:
             )
             self.save()
 
-    def helper_feedback(self):
+    def helper_feedback(self) -> list[dict[str, Any]]:
         requests = sorted(self.service._all("help_requests"), key=lambda r: r["created_at"])
         pending = set(self.state.get("helper_feedback_pending", []))
         resolved = [r for r in requests if r["status"] not in ACTIVE]
@@ -168,7 +186,7 @@ class HelperSupervision:
         self.service.reconcile_helpers()
         self.process_helpers(dispatch=False)
 
-    def stop_helpers(self):
+    def stop_helpers(self) -> None:
         """Finish bounded cleanup and usage collection before the final parent save."""
         self.service.cancel_helpers("Research supervisor stopped")
         until = time.monotonic() + 8
@@ -200,7 +218,7 @@ def _drain_notice_seconds() -> float:
     return float(getattr(research_limits, "SWARM_DRAIN_NOTICE_SECONDS", 120.0))
 
 
-class SwarmSupervision:
+class SwarmSupervision(_SwarmBase):
     """Supervisor integration for autonomous multi-agent swarm workers."""
 
     def _swarm_launch_options(self) -> dict[str, Any]:
@@ -260,8 +278,6 @@ class SwarmSupervision:
         self.process_swarms(dispatch=False)
 
     def _maybe_send_swarm_drain_notice(self, now: float) -> None:
-        from .research_service import put
-
         policy = self.service.manifest.get("finalization_policy")
         if not isinstance(policy, dict) or "compute_deadline" not in policy:
             return
@@ -278,7 +294,7 @@ class SwarmSupervision:
                     continue
                 current["drain_notified"] = True
                 current["updated_at"] = now
-                put(self.root / "swarm_workers" / f"{current['id']}.json", current)
+                dispatch_put(self.root / "swarm_workers" / f"{current['id']}.json", current)
             notified_swarms.add(worker["swarm_id"])
         for swarm_id in sorted(notified_swarms):
             with suppress(OSError, ValueError):

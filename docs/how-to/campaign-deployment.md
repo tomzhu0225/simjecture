@@ -32,7 +32,7 @@ actual hypothesis file and use an existing worker ID and registry directory:
   "schema_version": "simjecture-deployment/1",
   "name": "Radiation-energy investigation",
   "machine_registry": "./machines",
-  "software": {"simjecture_version": "0.8.0"},
+  "software": {"simjecture_version": "0.9.0"},
   "workers": [
     {
       "id": "node-a",

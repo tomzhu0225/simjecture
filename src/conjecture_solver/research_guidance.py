@@ -1,14 +1,22 @@
 """Install and verify guided commissioning packages in a study."""
 
+from __future__ import annotations
+
 import json
+from typing import TYPE_CHECKING
 
 from .mvp_guidance import MVPGuidedCommissioningPackage
+from .research_storage import dispatch_put as put
+from .research_storage import sha
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _GuidedResearchBase
+else:
+    _GuidedResearchBase = object
 
 
-class GuidedResearch:
+class GuidedResearch(_GuidedResearchBase):
     def install_guidance(self, path):
-        from .research_service import put
-
         package = MVPGuidedCommissioningPackage.read(path)
         descriptor = package.descriptor()
         if package.spec.capability not in self.capability_hashes():
@@ -55,8 +63,6 @@ class GuidedResearch:
 
     def reproduce_anchor(self, *, timeout=600, resources=None):
         """Run the exact unchanged guided command as a fresh exploratory observation."""
-        from .research_service import sha
-
         descriptor = self.manifest.get("guided_commissioning")
         if not descriptor:
             raise ValueError("No guided commissioning package installed")
@@ -83,8 +89,6 @@ class GuidedResearch:
         )
 
     def verify_guidance(self):
-        from .research_service import sha
-
         base = self.root / "guided_commissioning_input"
         for record in self.manifest.get("guided_commissioning", {}).get("files", []):
             p = base / record["path"]
@@ -104,7 +108,7 @@ def main():
     from pathlib import Path
 
     from .execution import require_execution_backend
-    from .research_service import ResearchService, put
+    from .research_service import ResearchService
 
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument("--guided-commission", type=Path, required=True)

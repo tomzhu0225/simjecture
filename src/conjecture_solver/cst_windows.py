@@ -30,6 +30,8 @@ else:
         "simjecture_windows_runtime",
         Path(__file__).with_name("windows_runtime.py"),
     )
+    if _spec is None or _spec.loader is None:
+        raise RuntimeError("Unable to load sibling windows_runtime.py")
     shared = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(shared)
 
@@ -140,8 +142,8 @@ def load_cst(installation):
     if opera.is_dir():
         handles.append(os.add_dll_directory(str(opera)))
     sys.path.insert(0, str(root / "AMD64/python_cst_libraries"))
-    import cst.interface
-    import cst.results
+    import cst.interface  # pyright: ignore[reportMissingImports]
+    import cst.results  # pyright: ignore[reportMissingImports]
 
     return cst.interface, cst.results, handles
 
