@@ -36,9 +36,9 @@ window.WorkspaceFiles = (() => {
     return button;
   };
   const isWide = () => (window.WorkspacePanels?.getWideMode?.() || "normal") !== "normal";
-  const setWide = (wide) => {
+  const setWide = (wide, opts) => {
     const mode = wide ? "wide" : "normal";
-    window.WorkspacePanels?.setWideMode?.(mode);
+    window.WorkspacePanels?.setWideMode?.(mode, opts);
   };
   const fmtBytes = (n) => {
     const value = Number(n || 0);
@@ -138,7 +138,7 @@ window.WorkspaceFiles = (() => {
       pane.replaceChildren();
     }
     setViewerOpenState(false);
-    if (autoWidened) setWide(false);
+    if (autoWidened) setWide(false, { persist: false });
     autoWidened = false;
     listSignature = "";
     if (ctx?.project()) render(ctx.project());
@@ -149,7 +149,7 @@ window.WorkspaceFiles = (() => {
     const inspector = $("research-inspector");
     if (isWide() || !inspector || matchMedia("(max-width: 900px)").matches) return;
     if (inspector.getBoundingClientRect().width >= 460) return;
-    setWide(true);
+    setWide(true, { persist: false });
     autoWidened = isWide();
   }
 
@@ -164,6 +164,10 @@ window.WorkspaceFiles = (() => {
     if (projectId !== lastProjectId) {
       lastProjectId = projectId;
       clearSessionAgainst();
+      if (autoWidened) {
+        setWide(false, { persist: false });
+        autoWidened = false;
+      }
     }
     if (activeFile && activeFile.projectId !== projectId) {
       activeFile = null;

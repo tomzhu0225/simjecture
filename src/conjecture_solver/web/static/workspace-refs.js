@@ -655,6 +655,7 @@ window.WorkspaceRefs = (() => {
     pollTimer: null,
     loadingSeq: 0,
     lastSig: "",
+    lastRenderedActiveId: null,
     busy: false,
     pendingHighlight: null,
   };
@@ -812,23 +813,35 @@ window.WorkspaceRefs = (() => {
   async function closeSideChat(sideChatId) {
     const parent = ctx?.project?.();
     if (!parent || !sideChatId || ctx?.readonly?.()) return;
+    const closedIdx = btwState.list.findIndex((s) => (s.project_id || s.id) === sideChatId);
+    const closedActive = btwState.activeId === sideChatId;
     try {
       const res = await ctx.api("btw/close", {
         parent_project_id: parent.id,
         side_chat_id: sideChatId,
       });
       btwState.list = Array.isArray(res.side_chats) ? res.side_chats : btwState.list.filter((s) => (s.project_id || s.id) !== sideChatId);
-      btwState.sendNote = "";
-      btwState.forkOpen = false;
       btwState.lastSig = "";
-      const next = btwState.list[0];
-      btwState.activeId = next ? (next.project_id || next.id) : null;
-      if (!btwState.activeId) {
-        btwState.detail = null;
-        stopBtwPolling();
+      if (closedActive) {
+        btwState.sendNote = "";
+        btwState.forkOpen = false;
+        const pickIdx = closedIdx >= 0 ? Math.min(closedIdx, btwState.list.length - 1) : 0;
+        const next = btwState.list[pickIdx] || btwState.list[0] || null;
+        btwState.activeId = next ? (next.project_id || next.id) : null;
+        if (!btwState.activeId) {
+          btwState.detail = null;
+          stopBtwPolling();
+        }
+      } else if (btwState.activeId && !btwState.list.some((s) => (s.project_id || s.id) === btwState.activeId) && !btwState.detail?.archived) {
+        const next = btwState.list[0] || null;
+        btwState.activeId = next ? (next.project_id || next.id) : null;
+        if (!btwState.activeId) {
+          btwState.detail = null;
+          stopBtwPolling();
+        }
       }
       updateSideChatTabBadge();
-      if (btwState.activeId) await loadSideChatDetail(btwState.activeId);
+      if (closedActive && btwState.activeId) await loadSideChatDetail(btwState.activeId);
       else renderSideChatPanel(true);
       ctx.notify(msg("workspace.btw.closed"));
     } catch (err) {
@@ -896,62 +909,100 @@ window.WorkspaceRefs = (() => {
     return bar;
   }
 
-  function buildBtwHeader(detail, activeSummary) {
-    const header = el("div", undefined, "btw-header");
-    if (btwState.list.length > 1) {
-      const sel = el("select", undefined, "btw-switcher");
-      SimjectureI18n.attribute(sel, "aria-label", () => t("workspace.btw.switchSideChat"));
-      for (const item of btwState.list) {
-        const sid = item.project_id || item.id;
-        const opt = new Option(item.title || sid, sid, false, sid === btwState.activeId);
-        sel.add(opt);
+  function buildBtwTabStrip(detail) {
+    const strip = el("div", undefined, "btw-tabstrip");
+    const tabsEl = el("div", undefined, "btw-tabs");
+    tabsEl.setAttribute("role", "tablist");
+    SimjectureI18n.attribute(tabsEl, "aria-label", () => t("workspace.btw.switchSideChat"));
+    tabsEl.addEventListener("wheel", (e) => {
+      if (e.deltaY && tabsEl.scrollWidth > tabsEl.clientWidth) {
+        e.preventDefault();
+        tabsEl.scrollLeft += e.deltaY;
       }
-      sel.onchange = () => {
-        btwState.activeId = sel.value;
+    }, { passive: false });
+
+    const tabs = btwState.list.slice();
+    if (btwState.activeId && !tabs.some((s) => (s.project_id || s.id) === btwState.activeId)) {
+      tabs.unshift({
+        project_id: btwState.activeId,
+        id: btwState.activeId,
+        title: detail?.name || t("workspace.btw.tab"),
+        running: Boolean(detail?.running),
+        archived: Boolean(detail?.archived),
+      });
+    }
+
+    for (const item of tabs) {
+      const sid = item.project_id || item.id;
+      const isActive = sid === btwState.activeId;
+      const isRunning = isActive ? Boolean(detail?.running ?? item.running) : Boolean(item.running);
+      const tabTitle = (isActive && detail?.name) ? detail.name : (item.title || t("workspace.btw.tab"));
+
+      const tab = el("div", undefined, "btw-tab");
+      tab.dataset.btwId = sid;
+      if (isActive) tab.classList.add("is-active");
+      if (isRunning) tab.classList.add("is-running");
+
+      const btn = el("button", undefined, "btw-tab-btn");
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", String(isActive));
+      btn.title = tabTitle;
+      if (isRunning) btn.append(el("span", undefined, "btw-tab-dot"));
+      btn.append(el("span", tabTitle, "btw-tab-label"));
+      btn.onclick = () => {
+        if (sid === btwState.activeId) return;
+        btwState.activeId = sid;
         btwState.forkOpen = false;
         btwState.sendNote = "";
         btwState.lastSig = "";
-        loadSideChatDetail(btwState.activeId);
+        loadSideChatDetail(sid);
       };
-      header.append(sel);
-    } else {
-      const title = detail?.name || activeSummary?.title || t("workspace.btw.tab");
-      const span = el("span", title, "btw-title");
-      span.title = title;
-      header.append(span);
+      tab.append(btn);
+
+      if (!ctx?.readonly?.() && !item.archived) {
+        const closeBtn = el("button", "×", "btw-tab-close");
+        closeBtn.type = "button";
+        closeBtn.dataset.btwAction = "close";
+        SimjectureI18n.attribute(closeBtn, "title", () => t("workspace.btw.closeSideChat"));
+        SimjectureI18n.attribute(closeBtn, "aria-label", () => t("workspace.btw.closeSideChat"));
+        closeBtn.onclick = (e) => {
+          e.stopPropagation();
+          closeSideChat(sid);
+        };
+        tab.append(closeBtn);
+      }
+      tabsEl.append(tab);
     }
 
+    strip.append(tabsEl);
+    if (!ctx?.readonly?.()) {
+      const addBtn = el("button", "＋", "btw-tab-add");
+      addBtn.type = "button";
+      addBtn.dataset.btwAction = "new";
+      SimjectureI18n.attribute(addBtn, "title", () => t("workspace.btw.newSideChat"));
+      SimjectureI18n.attribute(addBtn, "aria-label", () => t("workspace.btw.newSideChat"));
+      addBtn.onclick = () => launchBtw("");
+      strip.append(addBtn);
+    }
+    return { strip, tabsEl };
+  }
+
+  function buildBtwSubbar(detail, activeSummary) {
+    const bar = el("div", undefined, "btw-subbar");
     const forkCount = Number(detail?.forked_message_count ?? detail?.forked_history_count ?? activeSummary?.forked_message_count ?? 0);
     const badgeKey = forkCount === 0 ? "workspace.btw.forkedBadgeEmpty" : forkCount === 1 ? "workspace.btw.forkedBadgeOne" : "workspace.btw.forkedBadge";
-    const forkBtn = el("button", msg(badgeKey, { count: forkCount }), "btw-fork-badge");
+    const forkBtn = el("button", undefined, "btw-fork-badge");
     forkBtn.type = "button";
     forkBtn.setAttribute("aria-expanded", String(btwState.forkOpen));
+    forkBtn.append(svgIcon("branch"), el("span", msg(badgeKey, { count: forkCount })));
     forkBtn.onclick = () => {
       btwState.forkOpen = !btwState.forkOpen;
       btwState.lastSig = "";
       renderSideChatPanel(true);
     };
-    header.append(forkBtn);
-
-    if (!ctx?.readonly?.()) {
-      const addBtn = el("button", "＋", "btw-hdr-btn");
-      addBtn.type = "button";
-      SimjectureI18n.attribute(addBtn, "title", () => t("workspace.btw.newSideChat"));
-      SimjectureI18n.attribute(addBtn, "aria-label", () => t("workspace.btw.newSideChat"));
-      addBtn.onclick = () => launchBtw("");
-      header.append(addBtn);
-
-      if (btwState.activeId) {
-        const closeBtn = el("button", "×", "btw-hdr-btn");
-        closeBtn.type = "button";
-        closeBtn.dataset.btwAction = "close";
-        SimjectureI18n.attribute(closeBtn, "title", () => t("workspace.btw.closeSideChat"));
-        SimjectureI18n.attribute(closeBtn, "aria-label", () => t("workspace.btw.closeSideChat"));
-        closeBtn.onclick = () => closeSideChat(btwState.activeId);
-        header.append(closeBtn);
-      }
-    }
-    return header;
+    bar.append(forkBtn);
+    return bar;
   }
 
   function buildBtwForkPreview(detail) {
@@ -1058,7 +1109,7 @@ window.WorkspaceRefs = (() => {
     const activeSummary = btwState.list.find((s) => (s.project_id || s.id) === btwState.activeId) || null;
     const sig = JSON.stringify([
       btwState.activeId,
-      btwState.list.map((s) => [s.project_id || s.id, s.title]),
+      btwState.list.map((s) => [s.project_id || s.id, s.title, Boolean(s.running)]),
       btwState.forkOpen,
       btwState.sendNote,
       detail?.running,
@@ -1072,6 +1123,10 @@ window.WorkspaceRefs = (() => {
     const prevInput = $("btw-input");
     const savedDraft = prevInput ? prevInput.value : "";
     const hadFocus = document.activeElement === prevInput;
+    const prevTabs = host.querySelector(".btw-tabs");
+    const oldTabsScroll = prevTabs ? prevTabs.scrollLeft : 0;
+    const activeChanged = btwState.lastRenderedActiveId !== btwState.activeId;
+    btwState.lastRenderedActiveId = btwState.activeId;
     const prevScroll = host.querySelector(".btw-messages");
     const nearEnd = !prevScroll || (prevScroll.scrollHeight - prevScroll.scrollTop - prevScroll.clientHeight < 80);
     const oldScrollTop = prevScroll ? prevScroll.scrollTop : 0;
@@ -1079,7 +1134,9 @@ window.WorkspaceRefs = (() => {
     host.replaceChildren();
     if (!btwState.activeId && !btwState.list.length) return;
 
-    host.append(buildBtwHeader(detail, activeSummary));
+    const { strip, tabsEl } = buildBtwTabStrip(detail);
+    host.append(strip);
+    host.append(buildBtwSubbar(detail, activeSummary));
     host.append(buildBtwForkPreview(detail));
 
     const stream = el("div", undefined, "btw-messages");
@@ -1148,6 +1205,10 @@ window.WorkspaceRefs = (() => {
     const { form, area, resize } = buildBtwComposer(detail, savedDraft);
     host.append(form);
     resize();
+    tabsEl.scrollLeft = oldTabsScroll;
+    if (activeChanged) {
+      tabsEl.querySelector(".btw-tab.is-active")?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+    }
     stream.scrollTop = nearEnd ? stream.scrollHeight : oldScrollTop;
     if (hadFocus) {
       area.focus();
@@ -1168,6 +1229,7 @@ window.WorkspaceRefs = (() => {
       btwState.forkOpen = false;
       btwState.sendNote = "";
       btwState.lastSig = "";
+      btwState.lastRenderedActiveId = null;
     } else if (!btwState.busy) {
       btwState.list = incoming;
       if (!btwState.activeId && incoming.length) {
@@ -1187,6 +1249,8 @@ window.WorkspaceRefs = (() => {
       loadSideChatDetail(btwState.activeId, { silent: true });
     } else if (switched) {
       renderSideChatPanel(true);
+    } else if (isSideTab) {
+      renderSideChatPanel(false);
     }
   }
 
