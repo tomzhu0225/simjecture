@@ -1,22 +1,10 @@
 """Run the shared study navigation state machine without browser or provider access."""
 
 import json
-import re
 
 import pytest
 
-from tests.test_gui_workflows import STATIC, run_js
-
-
-def client_function(name, filename="workspace.js"):
-    """Extract a top-level function while executing its actual shipped implementation."""
-    source = (STATIC / filename).read_text()
-    start = re.search(rf"^(?:async )?function {name}\(", source, re.MULTILINE)
-    assert start, name
-    following = re.search(r"^(?:async )?function \w+\(", source[start.end() :], re.MULTILINE)
-    end = start.end() + following.start() if following else len(source)
-    return source[start.start() : end]
-
+from tests.test_gui_workflows import STATIC, load_bundle, run_js
 
 DOM = """
 const assert = require('node:assert/strict');
@@ -31,11 +19,15 @@ class Element {
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  remove() { this.removed = true; }
   querySelector() { return null; }
   querySelectorAll() { return []; }
 }
 const document = {createElement: tag => new Element(tag)};
 const window = {};
+globalThis.document = document;
+globalThis.window = window;
 """
 
 I18N = (
@@ -73,6 +65,7 @@ const SimjectureI18n = {
   apply() {},
   getLanguage() { return 'en'; },
 };
+globalThis.SimjectureI18n = SimjectureI18n;
 if (typeof window === 'object') window.SimjectureI18n = SimjectureI18n;
 """
 )
@@ -183,6 +176,7 @@ def test_project_links_and_mode_switches_preserve_selected_older_study():
     run_js(
         DOM
         + navigation_source()
+        + load_bundle("workspace.js")
         + """
 const state = {project:{id:'owner', studies:[{campaign:'older'}, {campaign:'latest'}]},
   routeStudy:'older', mode:'autonomous', view:'project', routing:false,
@@ -196,17 +190,19 @@ document.querySelectorAll = () => [];
 let panelSetCalls = 0;
 window.WorkspacePanels = {set() { panelSetCalls++; }};
 const location = {hash:''};
-const refreshTools = async () => {};
-const renderStudies = async () => {};
-const toast = error => {throw error;};
+globalThis.location = location;
 let explainerCalls = 0;
-const showStudyExplainer = () => explainerCalls++;
-"""
-        + client_function("projectHash")
-        + client_function("syncSelectedStudy")
-        + client_function("syncInspectorMode")
-        + client_function("mode")
-        + """
+globalThis.__simjectureTest.configure({
+  state,
+  $,
+  toast: error => {throw error;},
+  hooks: {
+    refreshTools: async () => {},
+    renderStudies: async () => {},
+    showStudyExplainer: () => explainerCalls++,
+  },
+});
+const { projectHash, mode } = globalThis.__simjectureTest;
 mode('interactive');
 assert.equal(explainerCalls, 0, 'Interactive must not show the study explainer');
 assert.equal($('research-inspector').dataset.inspectorMode, 'interactive');
@@ -221,7 +217,7 @@ for (const id of [
 }
 assert.equal($('study-inspector-pane').hidden, undefined);
 assert.equal($('study-files-slot').hidden, undefined);
-let params = new URLSearchParams(location.hash);
+let params = new URLSearchParams(location.hash.replace(/^#/, ''));
 assert.equal(params.get('view'), 'interactive');
 assert.equal(params.get('study'), 'older');
 mode('autonomous');
@@ -241,7 +237,7 @@ for (const id of [
 }
 assert.equal($('swarm-count').textContent, '35');
 assert.equal($('simulation-count').textContent, '1');
-params = new URLSearchParams(location.hash);
+params = new URLSearchParams(location.hash.replace(/^#/, ''));
 assert.equal(params.get('view'), 'autonomous');
 assert.equal(params.get('study'), 'older');
 assert.equal(state.routeStudy, 'older');
@@ -259,16 +255,20 @@ assert.equal($('study-inspector-panel').hidden, true);
 def test_late_monitor_snapshot_cannot_replace_new_campaign_or_clear_its_pending_flag(outcome):
     run_js(
         I18N
+        + load_bundle("app.js")
         + """
 const assert = require('node:assert/strict');
 const state = {selectedCampaign:'old', snapshotRequest:0, pollInFlight:false};
 const pending = new Map(), rendered = [], sync = [], errors = [];
-const api = path => new Promise((resolve,reject) => pending.set(path,{resolve,reject}));
-const renderSnapshot = () => rendered.push(state.snapshot.id);
-const setSync = (...args) => sync.push(args);
-const showToast = (...args) => errors.push(args);
+globalThis.__simjectureMonitorTest.configure({
+  state,
+  api: path => new Promise((resolve,reject) => pending.set(path,{resolve,reject})),
+  renderSnapshot: () => rendered.push(state.snapshot.id),
+  setSync: (...args) => sync.push(args),
+  showToast: (...args) => errors.push(args),
+});
+const { refreshSnapshot } = globalThis.__simjectureMonitorTest;
 """
-        + client_function("refreshSnapshot", "app.js")
         + f"const outcome = {json.dumps(outcome)};\n"
         + """
 (async () => {
@@ -297,6 +297,7 @@ const showToast = (...args) => errors.push(args);
 def test_monitor_history_changes_campaign_without_creating_a_history_loop():
     run_js(
         DOM
+        + load_bundle("app.js")
         + """
 let current = new URL('http://localhost/monitor?campaign=old&extra=kept');
 const location = {};
@@ -319,14 +320,18 @@ const state = {selectedCampaign:'old',snapshot:{id:'old'},
  expandedDetails:new Set(['stale']),executionConsoleCache:new Map([['stale',{}]]),
  executionLoads:new Set(['stale'])};
 let loaded = [];
-const loadGraphPositions = () => {};
-const resetRenderSignatures = () => {};
-const setSync = () => {};
-const refreshSnapshot = async () => loaded.push(state.selectedCampaign);
-"""
-        + client_function("writeCampaignRoute", "app.js")
-        + client_function("selectCampaign", "app.js")
-        + """
+globalThis.__simjectureMonitorTest.configure({
+  state,
+  ui,
+  document,
+  location,
+  history,
+  loadGraphPositions: () => {},
+  resetRenderSignatures: () => {},
+  setSync: () => {},
+  refreshSnapshot: async () => loaded.push(state.selectedCampaign),
+});
+const { selectCampaign } = globalThis.__simjectureMonitorTest;
 (async () => {
  await selectCampaign('new');
  assert.equal(current.searchParams.get('campaign'),'new');
@@ -355,17 +360,23 @@ const refreshSnapshot = async () => loaded.push(state.selectedCampaign);
 def test_stale_study_list_response_does_not_repaint_newer_context(interruption):
     run_js(
         I18N
+        + load_bundle("workspace.js")
         + """
 const assert = require('node:assert/strict');
 const state = {project:{id:'old',studies:[{campaign:'old'}]},
  mode:'autonomous',studyRequest:0};
 let resolve;
-const api = () => new Promise(done=>resolve=done);
-const syncSelectedStudy = () => {throw Error('Stale navigation rendered');};
-const syncInspectorMode = () => {throw Error('Stale inspector rendered');};
-const $ = () => {throw Error('Stale studies rendered');};
+globalThis.__simjectureTest.configure({
+  state,
+  api: () => new Promise(done=>resolve=done),
+  $: () => {throw Error('Stale studies rendered');},
+  hooks: {
+    syncSelectedStudy: () => {throw Error('Stale navigation rendered');},
+    syncInspectorMode: () => {throw Error('Stale inspector rendered');},
+  },
+});
+const { renderStudies } = globalThis.__simjectureTest;
 """
-        + client_function("renderStudies")
         + f"const interruption = {json.dumps(interruption)};\n"
         + """
 (async () => {
@@ -400,10 +411,10 @@ const el = (tag,text,cls) => {
  return element;
 };
 const bytes = value => `${value} B`;
-const crypto = require('node:crypto');
 const state = {readonly:false,projectRequest:0,
  project:{id:'owner',studies:[{campaign:'parent'}]},researchAction:null};
 const location = {hash:'#project=owner&view=autonomous&study=parent'};
+globalThis.location = location;
 let opened = [], modes = [], reloaded = 0, toasts = [];
 const reloadProjects = async () => {reloaded++;};
 const openProject = async id => {opened.push(id);return true;};
@@ -424,11 +435,19 @@ def test_pending_continuation_preview_does_not_open_after_navigation(interruptio
         DOM
         + navigation_source()
         + ACTION_DOM
+        + load_bundle("workspace.js")
         + """
 let resolve, previews=0;
-const api = () => {previews++;return new Promise(done=>resolve=done);};
+globalThis.__simjectureTest.configure({
+  state,
+  el,
+  bytes,
+  toast,
+  api: () => {previews++;return new Promise(done=>resolve=done);},
+  hooks: { reloadProjects, openProject, mode, renderStudies },
+});
+const { openResearchAction } = globalThis.__simjectureTest;
 """
-        + client_function("openResearchAction")
         + f"const interruption = {json.dumps(interruption)};\n"
         + """
 (async () => {
@@ -452,11 +471,19 @@ def test_cancelled_continuation_is_mutation_free_and_can_be_reopened(dismissal):
         DOM
         + navigation_source()
         + ACTION_DOM
+        + load_bundle("workspace.js")
         + """
 const calls = [];
-const api = async (path,payload) => {calls.push([path,payload]);return {files:[]};};
+globalThis.__simjectureTest.configure({
+  state,
+  el,
+  bytes,
+  toast,
+  api: async (path,payload) => {calls.push([path,payload]);return {files:[]};},
+  hooks: { reloadProjects, openProject, mode, renderStudies },
+});
+const { openResearchAction } = globalThis.__simjectureTest;
 """
-        + client_function("openResearchAction")
         + f"const dismissal = {json.dumps(dismissal)};\n"
         + """
 (async () => {
@@ -488,26 +515,30 @@ def test_departed_preview_does_not_block_new_action_or_reopen_on_same_route(dest
         DOM
         + navigation_source()
         + ACTION_DOM
+        + load_bundle("workspace.js")
         + f"const destination = {json.dumps(destination)};\n"
         + """
 state.project.studies.push({campaign:'next'});
 state.mode = 'autonomous';
 state.routing = false;
 const originalRoute = location.hash;
-const view = () => {};
 document.getElementById = () => null;
-const history = {replaceState() {throw Error('Unexpected route normalization');}};
+globalThis.history = {replaceState() {throw Error('Unexpected route normalization');}};
 let resolveOriginal;
 const previews = [];
-const api = async path => {
- previews.push(path);
- if (previews.length === 1) return new Promise(resolve => {resolveOriginal=resolve;});
- return {files:[]};
-};
-"""
-        + client_function("followRoute")
-        + client_function("openResearchAction")
-        + """
+globalThis.__simjectureTest.configure({
+  state,
+  el,
+  bytes,
+  toast,
+  api: async path => {
+    previews.push(path);
+    if (previews.length === 1) return new Promise(resolve => {resolveOriginal=resolve;});
+    return {files:[]};
+  },
+  hooks: { view: () => {}, reloadProjects, openProject, mode, renderStudies },
+});
+const { followRoute, openResearchAction } = globalThis.__simjectureTest;
 (async () => {
  const original = openResearchAction('parent','continue');
  location.hash = '#project=owner&view=autonomous&study=next';
@@ -539,19 +570,25 @@ def test_continuation_submit_captures_owner_and_ignores_duplicates_and_late_navi
         DOM
         + navigation_source()
         + ACTION_DOM
+        + load_bundle("workspace.js")
         + f"const destination = {json.dumps(destination)};\n"
         + """
 if (destination === 'foreign') state.project = {id:'unrelated',studies:[]};
 const calls = [];
 let complete;
-const api = async (path,payload) => {
- calls.push([path,payload]);
- if (path.startsWith('continuation-preview?')) return {files:[{path:'calculate.py',bytes:10}]};
- return new Promise(resolve=>complete=resolve);
-};
-"""
-        + client_function("openResearchAction")
-        + """
+globalThis.__simjectureTest.configure({
+  state,
+  el,
+  bytes,
+  toast,
+  api: async (path,payload) => {
+    calls.push([path,payload]);
+    if (path.startsWith('continuation-preview?')) return {files:[{path:'calculate.py',bytes:10}]};
+    return new Promise(resolve=>complete=resolve);
+  },
+  hooks: { reloadProjects, openProject, mode, renderStudies },
+});
+const { openResearchAction } = globalThis.__simjectureTest;
 (async () => {
  await openResearchAction('parent','continue');
  const dialog = state.researchAction.dialog, form = dialog.children[0];
@@ -592,6 +629,7 @@ def test_monitor_return_and_action_links_use_server_ownership_and_respect_readon
         DOM
         + navigation_source()
         + (STATIC / "study-budget.js").read_text()
+        + load_bundle("app.js")
         + f"const owned={json.dumps(owned)}, readonly={json.dumps(readonly)};\n"
         + """
 const elements = new Map();
@@ -605,10 +643,8 @@ const context = owned ? {project_id:'owner',project_name:'Original conversation'
 const data = {workspace_context:context, display_name:'Original study',
  engine:{mode:'minimal',status:'running',remaining_seconds:600}};
 const state = {selectedCampaign:'parent',allowMutations:!readonly,snapshot:data};
-"""
-        + client_function("renderStudyNavigation", "app.js")
-        + client_function("renderControls", "app.js")
-        + """
+globalThis.__simjectureMonitorTest.configure({ state, ui, document, window, location });
+const { renderStudyNavigation, renderControls } = globalThis.__simjectureMonitorTest;
 renderStudyNavigation(data);
 renderControls({can_pause:true,can_resume:true,can_cancel:true});
 const returned = document.getElementById('conversation-return');
@@ -639,26 +675,30 @@ def test_route_reload_recovers_and_normalizes_selected_study(requested):
     run_js(
         DOM
         + navigation_source()
+        + load_bundle("workspace.js")
         + f"const requested={json.dumps(requested)};\n"
         + """
 const project = {id:'owner',studies:[{campaign:'older'},{campaign:'latest'}]};
 const state = {project:null,projectRequest:0,routeStudy:null,routing:false};
 const location = {hash:'#project=owner&view=autonomous' +
  (requested ? '&study=' + requested : '')};
-const history = {replaceState(_,__,hash) {location.hash=hash;}};
+globalThis.location = location;
+globalThis.history = {replaceState(_,__,hash) {location.hash=hash;}};
 const opened=[], rendered=[], scrolled=[];
-const openProject = async id => {opened.push(id);state.project=project;return true;};
-const view = name => {state.view=name;};
-const mode = name => {state.mode=name;};
-const renderStudies = async () => rendered.push(state.routeStudy);
 document.getElementById = id => ({scrollIntoView(){scrolled.push(id);}});
-const monitor = {open:async()=>{throw Error('Unexpected monitor');}};
-const toast = error => {throw error;};
-"""
-        + client_function("followRoute")
-        + """
+globalThis.__simjectureTest.configure({
+  state,
+  toast: error => {throw error;},
+  hooks: {
+    openProject: async id => {opened.push(id);state.project=project;return true;},
+    view: name => {state.view=name;},
+    mode: name => {state.mode=name;},
+    renderStudies: async () => rendered.push(state.routeStudy),
+    getMonitor: () => ({open:async()=>{throw Error('Unexpected monitor');}}),
+  },
+});
 (async () => {
- await followRoute();
+ await globalThis.__simjectureTest.followRoute();
  await new Promise(resolve=>setImmediate(resolve));
  const expected = requested === 'older' ? 'older' : 'latest';
  assert.deepEqual(opened,['owner']);
@@ -675,44 +715,46 @@ const toast = error => {throw error;};
 
 @pytest.mark.parametrize("interruption", ["agent", "launch", "refresh", "none"])
 def test_study_launch_keeps_original_project_and_does_not_reopen_departed_route(interruption):
-    launch = client_function("launchStudy").split('\n$("brief-form").onsubmit')[0]
     run_js(
         I18N
+        + load_bundle("workspace.js")
         + """
 const assert = require('node:assert/strict');
-const hosted = false;
-const crypto = require('node:crypto');
 const state = {project:{id:'owner',brief:{},studies:[]},projectRequest:0,
  briefDirty:false,launchKey:null};
 const location = {hash:'#project=owner&view=autonomous'};
-const $ = () => ({value:'fixture'});
+globalThis.location = location;
 let renders=0, studies=0, modes=[], toasts=[], calls=[];
-const renderProject = () => {renders++;};
-const renderStudies = async () => {studies++;};
-const mode = name => modes.push(name);
-const toast = message => toasts.push(message);
 const leave = () => {
  state.project={id:'newer',studies:[]};state.projectRequest++;location.hash='#home';
 };
 """
         + f"const interruption={json.dumps(interruption)};\n"
         + """
-const saveConversationAgent = async () => {if(interruption === 'agent') leave();};
-const saveBrief = async () => {throw Error('Unexpected brief save');};
-const api = async (path,payload) => {
- calls.push([path,payload]);
- if(path === 'launch') {
-   if(interruption === 'launch') leave();
-   return {campaign:'launched'};
- }
- if(interruption === 'refresh') leave();
- return {id:'owner',studies:[{campaign:'launched'}]};
-};
-"""
-        + launch
-        + """
+globalThis.__simjectureTest.configure({
+  state,
+  hosted: false,
+  $: () => ({value:'fixture'}),
+  toast: message => toasts.push(message),
+  api: async (path,payload) => {
+    calls.push([path,payload]);
+    if(path === 'launch') {
+      if(interruption === 'launch') leave();
+      return {campaign:'launched'};
+    }
+    if(interruption === 'refresh') leave();
+    return {id:'owner',studies:[{campaign:'launched'}]};
+  },
+  hooks: {
+    saveConversationAgent: async () => {if(interruption === 'agent') leave();},
+    saveBrief: async () => {throw Error('Unexpected brief save');},
+    renderProject: () => {renders++;},
+    renderStudies: async () => {studies++;},
+    mode: name => modes.push(name),
+  },
+});
 (async () => {
- await launchStudy();
+ await globalThis.__simjectureTest.launchStudy();
  if (interruption === 'agent') assert.deepEqual(calls,[]);
  else {
    assert.equal(calls[0][0],'launch');

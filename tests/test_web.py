@@ -381,14 +381,17 @@ def test_web_assets_keep_live_detail_state_and_separate_operator_views() -> None
     for kind in ("Scientific", "Instrument", "Diagnostic", "Control"):
         assert kind in html
     assert "Decisions, lab notes, tool results, and model usage." in html
-    assert "expandedDetails: new Set()" in javascript
+    assert (
+        "expandedDetails: new Set()" in javascript
+        or "expandedDetails: /* @__PURE__ */ new Set()" in javascript
+    )
     assert "persistentDetails(" in javascript
     assert "setPointerCapture" in javascript
     assert "simjecture-graph-layout-v2" in javascript
     assert "renderCommissioningInspector" in javascript
     assert "renderLoopProgress" in javascript
     assert (
-        'SimjectureI18n.t("ui.event-role", {p0: SimjectureI18n.label(event.research_role)})'
+        'SimjectureI18n.t("ui.event-role", { p0: SimjectureI18n.label(event.research_role) })'
         in javascript
     )
     assert '"marker-end": "url(#graph-arrow)"' in javascript

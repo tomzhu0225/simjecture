@@ -57,34 +57,27 @@ def test_skill_read_exposes_resource_manifest_and_helpful_missing_resource_error
 
 
 def test_all_catalogue_tools_have_setup_guides_referencing_real_skill_files(tmp_path):
-    import re
-
     from conjecture_solver.research_service import put
     from conjecture_solver.web.workspace import CATALOGUE, Workspace
 
-    js = (
-        Path(__file__).resolve().parents[1]
-        / "src/conjecture_solver/web/static/workspace.js"
-    ).read_text()
-    block = re.search(r"const toolSetupGuides = \{(.*?)\n\};", js, re.S)
-    assert block is not None
-    body = block.group(1)
+    repo_root = Path(__file__).resolve().parents[1]
+    guides = json.loads(
+        (repo_root / "frontend/src/data/tool-setup-guides.json").read_text(encoding="utf-8")
+    )
     skills = research_skills()
     for tool_id, *_ in CATALOGUE:
-        key = re.escape(tool_id)
-        pattern = rf'(?:^|\n)\s*(?:{key}|"{key}")\s*:\s*\{{([^}}]*)\}}'
-        match = re.search(pattern, body)
-        assert match is not None, f"Missing toolSetupGuides entry for {tool_id}"
-        entry = match.group(1)
-        skill_match = re.search(r'skill:\s*"([^"]+)"', entry)
-        assert skill_match is not None
-        skill_name = skill_match.group(1)
+        assert tool_id in guides, f"Missing toolSetupGuides entry for {tool_id}"
+        entry = guides[tool_id]
+        skill_name = entry["skill"]
         assert skill_name in skills
-        read_match = re.search(r"read:\s*\[([^\]]*)\]", entry)
-        assert read_match is not None
-        for ref in re.findall(r'"([^"]+)"', read_match.group(1)):
+        for ref in entry["read"]:
             assert skills.read(skill_name, ref, max_chars=4000)["content"]
-    assert "if (tool.skill)" in js
+    tools_core = (repo_root / "frontend/src/workspace/tools-core.ts").read_text(encoding="utf-8")
+    assert "if (tool.skill)" in tools_core
+    workspace_js = (repo_root / "src/conjecture_solver/web/static/workspace.js").read_text(
+        encoding="utf-8"
+    )
+    assert "if (tool.skill)" in workspace_js
 
     workspace = Workspace(tmp_path / ".workspace")
     runtime = tmp_path / "custom-runtime"

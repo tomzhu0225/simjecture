@@ -1,0 +1,112 @@
+/* Standardized motion tokens, compositor-only keyframes, and universal
+   reduced-motion handling for Simjecture (/workspace and /monitor). */
+
+:root {
+  --dur-fast: 110ms;
+  --dur-base: 160ms;
+  --dur-slow: 220ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --dur-pulse: 1600ms;
+  --dur-sweep: 1800ms;
+  --dur-spin: 800ms;
+
+  /* Bridge Web Awesome 3.14.0 internal transitions to Simjecture tokens */
+  --wa-transition-fast: var(--dur-fast);
+  --wa-transition-normal: var(--dur-base);
+  --wa-transition-slow: var(--dur-slow);
+  --wa-transition-easing: var(--ease-standard);
+}
+
+/* Four compositor-only shared keyframes + minimal spinner rotation */
+@keyframes sim-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes sim-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes sim-ring {
+  from {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
+@keyframes sim-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+@keyframes sim-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Universal reduced-motion gate: 0.01ms preserves transitionend/animationend */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --wa-transition-fast: 0ms;
+    --wa-transition-normal: 0ms;
+    --wa-transition-slow: 0ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  wa-spinner {
+    --speed: 8s;
+  }
+
+  .tool-bar-segment.active::after,
+  .progress-track.running::after,
+  .loop-track.active::after {
+    width: 100%;
+    transform: none;
+    opacity: 0.45;
+  }
+
+  .example:hover,
+  .example:focus-visible,
+  .mode-example:hover,
+  .mode-example:focus-visible,
+  .research-link-card:hover,
+  .research-link-card:focus-visible,
+  .benchmark-official-dot:hover,
+  .benchmark-official-dot:focus-visible,
+  .study-live-evidence-link:hover,
+  .study-live-evidence-link:focus-visible {
+    transform: none;
+  }
+
+  .tour-ring {
+    transition: none;
+  }
+}

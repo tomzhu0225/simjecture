@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title data-i18n="ui.simjecture-research-workspace">Simjecture · Research workspace</title>
     <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" type="image/x-icon" />
     <link rel="icon" href="/favicon.svg" sizes="any" type="image/svg+xml" />
@@ -15,6 +16,9 @@
       href="/assets/vendor/webawesome-3.14.0/styles/themes/default.css"
     />
     <link rel="stylesheet" href="/assets/vendor/highlight-github-dark.css" />
+    <link rel="stylesheet" href="/assets/tokens.css" />
+    <link rel="stylesheet" href="/assets/motion.css" />
+    <link rel="stylesheet" href="/assets/primitives.css" />
     <link rel="stylesheet" href="/assets/workspace.css" />
     <link rel="stylesheet" href="/assets/account-rail.css" />
     <link rel="stylesheet" href="/assets/workspace-composer.css" />
@@ -59,24 +63,24 @@
     <a class="skip-link" href="#main-content" data-i18n="ui.skip-to-main-content">Skip to main content</a>
     <aside class="account-rail" aria-label="Workspace and account" data-i18n-aria-label="ui.workspace-and-account">
       <a href="/workspace" class="rail-brand" aria-label="Simjecture"><img src="/favicon.svg" alt="" /></a>
-      <button id="rail-toggle" class="rail-action" type="button" title="Toggle conversations" aria-label="Toggle conversations" data-i18n-title="ui.toggle-conversations" data-i18n-aria-label="ui.toggle-conversations">☰</button>
-      <button id="rail-new-project" class="rail-action" type="button" title="New conversation" aria-label="New conversation" data-i18n-title="ui.new-conversation" data-i18n-aria-label="ui.new-conversation">＋</button>
-      <a href="/monitor" class="rail-action rail-monitor" title="Experiment monitor" aria-label="Experiment monitor" data-i18n-title="ui.experiment-monitor" data-i18n-aria-label="ui.experiment-monitor"><img src="/assets/monitor-icon.svg" alt="" /></a>
-      <button id="rail-settings" class="rail-action" type="button" data-view="settings" title="Settings" aria-label="Settings" data-i18n-title="workspace.settings.nav" data-i18n-aria-label="workspace.settings.nav">⚙</button>
+      <button id="rail-toggle" class="rail-action" type="button" title="Toggle conversations" aria-label="Toggle conversations" data-i18n-title="ui.toggle-conversations" data-i18n-aria-label="ui.toggle-conversations"><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 4.5h11"/><path d="M2.5 8h11"/><path d="M2.5 11.5h11"/></svg></button>
+      <button id="rail-new-project" class="rail-action" type="button" title="New conversation" aria-label="New conversation" data-i18n-title="ui.new-conversation" data-i18n-aria-label="ui.new-conversation"><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3v10"/><path d="M3 8h10"/></svg></button>
+      <a href="/monitor" class="rail-action rail-monitor" title="Experiment monitor" aria-label="Experiment monitor" data-i18n-title="ui.experiment-monitor" data-i18n-aria-label="ui.experiment-monitor"><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 3.5h11v7.5h-11z"/><path d="M5.5 13.5h5"/><path d="M8 11v2.5"/></svg></a>
+      <button id="rail-settings" class="rail-action" type="button" data-view="settings" title="Settings" aria-label="Settings" data-i18n-title="workspace.settings.nav" data-i18n-aria-label="workspace.settings.nav"><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/><path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1"/></svg></button>
       <button id="account-button" class="account-avatar" type="button" title="Loading workspace" aria-label="Loading workspace" aria-haspopup="dialog" aria-expanded="false" aria-controls="hosting-account" disabled data-i18n-title="ui.loading-workspace" data-i18n-aria-label="ui.loading-workspace"><span class="avatar-fallback">S</span></button>
     </aside>
     <section id="hosting-account" class="hosting-account account-popover" role="dialog" aria-label="Your account" hidden data-i18n-aria-label="ui.your-account">
       <p data-i18n="ui.loading-workspace-2">Loading workspace…</p>
-      <button id="theme-toggle" class="quiet" type="button" data-i18n="ui.dark-mode-2">Dark mode</button>
+      <button id="theme-toggle" class="quiet" type="button"><span data-i18n="ui.dark-mode-2">Dark mode</span></button>
     </section>
     <dialog id="spaces-dialog" class="organization-dialog" aria-labelledby="spaces-title">
-      <div class="dialog-heading"><h2 id="spaces-title" data-i18n="ui.your-workspaces">Your workspaces</h2><button type="button" data-close-organization="spaces-dialog" aria-label="Close workspaces" data-i18n-aria-label="ui.close-workspaces">×</button></div>
+      <div class="dialog-heading"><h2 id="spaces-title" data-i18n="ui.your-workspaces">Your workspaces</h2><button type="button" data-close-organization="spaces-dialog" aria-label="Close workspaces" data-i18n-aria-label="ui.close-workspaces"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button></div>
       <p class="field-help" data-i18n="workspace.spacesHelp">Separate places for your research. Switching leaves running work in progress.</p>
       <div id="spaces-list"></div>
       <form id="create-space-form"><label for="new-space-name" data-i18n="ui.new-workspace">New workspace</label><div class="organization-inline"><input id="new-space-name" maxlength="160" placeholder="Lab or team name" required  data-i18n-placeholder="ui.lab-or-team-name"/><button class="primary" type="submit" data-i18n="ui.create">Create</button></div><p id="space-error" class="field-help" role="alert"></p></form>
     </dialog>
     <dialog id="collection-dialog" class="organization-dialog" aria-labelledby="collection-editor-title">
-      <div class="dialog-heading"><h2 id="collection-editor-title" data-i18n="ui.new-project">New project</h2><button type="button" data-close-organization="collection-dialog" aria-label="Close project settings" data-i18n-aria-label="ui.close-project-settings">×</button></div>
+      <div class="dialog-heading"><h2 id="collection-editor-title" data-i18n="ui.new-project">New project</h2><button type="button" data-close-organization="collection-dialog" aria-label="Close project settings" data-i18n-aria-label="ui.close-project-settings"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button></div>
       <form id="collection-form"><label for="collection-name" data-i18n="ui.name">Name</label><input id="collection-name" maxlength="160" required /><label for="collection-summary" data-i18n="ui.description">Description</label><input id="collection-summary" maxlength="2000" /><label for="collection-guidance" data-i18n="ui.shared-instructions">Shared instructions</label><textarea id="collection-guidance" rows="5" maxlength="20000" placeholder="What should an agent know when working on this project?" data-i18n-placeholder="ui.what-should-an-agent-know-when-working-on-this-project"></textarea><p class="field-help" data-i18n="workspace.collectionHelp">Applies to conversations in this project; past studies stay unchanged.</p><p id="collection-error" class="field-help" role="alert"></p><button class="primary" type="submit" data-i18n="ui.save-project">Save project</button></form>
     </dialog>
     <div class="shell">
@@ -85,39 +89,40 @@
           <img class="brand-logo brand-logo-dark" src="/assets/brand/simjecture-lockup-dark.svg" width="289" height="64" alt="" aria-hidden="true" />
           <small data-i18n="ui.research-workspace">Research workspace</small>
         </a>
-        <button id="workspace-switcher" class="workspace-switcher" type="button" aria-haspopup="dialog" hidden><span id="workspace-name" data-i18n="ui.personal">Personal</span><span aria-hidden="true">⌄</span></button>
-        <button id="new-project" class="new-project">
+        <button id="workspace-switcher" class="workspace-switcher" type="button" aria-haspopup="dialog" hidden><span id="workspace-name" data-i18n="ui.personal">Personal</span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3.5 6L8 10.5 12.5 6"/></svg></button>
+        <button id="new-project" class="new-project" type="button">
           ＋ <span data-i18n="ui.new-conversation">New conversation</span>
         </button>
         <nav aria-label="Workspace navigation" data-i18n-aria-label="ui.workspace-navigation">
-          <button data-view="home" class="nav-item active" aria-current="page">
-            <span aria-hidden="true">⌂</span> <span data-i18n="ui.overview">Overview</span>
+          <button data-view="home" type="button" class="nav-item active" aria-current="page">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 7.5L8 3l5.5 4.5"/><path d="M4 6.8V13h8V6.8"/></svg> <span data-i18n="ui.overview">Overview</span>
           </button>
-          <button id="knowledge-nav" data-view="knowledge" class="nav-item" hidden>
-            <span aria-hidden="true">▤</span> <span data-i18n="ui.knowledge-2">Knowledge</span>
+          <button id="knowledge-nav" data-view="knowledge" type="button" class="nav-item" hidden>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3 3.5h10v9H3z"/><path d="M6 3.5v9"/><path d="M8.5 6.5h2.5"/><path d="M8.5 9h2.5"/></svg> <span data-i18n="ui.knowledge-2">Knowledge</span>
           </button>
           <button
             id="connection-button"
             data-view="settings"
+            type="button"
             class="nav-item"
             disabled
           >
-            <span aria-hidden="true">⚙</span> <span data-i18n="workspace.settings.nav">Settings</span>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/><path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1"/></svg> <span data-i18n="workspace.settings.nav">Settings</span>
           </button>
-          <details class="workspace-resources" open><summary><span data-i18n="ui.resources">Resources</span> <span aria-hidden="true">⌄</span></summary>
-          <button data-view="tools" class="nav-item">
-            <span aria-hidden="true">◇</span> <span data-i18n="ui.research-tools">Research tools</span>
+          <details class="workspace-resources" open><summary><span data-i18n="ui.resources">Resources</span> <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3.5 6L8 10.5 12.5 6"/></svg></summary>
+          <button data-view="tools" type="button" class="nav-item">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M9.5 3.5a3 3 0 0 0 3 3l-6 6a1.5 1.5 0 1 1-2.1-2.1l6-6a3 3 0 0 0-.9-.9z"/></svg> <span data-i18n="ui.research-tools">Research tools</span>
           </button>
-          <button data-view="benchmarks" class="nav-item">
-            <span aria-hidden="true">▥</span> <span data-i18n="ui.benchmarks">Benchmarks</span>
+          <button data-view="benchmarks" type="button" class="nav-item">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3 13V8.5"/><path d="M7.5 13V5"/><path d="M12 13V3"/></svg> <span data-i18n="ui.benchmarks">Benchmarks</span>
           </button>
-          <button data-view="machines" class="nav-item">
-            <span aria-hidden="true">▣</span> <span data-i18n="ui.machines">Machines</span>
+          <button data-view="machines" type="button" class="nav-item">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 3.5h11v4h-11z"/><path d="M2.5 9h11v4h-11z"/><path d="M5 5.5h.01"/><path d="M5 11h.01"/></svg> <span data-i18n="ui.machines">Machines</span>
           </button>
           </details>
         </nav>
         <section id="collection-sidebar" class="collection-sidebar" hidden aria-label="Projects" data-i18n-aria-label="ui.projects">
-          <div class="sidebar-label"><span data-i18n="ui.projects-2">PROJECTS</span> <button id="new-collection" type="button" title="New project" aria-label="New project" data-i18n-title="ui.new-project" data-i18n-aria-label="ui.new-project">＋</button></div>
+          <div class="sidebar-label"><span data-i18n="ui.projects-2">PROJECTS</span> <button id="new-collection" type="button" title="New project" aria-label="New project" data-i18n-title="ui.new-project" data-i18n-aria-label="ui.new-project"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3v10"/><path d="M3 8h10"/></svg></button></div>
           <div id="collection-list"></div>
         </section>
         <div id="conversation-drop-target" class="sidebar-label" data-i18n="ui.conversations-2">CONVERSATIONS</div>
@@ -134,6 +139,7 @@
             class="sidebar-status"
             type="button"
             aria-controls="execution-warning"
+            aria-expanded="false"
            data-i18n="ui.checking-execution">
             Checking execution…
           </button>
@@ -150,7 +156,7 @@
                 type="button"
                 aria-label="Dismiss execution warning"
                data-i18n-aria-label="ui.dismiss-execution-warning">
-                ×
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg>
               </button>
             </div>
             <p id="execution-warning-message"></p>
@@ -177,7 +183,7 @@
         aria-controls="workspace-sidebar"
         aria-expanded="true"
        data-i18n-aria-label="ui.collapse-left-sidebar">
-        <span aria-hidden="true">‹</span>
+        <span aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M10 3.5L5.5 8 10 12.5"/></svg></span>
       </button>
       <button
         id="right-sidebar-toggle"
@@ -188,7 +194,7 @@
         aria-expanded="true"
         hidden
        data-i18n-aria-label="ui.collapse-right-sidebar">
-        <span aria-hidden="true">›</span>
+        <span aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span>
       </button>
       <main id="main-content" tabindex="-1">
         <section id="view-knowledge" class="view knowledge-view" hidden aria-labelledby="knowledge-title">
@@ -204,7 +210,7 @@
           <p id="knowledge-error" role="alert" hidden></p>
           <div id="knowledge-search-panel">
             <form id="knowledge-search-form" class="knowledge-search-form" role="search">
-              <span aria-hidden="true">⌕</span><label class="sr-only" for="knowledge-query" data-i18n="ui.search-your-research">Search your research</label>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9z"/><path d="M10.5 10.5L13.5 13.5"/></svg><label class="sr-only" for="knowledge-query" data-i18n="ui.search-your-research">Search your research</label>
               <input id="knowledge-query" type="search" maxlength="1000" placeholder="Search a method, paper, example or past decision…" autocomplete="off"  data-i18n-placeholder="ui.search-a-method-paper-example-or-past-decision"/>
               <button class="primary" type="submit" data-i18n="ui.search">Search</button>
             </form>
@@ -216,7 +222,7 @@
             <div class="knowledge-columns">
               <div id="knowledge-results" class="knowledge-results"></div>
               <aside id="knowledge-preview" class="knowledge-preview" aria-label="Source preview" data-i18n-aria-label="ui.source-preview">
-                <div class="knowledge-preview-empty"><span aria-hidden="true">▤</span><h2 data-i18n="ui.follow-an-idea-to-its-source">Follow an idea to its source</h2><p data-i18n="workspace.knowledgePreviewHelp">Select a result to read the passage, check its version, and bring it into a conversation.</p></div>
+                <div class="knowledge-preview-empty"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3 3.5h10v9H3z"/><path d="M6 3.5v9"/><path d="M8.5 6.5h2.5"/><path d="M8.5 9h2.5"/></svg><h2 data-i18n="ui.follow-an-idea-to-its-source">Follow an idea to its source</h2><p data-i18n="workspace.knowledgePreviewHelp">Select a result to read the passage, check its version, and bring it into a conversation.</p></div>
               </aside>
             </div>
           </div>
@@ -238,7 +244,7 @@
           <button id="collection-new-chat" class="primary" type="button" data-i18n="ui.new-conversation-2">＋ New conversation</button>
           <div id="collection-conversations" class="collection-conversations"></div>
           <section id="collection-folders-section" class="collection-folders"><div class="section-line"><h2 data-i18n="workspace.folders.heading">Folders</h2><button id="collection-add-folder" class="secondary" type="button" data-i18n="workspace.folders.addButton">＋ Add folder</button></div><p class="field-help" data-i18n="workspace.folders.help">Local folders shared across this project. Removing a link keeps files on disk.</p><div id="collection-folders-list" class="collection-folders-list"></div></section>
-          <section class="collection-context"><div class="section-line"><h2 data-i18n="ui.shared-context">Shared context</h2><label class="secondary" for="collection-upload" data-i18n="ui.add-files">Add files</label><input id="collection-upload" type="file" multiple hidden /></div><p class="field-help" data-i18n="workspace.sharedContextHelp">Shared across all conversations in this project.</p><div id="collection-files"></div><p id="collection-instructions"></p></section>
+          <section class="collection-context"><div class="section-line"><h2 data-i18n="ui.shared-context">Shared context</h2><label class="secondary" for="collection-upload" data-i18n="ui.add-files">Add files</label><input id="collection-upload" class="sr-only" type="file" multiple /></div><p class="field-help" data-i18n="workspace.sharedContextHelp">Shared across all conversations in this project.</p><div id="collection-files"></div><p id="collection-instructions"></p></section>
         </section>
         <div id="readonly" class="banner" hidden data-i18n="workspace.readonlyHelp">
           This session is read-only. You can inspect projects and results.
@@ -258,33 +264,33 @@
               required
             ></textarea>
             <div class="start-bottom">
-              <div id="home-agent-host"><button id="home-agent-picker" class="agent-picker-button" type="button" aria-label="Choose agent and model" aria-haspopup="dialog" aria-expanded="false" disabled data-i18n-aria-label="ui.choose-agent-and-model"><span class="agent-picker-summary" data-i18n="ui.loading-agent">Loading agent…</span><span class="agent-swarm-badge" hidden aria-hidden="true">⟁</span><span aria-hidden="true">⌄</span></button></div>
-              <button type="submit" class="primary composer-send" aria-label="Send request" title="Send request" data-i18n-title="ui.send-request" data-i18n-aria-label="ui.send-request"><span aria-hidden="true">↑</span></button>
+              <div id="home-agent-host"><button id="home-agent-picker" class="agent-picker-button" type="button" aria-label="Choose agent and model" aria-haspopup="dialog" aria-expanded="false" disabled data-i18n-aria-label="ui.choose-agent-and-model"><span class="agent-picker-summary" data-i18n="ui.loading-agent">Loading agent…</span><span class="agent-swarm-badge" hidden aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3l4.5 8.5h-9z"/><path d="M8 7.5v4"/></svg></span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3.5 6L8 10.5 12.5 6"/></svg></button></div>
+              <button type="submit" class="primary composer-send" aria-label="Send request" title="Send request" data-i18n-title="ui.send-request" data-i18n-aria-label="ui.send-request"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 12.5V3.5"/><path d="M4.5 7L8 3.5 11.5 7"/></svg></button>
             </div>
           </form>
-          <div id="home-knowledge" class="knowledge-composer-context" hidden><button id="home-knowledge-picker" class="knowledge-context-button" type="button" data-i18n="ui.knowledge-sources">▤ Knowledge sources</button><div id="home-knowledge-refs" class="knowledge-reference-chips"></div></div>
+          <div id="home-knowledge" class="knowledge-composer-context" hidden><button id="home-knowledge-picker" class="knowledge-context-button" type="button"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 3.5h11v9h-11z"/><path d="M5.5 3.5v9"/><path d="M8 6.5h3"/><path d="M8 9.5h3"/></svg> <span data-i18n="ui.knowledge-sources">Knowledge sources</span></button><div id="home-knowledge-refs" class="knowledge-reference-chips"></div></div>
           <p id="first-request-help" class="field-help composer-help" hidden></p>
           <section class="home-modes mode-cards" aria-label="Two ways to work" data-i18n-aria-label="ui.two-ways-to-work">
             <article class="mode-card" data-mode-card="interactive">
-              <p class="mode-card-kicker"><span aria-hidden="true">◐</span> <span data-i18n="ui.interactive">Interactive</span></p>
+              <p class="mode-card-kicker"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/><path d="M3.5 13a4.5 4.5 0 0 1 9 0"/></svg> <span data-i18n="ui.interactive">Interactive</span></p>
               <h2 data-i18n="workspace.interactiveIntro">Explore with your agent</h2>
               <p class="mode-card-summary" data-i18n="workspace.interactiveSummary">Chat, run code and simulations, inspect plots, and iterate together.</p>
               <div class="mode-card-examples" role="group" aria-label="Interactive examples" data-i18n-aria-label="ui.interactive-examples">
                 <button class="mode-example" type="button" data-example="pendulum">
-                  <span class="mode-example-text"><strong data-i18n="ui.simulate-a-double-pendulum">Simulate a double pendulum</strong><small data-i18n="ui.plot-both-paths-and-check-energy-drift-python">Plot both paths and check energy drift · Python</small></span><span class="mode-example-arrow" aria-hidden="true">↗</span>
+                  <span class="mode-example-text"><strong data-i18n="ui.simulate-a-double-pendulum">Simulate a double pendulum</strong><small data-i18n="ui.plot-both-paths-and-check-energy-drift-python">Plot both paths and check energy drift · Python</small></span><span class="mode-example-arrow" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M9.5 3h3.5v3.5"/><path d="M13 3L7.5 8.5"/><path d="M12 9v4H3V4h4"/></svg></span>
                 </button>
-                <button id="home-example-solver" class="mode-example" type="button" data-example="">
-                  <span class="mode-example-text"><strong></strong><small></small></span><span class="mode-example-arrow" aria-hidden="true">↗</span>
+                <button id="home-example-solver" class="mode-example" type="button" data-example="python" data-solver="python">
+                  <span class="mode-example-text"><strong data-i18n="ui.watch-chaos-appear">Watch chaos appear</strong><small data-i18n="ui.two-almost-identical-starts-in-the-lorenz-system-python">Two almost identical starts in the Lorenz system · Python</small></span><span class="mode-example-arrow" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M9.5 3h3.5v3.5"/><path d="M13 3L7.5 8.5"/><path d="M12 9v4H3V4h4"/></svg></span>
                 </button>
               </div>
             </article>
             <article class="mode-card" data-mode-card="autonomous">
-              <p class="mode-card-kicker"><span aria-hidden="true">◎</span> <span data-i18n="ui.autonomous-study-2">Autonomous study</span></p>
+              <p class="mode-card-kicker"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 2.5l5 3v5l-5 3-5-3v-5z"/><path d="M8 6.5v3"/></svg> <span data-i18n="ui.autonomous-study-2">Autonomous study</span></p>
               <h2 data-i18n="workspace.autonomousIntro">Let a study run on its own</h2>
               <p class="mode-card-summary" data-i18n="workspace.autonomousSummary">Set a research question and time budget. Simjecture runs experiments, tests counterexamples, and reviews the evidence independently.</p>
               <div class="mode-card-examples" role="group" aria-label="Autonomous study examples" data-i18n-aria-label="ui.autonomous-study-examples">
                 <button class="mode-example" type="button" data-example="study">
-                  <span class="mode-example-text"><strong data-i18n="ui.does-a-pendulum-keep-the-same-period">Does a pendulum keep the same period?</strong><small data-i18n="ui.your-agent-drafts-a-10-minute-study-for-you-to-review-python">Your agent drafts a 10-minute study for you to review · Python</small></span><span class="mode-example-arrow" aria-hidden="true">↗</span>
+                  <span class="mode-example-text"><strong data-i18n="ui.does-a-pendulum-keep-the-same-period">Does a pendulum keep the same period?</strong><small data-i18n="ui.your-agent-drafts-a-10-minute-study-for-you-to-review-python">Your agent drafts a 10-minute study for you to review · Python</small></span><span class="mode-example-arrow" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M9.5 3h3.5v3.5"/><path d="M13 3L7.5 8.5"/><path d="M12 9v4H3V4h4"/></svg></span>
                 </button>
               </div>
             </article>
@@ -294,24 +300,24 @@
           <div class="machines-heading">
             <div><p class="eyebrow" data-i18n="ui.your-compute">YOUR COMPUTE</p><h1 data-i18n="ui.machines">Machines</h1>
               <p class="lead" data-i18n="workspace.machinesIntro">Connect your machines. Run experiments in parallel.</p></div>
-            <button id="add-machine" class="primary" type="button"><span aria-hidden="true">＋</span> <span data-i18n="ui.add-machine">Add machine</span></button>
+            <button id="add-machine" class="primary" type="button"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3v10"/><path d="M3 8h10"/></svg> <span data-i18n="ui.add-machine">Add machine</span></button>
           </div>
           <div class="machines-toolbar">
             <div id="machine-summary" class="machines-summary" aria-live="polite"></div>
             <div class="machines-live"><span class="live-dot" aria-hidden="true"></span> <span data-i18n="ui.checked-every-30-seconds">Checked every 30 seconds</span>
-              <button id="refresh-machines" type="button" class="quiet" aria-label="Refresh machine availability" data-i18n-aria-label="ui.refresh-machine-availability">↻</button></div>
+              <button id="refresh-machines" type="button" class="quiet" aria-label="Refresh machine availability" data-i18n-aria-label="ui.refresh-machine-availability"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M13 8a5 5 0 1 1-1.4-3.5"/><path d="M13 3v2.5h-2.5"/></svg></button></div>
           </div>
           <div id="machine-grid" class="machines-grid"></div>
-          <div class="machines-footnote"><span aria-hidden="true">⌘</span><p><span data-i18n="workspace.machinesFootnote">The research agent stays here. Connected machines run your experiments.</span>
+          <div class="machines-footnote"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3.5 5l3 3-3 3"/><path d="M8 11h4.5"/></svg><p><span data-i18n="workspace.machinesFootnote">The research agent stays here. Connected machines run your experiments.</span>
             <button id="register-local-worker" class="text-button" type="button" data-i18n="ui.add-this-computer">Add this computer</button></p></div>
           <section id="machine-jobs-panel" class="machine-jobs-panel" hidden>
-            <div class="machine-panel-heading"><h2 id="machine-jobs-title" data-i18n="ui.worker-jobs">Worker jobs</h2><button id="close-machine-jobs" class="quiet" type="button" aria-label="Close jobs" data-i18n-aria-label="ui.close-jobs">×</button></div>
+            <div class="machine-panel-heading"><h2 id="machine-jobs-title" data-i18n="ui.worker-jobs">Worker jobs</h2><button id="close-machine-jobs" class="quiet" type="button" aria-label="Close jobs" data-i18n-aria-label="ui.close-jobs"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button></div>
             <div id="machine-jobs-list"></div><div id="machine-job-controls" class="tool-actions"></div>
             <details><summary data-i18n="ui.detailed-receipts">Job details</summary><pre id="machine-jobs-report"></pre></details>
           </section>
           <dialog id="machine-dialog" class="machine-dialog" aria-labelledby="machine-editor-title">
             <div class="machine-dialog-heading"><div><p class="eyebrow" data-i18n="ui.ssh-connection">SSH CONNECTION</p><h2 id="machine-editor-title" data-i18n="ui.add-a-machine">Add a machine</h2></div>
-              <button id="close-machine-editor" type="button" class="quiet" aria-label="Close machine settings" data-i18n-aria-label="ui.close-machine-settings">×</button></div>
+              <button id="close-machine-editor" type="button" class="quiet" aria-label="Close machine settings" data-i18n-aria-label="ui.close-machine-settings"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button></div>
             <p class="machine-dialog-intro" data-i18n="workspace.machineConnectHelp">Connect with an SSH address and your SSH key, agent, or password. We’ll detect the hardware and prepare the worker.</p>
             <form id="machine-form" class="machine-form">
               <label><span data-i18n="ui.ssh-address">SSH address</span><input id="machine-address" required autocomplete="off" spellcheck="false" placeholder="ssh -p 23 root@your-machine" /></label>
@@ -494,7 +500,7 @@
           <div id="tool-collection-note" class="tool-collection-note" hidden></div>
           <div class="tool-catalog-toolbar">
             <div class="tool-search-field">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9z"/><path d="M10.5 10.5L13.5 13.5"/></svg>
               <input id="tool-search" type="search" aria-label="Search research tools" placeholder="Search tools, physics domains, or features…" autocomplete="off"  data-i18n-placeholder="ui.search-tools-physics-or-capabilities" data-i18n-aria-label="ui.search-research-tools"/>
             </div>
             <select id="tool-category" aria-label="Filter tools by category" data-i18n-aria-label="ui.filter-tools-by-category"><option value="all" data-i18n="ui.all-categories">All categories</option></select>
@@ -529,20 +535,21 @@
           <p class="research-tools-footnote"><span id="tools-machines-help"><span data-i18n="workspace.toolsMachinesHelp">For tools on SSH workers, use</span> <button id="tools-open-machines" class="text-button" type="button" data-i18n="ui.machines">Machines</button>.</span></p>
           <dialog id="tool-details-dialog" class="tool-details-dialog" aria-labelledby="tool-detail-title">
             <div class="tool-dialog-heading"><div><p id="tool-detail-category" class="eyebrow" data-i18n="ui.research-tool">RESEARCH TOOL</p><div class="tool-detail-title-line"><h2 id="tool-detail-title" data-i18n="ui.tool-details">Tool details</h2><span id="tool-detail-state" class="tool-status"></span></div></div>
-              <button id="close-tool-details" class="quiet" type="button" aria-label="Close tool details" data-i18n-aria-label="ui.close-tool-details">×</button></div>
+              <button id="close-tool-details" class="quiet" type="button" aria-label="Close tool details" data-i18n-aria-label="ui.close-tool-details"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button></div>
             <div id="tool-details-body" class="tool-details-body"></div>
             <div class="tool-dialog-footer">
               <span id="tool-detail-status"></span>
               <div class="tool-detail-actions"><div id="tool-detail-options" class="tool-actions"></div><button id="tool-detail-action" class="secondary" type="button" data-i18n="ui.check-readiness">Check readiness</button></div>
             </div>
           </dialog>
-          <dialog id="custom-tool-dialog" class="machine-dialog" aria-label="Connect a research tool" data-i18n-aria-label="ui.connect-a-research-tool">
-            <div class="machine-dialog-heading"><div><p class="eyebrow" data-i18n="ui.existing-installation">EXISTING INSTALLATION</p><h2 data-i18n="ui.connect-a-research-tool">Connect a research tool</h2></div>
-              <button id="close-custom-tool" class="quiet" type="button" aria-label="Close tool registration" data-i18n-aria-label="ui.close-tool-registration">×</button></div>
+          <dialog id="custom-tool-dialog" class="machine-dialog" aria-labelledby="custom-tool-title">
+            <div class="machine-dialog-heading"><div><p class="eyebrow" data-i18n="ui.existing-installation">EXISTING INSTALLATION</p><h2 id="custom-tool-title" data-i18n="ui.connect-a-research-tool">Connect a research tool</h2></div>
+              <button id="close-custom-tool" class="quiet" type="button" aria-label="Close tool registration" data-i18n-aria-label="ui.close-tool-registration"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button></div>
             <p class="machine-dialog-intro" data-i18n="workspace.customToolHelp">Connect an existing tool directory on this computer. Your agent can help set up the software and descriptor.</p>
             <form id="custom-tool-form" class="machine-form">
               <label for="tool-name"><span data-i18n="ui.display-name">Display name</span><input id="tool-name" required placeholder="My research solver"  data-i18n-placeholder="ui.my-research-solver"/></label>
               <label for="tool-path"><span data-i18n="ui.capability-directory">Tool directory</span><input id="tool-path" required placeholder="/path/to/tools" /></label>
+              <p id="custom-tool-error" class="form-error" role="alert" hidden></p>
               <div class="machine-dialog-footer"><button id="cancel-custom-tool" class="secondary" type="button" data-i18n="ui.cancel">Cancel</button><button class="primary" type="submit" data-i18n="ui.register-tool">Register tool</button></div>
             </form>
           </dialog>
@@ -559,8 +566,8 @@
             </div>
             <div class="project-heading-controls">
               <div class="mode-switch" role="group" aria-label="Research mode" data-i18n-aria-label="ui.research-mode">
-                <button id="interactive-mode" class="selected" data-i18n="ui.interactive">Interactive</button>
-                <button id="autonomous-mode" data-i18n="ui.autonomous-study-2">Autonomous study</button>
+                <button id="interactive-mode" type="button" class="selected" aria-pressed="true" data-i18n="ui.interactive">Interactive</button>
+                <button id="autonomous-mode" type="button" aria-pressed="false" data-i18n="ui.autonomous-study-2">Autonomous study</button>
               </div>
               <details id="subagent-panel" class="subagent-panel" hidden>
                 <summary id="subagent-toggle" aria-controls="subagent-list">
@@ -581,11 +588,11 @@
             position="32"
             primary="end"
           >
-            <span slot="divider" class="resize-grip" aria-hidden="true">⋮</span>
+            <span slot="divider" class="resize-grip" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 4h.01"/><path d="M8 8h.01"/><path d="M8 12h.01"/></svg></span>
             <div class="conversation-column" slot="start">
               <div id="interactive-panel">
                 <div id="messages" class="messages" aria-live="polite"></div>
-                <div id="conversation-knowledge" class="knowledge-composer-context" hidden><button id="conversation-knowledge-picker" class="knowledge-context-button" type="button" data-i18n="ui.knowledge-sources">▤ Knowledge sources</button><div id="conversation-knowledge-refs" class="knowledge-reference-chips"></div></div>
+                <div id="conversation-knowledge" class="knowledge-composer-context" hidden><button id="conversation-knowledge-picker" class="knowledge-context-button" type="button"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 3.5h11v9h-11z"/><path d="M5.5 3.5v9"/><path d="M8 6.5h3"/><path d="M8 9.5h3"/></svg> <span data-i18n="ui.knowledge-sources">Knowledge sources</span></button><div id="conversation-knowledge-refs" class="knowledge-reference-chips"></div></div>
                 <div id="conversation-refs-bar" class="refs-composer-bar" hidden><div id="conversation-refs-chips" class="refs-composer-chips"></div></div>
                 <div id="steering-panel" class="steering-panel" hidden>
                   <div id="steering-queue" class="steering-queue" hidden></div>
@@ -611,14 +618,14 @@
                       type="button"
                       aria-label="Dismiss session warning"
                      data-i18n-aria-label="ui.dismiss-session-warning">
-                      ×
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg>
                     </button>
                   </div>
-                  <label class="attach-button composer-attach" for="file-input" title="Add project files" data-i18n-title="ui.add-project-files"><span aria-hidden="true">＋</span><span class="sr-only" data-i18n="ui.attach-files">Attach files</span></label>
-                  <input id="file-input" type="file" multiple hidden />
+                  <label class="attach-button composer-attach" for="file-input" title="Add project files" data-i18n-title="ui.add-project-files"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3v10"/><path d="M3 8h10"/></svg><span class="sr-only" data-i18n="ui.attach-files">Attach files</span></label>
+                  <input id="file-input" class="sr-only" type="file" multiple />
                   <div class="composer-bottom">
                     <button id="composer-ref-trigger" class="refs-trigger-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Reference conversation, artifact, or version (@)" aria-label="Reference conversation, artifact, or version (@)" data-i18n-title="workspace.refs.triggerHint" data-i18n-aria-label="workspace.refs.triggerHint">@</button>
-                    <button id="conversation-agent-picker" class="agent-picker-button" type="button" aria-label="Choose agent and model" aria-haspopup="dialog" aria-expanded="false" disabled data-i18n-aria-label="ui.choose-agent-and-model"><span class="agent-picker-summary" data-i18n="ui.loading-agent">Loading agent…</span><span class="agent-swarm-badge" hidden aria-hidden="true">⟁</span><span aria-hidden="true">⌄</span></button>
+                    <button id="conversation-agent-picker" class="agent-picker-button" type="button" aria-label="Choose agent and model" aria-haspopup="dialog" aria-expanded="false" disabled data-i18n-aria-label="ui.choose-agent-and-model"><span class="agent-picker-summary" data-i18n="ui.loading-agent">Loading agent…</span><span class="agent-swarm-badge" hidden aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3l4.5 8.5h-9z"/><path d="M8 7.5v4"/></svg></span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3.5 6L8 10.5 12.5 6"/></svg></button>
                     <div class="agent-controls" aria-label="Conversation agent" data-i18n-aria-label="ui.conversation-agent">
                       <div>
                         <label for="conversation-backend" data-i18n="ui.agent-2">Agent</label
@@ -666,7 +673,7 @@
                         type="button"
                         title="Refresh model choices"
                         aria-label="Refresh model choices"
-                       data-i18n-title="ui.refresh-model-choices" data-i18n-aria-label="ui.refresh-model-choices">↻</button>
+                       data-i18n-title="ui.refresh-model-choices" data-i18n-aria-label="ui.refresh-model-choices"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M13 8a5 5 0 1 1-1.4-3.5"/><path d="M13 3v2.5h-2.5"/></svg></button>
                       <p id="model-note" class="field-help" hidden></p>
                     </div>
                     <span id="agent-label"></span
@@ -685,9 +692,9 @@
                       aria-label="Send message"
                       title="Send message"
                       data-i18n-title="ui.send-message"
-                      data-i18n-aria-label="ui.send-message"><span aria-hidden="true">↑</span></button
+                      data-i18n-aria-label="ui.send-message"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 12.5V3.5"/><path d="M4.5 7L8 3.5 11.5 7"/></svg></button
                     ><button id="send-message" class="primary composer-send" type="submit" aria-label="Send message" title="Send message" data-i18n-title="ui.send-message" data-i18n-aria-label="ui.send-message">
-                      <span aria-hidden="true">↑</span>
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 12.5V3.5"/><path d="M4.5 7L8 3.5 11.5 7"/></svg>
                     </button>
                   </div>
                 </form>
@@ -725,7 +732,7 @@
                       class="preparation-option"
                       type="button"
                     >
-                      <strong><span data-i18n="ui.grill-me">Grill me</span> <span>↗</span></strong
+                      <strong><span data-i18n="ui.grill-me">Grill me</span> <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M9.5 3h3.5v3.5"/><path d="M13 3L7.5 8.5"/><path d="M12 9v4H3V4h4"/></svg></strong
                       ><small
                          data-i18n="workspace.grillHelp">Your agent interviews you one question at a time, pushes
                         back on vague points, then writes the study brief.</small
@@ -737,7 +744,7 @@
                       type="button"
                     >
                       <strong
-                        ><span data-i18n="ui.draft-from-this-conversation">Draft from this conversation</span> <span>↗</span></strong
+                        ><span data-i18n="ui.draft-from-this-conversation">Draft from this conversation</span> <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M9.5 3h3.5v3.5"/><path d="M13 3L7.5 8.5"/><path d="M12 9v4H3V4h4"/></svg></strong
                       ><small
                          data-i18n="workspace.draftHelp">Use what we already discussed. Ask only when something
                         important is missing.</small
@@ -856,7 +863,7 @@
                       <label for="review-model" data-i18n="ui.reviewer-and-director-model">Reviewer and director model</label>
                       <input id="review-model" placeholder="Default: conversation agent model"  data-i18n-placeholder="ui.default-conversation-agent-model"/>
                       <label for="review-effort" data-i18n="ui.reviewer-and-director-reasoning">Reviewer and director reasoning</label>
-                      <select id="review-effort"><option value="" data-i18n="ui.use-agent-setting">Use agent setting</option><option value="low" data-i18n="ui.low">Low</option><option value="medium" data-i18n="ui.medium">Medium</option><option value="high" data-i18n="ui.high">High</option><option value="xhigh" data-i18n="ui.extra-high">Extra high</option></select>
+                      <select id="review-effort"><option value="" data-i18n="ui.use-agent-setting">Use agent setting</option><option value="low" data-i18n="ui.low">Low</option><option value="medium" data-i18n="ui.medium">Medium</option><option value="high" data-i18n="ui.high">High</option><option value="xhigh" data-i18n="ui.extra-high">Extra high</option><option value="max" data-i18n="ui.max">Max</option><option value="ultra" data-i18n="ui.ultra">Ultra</option></select>
                       </div>
                       <label for="execution-backend"
                          data-i18n="ui.experiment-environment">Experiment environment</label
@@ -902,26 +909,26 @@
                   aria-label="Expand workspace pane"
                   data-i18n-title="workspace.files.toggleWide"
                   data-i18n-aria-label="workspace.files.toggleWide"
-                >⇔</button>
+                ><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5L9 7"/><path d="M6.5 13.5h-4v-4"/><path d="M2.5 13.5L7 9"/></svg></button>
               </div>
               <wa-tab-group id="inspector-tabs" active="files" without-scroll-controls>
-                <wa-tab slot="nav" id="study-inspector-tab" panel="study" hidden data-i18n="workspace.studyLive.inspectorHeading">Study</wa-tab>
-                <wa-tab panel="files" data-i18n="ui.files">Files</wa-tab>
-                <wa-tab id="side-chat-tab" panel="side-chat" hidden disabled
+                <wa-tab slot="nav" id="study-inspector-tab" panel="study" hidden disabled data-i18n="workspace.studyLive.inspectorHeading">Study</wa-tab>
+                <wa-tab slot="nav" panel="files" data-i18n="ui.files">Files</wa-tab>
+                <wa-tab slot="nav" id="side-chat-tab" panel="side-chat" hidden disabled
                   ><span data-i18n="workspace.btw.tab">Side chat</span>
                   <span id="side-chat-count" class="count-badge" data-count="0">0</span></wa-tab
                 >
-                <wa-tab panel="swarm"
+                <wa-tab slot="nav" panel="swarm"
                   ><span data-i18n="workspace.swarm.tab">Swarm</span>
                   <span id="swarm-count" class="count-badge" data-count="0">0</span></wa-tab
                 >
-                <wa-tab panel="simulations"
+                <wa-tab slot="nav" panel="simulations"
                   ><span data-i18n="ui.simulations-2">Simulations</span>
                   <span id="simulation-count" class="count-badge" data-count="0"
                     >0</span
                   ></wa-tab
                 >
-                <wa-tab panel="commands"
+                <wa-tab slot="nav" panel="commands"
                   ><span data-i18n="ui.commands">Commands</span>
                   <span id="command-count" class="count-badge" data-count="0">0</span></wa-tab
                 >
@@ -968,7 +975,7 @@
                     <button id="swarm-launch-open" class="secondary" type="button" data-i18n="workspace.swarm.customLaunch">Custom…</button>
                   </div>
                   <div id="swarm-empty" class="monitor-empty">
-                    <span class="monitor-symbol">⟁</span>
+                    <span class="monitor-symbol" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3l4.5 8.5h-9z"/><path d="M8 7.5v4"/></svg></span>
                     <h3 data-i18n="workspace.swarm.emptyTitle">Coordinated multi-agent swarms</h3>
                     <p data-i18n="workspace.swarm.emptyComposerHelp">Turn on Swarm mode below or in the agent picker to coordinate parallel workers automatically.</p>
                     <div class="swarm-empty-actions">
@@ -983,7 +990,7 @@
                   <div id="simulation-list" role="region" aria-label="Simulation history" tabindex="0" data-i18n-aria-label="ui.simulation-history"></div>
                   <div id="simulation-detail" role="region" aria-label="Selected simulation" tabindex="0" data-i18n-aria-label="ui.selected-simulation">
                     <div class="monitor-empty">
-                      <span class="monitor-symbol">⌁</span>
+                      <span class="monitor-symbol" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3.5 5l3 3-3 3"/><path d="M8 11h4.5"/></svg></span>
                       <h3 data-i18n="workspace.simulationIntro">Your experiments, in view.</h3>
                       <p data-i18n="workspace.simulationHelp">
                         Ask your agent to run a simulation. Its live console and
@@ -1007,7 +1014,7 @@
         </section>
       </main>
     </div>
-    <div id="toast" class="toast" role="status" hidden></div>
+    <div id="toast" class="toast" role="status" popover="manual" hidden></div>
     <dialog id="delete-dialog" aria-labelledby="delete-title">
       <form id="delete-form">
         <h2 id="delete-title" data-i18n="ui.delete-conversation-2">Delete conversation?</h2>
@@ -1030,13 +1037,13 @@
       </form>
     </dialog>
     <dialog id="workspace-details-dialog" class="workspace-details-dialog" aria-labelledby="workspace-details-title">
-      <div class="dialog-heading"><h2 id="workspace-details-title" data-i18n="ui.workspace-details">Workspace details</h2><button id="close-workspace-details" class="quiet" type="button" aria-label="Close workspace details" data-i18n-aria-label="ui.close-workspace-details">×</button></div>
+      <div class="dialog-heading"><h2 id="workspace-details-title" data-i18n="ui.workspace-details">Workspace details</h2><button id="close-workspace-details" class="quiet" type="button" aria-label="Close workspace details" data-i18n-aria-label="ui.close-workspace-details"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button></div>
       <p id="machine-label" data-i18n="ui.connecting-to-workspace">Connecting to workspace…</p>
       <p id="connection-indicator" class="connection-dot" data-i18n="ui.connecting-2">Connecting…</p>
       <div class="workspace-detail-links"><a href="/monitor" data-i18n="ui.experiment-monitor-2">Experiment monitor ↗</a><a href="https://github.com/tomzhu0225/simjecture" target="_blank" rel="noopener noreferrer" data-i18n="ui.simjecture-on-github">Simjecture on GitHub ↗</a></div>
     </dialog>
     <dialog id="knowledge-folder-dialog" class="organization-dialog" aria-labelledby="knowledge-folder-title">
-      <div class="dialog-heading"><h2 id="knowledge-folder-title" data-i18n="ui.connect-a-research-folder">Connect a research folder</h2><button id="knowledge-folder-close" type="button" aria-label="Close folder dialog" data-i18n-aria-label="ui.close-folder-dialog">×</button></div>
+      <div class="dialog-heading"><h2 id="knowledge-folder-title" data-i18n="ui.connect-a-research-folder">Connect a research folder</h2><button id="knowledge-folder-close" type="button" aria-label="Close folder dialog" data-i18n-aria-label="ui.close-folder-dialog"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button></div>
       <p class="field-help" data-i18n="workspace.knowledgeFolderHelp">Choose a folder on this computer to index and search its supported files.</p>
       <form id="knowledge-folder-form">
         <label for="knowledge-folder-path" data-i18n="ui.folder-path">Folder path</label><input id="knowledge-folder-path" placeholder="/home/you/research" required />
@@ -1046,7 +1053,7 @@
       </form>
     </dialog>
     <dialog id="knowledge-selection-dialog" class="organization-dialog" aria-labelledby="knowledge-selection-title">
-      <div class="dialog-heading"><h2 id="knowledge-selection-title" data-i18n="ui.knowledge-sources-2">Knowledge sources</h2><button id="knowledge-selection-close" type="button" aria-label="Close source selection" data-i18n-aria-label="ui.close-source-selection">×</button></div>
+      <div class="dialog-heading"><h2 id="knowledge-selection-title" data-i18n="ui.knowledge-sources-2">Knowledge sources</h2><button id="knowledge-selection-close" type="button" aria-label="Close source selection" data-i18n-aria-label="ui.close-source-selection"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button></div>
       <p class="field-help" data-i18n="workspace.knowledgeScopeHelp">Choose where this conversation's agent can search.</p>
       <label class="knowledge-source-choice"><input id="knowledge-inherit" type="checkbox" checked /> <span data-i18n="ui.use-all-enabled-workspace-sources">Use all enabled workspace sources</span></label>
       <div id="knowledge-selection-list"></div><p id="knowledge-selection-error" class="field-help" role="alert"></p>
@@ -1055,7 +1062,7 @@
     <dialog id="swarm-launch-dialog" class="swarm-launch-dialog" aria-labelledby="swarm-dialog-title">
       <div class="dialog-heading">
         <h2 id="swarm-dialog-title" data-i18n="workspace.swarm.dialogTitle">Launch multi-agent swarm</h2>
-        <button id="swarm-dialog-close" class="quiet" type="button" aria-label="Close swarm launcher" data-i18n-aria-label="workspace.swarm.closeDialog">×</button>
+        <button id="swarm-dialog-close" class="quiet" type="button" aria-label="Close swarm launcher" data-i18n-aria-label="workspace.swarm.closeDialog"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button>
       </div>
       <p class="field-help" data-i18n="workspace.swarm.dialogHelp">Workers run in isolated workspaces and coordinate on a shared board.</p>
       <div class="swarm-preset-grid" role="group" aria-label="Swarm strategy" data-i18n-aria-label="workspace.swarm.strategyGroup">
@@ -1084,7 +1091,7 @@
         <label for="swarm-max-concurrent-input" data-i18n="workspace.swarm.maxConcurrentLabel">Max concurrent workers (optional)</label>
         <input id="swarm-max-concurrent-input" type="number" min="1" step="1" placeholder="Uncapped" data-i18n-placeholder="workspace.swarm.maxConcurrentPlaceholder" />
         <div class="section-line">
-          <h2 data-i18n="workspace.swarm.rosterLabel">Agents</h2>
+          <h3 data-i18n="workspace.swarm.rosterLabel">Agents</h3>
           <button id="swarm-add-member" class="secondary" type="button" data-i18n="workspace.swarm.addMember">＋ Add agent</button>
         </div>
         <div id="swarm-roster-editor" class="swarm-roster-editor"></div>

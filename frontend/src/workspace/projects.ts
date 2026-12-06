@@ -1,0 +1,1043 @@
+import {
+  $,
+  action,
+  activityLabel,
+  api,
+  bytes,
+  el,
+  h,
+  isAbortError,
+  isHosted,
+  md,
+  resolveWorkspaceUrl,
+  toast,
+  workspaceHooks,
+  ws,
+  type BootstrapPayload,
+  type ProjectDetail,
+  type ProjectMessage,
+} from "./state.ts";
+import { renderAgentSwitchWarning } from "./agent-picker.ts";
+import { homeExamplePrompts } from "./tools-catalog.ts";
+
+let refreshProjectController: AbortController | null = null;
+let openProjectController: AbortController | null = null;
+
+// i18n-technical-start: figure reference pattern for scoped message cache invalidation
+const FIGURE_REFERENCE_RE =
+  /(?:!\[|\.(?:png|jpe?g|gif|webp|svg)\b|simulation:|\/api\/workspace\/(?:preview|simulation-file))/i;
+
+export function messageReferencesFigures(
+  message: Pick<ProjectMessage, "content" | "links"> | null | undefined,
+): boolean {
+  if (!message) return false;
+  if (typeof message.content === "string" && FIGURE_REFERENCE_RE.test(message.content)) {
+    return true;
+  }
+  return Boolean(message.links?.some((link) => link?.kind === "simulation"));
+}
+// i18n-technical-end
+
+export function formatLiveElapsed(startedAt: number, nowSeconds = Date.now() / 1000): string {
+  const seconds = Math.max(0, Math.floor(nowSeconds - startedAt));
+  return seconds < 60
+    ? SimjectureI18n.t("ui.live-elapsed-s", { p0: seconds })
+    : SimjectureI18n.t("ui.live-elapsed-m-s", {
+        p0: Math.floor(seconds / 60),
+        p1: seconds % 60,
+      });
+}
+
+export function formatLiveIdleSince(ts: number, nowSeconds = Date.now() / 1000): string {
+  const seconds = Math.max(0, Math.floor(nowSeconds - ts));
+  return seconds < 60
+    ? SimjectureI18n.t("ui.s-ago", { p0: seconds })
+    : SimjectureI18n.t("ui.m-s-ago", { p0: Math.floor(seconds / 60), p1: seconds % 60 });
+}
+
+interface WorkspaceProjectsOrgApi {
+  isGrouped?: (project: unknown) => boolean;
+  conversationRow?: (project: unknown) => HTMLElement;
+  draggable?: (node: HTMLElement, project: unknown) => void;
+  render?: () => void;
+  update?: (data: unknown) => void;
+  selected?: () => string | null;
+  setSelected?: (id: string | null | undefined) => void;
+}
+
+function projectsOrg(): WorkspaceProjectsOrgApi | undefined {
+  return (globalThis as unknown as { WorkspaceProjects?: WorkspaceProjectsOrgApi }).WorkspaceProjects;
+}
+
+export function renderProjects(): void {
+  const currentState = ws();
+  const list = $("project-list");
+  if (!list) return;
+  const org = projectsOrg();
+  const standalone = currentState.projects.filter((p) => !org?.isGrouped?.(p));
+  if (!currentState.projects.length) {
+    list.replaceChildren(
+      window.SimjectureI18n.text(el("p", undefined, "muted"), "workspace.projectEmpty"),
+    );
+    org?.render?.();
+    return;
+  }
+  if (!standalone.length) {
+    list.replaceChildren(
+      window.SimjectureI18n.text(
+        el("p", undefined, "muted standalone-empty"),
+        "workspace.standaloneEmpty",
+      ),
+    );
+    org?.render?.();
+    return;
+  }
+
+  const existingRows = new Map<string, HTMLElement>();
+  for (const child of Array.from(list.children) as HTMLElement[]) {
+    if (child.dataset.projectId) existingRows.set(child.dataset.projectId, child);
+  }
+  const desiredRows: HTMLElement[] = [];
+  for (const project of standalone) {
+    const active = project.id === currentState.project?.id;
+    const rowSig = JSON.stringify([project.id, project.name, Boolean(project.cli_attached), active]);
+    const existing = existingRows.get(project.id);
+    if (existing && existing.dataset.projectRowSig === rowSig) {
+      desiredRows.push(existing);
+      continue;
+    }
+    let row: HTMLElement;
+    if (org?.conversationRow) {
+      row = org.conversationRow(project);
+    } else {
+      const button = el("button", undefined, "project-link");
+      button.type = "button";
+      SimjectureI18n.content(button, project.name);
+      if (project.cli_attached) button.dataset.cliAttached = "true";
+      SimjectureI18n.attribute(button, "title", () => project.name);
+      button.classList.toggle("selected", active);
+      if (active) button.setAttribute("aria-current", "page");
+      button.onclick = () =>
+        h.openProject(project.id).catch((e) =>
+          toast(e instanceof Error ? e.message : String(e), true),
+        );
+      row = el("div", undefined, "conversation-row");
+      org?.draggable?.(row, project);
+      row.append(button);
+    }
+    row.dataset.projectId = project.id;
+    row.dataset.projectRowSig = rowSig;
+    desiredRows.push(row);
+  }
+  let cursor = list.firstChild;
+  for (const node of desiredRows) {
+    if (node !== cursor) list.insertBefore(node, cursor);
+    cursor = node.nextSibling;
+  }
+  while (cursor) {
+    const next = cursor.nextSibling;
+    cursor.remove();
+    cursor = next;
+  }
+  org?.render?.();
+}
+
+export async function reloadProjects(signal?: AbortSignal): Promise<void> {
+  const boot = await api<BootstrapPayload>("bootstrap", undefined, { signal });
+  const currentState = ws();
+  currentState.projects = boot.projects;
+  projectsOrg()?.update?.(boot);
+  h.renderProjects();
+}
+
+export async function openProject(id: string, signal?: AbortSignal): Promise<boolean> {
+  const currentState = ws();
+  const request = ++currentState.projectRequest;
+  openProjectController?.abort();
+  const controller = new AbortController();
+  openProjectController = controller;
+  const effectiveSignal = signal ?? controller.signal;
+
+  await h.getAgentWrite();
+  const project = await api<ProjectDetail>(`project?id=${encodeURIComponent(id)}`, undefined, {
+    signal: effectiveSignal,
+  });
+  // A slower earlier click must not replace a newer navigation choice.
+  if (request !== currentState.projectRequest) return false;
+  const switchWarn = $("agent-switch-warning");
+  if (switchWarn) switchWarn.hidden = true;
+  const sameProject = currentState.project?.id === id;
+  if (!sameProject) {
+    (window as unknown as { SimjectureStudyLive?: { destroy?: () => void } }).SimjectureStudyLive?.destroy?.();
+    for (const slotId of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"]) {
+      $(slotId)?.replaceChildren?.();
+    }
+    currentState.studyRevisions = {};
+    currentState.studyCache = {};
+    currentState.studyLiveActive = false;
+    currentState.studyRenderedSelection = null;
+    currentState.studyRenderedStudies = "";
+    h.resetReviewControls();
+  }
+  currentState.project = project;
+  ++currentState.projectFetchSeq;
+  projectsOrg()?.setSelected?.(project.collection);
+  currentState.routeStudy = window.StudyNavigation.selected(
+    project,
+    sameProject ? currentState.routeStudy : null,
+  );
+  currentState.briefDirty = false;
+  currentState.messageRevision = "";
+  currentState.preparedBriefSignature = "";
+  currentState.briefSummarySignature = "";
+  currentState.studyRevision = "";
+  currentState.launchKey = null;
+  const openCliStudy = Boolean(
+    !sameProject &&
+      !currentState.routing &&
+      project.cli_attached &&
+      (!project.messages || !project.messages.length) &&
+      project.studies?.length,
+  );
+  h.renderProject(true);
+  (globalThis as unknown as { WorkspaceKnowledge?: { renderComposer?: () => void } }).WorkspaceKnowledge?.renderComposer?.();
+  h.view("project");
+  if (openCliStudy) h.mode("autonomous", { force: true });
+  h.syncInspectorMode();
+  h.renderProjects();
+  await h.renderAgent();
+  if (request !== currentState.projectRequest || currentState.project?.id !== id) return false;
+  if (currentState.mode === "autonomous" && !openCliStudy) {
+    await h.renderStudies();
+  }
+  return request === currentState.projectRequest && currentState.project?.id === id;
+}
+
+export async function refreshProject(
+  id = ws().project?.id,
+  signal?: AbortSignal,
+): Promise<ProjectDetail | null> {
+  if (!id) return null;
+  const currentState = ws();
+  const seq = ++currentState.projectFetchSeq;
+  refreshProjectController?.abort();
+  const controller = new AbortController();
+  refreshProjectController = controller;
+  const updated = await api<ProjectDetail>(`project?id=${encodeURIComponent(id)}`, undefined, {
+    signal: signal ?? controller.signal,
+  });
+  if (seq === currentState.projectFetchSeq && currentState.project?.id === id) {
+    currentState.project = updated;
+    h.renderProject();
+  }
+  return updated;
+}
+
+function renderPreparedBrief(p: ProjectDetail): void {
+  const currentState = ws();
+  const hostedMode = isHosted();
+  const b = p.brief;
+  if (!b) return;
+  const sig = JSON.stringify([
+    b,
+    p.continuation_draft,
+    p.agent?.backend,
+    p.agent?.model,
+    hostedMode,
+  ]);
+  if (sig === currentState.preparedBriefSignature) return;
+  currentState.preparedBriefSignature = sig;
+
+  const questionEl = $("prepared-question");
+  if (questionEl) SimjectureI18n.content(questionEl, b.question);
+  const headingEl = $("prepared-heading");
+  if (headingEl) {
+    SimjectureI18n.bindText(headingEl, () =>
+      p.continuation_draft
+        ? SimjectureI18n.t("ui.continuation-proposal")
+        : SimjectureI18n.t("ui.step-2-of-2-review-and-start"),
+    );
+  }
+  const detailsEl = $("prepared-details");
+  if (!detailsEl) return;
+  detailsEl.replaceChildren();
+  if (p.continuation_draft) {
+    const fileCount = p.continuation_draft.files?.length ?? 0;
+    const parent = el(
+      "a",
+      SimjectureI18n.live(() =>
+        SimjectureI18n.t("ui.continuation-phase-selected-files-parent-study", { p0: fileCount }),
+      ),
+    );
+    parent.href = `/monitor?campaign=${encodeURIComponent(p.continuation_draft.campaign)}`;
+    detailsEl.append(parent);
+  }
+  const agentRow = el(
+    "p",
+    SimjectureI18n.live(() =>
+      SimjectureI18n.t("ui.agent", {
+        p0: p.agent?.backend || SimjectureI18n.t("ui.choose-agent"),
+        p1: p.agent?.model || SimjectureI18n.t("ui.choose-model"),
+      }),
+    ),
+    "field-help",
+  );
+  const changeAgent = el("button", SimjectureI18n.message("ui.change-agent-model"), "secondary");
+  changeAgent.type = "button";
+  changeAgent.onclick = () => {
+    h.mode("interactive");
+    globalThis.WorkspaceComposer?.open("conversation");
+    $("conversation-backend")?.focus();
+  };
+  changeAgent.hidden = hostedMode;
+  agentRow.append(document.createTextNode(" "), changeAgent);
+  detailsEl.append(agentRow);
+
+  const rows: Array<[unknown, unknown]> = [
+    [SimjectureI18n.message("ui.evidence"), b.success_criteria],
+    [
+      SimjectureI18n.message("ui.constraints"),
+      SimjectureI18n.live(
+        () => b.constraints || SimjectureI18n.t("ui.no-additional-constraints-specified"),
+      ),
+    ],
+    [
+      SimjectureI18n.message("ui.time-budget"),
+      SimjectureI18n.live(() =>
+        b.hours === 0
+          ? SimjectureI18n.t("ui.no-hosted-time-limit")
+          : SimjectureI18n.t("ui.hours", { p0: b.hours ?? 1 }),
+      ),
+    ],
+    [
+      SimjectureI18n.message("ui.execution-2"),
+      SimjectureI18n.live(() =>
+        b.machine_ids?.length ? b.machine_ids.join(", ") : SimjectureI18n.t("ui.this-host"),
+      ),
+    ],
+    [
+      SimjectureI18n.message("ui.solver-development"),
+      SimjectureI18n.live(() =>
+        (b.allow_solver_development ?? !hostedMode)
+          ? SimjectureI18n.t(
+              "ui.allowed-on-the-agent-s-own-solver-copies-results-from-a-changed-solv",
+            )
+          : SimjectureI18n.t(
+              "ui.use-supplied-solver-implementations-experiment-and-analysis-scripts-",
+            ),
+      ),
+    ],
+    [
+      SimjectureI18n.message("ui.completion-criteria"),
+      SimjectureI18n.live(() =>
+        b.completion_policy === "answer"
+          ? SimjectureI18n.t("ui.an-independently-reviewed-answer-including-a-negative-result")
+          : SimjectureI18n.t("ui.a-supported-claim-or-independently-tested-repair"),
+      ),
+    ],
+  ];
+  for (const [label, value] of rows) {
+    const section = el("div");
+    section.append(el("strong", label), el("p", value));
+    detailsEl.append(section);
+  }
+}
+
+function renderMessages(p: ProjectDetail, force: boolean): void {
+  const currentState = ws();
+  const revision = JSON.stringify([
+    p.messages,
+    p.files,
+    (p.simulations || []).map((j) => [j.id, j.status, j.kind]),
+  ]);
+  if (revision === currentState.messageRevision) return;
+
+  const container = $("messages");
+  if (!container) return;
+  const messageScroll = container.scrollTop;
+  const nearEnd = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+  const openSteps = new Set(
+    Array.from(container.querySelectorAll<HTMLElement>("details[open]")).map(
+      (d) => d.dataset.turn,
+    ),
+  );
+  const previousArticles = new Map<string, HTMLElement>(
+    (Array.from(container.children) as HTMLElement[]).map((node) => [
+      node.dataset.messageKey || "",
+      node,
+    ]),
+  );
+  const desiredArticles: HTMLElement[] = [];
+  const figureRevision = JSON.stringify([
+    (p.files || []).filter((f) => /\.(png|jpe?g|gif|webp|svg)$/i.test(f.name)),
+    (p.simulations || [])
+      .filter((j) => j.kind === "simulation")
+      .map((j) => [j.id, j.status]),
+  ]);
+
+  if (!p.messages.length) {
+    const welcome = el("div", undefined, "welcome-message");
+    welcome.append(
+      el("h2", SimjectureI18n.message("ui.let-s-work-through-your-question")),
+      el(
+        "p",
+        SimjectureI18n.message(
+          "ui.describe-your-task-or-attach-a-file-you-can-investigate-together-the",
+        ),
+      ),
+    );
+    desiredArticles.push(welcome);
+  }
+
+  for (const message of p.messages) {
+    const key = `${message.role}-${message.turn}`;
+    const signature = messageReferencesFigures(message)
+      ? JSON.stringify([message, figureRevision])
+      : JSON.stringify(message);
+    const old = previousArticles.get(key);
+    if (old?.dataset.messageSignature === signature) {
+      desiredArticles.push(old);
+      continue;
+    }
+    const article = el("article", undefined, `message ${message.role}`);
+    article.id = `turn-${key}`;
+    article.dataset.messageKey = key;
+    article.dataset.messageSignature = signature;
+    article.append(
+      el(
+        "span",
+        SimjectureI18n.live(() =>
+          message.role === "user"
+            ? SimjectureI18n.t("ui.you")
+            : message.role === "system"
+              ? SimjectureI18n.t("ui.study-report-received")
+              : message.agent
+                ? `Simjecture · ${message.agent.backend} / ${message.agent.model}`
+                : "Simjecture",
+        ),
+        "message-role",
+      ),
+    );
+    const content = el("div", undefined, "message-content");
+    if (message.running && message.preview && !message.content) {
+      content.textContent = message.preview;
+      content.classList.add("live-answer");
+    } else {
+      md(content, message.content);
+    }
+    article.append(content);
+    (globalThis as unknown as {
+      WorkspaceKnowledge?: { renderCitations?: (a: HTMLElement, c: unknown) => void };
+    }).WorkspaceKnowledge?.renderCitations?.(article, message.knowledge_citations);
+    (window as unknown as {
+      WorkspaceRefs?: { renderMessageRefs?: (a: HTMLElement, r: unknown, p: ProjectDetail) => void };
+    }).WorkspaceRefs?.renderMessageRefs?.(article, message.conversation_refs, p);
+    window.WorkspaceSteering?.renderTimelineMarkers(article, message.events);
+
+    const tools = (message.events || []).filter(
+      (e) => e.type === "tool" || e.type === "observation",
+    );
+    const recent = message.activity?.recent_actions || [];
+    const recentList = () => {
+      const list = el("ol", undefined, "agent-activity-list");
+      for (const item of recent.slice(-5)) {
+        const row = el("li");
+        row.append(
+          el("strong", SimjectureI18n.live(() => activityLabel(item.label))),
+          el(
+            "small",
+            SimjectureI18n.live(() =>
+              SimjectureI18n.label(item.status, String(item.status || "").replaceAll("_", " ")),
+            ),
+          ),
+        );
+        if (item.detail) row.append(el("span", item.detail));
+        list.append(row);
+      }
+      return list;
+    };
+
+    const finishedRecent = !message.running && !tools.length && recent.length > 0;
+    if (tools.length || finishedRecent) {
+      const details = el("details", undefined, "turn-activity");
+      details.dataset.turn = message.turn;
+      details.open = openSteps.has(message.turn);
+      const actionCount = tools.length
+        ? tools.filter((e) => e.type === "tool").length
+        : recent.length;
+      const countKey =
+        actionCount === 1 ? "workspace.singleActionActivity" : "ui.actions-view-activity";
+      details.append(el("summary", SimjectureI18n.message(countKey, { count: actionCount })));
+      if (tools.length) {
+        const trace = el("div", undefined, "trace");
+        for (const item of tools) {
+          trace.append(el("p", item.type === "tool" ? item.name : item.text));
+          if (item.arguments) {
+            trace.append(
+              el(
+                "pre",
+                typeof item.arguments === "string"
+                  ? item.arguments
+                  : JSON.stringify(item.arguments, null, 2),
+              ),
+            );
+          }
+        }
+        details.append(trace);
+      } else {
+        details.append(recentList());
+      }
+      article.append(details);
+    }
+
+    for (const related of message.links || []) {
+      const target: Record<string, string> =
+        related.kind === "simulation"
+          ? { view: "interactive", ...(related.simulation ? { simulation: related.simulation } : {}) }
+          : { view: "autonomous", ...(related.campaign ? { study: related.campaign } : {}) };
+      const card = el("a", undefined, "research-link-card");
+      card.href = h.projectLink(p.id, target);
+      const categoryKey =
+        related.kind === "simulation"
+          ? related.subagent
+            ? "workspace.subagents.taskLink"
+            : "ui.simulation"
+          : related.micro_study
+            ? "workspace.microStudyLink"
+            : "ui.autonomous-study";
+      card.append(
+        el("span", SimjectureI18n.message(categoryKey), "link-category"),
+        el("strong", related.label),
+        el("span", SimjectureI18n.message("ui.open"), "link-open"),
+      );
+      article.append(card);
+    }
+    if (message.running && message.progress) {
+      article.append(el("p", message.progress, "agent-update"));
+    }
+    if (message.running) {
+      const progress = el("div", undefined, "agent-progress");
+      const spinner = el("wa-spinner");
+      SimjectureI18n.attribute(spinner, "aria-label", () => SimjectureI18n.t("ui.agent-active"));
+      const label = el(
+        "span",
+        SimjectureI18n.live(
+          () => activityLabel(message.activity?.label) || SimjectureI18n.t("ui.waiting-for-agent"),
+        ),
+      );
+      const elapsed = el("small");
+      if (typeof message.started_at === "number" && Number.isFinite(message.started_at)) {
+        elapsed.dataset.elapsed = String(message.started_at);
+        const startedAt = message.started_at;
+        SimjectureI18n.bindText(elapsed, () => formatLiveElapsed(startedAt));
+      }
+      progress.append(spinner, label, elapsed);
+      article.append(progress);
+      if (message.activity?.detail) {
+        article.append(el("p", message.activity.detail, "agent-current-action"));
+      }
+      const meta = el("p", undefined, "agent-activity-meta");
+      const since = el("span");
+      const idleTs = message.last_activity_at ?? message.started_at;
+      if (typeof idleTs === "number" && Number.isFinite(idleTs)) {
+        since.dataset.idleSince = String(idleTs);
+        SimjectureI18n.bindText(since, () => formatLiveIdleSince(idleTs));
+      }
+      meta.append(
+        el("span", SimjectureI18n.live(() => SimjectureI18n.t("ui.last-agent-activity-2"))),
+        since,
+        el(
+          "span",
+          SimjectureI18n.live(() =>
+            SimjectureI18n.t("ui.monitored-simulation-in-this-turn", {
+              p0: message.monitored_runs || 0,
+              p1: SimjectureI18n.getLanguage() === "en" && message.monitored_runs !== 1 ? "s" : "",
+            }),
+          ),
+        ),
+      );
+      article.append(meta);
+    } else if (message.status === "interrupted") {
+      article.append(
+        el(
+          "p",
+          SimjectureI18n.message(
+            "ui.this-turn-was-interrupted-your-files-are-saved-send-a-message-to-con",
+          ),
+          "thinking",
+        ),
+      );
+    } else if (message.status === "error") {
+      article.classList.add("error-text");
+    }
+    if (message.running && recent.length) {
+      const history = el("div", undefined, "agent-activity-history");
+      history.append(recentList());
+      article.append(history);
+    }
+    desiredArticles.push(article);
+  }
+
+  let cursor = container.firstChild;
+  for (const node of desiredArticles) {
+    if (node !== cursor) container.insertBefore(node, cursor);
+    cursor = node.nextSibling;
+  }
+  while (cursor) {
+    const next = cursor.nextSibling;
+    cursor.remove();
+    cursor = next;
+  }
+  container.scrollTop = nearEnd || force ? container.scrollHeight : messageScroll;
+  currentState.messageRevision = revision;
+}
+
+export function renderProject(force = false): void {
+  const currentState = ws();
+  const hostedMode = isHosted();
+  const p = currentState.project;
+  if (!p) return;
+  h.renderMachineSelection();
+  renderAgentSwitchWarning();
+  const titleEl = $("project-title");
+  if (titleEl) SimjectureI18n.content(titleEl, p.name);
+  h.syncSelectedStudy();
+  const agentLabelEl = $("agent-label");
+  if (agentLabelEl) {
+    SimjectureI18n.bindText(agentLabelEl, () =>
+      p.agent
+        ? `${p.agent.backend} / ${p.agent.model || SimjectureI18n.t("ui.choose-model")}`
+        : SimjectureI18n.t("ui.choose-an-agent"),
+    );
+  }
+  const sendBtn = $<HTMLButtonElement>("send-message");
+  if (sendBtn) sendBtn.disabled = Boolean(p.running || currentState.readonly);
+  const stopBtn = $("stop-agent");
+  if (stopBtn) stopBtn.hidden = !p.running;
+  const launchBtn = $<HTMLButtonElement>("launch-study");
+  if (launchBtn) launchBtn.disabled = Boolean(p.running || currentState.readonly);
+  for (const id of ["grill-me", "draft-study", "start-prepared-study"]) {
+    const btn = $<HTMLButtonElement>(id);
+    if (btn) btn.disabled = Boolean(p.running || currentState.readonly);
+  }
+  const prepStatus = $("preparation-status");
+  if (prepStatus) {
+    SimjectureI18n.bindText(prepStatus, () =>
+      p.running
+        ? SimjectureI18n.t(
+            "ui.your-agent-is-working-its-questions-and-proposed-brief-appear-in-the",
+          )
+        : SimjectureI18n.t(
+            "ui.either-way-your-agent-asks-about-anything-missing-and-fills-in-the-b",
+          ),
+    );
+  }
+  const pendingBrief = Boolean(p.brief && !p.brief_launched);
+  const preparing = !pendingBrief && !p.brief_launched;
+  const prepEl = $("study-preparation");
+  const preparedEl = $("prepared-brief");
+  const editorEl = $("brief-editor");
+  if (prepEl) prepEl.hidden = !preparing;
+  if (preparedEl) preparedEl.hidden = !pendingBrief;
+  if (editorEl) editorEl.hidden = !pendingBrief;
+  const newStudyBtn = $<HTMLButtonElement>("new-study");
+  if (newStudyBtn) {
+    newStudyBtn.hidden =
+      currentState.mode !== "autonomous" || !p.studies?.length || preparing || pendingBrief;
+    newStudyBtn.disabled = Boolean(p.running || currentState.readonly);
+  }
+  $("autonomous-panel")?.classList.toggle(
+    "has-live-study",
+    Boolean(p.studies?.length && prepEl?.hidden && preparedEl?.hidden),
+  );
+  const contCtx = $("continuation-chat-context");
+  if (contCtx) contCtx.hidden = !p.continuation_draft;
+  if (p.continuation_draft) {
+    const parentLink = $<HTMLAnchorElement>("continuation-parent-link");
+    if (parentLink) {
+      parentLink.href = `/monitor?campaign=${encodeURIComponent(p.continuation_draft.campaign)}`;
+    }
+  }
+  const contBtn = $<HTMLButtonElement>("continuation-chat");
+  if (contBtn) contBtn.disabled = Boolean(p.running || currentState.readonly);
+  const stageEl = $("study-stage");
+  if (stageEl) {
+    SimjectureI18n.bindText(stageEl, () =>
+      pendingBrief
+        ? SimjectureI18n.t("ui.proposal-ready-review-the-brief-below-then-start-the-study")
+        : preparing
+          ? p.running
+            ? SimjectureI18n.t(
+                "ui.preparing-with-your-agent-continue-the-conversation-to-answer-its-qu",
+              )
+            : SimjectureI18n.t(
+                "ui.plan-a-study-with-your-agent-you-review-the-brief-before-anything-ru",
+              )
+          : SimjectureI18n.t(
+              "ui.your-studies-are-below-when-one-finishes-your-agent-explains-its-rep",
+            ),
+    );
+  }
+  if (pendingBrief) renderPreparedBrief(p);
+
+  h.getMonitor()?.render(p);
+  (window as unknown as { WorkspaceFolders?: { renderConversation?: (p: ProjectDetail) => void } }).WorkspaceFolders?.renderConversation?.(p);
+  (window as unknown as { WorkspaceRefs?: { render?: (p: ProjectDetail) => void } }).WorkspaceRefs?.render?.(p);
+  window.WorkspaceSteering?.render(p);
+  (window as unknown as { WorkspaceSwarm?: { render?: (p: ProjectDetail) => void } }).WorkspaceSwarm?.render?.(p);
+  (window as unknown as { WorkspaceWriting?: { onProjectRender?: (p: ProjectDetail) => void } }).WorkspaceWriting?.onProjectRender?.(p);
+  h.syncInspectorMode();
+  renderMessages(p, force);
+
+  const pathEl = $("project-path");
+  if (pathEl) SimjectureI18n.content(pathEl, p.files_directory);
+  const fileCountEl = $("file-count");
+  if (fileCountEl) SimjectureI18n.content(fileCountEl, p.files.length);
+
+  const briefSummarySig = JSON.stringify(p.brief?.question ?? null);
+  const briefSummaryChanged = briefSummarySig !== currentState.briefSummarySignature;
+  const inspector = document.querySelector<HTMLElement>(".project-context");
+  const filesApi = window.WorkspaceFiles as { render?: (p: ProjectDetail) => void } | undefined;
+  const shouldRestoreInspectorScroll = Boolean(inspector && (!filesApi?.render || briefSummaryChanged));
+  const inspectorScroll = shouldRestoreInspectorScroll ? inspector!.scrollTop : 0;
+
+  if (filesApi?.render) {
+    filesApi.render(p);
+  } else {
+    const projectFiles = $("project-files");
+    if (projectFiles) {
+      projectFiles.replaceChildren();
+      for (const file of p.files) {
+        const row = el("div", undefined, "file-row");
+        const link = el("a", file.name);
+        link.href = resolveWorkspaceUrl(
+          `/api/workspace/file?id=${encodeURIComponent(p.id)}&path=${encodeURIComponent(file.name)}`,
+        );
+        SimjectureI18n.attribute(link, "title", () => file.name);
+        row.append(link, el("small", bytes(file.bytes)));
+        projectFiles.append(row);
+      }
+      if (!p.files.length) {
+        projectFiles.append(window.SimjectureI18n.text(el("p"), "workspace.fileEmpty"));
+      }
+    }
+  }
+
+  if (briefSummaryChanged) {
+    currentState.briefSummarySignature = briefSummarySig;
+    const summaryEl = $("brief-summary");
+    if (summaryEl) {
+      summaryEl.replaceChildren(
+        p.brief?.question
+          ? el("p", p.brief.question)
+          : window.SimjectureI18n.text(el("p"), "workspace.emptyBrief"),
+      );
+    }
+  }
+  if (shouldRestoreInspectorScroll && inspector) {
+    inspector.scrollTop = inspectorScroll;
+  }
+
+  if (!currentState.briefDirty || force) {
+    const b = p.brief || {};
+    const qInput = $<HTMLTextAreaElement>("brief-question");
+    const cInput = $<HTMLTextAreaElement>("brief-criteria");
+    const conInput = $<HTMLTextAreaElement>("brief-constraints");
+    const hInput = $<HTMLInputElement>("brief-hours");
+    const polInput = $<HTMLSelectElement>("brief-policy");
+    const solverInput = $<HTMLInputElement>("solver-development");
+    const solverHelp = $("solver-development-help");
+    const toolsSelect = $<HTMLSelectElement>("study-tools");
+    const swarmToggle = $<HTMLInputElement>("study-swarm");
+    const swarmCap = $<HTMLInputElement>("study-max-swarm-workers");
+
+    if (qInput) qInput.value = b.question || "";
+    if (cInput) cInput.value = b.success_criteria || "";
+    if (conInput) conInput.value = b.constraints || "";
+    if (hInput) hInput.value = String(b.hours ?? 1);
+    if (polInput) polInput.value = b.completion_policy || "answer";
+    if (solverInput) {
+      solverInput.checked = b.allow_solver_development ?? !hostedMode;
+      solverInput.disabled = hostedMode || currentState.readonly;
+    }
+    if (solverHelp) {
+      window.SimjectureI18n.text(
+        solverHelp,
+        hostedMode ? "workspace.solverHostedHelp" : "workspace.solverHelp",
+      );
+    }
+    const selectedTools = b.capability_directory ?? (hostedMode ? "hosted-tools" : "auto");
+    if (toolsSelect && Array.from(toolsSelect.options).some((o) => o.value === selectedTools)) {
+      toolsSelect.value = selectedTools;
+    }
+    if (swarmToggle) {
+      swarmToggle.checked = hostedMode ? false : (b.swarm_enabled ?? true);
+      swarmToggle.disabled = hostedMode || currentState.readonly;
+    }
+    if (swarmCap) {
+      swarmCap.value = !hostedMode && b.max_swarm_workers != null ? String(b.max_swarm_workers) : "";
+      swarmCap.disabled = hostedMode || currentState.readonly || !swarmToggle?.checked;
+    }
+  }
+}
+
+export async function send(): Promise<void> {
+  const input = $<HTMLTextAreaElement>("chat-input");
+  if (!input) return;
+  const draft = input.value;
+  const currentState = ws();
+  const project = currentState.project?.id;
+  if (!project) return;
+  const knowledge = (globalThis as unknown as {
+    WorkspaceKnowledge?: {
+      references?: (id: string) => unknown[];
+      clear?: (id: string, items: unknown[]) => void;
+    };
+  }).WorkspaceKnowledge;
+  const refsApi = (globalThis as unknown as {
+    WorkspaceRefs?: {
+      references?: (id: string) => Array<{ kind?: string }>;
+      clear?: (id: string, items: unknown[]) => void;
+    };
+  }).WorkspaceRefs;
+  const references = [...(knowledge?.references?.(project) || [])];
+  const convRefs = [...(refsApi?.references?.(project) || [])];
+  const hasBtwRef = convRefs.some((r) => r.kind === "btw");
+  const message =
+    draft.trim() || (hasBtwRef ? SimjectureI18n.t("workspace.btw.emptySendFallback") : "");
+  if (!message) return;
+  // Navigation and new typing may happen while either request is pending.
+  await h.saveConversationAgent("conversation", { onlyIfChanged: true });
+  const payload: Record<string, unknown> = { project, message };
+  if (references.length) payload.knowledge_refs = references;
+  if (convRefs.length) payload.conversation_refs = convRefs;
+  await api("message", payload);
+  if (references.length) knowledge?.clear?.(project, references);
+  if (convRefs.length) refsApi?.clear?.(project, convRefs);
+  if (ws().project?.id === project && input.value === draft) {
+    input.value = "";
+    globalThis.WorkspaceComposer?.update("chat-input");
+  }
+  const updated = await api<ProjectDetail>(`project?id=${encodeURIComponent(project)}`);
+  if (ws().project?.id === project) {
+    ws().project = updated;
+    ++ws().projectFetchSeq;
+    h.renderProject();
+  }
+  await h.reloadProjects();
+}
+
+export async function uploadProjectFiles(
+  input: { files: ArrayLike<File> | null; value: string } | null,
+  fileReaderFactory: () => FileReader = () => new FileReader(),
+): Promise<void> {
+  if (!input) return;
+  const currentState = ws();
+  const projectId = currentState.project?.id;
+  const files = Array.from(input.files || []);
+  input.value = "";
+  if (currentState.readonly || !projectId || !files.length) return;
+
+  let uploadedAny = false;
+  for (const file of files) {
+    try {
+      if (file.size > 64 * 1024 ** 2) {
+        throw new Error(
+          SimjectureI18n.t("ui.exceeds-64-mb-copy-it-to-the-project-folder-directly", {
+            p0: file.name,
+          }),
+        );
+      }
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = fileReaderFactory();
+        reader.onload = () => {
+          const result = typeof reader.result === "string" ? reader.result : "";
+          const comma = result.indexOf(",");
+          resolve(comma >= 0 ? result.slice(comma + 1) : result);
+        };
+        reader.onerror = () =>
+          reject(new Error(SimjectureI18n.t("ui.request-failed", { p0: file.name })));
+        reader.readAsDataURL(file);
+      });
+      await api("upload", { project: projectId, name: file.name, data });
+      uploadedAny = true;
+      toast(SimjectureI18n.live(() => SimjectureI18n.t("ui.saved", { p0: file.name })));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      toast(msg, true);
+    }
+  }
+  if (!uploadedAny) return;
+  try {
+    const updated = await api<ProjectDetail>(`project?id=${encodeURIComponent(projectId)}`);
+    if (ws().project?.id === projectId) {
+      ws().project = updated;
+      ++ws().projectFetchSeq;
+      h.renderProject();
+    }
+  } catch (error) {
+    if (!isAbortError(error)) {
+      toast(error instanceof Error ? error.message : String(error), true);
+    }
+  }
+}
+
+export function submitQuickStart(e: { preventDefault(): void; submitter?: HTMLElement | null }): void {
+  e.preventDefault();
+  const form = $<HTMLFormElement>("quick-start");
+  const button =
+    (e.submitter as HTMLButtonElement | null) ||
+    form?.querySelector<HTMLButtonElement>("button[type=submit]") ||
+    null;
+  void action(button, async () => {
+    const firstInput = $<HTMLTextAreaElement>("first-request");
+    if (!firstInput) return;
+    const draft = firstInput.value;
+    const message = draft.trim();
+    const currentState = ws();
+    const request = currentState.projectRequest;
+    if (!message) return;
+    const agent = await h.saveConversationAgent("home");
+    if (request !== currentState.projectRequest) return;
+    const knowledge = (globalThis as unknown as {
+      WorkspaceKnowledge?: {
+        selection?: () => unknown;
+        transferHome?: (id: string) => void;
+      };
+    }).WorkspaceKnowledge;
+    const p = await api<{ id: string }>("projects", {
+      name: message.split("\n")[0].slice(0, 80),
+      agent,
+      swarm_mode: $<HTMLSelectElement>("home-swarm")?.value || "off",
+      collection: projectsOrg()?.selected?.(),
+      knowledge_sources: knowledge?.selection?.(),
+    });
+    await h.reloadProjects();
+    if (request !== currentState.projectRequest) return;
+    h.mode("interactive");
+    if (!(await h.openProject(p.id))) return;
+    knowledge?.transferHome?.(p.id);
+    const chatInput = $<HTMLTextAreaElement>("chat-input");
+    if (chatInput) chatInput.value = message;
+    if (firstInput.value === draft) firstInput.value = "";
+    globalThis.WorkspaceComposer?.update("first-request");
+    globalThis.WorkspaceComposer?.update("chat-input");
+    const sendBtn = $<HTMLButtonElement>("send-message");
+    if (sendBtn) sendBtn.disabled = true;
+    try {
+      await h.send();
+    } finally {
+      if (sendBtn) {
+        sendBtn.disabled = Boolean(ws().readonly || ws().project?.running);
+      }
+    }
+  });
+}
+
+export function initProjectsUi(): void {
+  workspaceHooks.renderProjects = renderProjects;
+  workspaceHooks.reloadProjects = reloadProjects;
+  workspaceHooks.openProject = openProject;
+  workspaceHooks.refreshProject = refreshProject;
+  workspaceHooks.renderProject = renderProject;
+  workspaceHooks.send = send;
+
+  const newProjectBtn = $("new-project");
+  if (newProjectBtn) {
+    newProjectBtn.onclick = () => {
+      const currentState = ws();
+      currentState.project = null;
+      (globalThis as unknown as {
+        WorkspaceKnowledge?: { newConversation?: () => void };
+      }).WorkspaceKnowledge?.newConversation?.();
+      renderProjects();
+      h.view("home");
+      const collection = projectsOrg()?.selected?.();
+      if (collection) {
+        const nextHash = `#${new URLSearchParams({ collection, view: "new" }).toString()}`;
+        if (typeof history !== "undefined" && typeof history.pushState === "function") {
+          history.pushState(null, "", nextHash);
+        } else {
+          location.hash = nextHash;
+        }
+      }
+      const firstInput = $<HTMLTextAreaElement>("first-request");
+      if (firstInput) {
+        firstInput.value = "";
+        globalThis.WorkspaceComposer?.update("first-request");
+        firstInput.focus();
+      }
+    };
+  }
+
+  const quickStart = $<HTMLFormElement>("quick-start");
+  if (quickStart) {
+    quickStart.onsubmit = (e) => submitQuickStart(e);
+  }
+
+  for (const b of document.querySelectorAll<HTMLElement>("[data-example]")) {
+    b.onclick = () => {
+      const example = homeExamplePrompts[b.dataset.example || ""];
+      const firstInput = $<HTMLTextAreaElement>("first-request");
+      if (firstInput) {
+        firstInput.value = example ? example() : b.dataset.example || "";
+        globalThis.WorkspaceComposer?.update("first-request");
+        firstInput.focus();
+      }
+    };
+  }
+
+  const chatForm = $<HTMLFormElement>("chat-form");
+  if (chatForm) {
+    chatForm.onsubmit = (e) => {
+      e.preventDefault();
+      if (window.WorkspaceRefs?.tryHandleSlashCommand?.()) return;
+      if (window.WorkspaceSteering?.isActive()) {
+        window.WorkspaceSteering.submitFromKeyboard(false);
+        return;
+      }
+      void action($<HTMLButtonElement>("send-message"), () => h.send());
+    };
+  }
+
+  for (const [inputId, formId] of [
+    ["chat-input", "chat-form"],
+    ["first-request", "quick-start"],
+  ] as const) {
+    const inputEl = $<HTMLTextAreaElement>(inputId);
+    const formEl = $<HTMLFormElement>(formId);
+    if (!inputEl || !formEl) continue;
+    inputEl.onkeydown = (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        if (inputId === "chat-input" && window.WorkspaceRefs?.tryHandleSlashCommand?.()) {
+          return;
+        }
+        if (inputId === "chat-input" && window.WorkspaceSteering?.isActive()) {
+          window.WorkspaceSteering.submitFromKeyboard(e.ctrlKey || e.metaKey);
+          return;
+        }
+        const submit = formEl.querySelector<HTMLButtonElement>("button[type=submit]");
+        if (!ws().readonly && submit && !submit.disabled) formEl.requestSubmit(submit);
+      }
+    };
+  }
+
+  const stopAgentBtn = $<HTMLButtonElement>("stop-agent");
+  if (stopAgentBtn) {
+    stopAgentBtn.onclick = () =>
+      action(stopAgentBtn, async () => {
+        const pid = ws().project?.id;
+        if (!pid) return;
+        await api("stop", { project: pid });
+        toast(SimjectureI18n.message("ui.stopping-agent"));
+      });
+  }
+
+  const fileInput = $<HTMLInputElement>("file-input");
+  if (fileInput) {
+    fileInput.onchange = () => {
+      void uploadProjectFiles(fileInput);
+    };
+  }
+}

@@ -102,6 +102,9 @@ docs = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/conjecture_solver"]
+exclude = [
+  "src/conjecture_solver/vendor/cylinder_lbm/docs/figures/**",
+]
 
 [tool.hatch.build.targets.sdist]
 # Worktree builds must not depend on Git-directory detection for local exclusions.
@@ -113,11 +116,15 @@ exclude = [
   "/data/**",
   "/dist/**",
   "/build/**",
-  "/docs/_build/**",
+  "/docs/**",
+  "/frontend/**",
+  "/media/**",
+  "/.github/**",
+  "/packaging/**",
+  "/packages/**",
   # Research archives and figure bundles are distributed through Git and docs.
   "/demos/**",
   "/research/**",
-  "/docs/_static/demos/**",
   "/.coverage*",
   "**/node_modules/**",
   "**/__pycache__/**",

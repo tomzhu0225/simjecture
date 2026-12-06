@@ -19,44 +19,51 @@ def run_js(code):
     assert result.returncode == 0, result.stderr
 
 
-def function_source(name, next_name):
-    source = (STATIC / "workspace.js").read_text()
-    return source[
-        source.index(f"async function {name}(") : source.index(f"async function {next_name}(")
-    ]
+def load_bundle(filename="workspace.js"):
+    """Load a shipped static IIFE bundle in global scope with auto-boot disabled."""
+    bundle_path = json.dumps(str((STATIC / filename).resolve()))
+    return (
+        "globalThis.__SIMJECTURE_TEST_NO_BOOT__ = true;\n"
+        f"require('node:vm').runInThisContext("
+        f"require('node:fs').readFileSync({bundle_path}, 'utf8'), "
+        f"{{ filename: {bundle_path} }});\n"
+    )
 
 
 @pytest.mark.parametrize("change", ["navigation", "typing", "none", "fetch-navigation"])
 def test_send_keeps_original_destination_and_preserves_new_draft(change):
     run_js(
-        """
+        load_bundle("workspace.js")
+        + """
 const assert = require('node:assert/strict');
 const input = {value:'Original message'};
-const $ = () => input;
-const state = {project:{id:'original'}};
+const state = {project:{id:'original'}, projectFetchSeq:0};
 let rendered = 0;
 const calls = [];
-const renderProject = () => rendered++;
-const reloadProjects = async () => {};
 """
         + f"const change = {json.dumps(change)};\n"
         + """
-const saveConversationAgent = async () => {
-  if (change === 'navigation') {state.project = {id:'new'}; input.value = 'New draft';}
-  if (change === 'typing') input.value = 'Next message';
-};
-const api = async (path, payload) => {
-  calls.push([path, payload]);
-  if (path.startsWith('project?')) {
-    if (change === 'fetch-navigation') {state.project = {id:'new'}; input.value = 'New draft';}
-    return {id:'original', updated:true};
-  }
-};
-"""
-        + function_source("send", "assistInstallation")
-        + """
+globalThis.__simjectureTest.configure({
+  state,
+  $: () => input,
+  api: async (path, payload) => {
+    calls.push([path, payload]);
+    if (path.startsWith('project?')) {
+      if (change === 'fetch-navigation') {state.project = {id:'new'}; input.value = 'New draft';}
+      return {id:'original', updated:true};
+    }
+  },
+  hooks: {
+    saveConversationAgent: async () => {
+      if (change === 'navigation') {state.project = {id:'new'}; input.value = 'New draft';}
+      if (change === 'typing') input.value = 'Next message';
+    },
+    renderProject: () => rendered++,
+    reloadProjects: async () => {},
+  },
+});
 (async () => {
- await send();
+ await globalThis.__simjectureTest.send();
  assert.deepEqual(calls[0], ['message', {project:'original', message:'Original message'}]);
  assert.equal(calls[1][0], 'project?id=original');
  const moved = ['navigation','fetch-navigation'].includes(change);
@@ -70,18 +77,19 @@ const api = async (path, payload) => {
 
 def test_failed_send_preserves_draft():
     run_js(
-        """
+        load_bundle("workspace.js")
+        + """
 const assert = require('node:assert/strict');
 const input = {value:'Keep this draft'};
-const $ = () => input;
 const state = {project:{id:'original'}};
-const saveConversationAgent = async () => {};
-const api = async () => {throw Error('Offline');};
-"""
-        + function_source("send", "assistInstallation")
-        + """
+globalThis.__simjectureTest.configure({
+  state,
+  $: () => input,
+  api: async () => {throw Error('Offline');},
+  hooks: { saveConversationAgent: async () => {} },
+});
 (async () => {
- await assert.rejects(send(), /Offline/);
+ await assert.rejects(globalThis.__simjectureTest.send(), /Offline/);
  assert.equal(input.value,'Keep this draft');
 })().catch(e => {console.error(e);process.exitCode=1;});
 """
@@ -90,11 +98,11 @@ const api = async () => {throw Error('Offline');};
 
 def test_send_keeps_references_attached_to_the_original_message():
     run_js(
-        """
+        load_bundle("workspace.js")
+        + """
 const assert = require('node:assert/strict');
 const input = {value:'Original message'};
-const $ = () => input;
-const state = {project:{id:'original'}};
+const state = {project:{id:'original'}, projectFetchSeq:0};
 const original = {id:'first',revision:'v1',chunk:0};
 const next = {id:'second',revision:'v2',chunk:1};
 let references = [original], sent, cleared;
@@ -102,20 +110,23 @@ globalThis.WorkspaceKnowledge = {
   references: project => {assert.equal(project,'original');return references;},
   clear: (project, items) => {cleared={project,items};},
 };
-const saveConversationAgent = async () => {
-  references = [next]; input.value = 'Next message';
-};
-const api = async (path, payload) => {
-  if (path === 'message') {sent=payload; return {};}
-  return {id:'original'};
-};
-const renderProject = () => {};
-const reloadProjects = async () => {};
-"""
-        + function_source("send", "assistInstallation")
-        + """
+globalThis.__simjectureTest.configure({
+  state,
+  $: () => input,
+  api: async (path, payload) => {
+    if (path === 'message') {sent=payload; return {};}
+    return {id:'original'};
+  },
+  hooks: {
+    saveConversationAgent: async () => {
+      references = [next]; input.value = 'Next message';
+    },
+    renderProject: () => {},
+    reloadProjects: async () => {},
+  },
+});
 (async () => {
-  await send();
+  await globalThis.__simjectureTest.send();
   assert.deepEqual(sent, {project:'original',message:'Original message',knowledge_refs:[original]});
   assert.deepEqual(cleared, {project:'original',items:[original]});
   assert.deepEqual(references, [next]);
@@ -156,28 +167,26 @@ assert.equal(document.documentElement.dataset.theme,'dark');
 
 
 def test_connection_failure_replaces_pending_status():
-    source = (STATIC / "workspace.js").read_text()
-    handler = source[
-        source.index('$("settings-form").onsubmit =') : source.index('$("check-machine").onclick =')
-    ]
     run_js(
-        """
+        load_bundle("workspace.js")
+        + """
 const assert = require('node:assert/strict');
 const elements = new Map();
 const $ = id => {
  if(!elements.has(id)) elements.set(id,{value:''});
  return elements.get(id);
 };
-const SimjectureI18n = {text(node, key, params) {node.message = [key, params];}};
+globalThis.SimjectureI18n = {text(node, key, params) {node.message = [key, params];}};
 const state = {};
 let pending;
-const action = (button, fn) => {pending=fn();};
-const api = async () => {throw Error('Connection lost');};
-"""
-        + handler
-        + """
+globalThis.__simjectureTest.configure({
+  state,
+  $,
+  action: (button, fn) => {pending=fn();},
+  api: async () => {throw Error('Connection lost');},
+});
 (async () => {
- $('settings-form').onsubmit({preventDefault(){}});
+ globalThis.__simjectureTest.submitSettingsForm({preventDefault(){}});
  assert.deepEqual($('connection-result').message,['ui.saving-api-connection', undefined]);
  await assert.rejects(pending,/Connection lost/);
  assert.deepEqual($('connection-result').message,
@@ -213,16 +222,13 @@ def test_shared_assets_dialog_names_and_keyboard_entry(name):
 
 
 def test_repeated_action_is_ignored_while_pending():
-    source = (STATIC / "workspace.js").read_text()
-    action = source[source.index("async function action(") : source.index("function md(")]
     run_js(
-        """
+        load_bundle("workspace.js")
+        + """
 const assert = require('node:assert/strict');
 const state = {readonly:false};
-const toast = () => {};
-"""
-        + action
-        + """
+globalThis.__simjectureTest.configure({ state, toast: () => {} });
+const { action } = globalThis.__simjectureTest;
 (async () => {
  const button = {disabled:false};
  let complete, calls = 0;
@@ -276,26 +282,32 @@ def test_new_shared_assets_are_served_with_existing_csp(tmp_path):
 
 @pytest.mark.parametrize("destination", ["newer-project", "home"])
 def test_slow_project_response_does_not_override_newer_navigation(destination):
-    source = (STATIC / "workspace.js").read_text()
-    opening = source[source.index("async function openProject(") : source.index("function mode(")]
     run_js(
-        """
+        load_bundle("workspace.js")
+        + """
 const assert = require('node:assert/strict');
-const window = {StudyNavigation:{selected:()=>null}};
-const state = {project:null,projectRequest:0,mode:'interactive'};
-const $ = () => ({});
+globalThis.window = {StudyNavigation:{selected:()=>null}};
+const state = {project:null,projectRequest:0,projectFetchSeq:0,mode:'interactive'};
 const pending = new Map();
-const api = path => new Promise(resolve=>pending.set(path,resolve));
 let finishAgentWrite;
 const agentWrite = new Promise(resolve => { finishAgentWrite = resolve; });
 let rendered = [];
-const renderProject = () => rendered.push(state.project.id);
-const view = () => {};
-const syncInspectorMode = () => {};
-const renderProjects = () => {};
-const renderAgent = async () => {};
+globalThis.__simjectureTest.configure({
+  state,
+  $: () => ({}),
+  api: path => new Promise(resolve=>pending.set(path,resolve)),
+  hooks: {
+    getAgentWrite: () => agentWrite,
+    renderProject: () => rendered.push(state.project.id),
+    view: () => {},
+    syncInspectorMode: () => {},
+    renderProjects: () => {},
+    renderAgent: async () => {},
+    resetReviewControls: () => {},
+  },
+});
+const { openProject } = globalThis.__simjectureTest;
 """
-        + opening
         + f"const destination = {json.dumps(destination)};\n"
         + """
 (async () => {
@@ -323,11 +335,9 @@ const renderAgent = async () => {};
 
 @pytest.mark.parametrize("interrupt", ["agent", "creation", "none"])
 def test_first_request_respects_navigation_interruptions(interrupt):
-    source = (STATIC / "workspace.js").read_text()
-    start = source.index('$("quick-start").onsubmit =')
-    end = source.index('for (const b of document.querySelectorAll("[data-example]"))', start)
     run_js(
-        """
+        load_bundle("workspace.js")
+        + """
 const assert = require('node:assert/strict');
 const elements = new Map();
 const $ = id => {
@@ -336,28 +346,31 @@ const $ = id => {
 };
 const state = {projectRequest:0};
 let pending, created=0, opened=0, sent=0;
-const action = (button, fn) => {pending=fn();};
-const mode = () => {};
-const reloadProjects = async () => {};
-const openProject = async () => {opened++;return true;};
-const send = async () => {sent++;};
 """
         + f"const interrupt = {json.dumps(interrupt)};\n"
         + """
-const saveConversationAgent = async () => {
- if(interrupt === 'agent') state.projectRequest++;
- return {};
-};
-const api = async () => {
- created++;
- if(interrupt === 'creation') state.projectRequest++;
- return {id:'new'};
-};
-"""
-        + source[start:end]
-        + """
+globalThis.__simjectureTest.configure({
+  state,
+  $,
+  action: (button, fn) => {pending=fn();},
+  api: async () => {
+    created++;
+    if(interrupt === 'creation') state.projectRequest++;
+    return {id:'new'};
+  },
+  hooks: {
+    saveConversationAgent: async () => {
+      if(interrupt === 'agent') state.projectRequest++;
+      return {};
+    },
+    mode: () => {},
+    reloadProjects: async () => {},
+    openProject: async () => {opened++;return true;},
+    send: async () => {sent++;},
+  },
+});
 (async () => {
- $('quick-start').onsubmit({preventDefault(){},submitter:{}});
+ globalThis.__simjectureTest.submitQuickStart({preventDefault(){},submitter:{}});
  await pending;
  assert.equal(created,interrupt === 'agent' ? 0 : 1);
  assert.equal(opened,interrupt === 'none' ? 1 : 0);

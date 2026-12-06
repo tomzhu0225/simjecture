@@ -133,6 +133,9 @@ STATIC_ASSETS = frozenset(
         "i18n.js",
         "markdown.js",
         "styles.css",
+        "tokens.css",
+        "motion.css",
+        "primitives.css",
         "interface.css",
         "account-rail.css",
         "monitor-icon.svg",
@@ -442,9 +445,7 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         }.get(path.suffix, "application/octet-stream")
         cache = (
             "public, max-age=31536000, immutable"
-            if request_path.startswith("/assets/vendor/")
-            and relative.startswith("vendor/")
-            and _VERSIONED_VENDOR_RE.search(relative)
+            if request_path.startswith("/assets/vendor/") and relative.startswith("vendor/")
             else "no-cache"
         )
         body, etag = (
