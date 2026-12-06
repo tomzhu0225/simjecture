@@ -19,6 +19,12 @@ const state = {
   briefDirty: false,
   messageRevision: "",
   studyRevision: "",
+  studyRevisions: {},
+  studyCache: {},
+  studyLiveActive: false,
+  studyRenderedSelection: null,
+  studyRenderedLive: false,
+  studyRenderedStudies: "",
   studyRequest: 0,
   researchAction: null,
   launchKey: null,
@@ -143,12 +149,22 @@ function md(node, text) {
 function view(name) {
   if(hosted && (name === "machines" ||
     (name === "knowledge" && !state.hosting?.permissions?.knowledge))) name="home";
-  if (name !== "project") ++state.projectRequest;
+  if (name !== "project") {
+    ++state.projectRequest;
+    state.studyLiveActive = false;
+    state.studyRevision = "";
+    state.studyRenderedSelection = null;
+    state.studyRenderedStudies = "";
+    window.SimjectureStudyLive?.destroy?.();
+    for (const slotId of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
+      $(slotId)?.replaceChildren?.();
+  }
   const changed = state.view !== name;
   if (changed && window.WorkspaceTour?.open) window.WorkspaceTour.stop();
   if (changed && matchMedia("(max-width: 600px)").matches)
     globalThis.WorkspacePanels?.set("left", true);
   state.view = name;
+  syncInspectorMode();
   $("right-sidebar-toggle").hidden = name !== "project";
   for (const section of document.querySelectorAll(".view"))
     section.hidden = section.id !== `view-${name}`;
@@ -177,23 +193,97 @@ function projectHash(id, options = {}) {
     ? window.StudyNavigation.selected(state.project, state.routeStudy) : null;
   return new URLSearchParams({ project: id, ...(study ? { study } : {}), ...options }).toString();
 }
-function renderStudyNavigation() {
+function syncSelectedStudy() {
   if (!state.project) return;
   state.routeStudy = window.StudyNavigation.selected(state.project, state.routeStudy);
-  const study = state.project.studies.find((item) => item.campaign === state.routeStudy);
-  window.StudyNavigation.render($("study-navigation"), {
-    project: state.project.id,
-    campaign: state.routeStudy,
-    page: state.mode === "autonomous" ? "study" : "conversation",
-    title: study?.question || "",
-  });
-  // The Interactive / Autonomous switch already covers these peers in chat.
-  $("study-navigation").hidden = state.mode === "interactive" || !state.routeStudy;
-  for (const card of $("study-runs").querySelectorAll(".study-card")) {
+  const runs = $("study-runs");
+  if (!runs) return;
+  for (const card of runs.querySelectorAll(".study-card")) {
     const selected = card.id === `study-${state.routeStudy}`;
     card.classList.toggle("selected-study", selected);
     const marker = card.querySelector(".study-selection");
     if (marker) SimjectureI18n.bindText(marker, () => selected ? SimjectureI18n.t("ui.selected-study") : SimjectureI18n.t("ui.select-study"));
+  }
+}
+function syncInspectorMode() {
+  const studyModeActive =
+    state.view === "project" &&
+    state.mode === "autonomous" &&
+    Boolean(state.project?.studies?.length);
+  const inspector = $("research-inspector");
+  const wasStudy = inspector?.dataset?.inspectorMode === "study";
+  if (inspector) inspector.dataset.inspectorMode = studyModeActive ? "study" : "interactive";
+  const tabs = $("inspector-tabs");
+  if (tabs) tabs.hidden = false;
+  for (const id of [
+    "study-inspector-tab",
+    "study-inspector-panel",
+    "study-swarm-slot",
+    "study-simulations-slot",
+  ]) {
+    const slot = $(id);
+    if (slot) slot.hidden = !studyModeActive;
+  }
+  if (tabs) {
+    const activeTab = tabs.active || tabs.getAttribute?.("active");
+    if (!wasStudy && studyModeActive) {
+      if (activeTab !== "side-chat") {
+        tabs.active = "study";
+        tabs.setAttribute?.("active", "study");
+      }
+    } else if (!studyModeActive) {
+      if (activeTab === "study") {
+        tabs.active = "files";
+        tabs.setAttribute?.("active", "files");
+      }
+    }
+  }
+  const selectedCampaign = studyModeActive
+    ? (typeof window !== "undefined" &&
+        window.StudyNavigation?.selected?.(state.project, state.routeStudy)) ||
+      state.routeStudy ||
+      state.project?.studies?.at?.(-1)?.campaign ||
+      null
+    : null;
+  const studyData = selectedCampaign ? state.studyCache?.[selectedCampaign] : null;
+  const isHosted = typeof hosted !== "undefined" && hosted;
+  const swarmBadge = $("swarm-count");
+  if (swarmBadge) {
+    if (studyModeActive) {
+      const counts = isHosted ? null : studyData?.live?.swarm?.counts;
+      const total = Number(counts?.total || 0);
+      const active = Number(counts?.active || 0);
+      SimjectureI18n.content(swarmBadge, total ? String(total) : "");
+      swarmBadge.classList.toggle("is-active", active > 0);
+      swarmBadge.dataset.count = String(total);
+    } else {
+      const swarms = state.project?.swarms || [];
+      const activeWorkers = swarms.reduce((acc, s) => acc + (s.counts?.active || 0), 0);
+      const totalWorkers = swarms.reduce((acc, s) => acc + (s.counts?.total || 0), 0);
+      SimjectureI18n.content(
+        swarmBadge,
+        activeWorkers
+          ? SimjectureI18n.message("workspace.subagents.activeCount", { count: activeWorkers })
+          : String(totalWorkers),
+      );
+      swarmBadge.classList.toggle("is-active", activeWorkers > 0);
+      swarmBadge.dataset.count = String(totalWorkers);
+    }
+  }
+  const simBadge = $("simulation-count");
+  if (simBadge) {
+    if (studyModeActive) {
+      const experiments = studyData?.live?.experiments || studyData?.report?.experiments || [];
+      const count = experiments.length;
+      SimjectureI18n.content(simBadge, count ? String(count) : "");
+      simBadge.dataset.count = String(count);
+    } else {
+      const simulations = (state.project?.simulations || []).filter(
+        (j) => !j?.swarm_id && j?.kind !== "command",
+      );
+      SimjectureI18n.content(simBadge, String(simulations.length));
+      simBadge.dataset.count = String(simulations.length);
+    }
   }
 }
 function projectLink(id, options = {}) {
@@ -220,7 +310,14 @@ async function followRoute({ reveal = true } = {}) {
         if (!(await openProject(id))) return;
       } else view("project");
       state.routeStudy = window.StudyNavigation.selected(state.project, params.get("study"));
-      mode(params.get("view") === "autonomous" ? "autonomous" : "interactive");
+      const requestedView = params.get("view");
+      const autoStudy = Boolean(
+        !requestedView &&
+        state.project.cli_attached &&
+        (!state.project.messages || !state.project.messages.length) &&
+        state.project.studies?.length
+      );
+      mode(requestedView === "autonomous" || requestedView === "study" || autoStudy ? "autonomous" : "interactive");
       if (location.hash !== initial) return;
       if (state.routeStudy && params.get("study") !== state.routeStudy) {
         params.set("study", state.routeStudy);
@@ -502,6 +599,7 @@ function renderProjects() {
     }
     const button = el("button", undefined, "project-link");
     SimjectureI18n.content(button, project.name);
+    if (project.cli_attached) button.dataset.cliAttached = "true";
     SimjectureI18n.attribute(button, "title", () => project.name);
     button.classList.toggle("selected", project.id === state.project?.id);
     if (project.id === state.project?.id) button.setAttribute("aria-current", "page");
@@ -528,6 +626,16 @@ async function openProject(id) {
   if (request !== state.projectRequest) return false;
   $("agent-switch-warning").hidden = true;
   const sameProject = state.project?.id === id;
+  if (!sameProject) {
+    window.SimjectureStudyLive?.destroy?.();
+    for (const slotId of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
+      $(slotId)?.replaceChildren?.();
+    state.studyRevisions = {};
+    state.studyCache = {};
+    state.studyLiveActive = false;
+    state.studyRenderedSelection = null;
+    state.studyRenderedStudies = "";
+  }
   state.project = project;
   globalThis.WorkspaceProjects?.setSelected(project.collection);
   state.routeStudy = window.StudyNavigation.selected(project, sameProject ? state.routeStudy : null);
@@ -535,9 +643,19 @@ async function openProject(id) {
   state.messageRevision = "";
   state.studyRevision = "";
   state.launchKey = null;
+  const openCliStudy = Boolean(
+    !sameProject &&
+    !state.routing &&
+    project.cli_attached &&
+    (!project.messages || !project.messages.length) &&
+    project.studies?.length
+  );
+  if (openCliStudy) state.mode = "autonomous";
   renderProject(true);
   globalThis.WorkspaceKnowledge?.renderComposer();
   view("project");
+  if (openCliStudy) mode("autonomous");
+  syncInspectorMode();
   renderProjects();
   await renderAgent();
   if (request !== state.projectRequest || state.project?.id !== id) return false;
@@ -555,9 +673,27 @@ async function refreshProject(id = state.project?.id) {
 }
 function mode(name) {
   state.mode = name;
-  renderStudyNavigation();
+  if (name !== "autonomous") {
+    state.studyLiveActive = false;
+    state.studyRevision = "";
+    state.studyRenderedSelection = null;
+    state.studyRenderedStudies = "";
+    window.SimjectureStudyLive?.destroy?.();
+    for (const slotId of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
+      $(slotId)?.replaceChildren?.();
+  }
+  syncSelectedStudy();
+  syncInspectorMode();
   $("interactive-panel").hidden = name !== "interactive";
   $("autonomous-panel").hidden = name !== "autonomous";
+  const newStudyBtn = $("new-study");
+  if (newStudyBtn) {
+    const p = state.project;
+    const pendingBrief = Boolean(p?.brief && !p?.brief_launched);
+    const preparing = Boolean(!pendingBrief && !p?.brief_launched);
+    newStudyBtn.hidden =
+      name !== "autonomous" || !p?.studies?.length || preparing || pendingBrief;
+  }
   $("interactive-mode").classList.toggle("selected", name === "interactive");
   $("autonomous-mode").classList.toggle("selected", name === "autonomous");
   $("interactive-mode").setAttribute("aria-pressed", String(name === "interactive"));
@@ -595,7 +731,7 @@ function renderProject(force = false) {
   renderMachineSelection();
   renderAgentSwitchWarning();
   SimjectureI18n.content($("project-title"), p.name);
-  renderStudyNavigation();
+  syncSelectedStudy();
   SimjectureI18n.bindText($("agent-label"), () => p.agent ? `${p.agent.backend} / ${(p.agent.model || SimjectureI18n.t("ui.choose-model"))}` : SimjectureI18n.t("ui.choose-an-agent"));
   $("send-message").disabled = p.running || state.readonly;
   $("stop-agent").hidden = !p.running;
@@ -608,8 +744,13 @@ function renderProject(force = false) {
   $("study-preparation").hidden = !preparing;
   $("prepared-brief").hidden = !pendingBrief;
   $("brief-editor").hidden = !pendingBrief;
-  $("new-study").hidden = !p.studies.length || preparing || !!pendingBrief;
+  $("new-study").hidden =
+    state.mode !== "autonomous" || !p.studies.length || preparing || !!pendingBrief;
   $("new-study").disabled = p.running || state.readonly;
+  $("autonomous-panel")?.classList.toggle(
+    "has-live-study",
+    Boolean(p.studies?.length) && $("study-preparation").hidden && $("prepared-brief").hidden,
+  );
   $("continuation-chat-context").hidden = !p.continuation_draft;
   if (p.continuation_draft) $("continuation-parent-link").href = `/monitor?campaign=${encodeURIComponent(p.continuation_draft.campaign)}`;
   $("continuation-chat").disabled = p.running || state.readonly;
@@ -655,6 +796,7 @@ function renderProject(force = false) {
   window.WorkspaceSteering?.render(p);
   window.WorkspaceSwarm?.render(p);
   window.WorkspaceWriting?.onProjectRender?.(p);
+  syncInspectorMode();
   const revision = JSON.stringify([
     p.messages,
     p.files,
@@ -1981,43 +2123,294 @@ async function saveBrief() {
   state.launchKey = null;
   renderProject();
 }
-async function renderStudies() {
+function formatStudyTimestamp(value) {
+  if (value == null || value === "") return "";
+  const ms = typeof value === "number" ? (value > 1e12 ? value : value * 1000) : Date.parse(value);
+  if (!Number.isFinite(ms)) return "";
+  return new Date(ms).toLocaleString(SimjectureI18n.getLanguage());
+}
+function renderStudyMarkdown(textOrNode, maybeText) {
+  const isNode = Boolean(textOrNode && typeof textOrNode === "object" && textOrNode.nodeType != null);
+  const host = isNode ? textOrNode : document.createElement("div");
+  const text = isNode ? maybeText : textOrNode;
+  if (window.WorkspaceRich?.render) md(host, text);
+  else if (window.SimjectureMarkdown?.render) window.SimjectureMarkdown.render(host, String(text || ""));
+  else host.textContent = String(text || "");
+  return host;
+}
+function buildStudyLiveContext({ study, studies, data, projectId, isSelected, openDetails }) {
+  return {
+    study,
+    studies,
+    data,
+    project: state.project,
+    selected: isSelected,
+    readonly: state.readonly,
+    hosted,
+    api,
+    toast,
+    action,
+    onRefresh: async () => {
+      state.studyRevision = "";
+      if (state.studyRevisions) delete state.studyRevisions[study.campaign];
+      if (state.project?.id === projectId && state.mode === "autonomous") {
+        await renderStudies({ background: false });
+      }
+    },
+    onSelectStudy: (campaign) => {
+      if (!campaign || !state.project || state.project.id !== projectId) return;
+      state.routeStudy = window.StudyNavigation.selected(state.project, campaign);
+      syncSelectedStudy();
+      const nextHash = `#${projectHash(projectId, { view: state.mode })}`;
+      if (!state.routing && state.view === "project" && location.hash !== nextHash) {
+        location.hash = nextHash;
+      }
+      if (state.mode === "autonomous") {
+        state.studyRevision = "";
+        renderStudies({ background: false }).catch((e) => toast(e.message, true));
+      }
+    },
+    onOpenInspector: () => window.WorkspacePanels?.set?.("right", false),
+    onOpenResearchAction: (kind, targetStudy) => {
+      const campaign = targetStudy?.campaign || study.campaign;
+      const actionKind = kind === "guidance" || kind === "steer" ? "steer" : "continue";
+      return openResearchAction(campaign, actionKind);
+    },
+    onContinueFromChat: (campaign, guidance) =>
+      continueStudyFromChat(campaign || study.campaign, guidance),
+    onExplain: (button, targetStudy) =>
+      action(button, async () => {
+        const campaign = targetStudy?.campaign || study.campaign;
+        await api("explain-study", { project: projectId, campaign });
+        mode("interactive");
+        toast(SimjectureI18n.message("ui.report-queued-for-your-interactive-agent"));
+      }),
+    renderBudget: (targetEl, targetStudy, targetData) => {
+      const campaign = targetStudy?.campaign || study.campaign;
+      window.StudyBudget.render(targetEl, {
+        campaign,
+        budget: targetData?.live?.budget_control,
+        readonly: state.readonly,
+        submit: (payload) => api("extend-study", payload),
+        submitLimits: hosted ? undefined : (payload) => api("study-limits", payload),
+        onLimitsSaved: async () => {
+          toast(SimjectureI18n.message("ui.run-settings-saved-new-worker-and-review-calls-will-use-them"));
+          state.studyRevision = "";
+          if (state.studyRevisions) delete state.studyRevisions[campaign];
+          if (state.project?.id === projectId) await renderStudies({ background: false });
+        },
+        onSaved: async () => {
+          toast(SimjectureI18n.message("ui.study-time-extended-the-director-will-update-its-plan"));
+          state.studyRevision = "";
+          if (state.studyRevisions) delete state.studyRevisions[campaign];
+          if (state.project?.id === projectId) await renderStudies({ background: false });
+        },
+      });
+      const budgetHistory = targetEl.querySelector("details[data-budget-history]");
+      if (budgetHistory && openDetails.has(budgetHistory.dataset.key)) budgetHistory.open = true;
+    },
+    evidenceHref: window.StudyNavigation.evidence(study.campaign),
+    projectHref: projectLink(projectId, {
+      view: "interactive",
+      study: study.campaign,
+      ...(study.report_turn ? { turn: study.report_turn } : {}),
+    }),
+    formatBytes: bytes,
+    renderMarkdown: renderStudyMarkdown,
+  };
+}
+async function renderStudies({ background = false } = {}) {
   if (!state.project || state.mode !== "autonomous") return;
   const projectId = state.project.id;
   const request = ++state.studyRequest;
-  const studies = state.project.studies;
+  const studies = state.project.studies || [];
+  if (!studies.length) {
+    state.studyLiveActive = false;
+    state.studyRevision = "";
+    state.studyRenderedSelection = null;
+    state.studyRenderedLive = false;
+    state.studyRenderedStudies = "";
+    if (typeof window !== "undefined") window.SimjectureStudyLive?.destroy?.();
+    $("study-runs")?.replaceChildren();
+    for (const slotId of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
+      $(slotId)?.replaceChildren?.();
+    $("autonomous-panel")?.classList.remove("has-live-study");
+    syncSelectedStudy();
+    syncInspectorMode();
+    return;
+  }
+  const hasLiveConsole = typeof window !== "undefined" && Boolean(window.SimjectureStudyLive?.render);
+  const requestedCampaign =
+    (typeof window !== "undefined" && window.StudyNavigation?.selected?.(state.project, state.routeStudy)) ||
+    state.routeStudy ||
+    studies.at(-1)?.campaign ||
+    null;
+  const targetStudy = studies.find((item) => item.campaign === requestedCampaign) || studies.at(-1);
+  const fetchStudies = hasLiveConsole && targetStudy ? [targetStudy] : studies;
+  const studyRevisions = state.studyRevisions || {};
+  const studyCache = state.studyCache || {};
   const responses = await Promise.all(
-    studies.map(async (study) => {
+    fetchStudies.map(async (study) => {
       try {
-        return { study, data: await api(`study?id=${study.campaign}`) };
+        const since = background && studyCache[study.campaign] ? studyRevisions[study.campaign] : null;
+        const query = since
+          ? `study?id=${encodeURIComponent(study.campaign)}&since=${encodeURIComponent(since)}`
+          : `study?id=${encodeURIComponent(study.campaign)}`;
+        const fetched = await api(query);
+        if (fetched?.unchanged === true && studyCache[study.campaign]) {
+          return { study, data: studyCache[study.campaign], unchanged: true };
+        }
+        return { study, data: fetched, unchanged: false };
       } catch (error) {
         return { study, error: error.message };
       }
     }),
   );
   if (request !== state.studyRequest || state.project?.id !== projectId || state.mode !== "autonomous") return;
-  renderStudyNavigation();
-  const rev = JSON.stringify(responses);
-  if (rev === state.studyRevision) return;
-  const openDetails = new Set(
-    [...$("study-runs").querySelectorAll("details[open]")].map(
-      (x) => x.dataset.key,
+  state.studyRevisions ||= {};
+  state.studyCache ||= {};
+  let anyChanged = false;
+  for (const entry of responses) {
+    if (entry.error) { anyChanged = true; continue; }
+    if (!entry.unchanged) {
+      anyChanged = true;
+      state.studyCache[entry.study.campaign] = entry.data;
+    }
+    if (entry.data?.revision) state.studyRevisions[entry.study.campaign] = entry.data.revision;
+  }
+  syncSelectedStudy();
+  syncInspectorMode();
+  $("autonomous-panel")?.classList.toggle(
+    "has-live-study",
+    Boolean(studies.length) && $("study-preparation").hidden && $("prepared-brief").hidden,
+  );
+  const selectedCampaign =
+    studies.some((item) => item.campaign === state.routeStudy)
+      ? state.routeStudy
+      : (studies.at(-1)?.campaign || null);
+  const selectedEntry = responses.find((entry) => entry.study.campaign === selectedCampaign) || responses[0];
+  const selectedStatus = selectedEntry?.data?.live?.status || selectedEntry?.data?.snapshot?.snapshot?.phase || selectedEntry?.data?.report?.status || "";
+  state.studyLiveActive = Boolean(
+    selectedEntry && !selectedEntry.error && (
+      ["running", "starting", "initializing", "pausing", "stopping"].includes(selectedStatus) ||
+      selectedEntry.data?.live?.now?.active === true
     ),
   );
-  $("study-runs").replaceChildren();
-  for (const { study, data, error } of responses.reverse()) {
-    const card = el("article", undefined, "study-card");
-    card.id = `study-${study.campaign}`;
-    card.classList.toggle("selected-study", study.campaign === state.routeStudy);
+  const studiesSignature = JSON.stringify(studies);
+  if (background && !anyChanged && state.studyRevision &&
+      state.studyRenderedSelection === selectedCampaign &&
+      state.studyRenderedLive === hasLiveConsole &&
+      state.studyRenderedStudies === studiesSignature) {
+    return;
+  }
+  const normalized = responses.map(({ study, data, error }) => ({ study, data, error }));
+  const rev = JSON.stringify([selectedCampaign, hasLiveConsole, studiesSignature, normalized]);
+  if (rev === state.studyRevision) return;
+  const container = $("study-runs");
+  const studySlot = $("study-tab-slot");
+  const swarmSlot = $("study-swarm-slot");
+  const simulationsSlot = $("study-simulations-slot");
+  const studySlotNodes = [studySlot, swarmSlot, simulationsSlot].filter(Boolean);
+  const rightSlots = {
+    study: studySlot,
+    swarm: swarmSlot,
+    simulations: simulationsSlot,
+    selectTab(tabName) {
+      window.WorkspacePanels?.set?.("right", false);
+      const tabs = $("inspector-tabs");
+      if (tabs && tabName) {
+        tabs.active = tabName;
+        tabs.setAttribute?.("active", tabName);
+      }
+    },
+  };
+  const openDetails = new Set(
+    [
+      ...container.querySelectorAll("details[open]"),
+      ...studySlotNodes.flatMap((slot) => [...slot.querySelectorAll("details[open]")]),
+    ].map((x) => x.dataset.key),
+  );
+  if (hasLiveConsole && selectedEntry) {
+    const { study, data, error } = selectedEntry;
+    const cardId = `study-${study.campaign}`;
+    const existingCard = [...container.children].find((node) => node.id === cardId) || null;
+    const card = existingCard || el("article");
+    card.id = cardId;
+    card.className = "study-card selected-study";
+    for (const node of [...container.children]) {
+      if (node !== card) {
+        if (node.dataset?.liveMounted === "true") window.SimjectureStudyLive?.destroy?.(node);
+        node.remove();
+      }
+    }
+    if (card.parentNode !== container) container.append(card);
+    if (error) {
+      if (card.dataset.liveMounted === "true") {
+        window.SimjectureStudyLive?.destroy?.(card);
+        delete card.dataset.liveMounted;
+      }
+      for (const slot of studySlotNodes) slot.replaceChildren();
+      const heading = el("h3");
+      const selectedLink = el("a", study.question);
+      selectedLink.href = projectLink(projectId, { view: "autonomous", study: study.campaign });
+      heading.append(selectedLink);
+      card.replaceChildren(heading, el("p", error, "error-text"));
+    } else {
+      if (card.dataset.liveMounted !== "true" && !card.querySelector(".study-live-center")) {
+        card.replaceChildren();
+      }
+      window.SimjectureStudyLive.render(
+        card,
+        rightSlots,
+        buildStudyLiveContext({ study, studies, data, projectId, isSelected: true, openDetails }),
+      );
+      card.dataset.liveMounted = "true";
+    }
+    state.studyRevision = rev;
+    state.studyRenderedSelection = selectedCampaign;
+    state.studyRenderedLive = hasLiveConsole;
+    state.studyRenderedStudies = studiesSignature;
+    return;
+  }
+  const existingCards = new Map([...container.children].map((node) => [node.id, node]));
+  const ordered = [...responses].reverse();
+  const desiredCards = ordered.map(({ study, data, error }) => {
+    const cardId = `study-${study.campaign}`;
+    const isSelected = study.campaign === selectedCampaign || ordered.length === 1;
+    const card = existingCards.get(cardId) || el("article");
+    card.id = cardId;
+    card.className = isSelected ? "study-card selected-study" : "study-card";
+    return { card, isSelected, study, data, error };
+  });
+  let cursor = container.firstChild;
+  for (const item of desiredCards) {
+    if (item.card !== cursor) container.insertBefore(item.card, cursor);
+    cursor = item.card.nextSibling;
+  }
+  while (cursor) {
+    const next = cursor.nextSibling;
+    if (cursor.dataset?.liveMounted === "true") window.SimjectureStudyLive?.destroy?.(cursor);
+    cursor.remove();
+    cursor = next;
+  }
+  for (const { card, isSelected, study, data, error } of desiredCards) {
+    if (error) {
+      if (card.dataset.liveMounted === "true") {
+        window.SimjectureStudyLive?.destroy?.(card);
+        delete card.dataset.liveMounted;
+      }
+      const heading = el("h3");
+      const selectedLink = el("a", study.question);
+      selectedLink.href = projectLink(projectId, { view: "autonomous", study: study.campaign });
+      heading.append(selectedLink);
+      card.replaceChildren(heading, el("p", error, "error-text"));
+      continue;
+    }
+    card.replaceChildren();
     const heading = el("h3");
     const selectedLink = el("a", study.question);
     selectedLink.href = projectLink(projectId, { view: "autonomous", study: study.campaign });
     heading.append(selectedLink);
-    if (error) {
-      card.append(heading, el("p", error, "error-text"));
-      $("study-runs").append(card);
-      continue;
-    }
     const snap = data.snapshot,
       report = data.report || {},
       raw = snap.snapshot || {};
@@ -2303,9 +2696,11 @@ async function renderStudies() {
     files.append(all);
     findings.append(files);
     card.append(findings);
-    $("study-runs").append(card);
   }
   state.studyRevision = rev;
+  state.studyRenderedSelection = selectedCampaign;
+  state.studyRenderedLive = hasLiveConsole;
+  state.studyRenderedStudies = studiesSignature;
 }
 async function boot() {
   await SimjectureI18n.ready;
@@ -2838,8 +3233,16 @@ narrow.addEventListener("change", sizeInspector);
 sizeInspector();
 let polling = false,
   ticks = 0, organizationTicks = 0;
-setInterval(async () => {
-  if (polling || !state.token) return;
+function workspacePollIntervalMs() {
+  return state.view === "project" && state.mode === "autonomous" && state.studyLiveActive
+    ? 1500
+    : 2000;
+}
+async function pollWorkspaceTick() {
+  if (polling || !state.token) {
+    setTimeout(pollWorkspaceTick, workspacePollIntervalMs());
+    return;
+  }
   polling = true;
   try {
     if (!hosted && ++organizationTicks % 5 === 0 && !globalThis.WorkspaceProjects?.isInteracting?.())
@@ -2860,7 +3263,7 @@ setInterval(async () => {
         }
         globalThis.WorkspaceProjects?.render();
         globalThis.WorkspaceKnowledge?.renderComposer();
-        if (state.mode === "autonomous") await renderStudies();
+        if (state.mode === "autonomous") await renderStudies({ background: true });
       }
     }
     // Running setups are followed from every page; the full catalogue scan is slower.
@@ -2876,8 +3279,10 @@ setInterval(async () => {
     );
   } finally {
     polling = false;
+    setTimeout(pollWorkspaceTick, workspacePollIntervalMs());
   }
-}, 2000);
+}
+setTimeout(pollWorkspaceTick, 2000);
 boot().then(async () => {
   window.WorkspaceTour?.maybeStart();
   if(!hosted)await refreshMachines();
@@ -2933,6 +3338,59 @@ $("theme-toggle").onclick = () => {
 };
 window.addEventListener("workspace-theme", updateThemeToggle);
 updateThemeToggle();
+
+async function continueStudyFromChat(campaign, guidance) {
+  if (state.readonly) throw Error(SimjectureI18n.t("ui.this-workspace-is-read-only"));
+  const projectId = state.project?.id;
+  const cleanGuidance = String(guidance || "").trim();
+  if (!campaign || !projectId || !cleanGuidance) {
+    throw Error(SimjectureI18n.t("ui.what-should-the-next-phase-investigate"));
+  }
+  const cached = state.studyCache?.[campaign];
+  const studyRec = (state.project?.studies || []).find((s) => s.campaign === campaign);
+  const totalSeconds = Number(cached?.live?.budget_control?.total_seconds);
+  const studyHours = Number(studyRec?.hours);
+  const briefHours = Number(state.project?.brief?.hours);
+  const rawHours =
+    (Number.isFinite(totalSeconds) && totalSeconds > 0 ? totalSeconds / 3600 : null) ??
+    (Number.isFinite(studyHours) && studyHours > 0 ? studyHours : null) ??
+    (Number.isFinite(briefHours) && briefHours > 0 ? briefHours : null) ??
+    1;
+  const hours = Math.min(168, Math.max(0.01, Number(rawHours.toFixed(2))));
+  const result = await api("prepare-continuation", {
+    campaign,
+    project: projectId,
+    approach: "direct",
+    guidance: cleanGuidance,
+    hours,
+    files: [],
+  });
+  await reloadProjects();
+  if (!(await openProject(result.project))) return result;
+  state.routeStudy = window.StudyNavigation.selected(state.project, campaign);
+  mode(result.view || "autonomous");
+  const prepared = $("prepared-brief");
+  if (prepared && !prepared.hidden) {
+    prepared.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  toast(
+    SimjectureI18n.live(() =>
+      result.preparation_error ||
+      SimjectureI18n.known(
+        "ui.continuation-preparing-response",
+        SimjectureI18n.known(
+          "ui.continuation-parent-response",
+          SimjectureI18n.known(
+            "ui.continuation-draft-response",
+            result.message || SimjectureI18n.t("ui.continuation-draft-response"),
+          ),
+        ),
+      ),
+    ),
+    !!result.preparation_error,
+  );
+  return result;
+}
 
 // Shared entry point from a study card or a directly opened CLI study monitor.
 async function openResearchAction(campaign, kind) {

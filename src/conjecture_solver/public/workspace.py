@@ -697,6 +697,8 @@ class HostedWorkspace:
             return {"swarms": []}
         if name == "study":
             return self.study(identifier, owner)
+        if name == "study-experiment":
+            return self.study_experiment(identifier, query.get("experiment", ""), owner)
         raise PermissionError("This action is not available in hosted workspaces.")
 
     def post(self, name, values, owner, space="personal"):
@@ -998,6 +1000,12 @@ class HostedWorkspace:
     def study(self, identifier, owner):
         import time
 
+        from ..study_status import (
+            build_live_experiments,
+            build_live_now,
+            build_live_timeline,
+        )
+
         j = self.require_job(identifier, owner)
         service = self.service(j)
         snapshot = self.projection(j) or {"snapshot": {}, "executions": [], "artifacts": []}
@@ -1006,6 +1014,41 @@ class HostedWorkspace:
             "can_resume": False,
             "can_cancel": j["status"] not in TERMINAL,
         }
+        if service:
+            live_experiments = build_live_experiments(service.root)
+            live_timeline = build_live_timeline(
+                service.root,
+                experiments=live_experiments,
+                swarm=None,
+                swarm_imports=[],
+                steering_records=[],
+            )
+        else:
+            live_experiments = []
+            live_timeline = []
+        usage_details = (
+            (snapshot.get("engine") or {}).get("usage_details")
+            if isinstance(snapshot.get("engine"), dict)
+            else None
+        ) or {
+            "by_role": {},
+            "requests": 0,
+            "cost_status": "unavailable",
+            "cost_note": "Token counts only; check your provider for billing.",
+        }
+        live = {
+            "status": j["status"],
+            "mode": "hosted",
+            "usage": j["usage"],
+            "usage_details": usage_details,
+            "remaining": max(0, j["deadline"] - time.time()) if j["deadline"] else None,
+            "activity": j["summary"][:300],
+            "swarm": None,
+            "swarm_policy": {"enabled": False, "max_workers": None},
+            "experiments": live_experiments,
+            "timeline": live_timeline,
+        }
+        live["now"] = build_live_now(live, experiments=live_experiments, steering_records=[])
         return {
             "snapshot": snapshot,
             "report": {
@@ -1013,15 +1056,22 @@ class HostedWorkspace:
                 "experiments": service._all("experiments") if service else [],
                 "reviews": service._all("reviews") if service else [],
             },
-            "live": {
-                "status": j["status"],
-                "mode": "hosted",
-                "usage": j["usage"],
-                "remaining": max(0, j["deadline"] - time.time()) if j["deadline"] else None,
-                "activity": j["summary"][:300],
-            },
+            "live": live,
+            "steering": {"messages": [], "queued_count": 0},
             "results": j["summary"],
         }
+
+    def study_experiment(self, identifier, experiment_id, owner):
+        from ..study_status import read_study_experiment
+
+        j = self.require_job(identifier, owner)
+        service = self.service(j)
+        if not service:
+            raise LookupError("Experiment not found")
+        try:
+            return read_study_experiment(service.root, experiment_id)
+        except FileNotFoundError as error:
+            raise LookupError("Experiment not found") from error
 
     def artifact(self, identifier, relative, owner):
         j = self.require_job(identifier, owner)

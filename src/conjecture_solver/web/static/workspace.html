@@ -25,6 +25,7 @@
     <link rel="stylesheet" href="/assets/workspace-files.css" />
     <link rel="stylesheet" href="/assets/workspace-steering.css" />
     <link rel="stylesheet" href="/assets/workspace-swarm.css" />
+    <link rel="stylesheet" href="/assets/workspace-study-live.css" />
     <link rel="stylesheet" href="/assets/workspace-refresh.css" />
     <link rel="stylesheet" href="/assets/workspace-writing.css" />
     <link rel="stylesheet" href="/assets/workspace-refs.css" />
@@ -51,6 +52,7 @@
     <script src="/assets/workspace-plugins.js" defer></script>
     <script src="/assets/workspace-writing.js" defer></script>
     <script src="/assets/workspace-refs.js" defer></script>
+    <script src="/assets/workspace-study-live.js" defer></script>
     <script src="/assets/workspace.js" defer></script>
   </head>
   <body class="has-account-rail">
@@ -568,7 +570,6 @@
               </details>
             </div>
           </div>
-          <nav id="study-navigation" class="study-navigation" aria-label="Research navigation" data-i18n-aria-label="ui.research-navigation"></nav>
           <div id="continuation-chat-context" class="continuation-chat-context" hidden>
             <a id="continuation-parent-link" data-i18n="ui.continuing-an-earlier-investigation">Continuing an earlier investigation ↗</a>
             <span data-i18n="workspace.continuationHelp">Talk through the next step in chat; your agent then drafts its brief.</span>
@@ -712,9 +713,6 @@
                     <p class="eyebrow" data-i18n="ui.autonomous-study">AUTONOMOUS STUDY</p>
                     <p id="study-stage" role="status"></p>
                   </div>
-                  <button id="new-study" class="secondary" type="button" hidden data-i18n="ui.prepare-another-study">
-                    Prepare another study
-                  </button>
                 </div>
                 <div id="study-runs"></div>
                 <div id="study-preparation" class="panel study-preparation">
@@ -907,6 +905,7 @@
                 >⇔</button>
               </div>
               <wa-tab-group id="inspector-tabs" active="files" without-scroll-controls>
+                <wa-tab slot="nav" id="study-inspector-tab" panel="study" hidden data-i18n="workspace.studyLive.inspectorHeading">Study</wa-tab>
                 <wa-tab panel="files" data-i18n="ui.files">Files</wa-tab>
                 <wa-tab id="side-chat-tab" panel="side-chat" hidden disabled
                   ><span data-i18n="workspace.btw.tab">Side chat</span>
@@ -926,6 +925,12 @@
                   ><span data-i18n="ui.commands">Commands</span>
                   <span id="command-count" class="count-badge" data-count="0">0</span></wa-tab
                 >
+                <wa-tab-panel name="study" id="study-inspector-panel" hidden>
+                  <div id="study-tab-slot" class="study-right-slot"></div>
+                  <div class="study-panel-footer">
+                    <button id="new-study" class="secondary study-panel-new-btn" type="button" hidden data-i18n="ui.prepare-another-study">Prepare another study</button>
+                  </div>
+                </wa-tab-panel>
                 <wa-tab-panel name="files" active>
                   <div class="files-panel-shell">
                     <span id="file-count" hidden>0</span>
@@ -972,6 +977,7 @@
                     </div>
                   </div>
                   <div id="swarm-detail" hidden></div>
+                  <div id="study-swarm-slot" class="study-right-slot" hidden></div>
                 </wa-tab-panel>
                 <wa-tab-panel name="simulations">
                   <div id="simulation-list" role="region" aria-label="Simulation history" tabindex="0" data-i18n-aria-label="ui.simulation-history"></div>
@@ -985,6 +991,7 @@
                       </p>
                     </div>
                   </div>
+                  <div id="study-simulations-slot" class="study-right-slot" hidden></div>
                 </wa-tab-panel>
                 <wa-tab-panel name="commands">
                   <div id="command-list" role="region" aria-label="Command history" tabindex="0" data-i18n-aria-label="ui.command-history"></div>

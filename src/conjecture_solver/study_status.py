@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import shlex
 import sys
 import threading
 import time
 from collections import Counter
+from contextlib import suppress
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+MAX_STUDY_EXPERIMENT_CONSOLE_BYTES = 64 * 1024
+_EXPERIMENT_ID_RE = re.compile(r"[\w.-]{1,120}")
 
 
 def read(path):
@@ -18,6 +25,843 @@ def read(path):
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _read_non_symlink_json(path: Path) -> dict[str, Any] | None:
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _timestamp_seconds(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if math.isfinite(value) else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            return datetime.fromisoformat(stripped.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _timestamp_iso(value: Any) -> str | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        if not math.isfinite(value):
+            return None
+        dt = datetime.fromtimestamp(float(value), UTC)
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped or None
+    return None
+
+
+def _timestamp_sort_key(value: Any) -> tuple[float, str]:
+    seconds = _timestamp_seconds(value)
+    return (seconds if seconds is not None else -1.0, str(_timestamp_iso(value) or ""))
+
+
+def _valid_experiment_id(experiment_id: Any) -> bool:
+    return (
+        isinstance(experiment_id, str)
+        and bool(_EXPERIMENT_ID_RE.fullmatch(experiment_id))
+        and ".." not in experiment_id
+        and experiment_id not in {".", ".."}
+    )
+
+
+def _format_experiment_command(record: dict[str, Any]) -> str:
+    direct = record.get("command")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()[:280]
+    binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
+    cap = binding.get("capability")
+    src = binding.get("source")
+    raw_args = binding.get("args")
+    args = (
+        [str(item) for item in raw_args if item is not None]
+        if isinstance(raw_args, list)
+        else []
+    )
+    parts: list[str] = []
+    if cap and src:
+        parts = [str(cap), str(src), *args]
+    elif src:
+        src_str = str(src)
+        parts = (["python3", src_str, *args] if src_str.endswith(".py") else [src_str, *args])
+    elif cap:
+        parts = [str(cap), *args]
+    elif args:
+        parts = args
+    return shlex.join(parts)[:280] if parts else ""
+
+
+def _safe_artifact_rel(rel_name: Any) -> str | None:
+    if not isinstance(rel_name, str) or not rel_name or "\x00" in rel_name:
+        return None
+    posix = PurePosixPath(rel_name)
+    if posix.is_absolute() or ".." in posix.parts or not posix.parts:
+        return None
+    return posix.as_posix()
+
+
+def _project_experiment_artifacts(exp_id: str, record: dict[str, Any]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    if not _valid_experiment_id(exp_id):
+        return items
+    raw_artifacts = record.get("artifacts")
+    if isinstance(raw_artifacts, dict):
+        for rel_name in sorted(raw_artifacts):
+            norm = _safe_artifact_rel(rel_name)
+            if not norm:
+                continue
+            meta = raw_artifacts.get(rel_name)
+            info = meta if isinstance(meta, dict) else {}
+            items.append(
+                {
+                    "name": PurePosixPath(norm).name,
+                    "path": f"experiments/{exp_id}/workspace/{norm}",
+                    "bytes": info.get("bytes"),
+                    "sha256": info.get("sha256"),
+                }
+            )
+    elif isinstance(raw_artifacts, list):
+        for entry in raw_artifacts:
+            if not isinstance(entry, dict):
+                continue
+            rel_path = _safe_artifact_rel(entry.get("path"))
+            if not rel_path:
+                continue
+            items.append(
+                {
+                    "name": str(entry.get("name") or PurePosixPath(rel_path).name),
+                    "path": rel_path,
+                    "bytes": entry.get("bytes"),
+                    "sha256": entry.get("sha256"),
+                    **({"remote": True} if entry.get("remote") else {}),
+                }
+            )
+    remote = record.get("remote_artifacts")
+    if isinstance(remote, dict):
+        for rel_name in sorted(remote):
+            norm = _safe_artifact_rel(rel_name)
+            if not norm:
+                continue
+            meta = remote.get(rel_name)
+            info = meta if isinstance(meta, dict) else {}
+            items.append(
+                {
+                    "name": PurePosixPath(norm).name,
+                    "path": f"experiments/{exp_id}/workspace/{norm}",
+                    "bytes": info.get("bytes"),
+                    "sha256": info.get("sha256"),
+                    "remote": True,
+                }
+            )
+    return items
+
+
+def _experiment_elapsed_seconds(record: dict[str, Any], execution: dict[str, Any]) -> float | None:
+    for candidate in (
+        execution.get("wall_seconds"),
+        record.get("elapsed_seconds"),
+        (record.get("execution_heartbeat") or {}).get("elapsed_wall_seconds")
+        if isinstance(record.get("execution_heartbeat"), dict)
+        else None,
+    ):
+        if (
+            isinstance(candidate, (int, float))
+            and not isinstance(candidate, bool)
+            and math.isfinite(candidate)
+        ):
+            return round(max(0.0, float(candidate)), 2)
+    start_s = _timestamp_seconds(record.get("started_at") or record.get("created_at"))
+    if start_s is None:
+        return None
+    end_s = _timestamp_seconds(record.get("finished_at"))
+    if end_s is not None:
+        return round(max(0.0, end_s - start_s), 2)
+    if (
+        record.get("status") in {"running", "queued"}
+        and _timestamp_seconds(record.get("started_at")) is not None
+    ):
+        return round(max(0.0, time.time() - start_s), 2)
+    return None
+
+
+def _summarize_experiment(root: Path, record: dict[str, Any]) -> dict[str, Any]:
+    exp_id = str(record.get("id") or "")
+    status = str(record.get("status") or "unknown")
+    execution = record.get("execution") if isinstance(record.get("execution"), dict) else {}
+    binding = record.get("binding") if isinstance(record.get("binding"), dict) else {}
+    stdout_raw = execution.get("stdout") if isinstance(execution.get("stdout"), str) else ""
+    stderr_raw = execution.get("stderr") if isinstance(execution.get("stderr"), str) else ""
+    stdout_log_file = stderr_log_file = False
+    stdout_log_bytes = stderr_log_bytes = 0
+    if _valid_experiment_id(exp_id):
+        exp_dir = root / "experiments" / exp_id
+        if not exp_dir.is_symlink() and exp_dir.is_dir():
+            for log_name in ("stdout.log", "stderr.log"):
+                log_path = exp_dir / log_name
+                if not log_path.is_symlink() and log_path.is_file():
+                    with suppress(OSError):
+                        size = log_path.stat().st_size
+                        if log_name == "stdout.log":
+                            stdout_log_file, stdout_log_bytes = True, size
+                        else:
+                            stderr_log_file, stderr_log_bytes = True, size
+    stdout_bytes = max(
+        len(stdout_raw.encode("utf-8", errors="replace")),
+        stdout_log_bytes,
+        record["stdout_bytes"]
+        if isinstance(record.get("stdout_bytes"), int)
+        and not isinstance(record.get("stdout_bytes"), bool)
+        else 0,
+    )
+    stderr_bytes = max(
+        len(stderr_raw.encode("utf-8", errors="replace")),
+        stderr_log_bytes,
+        record["stderr_bytes"]
+        if isinstance(record.get("stderr_bytes"), int)
+        and not isinstance(record.get("stderr_bytes"), bool)
+        else 0,
+    )
+    has_console = bool(
+        stdout_bytes
+        or stderr_bytes
+        or stdout_raw
+        or stderr_raw
+        or stdout_log_file
+        or stderr_log_file
+    )
+    src = str(binding.get("source") or "")
+    capability = (
+        binding.get("capability")
+        or record.get("capability")
+        or ("python" if src.endswith(".py") else None)
+    )
+    outputs = dict(record["outputs"]) if isinstance(record.get("outputs"), dict) else {}
+    gpu_ids = record.get("assigned_gpu_ids")
+    return {
+        "id": exp_id,
+        "status": status,
+        "stage": record.get("stage"),
+        "purpose": record.get("purpose"),
+        "key": record.get("key"),
+        "created_at": _timestamp_iso(record.get("created_at")),
+        "started_at": _timestamp_iso(record.get("started_at")),
+        "finished_at": _timestamp_iso(record.get("finished_at")),
+        "elapsed_seconds": _experiment_elapsed_seconds(record, execution),
+        "returncode": execution.get("returncode", record.get("returncode")),
+        "timed_out": bool(execution.get("timed_out", record.get("timed_out", False))),
+        "cancelled": bool(
+            execution.get("cancelled", record.get("cancelled", False)) or status == "cancelled"
+        ),
+        "cancel_requested": bool(record.get("cancel_requested", False)),
+        "stop_reason": record.get("stop_reason"),
+        "error": record.get("error") or execution.get("error"),
+        "machine": record.get("machine") or "local",
+        "remote_job": record.get("remote_job"),
+        "transport_status": record.get("transport_status"),
+        "assigned_gpu_ids": list(gpu_ids) if isinstance(gpu_ids, list) else [],
+        "command": _format_experiment_command(record),
+        "capability": capability,
+        "swarm_id": record.get("swarm_id"),
+        "swarm_member": record.get("swarm_member"),
+        "has_console": has_console,
+        "stdout_bytes": stdout_bytes,
+        "stderr_bytes": stderr_bytes,
+        "outputs": outputs,
+        "artifacts": _project_experiment_artifacts(exp_id, record),
+    }
+
+
+def build_live_experiments(
+    root: Path,
+    limit: int = 80,
+    *,
+    raw_experiments: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    root_path = Path(root)
+    if raw_experiments is None:
+        exp_dir = root_path / "experiments"
+        records: list[dict[str, Any]] = []
+        if exp_dir.is_dir() and not exp_dir.is_symlink():
+            for path in sorted(exp_dir.glob("*.json")):
+                rec = _read_non_symlink_json(path)
+                if rec and isinstance(rec.get("id"), str) and rec["id"]:
+                    records.append(rec)
+    else:
+        records = [
+            r
+            for r in raw_experiments
+            if isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"]
+        ]
+    items = [_summarize_experiment(root_path, rec) for rec in records]
+    items.sort(
+        key=lambda item: (
+            _timestamp_sort_key(
+                item.get("started_at") or item.get("created_at") or item.get("finished_at")
+            ),
+            item["id"],
+        ),
+        reverse=True,
+    )
+    return items[: max(0, int(limit))]
+
+
+def build_live_swarm_imports(root: Path, limit: int = 50) -> list[dict[str, Any]]:
+    folder = Path(root) / "swarm_imports"
+    if not folder.is_dir() or folder.is_symlink():
+        return []
+    items: list[dict[str, Any]] = []
+    for path in sorted(folder.glob("*.json")):
+        rec = _read_non_symlink_json(path)
+        if not rec:
+            continue
+        item_id = str(rec.get("id") or path.stem)
+        items.append(
+            {
+                "id": item_id,
+                "swarm_id": rec.get("swarm_id"),
+                "worker_id": rec.get("worker_id"),
+                "worker_name": rec.get("worker_name") or rec.get("worker_id"),
+                "artifact": rec.get("artifact"),
+                "destination": rec.get("destination"),
+                "bytes": rec.get("bytes"),
+                "sha256": rec.get("sha256"),
+                "imported_at": _timestamp_iso(rec.get("imported_at")),
+                "overwrite": bool(rec.get("overwrite", False)),
+            }
+        )
+    items.sort(
+        key=lambda item: (_timestamp_sort_key(item.get("imported_at")), item["id"]),
+        reverse=True,
+    )
+    return items[: max(0, int(limit))]
+
+
+def _read_steering_records(root: Path) -> list[dict[str, Any]]:
+    base = Path(root) / "operator_steering"
+    if not base.is_dir() or base.is_symlink():
+        return []
+    delivered = _read_non_symlink_json(base / "delivery.json") or {}
+    messages_dir = base / "messages"
+    if not messages_dir.is_dir() or messages_dir.is_symlink():
+        return []
+    records: list[dict[str, Any]] = []
+    for path in sorted(messages_dir.glob("*.json")):
+        rec = _read_non_symlink_json(path)
+        if not rec:
+            continue
+        rec_id = str(rec.get("id") or path.stem)
+        entry = dict(rec)
+        entry["id"] = rec_id
+        entry["delivered_at"] = delivered.get(rec_id, rec.get("delivered_at"))
+        records.append(entry)
+    records.sort(key=lambda r: (_timestamp_sort_key(r.get("created_at")), r["id"]))
+    return records
+
+
+def _read_director_decisions_readonly(root: Path) -> list[dict[str, Any]]:
+    director_dir = Path(root) / "director"
+    if not director_dir.is_dir() or director_dir.is_symlink():
+        return []
+    acks_dir = Path(root) / "director-acks"
+    decisions: list[dict[str, Any]] = []
+    for path in sorted(director_dir.glob("*.json")):
+        rec = _read_non_symlink_json(path)
+        if not rec:
+            continue
+        entry = dict(rec)
+        rec_id = str(entry.get("id") or path.stem)
+        entry["id"] = rec_id
+        if "acknowledgement" not in entry and acks_dir.is_dir() and not acks_dir.is_symlink():
+            ack = _read_non_symlink_json(acks_dir / f"{rec_id}.json")
+            if ack:
+                entry["acknowledgement"] = ack
+        decisions.append(entry)
+    decisions.sort(
+        key=lambda r: (_timestamp_sort_key(r.get("created_at") or r.get("timestamp")), r["id"]),
+        reverse=True,
+    )
+    return decisions
+
+
+_UNSET: Any = object()
+
+
+def _timeline_swarm_events(swarm: dict[str, Any]) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for sw in swarm.get("swarms") or []:
+        if not isinstance(sw, dict) or not sw.get("id"):
+            continue
+        swarm_id = str(sw["id"])
+        swarm_title = str(sw.get("title") or swarm_id)
+        sw_status = str(sw.get("status") or "running")
+        sw_ts = _timestamp_iso(
+            sw.get("updated_at") or sw.get("finished_at") or sw.get("created_at")
+        )
+        counts = sw.get("counts") if isinstance(sw.get("counts"), dict) else {}
+        events.append(
+            {
+                "id": f"swarm:{swarm_id}",
+                "kind": "swarm_event",
+                "category": "swarm",
+                "timestamp": sw_ts,
+                "status": sw_status,
+                "title": swarm_title,
+                "summary": str(sw.get("objective") or "")[:200],
+                "data": {
+                    "event_type": "lifecycle",
+                    "swarm_id": swarm_id,
+                    "swarm_title": swarm_title,
+                    "status": sw_status,
+                    "strategy": sw.get("strategy"),
+                    "objective": sw.get("objective"),
+                    "counts": counts,
+                    "created_at": _timestamp_iso(sw.get("created_at")),
+                    "updated_at": _timestamp_iso(sw.get("updated_at")),
+                    "finished_at": _timestamp_iso(sw.get("finished_at")),
+                },
+            }
+        )
+        board = sw.get("board") if isinstance(sw.get("board"), list) else []
+        for idx, post in enumerate(board[-20:]):
+            if not isinstance(post, dict):
+                continue
+            post_text = str(
+                post.get("content") or post.get("text") or post.get("message") or ""
+            ).strip()
+            sender = str(post.get("sender") or "worker")
+            recipient = str(post.get("recipient") or "all")
+            post_ts = _timestamp_iso(post.get("timestamp"))
+            post_id = post.get("id") or post.get("seq") or idx
+            events.append(
+                {
+                    "id": f"swarm_board:{swarm_id}:{post_id}",
+                    "kind": "swarm_event",
+                    "category": "swarm",
+                    "timestamp": post_ts,
+                    "status": str(post.get("kind") or "message"),
+                    "title": f"{swarm_title}: {sender} -> @{recipient}",
+                    "summary": post_text[:240],
+                    "data": {
+                        "event_type": "board",
+                        "swarm_id": swarm_id,
+                        "swarm_title": swarm_title,
+                        "sender": sender,
+                        "sender_role": post.get("sender_role"),
+                        "recipient": recipient,
+                        "kind": post.get("kind") or "message",
+                        "text": post_text,
+                        "content": post_text,
+                        "seq": post.get("seq"),
+                        "timestamp": post_ts,
+                    },
+                }
+            )
+    return events
+
+
+def _timeline_experiment_entry(exp: dict[str, Any]) -> dict[str, Any]:
+    parts: list[str] = []
+    if exp.get("returncode") is not None:
+        parts.append(f"exit {exp['returncode']}")
+    if exp.get("elapsed_seconds") is not None:
+        parts.append(f"{exp['elapsed_seconds']}s")
+    if exp.get("machine"):
+        parts.append(str(exp["machine"]))
+    return {
+        "id": f"exp:{exp['id']}",
+        "kind": "experiment",
+        "category": "runs",
+        "timestamp": exp.get("started_at") or exp.get("created_at") or exp.get("finished_at"),
+        "status": str(exp.get("status") or "unknown"),
+        "title": str(exp.get("purpose") or exp.get("key") or exp.get("command") or exp["id"]),
+        "summary": " · ".join(parts),
+        "data": dict(exp),
+    }
+
+
+def _timeline_director_entry(decision_rec: dict[str, Any]) -> dict[str, Any]:
+    dec = str(decision_rec.get("decision") or "continue")
+    next_action = str(decision_rec.get("next_action") or "").strip()
+    rationale = str(decision_rec.get("rationale") or "").strip()
+    title = next_action or rationale[:140] or dec
+    feasibility = " · ".join(
+        str(v)
+        for v in (
+            decision_rec.get("budget_feasibility"),
+            decision_rec.get("scientific_feasibility"),
+        )
+        if v
+    )
+    return {
+        "id": f"director:{decision_rec['id']}",
+        "kind": "director",
+        "category": "director",
+        "timestamp": _timestamp_iso(
+            decision_rec.get("created_at") or decision_rec.get("timestamp")
+        ),
+        "status": dec,
+        "title": title,
+        "summary": rationale[:240] if (next_action and rationale) else feasibility,
+        "data": {
+            "id": decision_rec.get("id"),
+            "decision": dec,
+            "budget_feasibility": decision_rec.get("budget_feasibility"),
+            "scientific_feasibility": decision_rec.get("scientific_feasibility"),
+            "rationale": decision_rec.get("rationale"),
+            "next_action": decision_rec.get("next_action"),
+            "control_actions": list(decision_rec.get("control_actions") or [])
+            if isinstance(decision_rec.get("control_actions"), list)
+            else [],
+            "swarm_control_actions": list(decision_rec.get("swarm_control_actions") or [])
+            if isinstance(decision_rec.get("swarm_control_actions"), list)
+            else [],
+            "acknowledgement": decision_rec.get("acknowledgement"),
+            "storage_action": decision_rec.get("storage_action"),
+            "registration_action": decision_rec.get("registration_action"),
+            "worker_wait_action": decision_rec.get("worker_wait_action"),
+            "report_assessment_action": decision_rec.get("report_assessment_action"),
+        },
+    }
+
+
+def build_live_timeline(
+    root: Path,
+    *,
+    experiments: list[dict[str, Any]] | None = None,
+    director_decisions: list[dict[str, Any]] | None = None,
+    swarm: dict[str, Any] | None = _UNSET,
+    swarm_imports: list[dict[str, Any]] | None = None,
+    steering_records: list[dict[str, Any]] | None = None,
+    reviews: list[dict[str, Any]] | None = None,
+    limit: int = 120,
+) -> list[dict[str, Any]]:
+    _ = reviews  # Reserved; 4 filter buckets stay runs/swarm/director/guidance.
+    root_path = Path(root)
+    exp_list = build_live_experiments(root_path) if experiments is None else experiments
+    dir_list = (
+        _read_director_decisions_readonly(root_path)
+        if director_decisions is None
+        else director_decisions
+    )
+    if swarm is _UNSET:
+        try:
+            from .research_swarm import read_swarm_status
+
+            swarm_data: dict[str, Any] | None = read_swarm_status(root_path)
+        except ImportError:
+            swarm_data = None
+    else:
+        swarm_data = swarm
+    imp_list = build_live_swarm_imports(root_path) if swarm_imports is None else swarm_imports
+    steer_list = _read_steering_records(root_path) if steering_records is None else steering_records
+    items: list[dict[str, Any]] = []
+    for exp in exp_list or []:
+        if isinstance(exp, dict) and exp.get("id"):
+            items.append(_timeline_experiment_entry(exp))
+    for dec in dir_list or []:
+        if isinstance(dec, dict) and dec.get("id"):
+            items.append(_timeline_director_entry(dec))
+    if isinstance(swarm_data, dict):
+        items.extend(_timeline_swarm_events(swarm_data))
+    for imp in imp_list or []:
+        if not isinstance(imp, dict):
+            continue
+        imp_id = str(imp.get("id") or "")
+        artifact = str(imp.get("artifact") or "")
+        destination = str(imp.get("destination") or "")
+        worker_name = str(imp.get("worker_name") or imp.get("worker_id") or "")
+        sha_short = str(imp.get("sha256") or "")[:12]
+        items.append(
+            {
+                "id": f"swarm_import:{imp_id}",
+                "kind": "swarm_import",
+                "category": "swarm",
+                "timestamp": _timestamp_iso(imp.get("imported_at")),
+                "status": "verified",
+                "title": f"{artifact} -> {destination}" if (artifact or destination) else imp_id,
+                "summary": " · ".join(
+                    p for p in (worker_name, f"sha256:{sha_short}" if sha_short else "") if p
+                ),
+                "data": {
+                    "id": imp.get("id"),
+                    "swarm_id": imp.get("swarm_id"),
+                    "worker_id": imp.get("worker_id"),
+                    "worker_name": imp.get("worker_name"),
+                    "artifact": imp.get("artifact"),
+                    "destination": imp.get("destination"),
+                    "bytes": imp.get("bytes"),
+                    "sha256": imp.get("sha256"),
+                    "imported_at": _timestamp_iso(imp.get("imported_at")),
+                },
+            }
+        )
+    for msg in steer_list or []:
+        if not isinstance(msg, dict):
+            continue
+        msg_id = str(msg.get("id") or "")
+        created_iso = _timestamp_iso(msg.get("created_at"))
+        delivered_iso = _timestamp_iso(msg.get("delivered_at"))
+        text_body = str(msg.get("message") or "").strip()
+        items.append(
+            {
+                "id": f"guidance:{msg_id}",
+                "kind": "guidance",
+                "category": "guidance",
+                "timestamp": created_iso,
+                "status": "applied" if delivered_iso else "queued",
+                "title": text_body[:140] or "Operator guidance",
+                "summary": text_body[:280],
+                "data": {
+                    "id": msg.get("id"),
+                    "message": text_body,
+                    "author": msg.get("author") or "operator",
+                    "kind": msg.get("kind") or "advisory",
+                    "created_at": created_iso,
+                    "delivered_at": delivered_iso,
+                    "request_key": msg.get("request_key"),
+                },
+            }
+        )
+    items.sort(
+        key=lambda item: (_timestamp_sort_key(item.get("timestamp")), str(item.get("id") or "")),
+        reverse=True,
+    )
+    return items[: max(0, int(limit))]
+
+
+def build_live_now(
+    status_dict: dict[str, Any],
+    *,
+    experiments: list[dict[str, Any]] | None = None,
+    steering_records: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    raw_status = str(status_dict.get("status") or "idle").lower()
+    activity = str(status_dict.get("activity") or "").strip()
+    raw_exps = status_dict.get("experiments")
+    exp_list = (
+        experiments
+        if experiments is not None
+        else (raw_exps if isinstance(raw_exps, list) else [])
+    )
+    steer_list = steering_records if steering_records is not None else []
+    running_exps = [
+        e for e in exp_list if isinstance(e, dict) and e.get("status") in {"running", "queued"}
+    ]
+    active_experiments = len(running_exps)
+    swarm = status_dict.get("swarm") if isinstance(status_dict.get("swarm"), dict) else {}
+    swarm_counts = swarm.get("counts") if isinstance(swarm.get("counts"), dict) else {}
+    active_swarm_workers = int(
+        swarm_counts.get("active")
+        or (
+            int(swarm_counts.get("running") or 0)
+            + int(swarm_counts.get("queued") or 0)
+            + int(swarm_counts.get("waiting") or 0)
+        )
+        or len(swarm.get("active_workers") or [])
+    )
+    queued_guidance = sum(
+        1 for rec in steer_list if isinstance(rec, dict) and not rec.get("delivered_at")
+    )
+    terminal_map = {
+        "completed": "completed",
+        "completed_with_issues": "completed",
+        "failed": "failed",
+        "stopped": "stopped",
+        "cancelled": "stopped",
+        "budget_exhausted": "budget_exhausted",
+    }
+    raw_fin = status_dict.get("finalization")
+    fin = raw_fin if isinstance(raw_fin, dict) else {}
+    fin_state = str(fin.get("status") or fin.get("report_status") or "").lower()
+    fin_phase = str(fin.get("phase") or "").lower()
+    ww = status_dict.get("worker_wait") if isinstance(status_dict.get("worker_wait"), dict) else {}
+    active = raw_status in {"running", "starting", "initializing"}
+    if raw_status in terminal_map:
+        code = terminal_map[raw_status]
+        detail = str(status_dict.get("recorded_error") or activity)
+    elif raw_status == "paused":
+        code, detail = "paused", activity
+    elif status_dict.get("provider_attention") or raw_status == "paused_external_error":
+        code = "provider_wait"
+        detail = str(status_dict.get("provider_attention") or activity)
+    elif fin_state in {"drafting", "assessing", "reviewing"} or fin_phase in {
+        "finalization",
+        "drafting",
+        "assessing",
+        "reviewing",
+    }:
+        code, detail = "drafting_report", activity or fin_state or fin_phase
+    elif ww.get("waiting") is True or ww.get("status") == "waiting":
+        code, detail = "worker_wait", str(ww.get("reason") or activity)
+    elif active_swarm_workers > 0:
+        code = "swarm_active"
+        active_swarm = next(
+            (
+                sw.get("title") or sw.get("id")
+                for sw in (swarm.get("swarms") or [])
+                if isinstance(sw, dict) and sw.get("status") in {"running", "queued"}
+            ),
+            None,
+        )
+        detail = str(active_swarm or activity or f"{active_swarm_workers} active workers")
+    elif active_experiments > 0:
+        code = "running_experiments"
+        top = next((e for e in running_exps if e.get("status") == "running"), running_exps[0])
+        detail = (
+            f"{top['id']}: {top['purpose']}"
+            if top.get("purpose")
+            else str(top.get("id") or "")
+        )
+    elif "director" in activity.lower():
+        code, detail = "director_check", activity
+    elif active:
+        code, detail = "lead_active", activity
+    else:
+        code, detail = "idle", activity
+    state = status_dict.get("state") if isinstance(status_dict.get("state"), dict) else {}
+    updated_raw = (
+        status_dict.get("last_activity")
+        or status_dict.get("heartbeat")
+        or state.get("updated_at")
+    )
+    return {
+        "active": active,
+        "code": code,
+        "phase": raw_status,
+        "detail": detail,
+        "active_experiments": active_experiments,
+        "active_swarm_workers": active_swarm_workers,
+        "queued_guidance": queued_guidance,
+        "updated_at": _timestamp_iso(updated_raw) or _timestamp_iso(time.time()),
+    }
+
+
+def _bound_text_tail(text: str, limit: int) -> tuple[str, int, bool]:
+    raw = text.encode("utf-8", errors="replace")
+    total = len(raw)
+    if total <= limit:
+        return text, total, False
+    return raw[-limit:].decode("utf-8", errors="replace"), total, True
+
+
+def _read_bounded_tail(path: Path, limit: int, *, container: Path) -> tuple[str, int, bool]:
+    if path.is_symlink() or not path.is_file():
+        return "", 0, False
+    try:
+        resolved = path.resolve(strict=True)
+        if not resolved.is_relative_to(container):
+            return "", 0, False
+        size = resolved.stat().st_size
+        with resolved.open("rb") as stream:
+            if size > limit:
+                stream.seek(size - limit)
+                chunk = stream.read(limit)
+                truncated = True
+            else:
+                chunk = stream.read(limit)
+                truncated = False
+        return chunk.decode("utf-8", errors="replace"), size, truncated
+    except OSError:
+        return "", 0, False
+
+
+def read_study_experiment(root: Path, experiment_id: str) -> dict[str, Any]:
+    if not _valid_experiment_id(experiment_id):
+        raise ValueError("Invalid experiment id")
+    root_path = Path(root).resolve()
+    exp_root = root_path / "experiments"
+    if exp_root.is_symlink() or not exp_root.is_dir():
+        raise FileNotFoundError(f"Experiment not found: {experiment_id}")
+    exp_root_resolved = exp_root.resolve()
+    record_path = exp_root / f"{experiment_id}.json"
+    if record_path.is_symlink():
+        raise ValueError("Invalid experiment path")
+    if not record_path.is_file():
+        raise FileNotFoundError(f"Experiment not found: {experiment_id}")
+    resolved_record = record_path.resolve()
+    if not resolved_record.is_relative_to(exp_root_resolved):
+        raise ValueError("Invalid experiment path")
+    record = _read_non_symlink_json(resolved_record)
+    if record is None:
+        raise ValueError("Experiment record is unreadable")
+    record = dict(record)
+    record.setdefault("id", experiment_id)
+    summary = _summarize_experiment(root_path, record)
+    execution = record.get("execution") if isinstance(record.get("execution"), dict) else {}
+    exp_dir = exp_root / experiment_id
+    exp_dir_safe = (
+        not exp_dir.is_symlink()
+        and exp_dir.is_dir()
+        and exp_dir.resolve().is_relative_to(exp_root_resolved)
+    )
+    if isinstance(execution.get("stdout"), str) and execution["stdout"]:
+        stdout_text, stdout_bytes, stdout_trunc = _bound_text_tail(
+            execution["stdout"], MAX_STUDY_EXPERIMENT_CONSOLE_BYTES
+        )
+    elif exp_dir_safe:
+        stdout_text, stdout_bytes, stdout_trunc = _read_bounded_tail(
+            exp_dir / "stdout.log", MAX_STUDY_EXPERIMENT_CONSOLE_BYTES, container=exp_root_resolved
+        )
+    else:
+        stdout_text, stdout_bytes, stdout_trunc = "", 0, False
+    if isinstance(execution.get("stderr"), str) and execution["stderr"]:
+        stderr_text, stderr_bytes, stderr_trunc = _bound_text_tail(
+            execution["stderr"], MAX_STUDY_EXPERIMENT_CONSOLE_BYTES
+        )
+    elif exp_dir_safe:
+        stderr_text, stderr_bytes, stderr_trunc = _read_bounded_tail(
+            exp_dir / "stderr.log", MAX_STUDY_EXPERIMENT_CONSOLE_BYTES, container=exp_root_resolved
+        )
+    else:
+        stderr_text, stderr_bytes, stderr_trunc = "", 0, False
+    if stdout_text and stderr_text:
+        combined = stdout_text.rstrip("\n") + "\n\n[stderr]\n" + stderr_text
+    elif stdout_text:
+        combined = stdout_text
+    elif stderr_text:
+        combined = "[stderr]\n" + stderr_text
+    else:
+        combined = ""
+    console_excerpt, _, excerpt_trunc = _bound_text_tail(
+        combined, MAX_STUDY_EXPERIMENT_CONSOLE_BYTES
+    )
+    return {
+        "experiment_id": summary["id"],
+        "status": summary["status"],
+        "stage": summary["stage"],
+        "purpose": summary["purpose"],
+        "command": summary["command"],
+        "returncode": summary["returncode"],
+        "timed_out": summary["timed_out"],
+        "cancelled": summary["cancelled"],
+        "elapsed_seconds": summary["elapsed_seconds"],
+        "machine": summary["machine"],
+        "stdout": stdout_text,
+        "stderr": stderr_text,
+        "console_excerpt": console_excerpt,
+        "truncated": bool(stdout_trunc or stderr_trunc or excerpt_trunc),
+        "stdout_bytes": stdout_bytes,
+        "stderr_bytes": stderr_bytes,
+        "outputs": summary["outputs"],
+        "artifacts": summary["artifacts"],
+        "error": summary["error"],
+    }
 
 
 def supervisor_directory(root):
@@ -60,11 +904,19 @@ def study_status(root):
         or state.get("mode")
         or ("minimal" if (root / "research.json").exists() else state.get("workflow", "structured"))
     )
-    experiments = [read(p) for p in sorted((root / "experiments").glob("*.json"))]
+    raw_experiments = [
+        rec
+        for p in sorted((root / "experiments").glob("*.json"))
+        if (rec := _read_non_symlink_json(p)) is not None
+    ]
     if mode != "minimal":
-        experiments = [read(p) for p in sorted((root / "jobs/jobs").glob("*/state.json"))]
+        raw_experiments = [
+            rec
+            for p in sorted((root / "jobs/jobs").glob("*/state.json"))
+            if (rec := _read_non_symlink_json(p)) is not None
+        ]
     reviews = [read(p) for p in sorted((root / "reviews").glob("*.json"))]
-    experiments.sort(key=lambda e: str(e.get("created_at", "")))
+    raw_experiments.sort(key=lambda e: str(e.get("created_at", "")))
     reviews.sort(key=lambda r: r.get("created_at", 0))
     now = time.time()
     started = manifest.get("created_at") or state.get("started_at", now)
@@ -94,7 +946,7 @@ def study_status(root):
         if status in {"running", "budget_exhausted"}
         else state.get("updated_at", now)
     )
-    counts = Counter(e.get("status", "unknown") for e in experiments)
+    counts = Counter(e.get("status", "unknown") for e in raw_experiments)
     activity = state.get("activity", "Starting backend")
     if state.get("waiting_for"):
         activity = "Running numerical experiments"
@@ -216,9 +1068,15 @@ def study_status(root):
         progress = ResearchService(root).progress_summary(max(0, deadline - now))
     director_decisions = []
     if (root / "director").is_dir():
-        from .research_service import ResearchService
+        if (root / "research.json").is_file():
+            from .research_service import ResearchService
 
-        director_decisions = ResearchService(root).director_status()
+            try:
+                director_decisions = ResearchService(root).director_status()
+            except (OSError, ValueError, KeyError):
+                director_decisions = _read_director_decisions_readonly(root)
+        else:
+            director_decisions = _read_director_decisions_readonly(root)
     resource_limits, resource_policy, solver_development, registration = {}, {}, {}, {}
     if mode == "minimal":
         from .research_service import ResearchService
@@ -254,7 +1112,7 @@ def study_status(root):
             if read_swarm_status is not None
             else _empty_swarm_status(swarm_limits)
         )
-        budget_control = budget_status(root, manifest=manifest, experiments=experiments) | dict(
+        budget_control = budget_status(root, manifest=manifest, experiments=raw_experiments) | dict(
             swarm_enabled=swarm_limits["enabled"],
             swarm_policy_cap=swarm_limits["policy_cap"],
         )
@@ -268,7 +1126,21 @@ def study_status(root):
             "swarm_policy_cap": 0,
         }
 
-    return dict(
+    live_exp_list = build_live_experiments(
+        root, raw_experiments=raw_experiments if mode == "minimal" else None
+    )
+    swarm_imports = build_live_swarm_imports(root)
+    steering_records = _read_steering_records(root)
+    timeline = build_live_timeline(
+        root,
+        experiments=live_exp_list,
+        director_decisions=director_decisions,
+        swarm=swarm,
+        swarm_imports=swarm_imports,
+        steering_records=steering_records,
+        reviews=reviews,
+    )
+    result = dict(
         budget_control=budget_control,
         swarm=swarm,
         swarm_policy=swarm_policy,
@@ -296,7 +1168,7 @@ def study_status(root):
                 k: e.get(k)
                 for k in ["id", "status", "monitor", "telemetry", "cancel_requested", "stop_reason"]
             }
-            for e in experiments
+            for e in raw_experiments
             if e.get("monitor") and e.get("status") in {"queued", "running"}
         ],
         receipt_progress=progress,
@@ -316,7 +1188,7 @@ def study_status(root):
                 )
                 else None,
             )
-            for e in reversed(experiments)
+            for e in reversed(raw_experiments)
             if (e.get("execution") or {}).get("wall_seconds") is not None
         ][:6],
         execution_backend="worker-pool"
@@ -361,7 +1233,10 @@ def study_status(root):
         budget=max(0, deadline - started),
         heartbeat=state.get("heartbeat_at"),
         last_activity=state.get("last_activity_at"),
-        experiments=experiments,
+        experiments=live_exp_list,
+        raw_experiments=raw_experiments,
+        swarm_imports=swarm_imports,
+        timeline=timeline,
         experiment_counts=dict(counts),
         reviews=reviews,
         state=state,
@@ -369,6 +1244,10 @@ def study_status(root):
         launch=launch,
         manifest=manifest,
     )
+    result["now"] = build_live_now(
+        result, experiments=live_exp_list, steering_records=steering_records
+    )
+    return result
 
 
 def status_line(status):
@@ -544,11 +1423,15 @@ def minimal_snapshot(root):
             active_claim_id=e.get("commitment") or "root",
             elapsed_wall_seconds=max(
                 0,
-                (e.get("finished_at") or time.time())
-                - (e.get("started_at") or e.get("created_at") or time.time()),
+                (_timestamp_seconds(e.get("finished_at")) or time.time())
+                - (
+                    _timestamp_seconds(e.get("started_at"))
+                    or _timestamp_seconds(e.get("created_at"))
+                    or time.time()
+                ),
             ),
         )
-        for i, e in enumerate(status["experiments"], 1)
+        for i, e in enumerate(status.get("raw_experiments", []), 1)
     )
     events = []
     for r in status["reviews"][-40:]:
@@ -651,8 +1534,10 @@ def minimal_snapshot(root):
         report=report,
         workspace_bytes=sum(
             meta.get("bytes", 0)
-            for e in status["experiments"]
-            for meta in e.get("artifacts", {}).values()
+            for e in status.get("raw_experiments", [])
+            if isinstance(e.get("artifacts"), dict)
+            for meta in e["artifacts"].values()
+            if isinstance(meta, dict)
         ),
         warnings=(
             ()
@@ -682,7 +1567,7 @@ def native_snapshot_overlay(root, snapshot):
         phase = RunPhase(status["status"])
     usage = status["usage"]
     jobs = []
-    for number, job in enumerate(status["experiments"], 1):
+    for number, job in enumerate(status.get("raw_experiments", []), 1):
         identifier = job.get("job_id")
         if not identifier:
             continue

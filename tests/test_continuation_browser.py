@@ -93,13 +93,22 @@ def test_monitor_to_continuation_draft_and_steering(tmp_path, provider, monkeypa
             assert child.manifest["continuation"]["parent"] == str(parent.root)
             assert (child.work / "inherited/calculation.py").read_text() == "print(1)\n"
             assert child.manifest["deadline"] > time.time() + 7100
-            page.get_by_role("button", name="Send guidance", exact=True).click()
-            page.get_by_label("Guidance for the agent").fill(
+            composer = page.locator(".study-live-composer")
+            composer.locator(".study-live-composer-input").fill(
                 "Preserve the uniform baseline as a control."
             )
-            page.get_by_role("button", name="Send guidance", exact=True).last.click()
-            page.get_by_text("Operator guidance (1 queued)", exact=True).click()
-            page.get_by_text("Preserve the uniform baseline as a control.", exact=True).wait_for()
+            composer.locator(".study-live-composer-send").click()
+            page.locator(
+                '.study-msg-pack[data-pack-kind="guidance"]',
+                has_text="Preserve the uniform baseline as a control.",
+            ).wait_for(state="visible")
+            page.evaluate("window.WorkspacePanels?.set?.('right', false)")
+            page.locator('#inspector-tabs wa-tab[panel="study"]').click()
+            study_panel = page.locator("#study-tab-slot .study-panel")
+            study_panel.get_by_text("Operator guidance (1 queued)", exact=True).click()
+            study_panel.get_by_text(
+                "Preserve the uniform baseline as a control.", exact=True
+            ).wait_for()
             assert steering(child.root)[0]["delivered_at"] is None
             page.screenshot(path=str(shots / "study-guidance.png"), full_page=True)
             assert not errors

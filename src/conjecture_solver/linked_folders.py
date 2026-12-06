@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 CONVERSATION_ROOT_ID = "conversation"
+STUDY_ROOT_PREFIX = "study:"
 DEFAULT_FILE_LIST_LIMIT = 200
 MAX_FOLDER_LABEL_CHARS = 80
 MAX_FOLDER_PATH_CHARS = 2000
@@ -509,10 +510,78 @@ def conversation_attachments(workspace, conv_id: str) -> list[dict[str, Any]]:
     return enriched
 
 
+def study_roots_for_conversation(workspace, conv_id: str) -> list[ResolvedRoot]:
+    """Return read-only ``ResolvedRoot`` entries for autonomous studies owned by ``conv_id``."""
+    import json
+
+    conv_dir = workspace.directory(conv_id)
+    proj_file = conv_dir / "project.json"
+    if not proj_file.is_file() or proj_file.is_symlink():
+        return []
+    try:
+        rec = json.loads(proj_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(rec, dict):
+        return []
+    raw_studies = rec.get("studies") or []
+    if not isinstance(raw_studies, list):
+        return []
+    runs_root = workspace.root.parent.resolve()
+    valid: list[tuple[str, str, Path]] = []
+    seen_campaigns: set[str] = set()
+    for entry in reversed(raw_studies):
+        if not isinstance(entry, dict):
+            continue
+        campaign = str(entry.get("campaign") or "").strip()
+        if (
+            not campaign
+            or campaign in seen_campaigns
+            or "/" in campaign
+            or "\\" in campaign
+            or ".." in campaign
+            or "\x00" in campaign
+        ):
+            continue
+        raw_path = str(entry.get("path") or "").strip()
+        if not raw_path or "\x00" in raw_path:
+            continue
+        study_dir = Path(raw_path)
+        try:
+            if study_dir.is_symlink() or not study_dir.is_dir():
+                continue
+            research_file = study_dir / "research.json"
+            if research_file.is_symlink() or not research_file.is_file():
+                continue
+            resolved_dir = study_dir.resolve()
+        except OSError:
+            continue
+        seen_campaigns.add(campaign)
+        short_id = str(entry.get("campaign_id") or "").strip() or campaign[:8]
+        valid.append((campaign, short_id, resolved_dir))
+    single = len(valid) == 1
+    return [
+        ResolvedRoot(
+            root_id=f"{STUDY_ROOT_PREFIX}{campaign}",
+            label="Study files" if single else f"Study · {short_id}",
+            base_dir=resolved_dir,
+            state_root=(runs_root / ".study_state" / campaign),
+            mode="ro",
+            is_linked=False,
+            is_git=False,
+            exists=True,
+            build_in_place=False,
+            primary=False,
+            also_editing=(),
+        )
+        for campaign, short_id, resolved_dir in valid
+    ]
+
+
 def resolve_conversation_root(
     workspace, conv_id: str, root: str | None = None
 ) -> ResolvedRoot:
-    """Resolve ``root`` (``"conversation"`` or attached ``folder_id``) to a ``ResolvedRoot``."""
+    """Resolve ``root`` (``"conversation"``, attached ``folder_id``, or ``study:<campaign>``)."""
     conv_dir = workspace.directory(conv_id)
     files_dir = conv_dir / "files"
     files_dir.mkdir(parents=True, exist_ok=True)
@@ -531,6 +600,11 @@ def resolve_conversation_root(
             primary=False,
             also_editing=(),
         )
+    if clean_root.startswith(STUDY_ROOT_PREFIX):
+        for study_root in study_roots_for_conversation(workspace, conv_id):
+            if study_root.root_id == clean_root:
+                return study_root
+        raise ValueError(f"Study '{clean_root}' is not attached to this conversation")
     attachments = conversation_attachments(workspace, conv_id)
     match = next((a for a in attachments if a["folder_id"] == clean_root), None)
     if match is None:

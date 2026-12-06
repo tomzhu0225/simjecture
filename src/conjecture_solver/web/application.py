@@ -97,22 +97,45 @@ class CampaignRegistry:
         initial_run: str | Path | None,
         scan_roots: tuple[str | Path, ...],
     ) -> None:
-        self.scan_roots = tuple(Path(item).expanduser().resolve() for item in scan_roots)
+        self._raw_scan_roots = tuple(Path(item).expanduser() for item in scan_roots)
+        self.scan_roots = tuple(path.resolve() for path in self._raw_scan_roots)
         self._paths: dict[str, Path] = {}
+        self._symlink_tokens: set[str] = set()
         self.initial_token: str | None = None
         if initial_run is not None:
-            path = Path(initial_run).expanduser().resolve()
-            if not path.is_dir():
-                raise FileNotFoundError(f"run directory does not exist: {path}")
-            self.initial_token = self.register(path)
+            raw_initial = Path(initial_run).expanduser()
+            if not raw_initial.is_dir():
+                raise FileNotFoundError(f"run directory does not exist: {raw_initial}")
+            self.initial_token = self.register(raw_initial)
         self.refresh()
 
     @staticmethod
     def token_for(path: Path) -> str:
         return hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:20]
 
+    @property
+    def symlink_tokens(self) -> frozenset[str]:
+        return frozenset(self._symlink_tokens)
+
+    def _path_uses_symlink(self, raw: Path) -> bool:
+        if raw.is_symlink():
+            return True
+        for base in (*self._raw_scan_roots, *self.scan_roots):
+            try:
+                rel = raw.relative_to(base)
+            except ValueError:
+                continue
+            current = base
+            for part in rel.parts:
+                current = current / part
+                if current.is_symlink():
+                    return True
+        return False
+
     def register(self, path: str | Path) -> str:
-        resolved = Path(path).expanduser().resolve()
+        raw = Path(path).expanduser()
+        uses_symlink = self._path_uses_symlink(raw)
+        resolved = raw.resolve()
         if not resolved.is_dir():
             raise FileNotFoundError(f"run directory does not exist: {resolved}")
         token = self.token_for(resolved)
@@ -120,10 +143,13 @@ class CampaignRegistry:
         if previous is not None and previous != resolved:
             raise RuntimeError("campaign identifier collision")
         self._paths[token] = resolved
+        if uses_symlink:
+            self._symlink_tokens.add(token)
         return token
 
     def refresh(self) -> None:
         self._paths = {token: path for token, path in self._paths.items() if path.is_dir()}
+        self._symlink_tokens &= set(self._paths)
         if self.initial_token not in self._paths:
             self.initial_token = None
         for recent in discover_recent_runs(self.scan_roots, limit=MAX_CAMPAIGNS):
@@ -288,15 +314,97 @@ class SimjectureWebApplication:
                     for study in project.get("studies", []):
                         if study.get("campaign") != token or not isinstance(study.get("path"), str):
                             continue
-                        root = Path(study["path"]).resolve()
+                        raw_root = Path(study["path"])
+                        if raw_root.is_symlink():
+                            continue
+                        root = raw_root.resolve()
+                        in_studies = root.is_relative_to(studies_root)
+                        verified_external = (
+                            project.get("cli_attached") is True
+                            and study.get("external_cli") is True
+                            and (root / "research.json").is_file()
+                            and not (root / "research.json").is_symlink()
+                            and (root / "study-launch.json").is_file()
+                            and not (root / "study-launch.json").is_symlink()
+                        )
                         if (
-                            root.is_relative_to(studies_root)
+                            (in_studies or verified_external)
                             and root.is_dir()
                             and self.registry.token_for(root) == token
                         ):
                             self.registry.register(root)
                             return root
                 raise
+
+    def sync_cli_studies(self, workspace: Any = None) -> list[dict[str, Any]]:
+        """Auto-attach eligible CLI-launched studies into a personal workspace conversation."""
+        if not self.allow_mutations:
+            return []
+        target_ws = workspace or self.workspace
+        attached: list[dict[str, Any]] = []
+        with self._lock:
+            self.registry.refresh()
+            workspaces = list(self.workspaces.all())
+            if target_ws not in workspaces:
+                workspaces.append(target_ws)
+            projects_roots: list[Path] = []
+            existing_campaigns: set[str] = set()
+            existing_roots: set[Path] = set()
+            for ws in workspaces:
+                projects_roots.append(ws.projects_root.resolve())
+                for proj in ws.projects():
+                    studies = proj.get("studies") if isinstance(proj, dict) else None
+                    for study in studies if isinstance(studies, list) else []:
+                        if not isinstance(study, dict):
+                            continue
+                        if isinstance(study.get("campaign"), str):
+                            existing_campaigns.add(study["campaign"])
+                        raw_path = study.get("path")
+                        if isinstance(raw_path, str):
+                            with suppress(OSError, ValueError):
+                                existing_roots.add(Path(raw_path).resolve())
+            allowed_roots = tuple(dict.fromkeys((*self.registry.scan_roots, self.runs_root)))
+            symlink_tokens = self.registry.symlink_tokens
+            for token, root in self.registry.items():
+                if token in symlink_tokens or root.is_symlink() or not root.is_dir():
+                    continue
+                resolved = root.resolve()
+                if not _is_contained_without_symlinks(resolved, allowed_roots):
+                    continue
+                research_json = resolved / "research.json"
+                launch_json = resolved / "study-launch.json"
+                if (
+                    research_json.is_symlink()
+                    or not research_json.is_file()
+                    or launch_json.is_symlink()
+                    or not launch_json.is_file()
+                ):
+                    continue
+                if any(
+                    resolved.is_relative_to(pr)
+                    and len(resolved.relative_to(pr).parts) >= 2
+                    and resolved.relative_to(pr).parts[1] == "studies"
+                    for pr in projects_roots
+                ):
+                    continue
+                if token in existing_campaigns or resolved in existing_roots:
+                    continue
+                created = target_ws.attach_cli_study(token, resolved)
+                if created is not None:
+                    attached.append(created)
+                    existing_campaigns.add(token)
+                    existing_roots.add(resolved)
+        return attached
+
+    def study_experiment(self, campaign: str, experiment_id: str) -> dict[str, Any]:
+        """Return bounded stdout/stderr console and metadata for one study experiment."""
+        from ..study_status import read_study_experiment
+
+        root = self.resolve_campaign(campaign)
+        return read_study_experiment(root, experiment_id)
+
+    def _revision(self, snapshot: Any, *, root: Path | None = None, live: Any = None) -> str:
+        return _revision(snapshot, root=root, live=live)
 
     def workspace_context(self, token, root):
         for space in self.workspaces.list():
@@ -549,6 +657,8 @@ class SimjectureWebApplication:
         with self._lock:
             token = self.registry.register(plan.output_directory)
             self._monitors[token] = MVPRunMonitor(plan.output_directory)
+        if self.allow_mutations:
+            self.sync_cli_studies()
         return {
             "campaign": token,
             "campaign_id": campaign_id,
@@ -671,7 +781,9 @@ def _raw_claims(root: Path) -> list[dict[str, Any]]:
         from ..study_status import minimal_snapshot, read, study_status
 
         status = study_status(root)
-        experiments = {e["id"]: e for e in status["experiments"]}
+        experiments = {
+            e["id"]: e for e in status.get("raw_experiments", status["experiments"])
+        }
         rows = []
         for claim in minimal_snapshot(root).claims:
             row = claim.model_dump(mode="json")
@@ -1176,13 +1288,57 @@ def _is_live(root: Path) -> bool:
     return output_lock_is_held(root)
 
 
-def _revision(snapshot: Any, *, root: Path, live: bool) -> str:
-    pieces = [
-        str(snapshot.transcript_cursor.inode),
-        str(snapshot.transcript_cursor.offset),
-        snapshot.phase.value,
-        str(live),
-    ]
+def _scan_dir_revision(directory: Path, pattern: str = "*.json") -> str:
+    if directory.is_symlink() or not directory.is_dir():
+        return "-"
+    count = 0
+    latest = 0
+    total_size = 0
+    for entry in directory.glob(pattern):
+        if entry.is_symlink():
+            continue
+        with suppress(OSError):
+            st = entry.stat()
+            count += 1
+            total_size += st.st_size
+            if st.st_mtime_ns > latest:
+                latest = st.st_mtime_ns
+    return f"{count}:{latest}:{total_size}"
+
+
+def _revision(snapshot: Any, *, root: Path | None = None, live: Any = None) -> str:
+    pieces: list[str] = []
+    if isinstance(snapshot, dict):
+        inner = snapshot.get("snapshot") if isinstance(snapshot.get("snapshot"), dict) else {}
+        pieces.extend(
+            [
+                str(snapshot.get("revision") or ""),
+                str(inner.get("phase") or ""),
+                str(inner.get("execution_status") or ""),
+            ]
+        )
+    elif snapshot is not None:
+        pieces.extend(
+            [
+                str(snapshot.transcript_cursor.inode),
+                str(snapshot.transcript_cursor.offset),
+                snapshot.phase.value,
+            ]
+        )
+    if isinstance(live, dict):
+        pieces.extend(
+            [
+                str(live.get("status") or ""),
+                str(live.get("round") or ""),
+                str(live.get("activity") or ""),
+                str(len(live.get("experiments") or [])),
+                str(len(live.get("timeline") or [])),
+            ]
+        )
+    else:
+        pieces.append(str(live))
+    if root is None:
+        return hashlib.sha256("|".join(pieces).encode()).hexdigest()[:20]
     for name in (
         "hypothesis_ledger.json",
         "mvp_report.json",
@@ -1199,38 +1355,64 @@ def _revision(snapshot: Any, *, root: Path, live: bool) -> str:
         "operator_input/control.json",
         "operator_input/dsh_activity.jsonl",
         "operator_input/dsh_state.json",
+        "operator_steering/delivery.json",
     ):
+        path = root / name
+        if path.is_symlink():
+            pieces.append("-")
+            continue
         try:
-            pieces.append(str((root / name).stat().st_mtime_ns))
+            st = path.stat()
+            pieces.append(f"{st.st_mtime_ns}:{st.st_size}")
         except OSError:
             pieces.append("-")
     swarms_dir = root / "swarms"
-    if swarms_dir.is_dir():
+    if swarms_dir.is_dir() and not swarms_dir.is_symlink():
         for swarm_path in sorted(swarms_dir.iterdir()):
             if not swarm_path.is_dir() or swarm_path.is_symlink():
                 continue
             for inner in ("swarm.json", "board.jsonl", "control.json"):
+                target = swarm_path / inner
+                if target.is_symlink():
+                    pieces.append(f"{swarm_path.name}/{inner}:-")
+                    continue
                 try:
-                    st = (swarm_path / inner).stat()
+                    st = target.stat()
                     pieces.append(f"{swarm_path.name}/{inner}:{st.st_mtime_ns}:{st.st_size}")
                 except OSError:
                     pieces.append(f"{swarm_path.name}/{inner}:-")
-    swarm_workers_dir = root / "swarm_workers"
-    if swarm_workers_dir.is_dir():
-        latest_worker = 0
-        count_workers = 0
-        for entry in swarm_workers_dir.glob("*.json"):
-            with suppress(OSError):
-                count_workers += 1
-                mtime = entry.stat().st_mtime_ns
-                if mtime > latest_worker:
-                    latest_worker = mtime
-        pieces.append(f"swarm_workers:{count_workers}:{latest_worker}")
+    pieces.append("swarm_workers:" + _scan_dir_revision(root / "swarm_workers", "*.json"))
+    pieces.append("experiments:" + _scan_dir_revision(root / "experiments", "*.json"))
+    exp_dir = root / "experiments"
+    if exp_dir.is_dir() and not exp_dir.is_symlink():
+        log_count = log_latest = log_size = 0
+        for child in exp_dir.iterdir():
+            if child.is_symlink() or not child.is_dir():
+                continue
+            for log_name in ("stdout.log", "stderr.log"):
+                log_path = child / log_name
+                if log_path.is_symlink():
+                    continue
+                with suppress(OSError):
+                    st = log_path.stat()
+                    log_count += 1
+                    log_size += st.st_size
+                    if st.st_mtime_ns > log_latest:
+                        log_latest = st.st_mtime_ns
+        pieces.append(f"exp_logs:{log_count}:{log_latest}:{log_size}")
+    pieces.append("director:" + _scan_dir_revision(root / "director", "*.json"))
+    pieces.append("director_acks:" + _scan_dir_revision(root / "director-acks", "*.json"))
+    pieces.append("reviews:" + _scan_dir_revision(root / "reviews", "*.json"))
+    pieces.append(
+        "steering_msgs:" + _scan_dir_revision(root / "operator_steering" / "messages", "*.json")
+    )
+    pieces.append("swarm_imports:" + _scan_dir_revision(root / "swarm_imports", "*.json"))
     if (root / "study-launch.json").exists():
         from ..study_status import supervisor_directory
 
         with suppress(OSError):
-            pieces.append(str((supervisor_directory(root) / "state.json").stat().st_mtime_ns))
+            st = (supervisor_directory(root) / "state.json").stat()
+            pieces.append(f"{st.st_mtime_ns}:{st.st_size}")
     return hashlib.sha256("|".join(pieces).encode()).hexdigest()[:20]
 
 
@@ -1271,6 +1453,26 @@ def _display_path(path: Path) -> str:
     except ValueError:
         return path.name
     return relative.as_posix() or "."
+
+
+def _is_contained_without_symlinks(target: Path, allowed_roots: tuple[Path, ...]) -> bool:
+    for base in allowed_roots:
+        try:
+            rel = target.relative_to(base)
+        except ValueError:
+            continue
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        current = base
+        has_symlink = False
+        for part in rel.parts:
+            current = current / part
+            if current.is_symlink():
+                has_symlink = True
+                break
+        if not has_symlink:
+            return True
+    return False
 
 
 def _reject_symlink_path(root: Path, requested: Path) -> None:

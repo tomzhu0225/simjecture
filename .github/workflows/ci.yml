@@ -42,10 +42,14 @@ jobs:
       - name: Check generated documentation links
         run: uv run python scripts/check_docs_links.py docs/_build/html
 
-  deterministic-core:
+  deterministic-core-tests:
     runs-on: ubuntu-latest
-    # Pytest takes about 13 minutes; leave time for setup and integration checks.
-    timeout-minutes: 30
+    # 4-way sharded pytest across all pyproject.toml testpaths (~6-9m per shard).
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -75,10 +79,72 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22.23.1"
+      - name: Test (shard ${{ matrix.shard }}/4)
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: "4"
+        run: |
+          uv run python -c '
+          import os, subprocess, sys, tomllib
+          from pathlib import Path
+          idx = int(os.environ["SHARD_INDEX"])
+          total = int(os.environ["SHARD_TOTAL"])
+          roots = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]["testpaths"]
+          files = sorted(p.as_posix() for root in roots for p in Path(root).rglob("test_*.py"))
+          shard = [path for i, path in enumerate(files) if i % total == idx]
+          assert shard, f"Empty pytest shard {idx}/{total}"
+          print(f"Running {len(shard)}/{len(files)} test files in shard {idx}/{total}", flush=True)
+          sys.exit(subprocess.call([
+              sys.executable, "-m", "pytest",
+              "--cov=conjecture_solver", "--cov-report=term-missing", "--durations=20",
+              *shard,
+          ]))
+          '
+
+  deterministic-core-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install sandbox runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap libegl1 libegl-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core
+          if sysctl kernel.unprivileged_userns_clone > /dev/null 2>&1; then
+            sudo sysctl -w kernel.unprivileged_userns_clone=1
+          fi
+          if sysctl kernel.apparmor_restrict_unprivileged_userns > /dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --unshare-all --die-with-parent \
+            --ro-bind /usr /usr \
+            --ro-bind /lib /lib \
+            --ro-bind /lib64 /lib64 \
+            /usr/bin/true
+      - name: Install uv
+        run: python -m pip install uv
+      - name: Install locked environment
+        run: uv sync --frozen --extra mcp --extra workspace --extra public
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.1"
       - name: Lint
         run: uv run ruff check .
-      - name: Test
-        run: uv run pytest --cov=conjecture_solver --cov-report=term-missing --durations=20
+      - name: Verify test shard coverage
+        run: |
+          uv run python -c '
+          import tomllib
+          from pathlib import Path
+          roots = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]["testpaths"]
+          unexpected = sorted(p.as_posix() for root in roots for p in Path(root).rglob("*_test.py"))
+          assert not unexpected, f"Test files outside test_*.py would be skipped by sharding: {unexpected}"
+          shard_files = sorted(p.as_posix() for root in roots for p in Path(root).rglob("test_*.py"))
+          assert shard_files, f"No test_*.py files found under {roots}"
+          print(f"Verified {len(shard_files)} test_*.py files across {roots} covered by 4-way shard")
+          '
       - name: Build source distribution and wheel from it
         run: uv build --out-dir /tmp/simjecture-python-distributions
       - name: Validate packaged workspace install
@@ -122,6 +188,23 @@ jobs:
           uv run python scripts/verify_research_audit.py demos/resistive_mhd_island_coalescence/fresh_v070_record
           uv run python scripts/verify_research_audit.py demos/flash_warpx_kinetic_patch/fresh_v070_record
           uv run python demos/resistive_mhd_island_coalescence/postrun_coordinate_check.py
+
+  deterministic-core:
+    runs-on: ubuntu-latest
+    needs: [deterministic-core-tests, deterministic-core-integration]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Verify deterministic-core checks succeeded
+        env:
+          TESTS_RESULT: ${{ needs.deterministic-core-tests.result }}
+          INTEGRATION_RESULT: ${{ needs.deterministic-core-integration.result }}
+        run: |
+          echo "deterministic-core-tests: ${TESTS_RESULT}"
+          echo "deterministic-core-integration: ${INTEGRATION_RESULT}"
+          if [ "${TESTS_RESULT}" != "success" ] || [ "${INTEGRATION_RESULT}" != "success" ]; then
+            exit 1
+          fi
 
   warpx-instrument:
     runs-on: ubuntu-latest

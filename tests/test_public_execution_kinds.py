@@ -207,13 +207,10 @@ def test_browser_custom_setup_and_isolated_command_outputs(app):
             playwright.expect(page.locator("#chat-input")).to_have_value(
                 re.compile(r"custom .*study")
             )
-            playwright.expect(page.locator('#study-navigation [aria-current="page"]')).to_have_text(
-                "Conversation"
+            playwright.expect(page.locator("#study-navigation")).to_have_count(0)
+            playwright.expect(page.locator("#interactive-mode")).to_have_attribute(
+                "aria-pressed", "true"
             )
-            assert page.locator("#study-navigation ul").count() == 1
-            assert page.locator("#study-navigation li").nth(1).evaluate(
-                "e => getComputedStyle(e, '::before').content"
-            ) in ("none", "normal")
             cookie = next(
                 c["value"] for c in page.context.cookies() if c["name"] == "simjecture_visitor"
             )

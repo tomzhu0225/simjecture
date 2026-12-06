@@ -17,7 +17,37 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from ..linked_folders import STUDY_ROOT_PREFIX
 from ..research_service import put
+
+STUDY_TOP_LEVEL_REPORTS = frozenset(
+    {
+        "RESULTS_INDEX.md",
+        "STUDY_LEDGER.md",
+        "claim_summary.md",
+        "report.md",
+        "research_report.json",
+    }
+)
+STUDY_VISIBLE_DIR_PREFIXES = (
+    "research/",
+    "workspace/",
+    "swarm_results/",
+    "figures/",
+    "plots/",
+    "paper/",
+    "artifacts/",
+    "deliverables/",
+)
+_STUDY_VISIBLE_TOP_DIRS = frozenset(p.rstrip("/") for p in STUDY_VISIBLE_DIR_PREFIXES)
+_STUDY_PRIMARY_RANK = {
+    "research/RESULTS.md": 0,
+    "RESULTS_INDEX.md": 1,
+    "STUDY_LEDGER.md": 2,
+    "claim_summary.md": 3,
+    "report.md": 4,
+    "research_report.json": 5,
+}
 
 MAX_INLINE_BYTES = 512 * 1024
 MAX_BASELINE_BYTES = 512 * 1024
@@ -123,6 +153,149 @@ def file_language(name: str) -> str:
     if Path(name).name.lower() in {"makefile", "dockerfile", "cmakelists.txt"}:
         return "makefile"
     return "plaintext"
+
+
+def _normalize_study_rel_path(requested: str) -> str:
+    """Strip whitespace and leading ``./`` prefixes without mutating dotfile names."""
+    if not isinstance(requested, str):
+        return ""
+    cleaned = requested.strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
+def is_visible_study_file(rel_posix: str) -> bool:
+    """Return True iff ``rel_posix`` is a user-facing study file allowed in the Files tab."""
+    if (
+        not isinstance(rel_posix, str)
+        or not rel_posix
+        or "\x00" in rel_posix
+        or "\\" in rel_posix
+        or rel_posix.startswith("/")
+        or rel_posix.endswith("/")
+    ):
+        return False
+    parts = rel_posix.split("/")
+    for part in parts:
+        if not part or part in {".", ".."} or part.startswith(".") or part == "__pycache__":
+            return False
+    if parts[-1].lower().endswith(".pid"):
+        return False
+    if len(parts) == 1:
+        return parts[0] in STUDY_TOP_LEVEL_REPORTS
+    if parts[0] in _STUDY_VISIBLE_TOP_DIRS:
+        return True
+    return len(parts) >= 4 and parts[0] == "experiments" and parts[2] == "workspace"
+
+
+def _study_file_sort_key(rel_posix: str) -> tuple[int, str]:
+    rank = _STUDY_PRIMARY_RANK.get(rel_posix)
+    if rank is not None:
+        return (rank, rel_posix.lower())
+    if rel_posix.startswith("research/imported/"):
+        return (6, rel_posix.lower())
+    if rel_posix.startswith("research/project_inputs/"):
+        return (8, rel_posix.lower())
+    if rel_posix.startswith("research/"):
+        return (7, rel_posix.lower())
+    if rel_posix.startswith("paper/"):
+        return (9, rel_posix.lower())
+    if rel_posix.startswith(("figures/", "plots/")):
+        return (10, rel_posix.lower())
+    if rel_posix.startswith("workspace/"):
+        return (11, rel_posix.lower())
+    if rel_posix.startswith(("deliverables/", "artifacts/")):
+        return (12, rel_posix.lower())
+    if rel_posix.startswith("experiments/"):
+        return (13, rel_posix.lower())
+    if rel_posix.startswith("swarm_results/"):
+        return (14, rel_posix.lower())
+    return (15, rel_posix.lower())
+
+
+def _iter_study_files(base_dir: Path, *, limit: int) -> list[tuple[Path, Path]]:
+    """Collect user-facing files in a study directory in priority order, rejecting symlinks."""
+    from ..linked_folders import iter_workspace_files
+
+    if limit <= 0 or not base_dir.is_dir() or base_dir.is_symlink():
+        return []
+    resolved_root = base_dir.resolve()
+    candidates: list[tuple[Path, Path]] = []
+    seen: set[str] = set()
+
+    def _add(cand: Path, rel: Path) -> None:
+        if len(candidates) >= limit:
+            return
+        rel_posix = rel.as_posix()
+        if rel_posix in seen or not is_visible_study_file(rel_posix):
+            return
+        try:
+            if cand.is_symlink() or not cand.is_file():
+                return
+            if not cand.resolve().is_relative_to(resolved_root):
+                return
+        except OSError:
+            return
+        seen.add(rel_posix)
+        candidates.append((cand, rel))
+
+    for name in (
+        "RESULTS_INDEX.md",
+        "STUDY_LEDGER.md",
+        "claim_summary.md",
+        "report.md",
+        "research_report.json",
+    ):
+        _add(resolved_root / name, Path(name))
+
+    def _walk_subdir(sub_dir: Path, rel_prefix: Path) -> None:
+        if len(candidates) >= limit:
+            return
+        try:
+            if sub_dir.is_symlink() or not sub_dir.is_dir():
+                return
+            if not sub_dir.resolve().is_relative_to(resolved_root):
+                return
+        except OSError:
+            return
+        for cand, rel in iter_workspace_files(
+            sub_dir, limit=limit - len(candidates), ignore_build_artifacts=False
+        ):
+            _add(cand, rel_prefix / rel)
+
+    for folder in (
+        "research",
+        "paper",
+        "figures",
+        "plots",
+        "workspace",
+        "deliverables",
+        "artifacts",
+    ):
+        _walk_subdir(resolved_root / folder, Path(folder))
+
+    exp_root = resolved_root / "experiments"
+    try:
+        exp_ok = (
+            len(candidates) < limit
+            and not exp_root.is_symlink()
+            and exp_root.is_dir()
+            and exp_root.resolve().is_relative_to(resolved_root)
+        )
+    except OSError:
+        exp_ok = False
+    if exp_ok:
+        for exp_dir in sorted(exp_root.iterdir()):
+            if len(candidates) >= limit:
+                break
+            if exp_dir.name.startswith(".") or exp_dir.is_symlink() or not exp_dir.is_dir():
+                continue
+            _walk_subdir(exp_dir / "workspace", Path("experiments") / exp_dir.name / "workspace")
+
+    _walk_subdir(resolved_root / "swarm_results", Path("swarm_results"))
+    candidates.sort(key=lambda pair: _study_file_sort_key(pair[1].as_posix()))
+    return candidates
 
 
 def resolve_safe_file(root: Path, requested: str) -> tuple[Path, str]:
@@ -331,19 +504,27 @@ def _describe_single_root(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     from ..linked_folders import iter_workspace_files
 
-    baseline, _, has_baseline = _latest_baseline(project_dir, root_id)
+    is_study = root_id.startswith(STUDY_ROOT_PREFIX)
+    baseline, _, has_baseline = (
+        ({}, 0.0, False) if is_study else _latest_baseline(project_dir, root_id)
+    )
     entries: list[dict[str, Any]] = []
     edited: list[dict[str, Any]] = []
     if not base_dir.is_dir() or base_dir.is_symlink():
         return entries, edited
-    for path, rel in iter_workspace_files(
-        base_dir, limit=limit, ignore_build_artifacts=is_linked
-    ):
+    file_pairs = (
+        _iter_study_files(base_dir, limit=limit)
+        if is_study
+        else iter_workspace_files(base_dir, limit=limit, ignore_build_artifacts=is_linked)
+    )
+    for path, rel in file_pairs:
+        name = rel.as_posix()
+        if is_study and not is_visible_study_file(name):
+            continue
         try:
             stat = path.stat()
         except OSError:
             continue
-        name = rel.as_posix()
         change = "unchanged"
         added_lines = 0
         removed_lines = 0
@@ -414,6 +595,8 @@ def _describe_single_root(
         entries.append(record)
         if change != "unchanged":
             edited.append(record)
+    if is_study:
+        entries.sort(key=lambda item: _study_file_sort_key(item["name"]))
     return entries, edited
 
 
@@ -494,6 +677,8 @@ def _read_pdf_view(
     prefer_compiled: bool = False,
 ) -> dict[str, Any]:
     """Return CSP-safe inline PNG page metadata for a workspace, linked, or simulation PDF."""
+    if root_id.startswith(STUDY_ROOT_PREFIX) and not is_visible_study_file(clean_path):
+        raise ValueError("File is not accessible in study files")
     from ..writing_engine import _render_pdf_file_cached, render_pdf_pages
 
     files_root = base_dir if base_dir is not None else (project_dir / "files")
@@ -645,8 +830,17 @@ def read_file_view(
     else:
         raise ValueError("Unsupported file source")
 
-    prefer_compiled = bool(compiled)
-    if source == "files" and state_root is not None and rel_path.lower().endswith(".pdf"):
+    is_study_root = source == "files" and root_id.startswith(STUDY_ROOT_PREFIX)
+    prefer_compiled = bool(compiled) and not is_study_root
+    if is_study_root:
+        if not isinstance(rel_path, str) or not rel_path.strip() or "\x00" in rel_path:
+            raise ValueError("Specify a valid relative file path")
+        if not is_visible_study_file(_normalize_study_rel_path(rel_path)):
+            raise ValueError("File is not accessible in study files")
+        resolved, clean_path = resolve_safe_file(root, rel_path)
+        if not is_visible_study_file(clean_path):
+            raise ValueError("File is not accessible in study files")
+    elif source == "files" and state_root is not None and rel_path.lower().endswith(".pdf"):
         from ..writing_engine import get_compiled_pdf_path
 
         comp_pdf = get_compiled_pdf_path(root, rel_path, state_root=state_root)
@@ -702,6 +896,7 @@ def read_file_view(
         "category": file_category(suffix),
         "editable": source == "files" and mode == "rw" and suffix in WRITING_EDITABLE_SUFFIXES,
         "can_open_in_writer": source == "files"
+        and not is_study_root
         and (suffix in WRITING_EDITABLE_SUFFIXES or suffix == ".pdf"),
         "download_url": download_url,
         "change": "unchanged",
@@ -770,7 +965,7 @@ def read_file_view(
         elif old_text is not None and old_text != text_content:
             change = "modified"
             diff_info = _structured_diff(old_text, text_content, clean_path)
-    elif source == "files":
+    elif source == "files" and not is_study_root:
         baseline, _, has_baseline = _latest_baseline(project_dir, root_id)
         if has_baseline:
             base_entry = baseline.get(clean_path)

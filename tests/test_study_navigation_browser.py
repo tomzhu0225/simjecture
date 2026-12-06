@@ -106,14 +106,18 @@ def test_owned_conversation_study_evidence_round_trip_and_reload(
     page.set_viewport_size({"width": width, "height": 1050 if width > 400 else 844})
     with serve(app) as base:
         page.goto(base + workspace_route(project, original, "interactive"))
-        nav = page.get_by_role("navigation", name="Research navigation", exact=True)
-        # Chat stays uncluttered: the Interactive / Autonomous switch replaces the breadcrumb.
-        expect(page.locator("#study-navigation")).to_be_hidden()
+        # Workspace uses the top-right mode switch instead of a redundant study navigation bar.
+        expect(page.locator("#study-navigation")).to_have_count(0)
         page.get_by_role("button", name="Autonomous study", exact=True).click()
-        expect(nav.locator('[aria-current="page"]')).to_have_text("Study")
+        expect(page.locator("#autonomous-mode")).to_have_attribute("aria-pressed", "true")
         expect(page.locator(f"#study-{original}")).to_have_class("study-card selected-study")
         assert_workspace_route(page, project, original, "autonomous")
-        nav.get_by_role("link", name="Evidence & review", exact=True).click()
+        expect(page.locator("#study-inspector-pane")).to_have_count(0)
+        page.evaluate("window.WorkspacePanels?.set?.('right', false)")
+        page.locator('#inspector-tabs wa-tab[panel="study"]').click()
+        study_slot = page.locator(f'#study-tab-slot .study-slot-root[data-campaign="{original}"]')
+        expect(study_slot).to_be_visible()
+        study_slot.locator("a.study-live-evidence-link").click()
         expect(page.locator("#root-hypothesis")).to_have_text(studies[0]["question"])
         # The monitor is a viewing page; its single way back is the conversation link.
         expect(page.locator("#study-navigation")).to_be_hidden()
@@ -207,9 +211,11 @@ def test_owned_continuation_cancel_escape_and_repeated_submit_reuse_conversation
             assert len(app.workspace.projects()) == 1
             assert not app.workspace.project(project).get("continuation_draft")
 
-        page.locator(f"#study-{original}").get_by_role(
-            "button", name="Continue investigation", exact=True
-        ).click()
+        page.evaluate("window.WorkspacePanels?.set?.('right', false)")
+        page.locator('#inspector-tabs wa-tab[panel="study"]').click()
+        study_slot = page.locator(f'#study-tab-slot .study-slot-root[data-campaign="{original}"]')
+        expect(study_slot).to_be_visible()
+        study_slot.get_by_role("button", name="Continue investigation", exact=True).click()
         dialog = page.get_by_role("dialog", name="Continue investigation", exact=True)
         dialog.get_by_label("What should the next phase investigate?").fill(
             "Compare boundary flux with independent energy accounting"
@@ -258,9 +264,13 @@ def test_pending_preview_navigation_allows_new_continuation_without_waiting(
     with serve(app) as base:
         try:
             page.goto(base + workspace_route(project, original))
-            page.locator(f"#study-{original}").get_by_role(
-                "button", name="Continue investigation", exact=True
-            ).click()
+            page.evaluate("window.WorkspacePanels?.set?.('right', false)")
+            page.locator('#inspector-tabs wa-tab[panel="study"]').click()
+            original_slot = page.locator(
+                f'#study-tab-slot .study-slot-root[data-campaign="{original}"]'
+            )
+            expect(original_slot).to_be_visible()
+            original_slot.get_by_role("button", name="Continue investigation", exact=True).click()
             dialog = page.get_by_role("dialog", name="Continue investigation", exact=True)
             expect(dialog).to_have_count(0)
             page.evaluate(
@@ -275,9 +285,11 @@ def test_pending_preview_navigation_allows_new_continuation_without_waiting(
                     "study-card selected-study"
                 )
             target = original if return_to_original else newer
-            page.locator(f"#study-{target}").get_by_role(
-                "button", name="Continue investigation", exact=True
-            ).click()
+            target_slot = page.locator(
+                f'#study-tab-slot .study-slot-root[data-campaign="{target}"]'
+            )
+            expect(target_slot).to_be_visible()
+            target_slot.get_by_role("button", name="Continue investigation", exact=True).click()
             dialog = page.get_by_role("dialog", name="Continue investigation", exact=True)
             expect(dialog).to_be_visible()
             assert previews == [original, target]

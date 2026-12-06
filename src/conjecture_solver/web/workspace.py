@@ -690,9 +690,12 @@ class Workspace(MachineWorkspace, ProjectCollections):
         """Find a conversation from its owned study records without changing any state.
 
         A matching token alone does not establish ownership: stale or edited mappings
-        must still point at the registered run inside that conversation's studies.
+        must still point at the registered run inside that conversation's studies,
+        or a verified CLI-attached external study.
         """
-        root = Path(root).resolve()
+        raw_root = Path(root)
+        root_is_symlink = raw_root.is_symlink()
+        root = raw_root.resolve()
         matches = []
         for path in self.projects_root.glob("*/project.json"):
             directory = path.parent
@@ -701,7 +704,6 @@ class Workspace(MachineWorkspace, ProjectCollections):
                     path.is_symlink()
                     or directory.is_symlink()
                     or directory.resolve().parent != self.projects_root.resolve()
-                    or not root.is_relative_to(directory.resolve() / "studies")
                 ):
                     continue
                 project = load(path)
@@ -712,15 +714,36 @@ class Workspace(MachineWorkspace, ProjectCollections):
                     or not isinstance(project.get("studies"), list)
                 ):
                     continue
+                in_studies = root.is_relative_to(directory.resolve() / "studies")
+                if not in_studies and project.get("cli_attached") is not True:
+                    continue
                 for study in project["studies"]:
                     if (
                         not isinstance(study, dict)
                         or study.get("campaign") != campaign
                         or not isinstance(study.get("path"), str)
-                        or Path(study["path"]).resolve() != root
                         or not root.is_dir()
                     ):
                         continue
+                    study_path = Path(study["path"])
+                    if in_studies:
+                        if study_path.resolve() != root:
+                            continue
+                    else:
+                        research_file = root / "research.json"
+                        launch_file = root / "study-launch.json"
+                        if (
+                            project.get("cli_attached") is not True
+                            or study.get("external_cli") is not True
+                            or study_path.is_symlink()
+                            or root_is_symlink
+                            or research_file.is_symlink()
+                            or not research_file.is_file()
+                            or launch_file.is_symlink()
+                            or not launch_file.is_file()
+                            or study_path.resolve() != root
+                        ):
+                            continue
                     name = project.get("name")
                     context = {
                         "project_id": project["id"],
@@ -763,6 +786,25 @@ class Workspace(MachineWorkspace, ProjectCollections):
             for path in directory.glob("studies/*/experiments/*.json"):
                 if alive(load(path).get("worker_identity")):
                     raise ValueError("Wait for active study experiments to stop before deleting")
+            project_record = load(directory / "project.json")
+            for study in (
+                project_record.get("studies", []) if isinstance(project_record, dict) else []
+            ):
+                if not isinstance(study, dict) or not study.get("external_cli"):
+                    continue
+                raw_study_path = study.get("path")
+                if not isinstance(raw_study_path, str):
+                    continue
+                study_root = Path(raw_study_path)
+                if study_root.is_symlink() or not study_root.is_dir():
+                    continue
+                sup_path = study_root / "operator_input" / "supervisor.json"
+                if sup_path.is_file() and not sup_path.is_symlink():
+                    record = load(sup_path)
+                    if isinstance(record, dict):
+                        record.pop("schema_version", None)
+                        if alive(record):
+                            raise ValueError("Stop active autonomous studies before deleting")
             shutil.rmtree(directory)
             self.knowledge.forget_conversation(identifier)
             # Frozen per-turn/study connections belong to this conversation only.
@@ -816,6 +858,126 @@ class Workspace(MachineWorkspace, ProjectCollections):
             if isinstance(extra_fields, dict):
                 record.update(extra_fields)
             put(directory / "project.json", record)
+            self.write_index(directory)
+        return self.project(identifier)
+
+    def attach_cli_study(self, campaign: str, root: Path) -> dict | None:
+        """Attach an external CLI-launched study to a dedicated conversation idempotently."""
+        root_path = Path(root)
+        if root_path.is_symlink() or not root_path.is_dir():
+            return None
+        resolved_root = root_path.resolve()
+        research_path = resolved_root / "research.json"
+        launch_path = resolved_root / "study-launch.json"
+        if (
+            research_path.is_symlink()
+            or not research_path.is_file()
+            or launch_path.is_symlink()
+            or not launch_path.is_file()
+        ):
+            return None
+        with self.lock():
+            for proj_json in self.projects_root.glob("*/project.json"):
+                if proj_json.is_symlink() or proj_json.parent.is_symlink():
+                    continue
+                try:
+                    existing = load(proj_json)
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(existing, dict):
+                    continue
+                for study in existing.get("studies") or []:
+                    if not isinstance(study, dict):
+                        continue
+                    if study.get("campaign") == campaign:
+                        return None
+                    raw_path = study.get("path")
+                    if isinstance(raw_path, str):
+                        with suppress(OSError, ValueError):
+                            if Path(raw_path).resolve() == resolved_root:
+                                return None
+            try:
+                manifest = load(research_path)
+                launch = load(launch_path)
+            except (OSError, ValueError):
+                return None
+            if not isinstance(manifest, dict) or not isinstance(launch, dict):
+                return None
+            launch_req = launch.get("request") if isinstance(launch.get("request"), dict) else {}
+            hypothesis = str(
+                manifest.get("hypothesis")
+                or manifest.get("question")
+                or launch_req.get("hypothesis")
+                or ""
+            ).strip()
+            name = (hypothesis or resolved_root.name)[:120]
+            hours = launch.get("hours")
+            if isinstance(hours, bool) or not isinstance(hours, (int, float)):
+                wall_secs = launch_req.get("max_wall_seconds")
+                if isinstance(wall_secs, (int, float)) and not isinstance(wall_secs, bool):
+                    hours = round(max(0.0, float(wall_secs)) / 3600.0, 4)
+                elif (
+                    isinstance(manifest.get("deadline"), (int, float))
+                    and isinstance(manifest.get("created_at"), (int, float))
+                ):
+                    hours = round(
+                        max(0.0, float(manifest["deadline"]) - float(manifest["created_at"]))
+                        / 3600.0,
+                        4,
+                    )
+                else:
+                    hours = None
+            created_at = launch.get("created_at") or manifest.get("created_at") or time.time()
+            mode = launch.get("mode") or launch_req.get("mode") or "minimal"
+            backend = launch.get("backend") or launch_req.get("backend") or ""
+            model = launch.get("model") or launch_req.get("model") or ""
+            agent = self.default_agent()
+            base = f"{date.today().isoformat()}-{folder_name(name)}"
+            identifier = base
+            count = 2
+            while (self.projects_root / identifier).exists():
+                identifier = f"{base}-{count}"
+                count += 1
+            directory = self.projects_root / identifier
+            (directory / "files").mkdir(parents=True)
+            (directory / "turns").mkdir()
+            (directory / "simulations").mkdir(exist_ok=True)
+            now = time.time()
+            question = hypothesis or resolved_root.name
+            put(
+                directory / "project.json",
+                dict(
+                    id=identifier,
+                    name=name,
+                    created_at=now,
+                    updated_at=now,
+                    cli_attached=True,
+                    brief_launched=campaign,
+                    brief=dict(
+                        question=question,
+                        hours=hours,
+                        mode=mode,
+                        backend=backend,
+                        model=model,
+                    ),
+                    studies=[
+                        dict(
+                            campaign=campaign,
+                            campaign_id=resolved_root.name,
+                            question=question,
+                            path=str(resolved_root),
+                            created_at=created_at,
+                            explain_on_finish=False,
+                            external_cli=True,
+                        )
+                    ],
+                    agent=agent,
+                    swarm_mode="off",
+                    collection=None,
+                    knowledge_sources=None,
+                ),
+            )
+            (directory / "CONVERSATION.md").write_text(f"# {name} — conversation\n")
             self.write_index(directory)
         return self.project(identifier)
 
@@ -1246,15 +1408,23 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 )
             )
         from ..btw_chat import list_btw_side_chats, read_forked_history_preview
-        from ..linked_folders import conversation_attachments, conversation_roots
+        from ..linked_folders import (
+            conversation_attachments,
+            conversation_roots,
+            study_roots_for_conversation,
+        )
         from .file_viewer import describe_project_files
         from .steering import project_steering_state
         from .swarm import list_swarms
 
         attachments = conversation_attachments(self, identifier)
         roots = conversation_roots(self, identifier)
+        study_roots = study_roots_for_conversation(self, identifier)
+        all_roots = [*roots, *study_roots]
         files, edited_files = describe_project_files(
-            directory, limit=200, linked_roots=roots if attachments else None
+            directory,
+            limit=200,
+            linked_roots=all_roots if (attachments or study_roots) else None,
         )
         is_side_chat = bool(project.get("side_chat", False))
         forked_count = int(project.get("forked_message_count") or 0)
@@ -1269,6 +1439,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
             "forked_history_preview": (
                 read_forked_history_preview(directory) if is_side_chat else []
             ),
+            "forked_study_attached": bool(project.get("forked_study_attached", False)),
+            "study_campaign": str(project.get("study_campaign") or ""),
             "archived": bool(project.get("archived", False)),
             "side_chats": [] if is_side_chat else list_btw_side_chats(self, identifier),
             "messages": messages,
@@ -1288,7 +1460,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
                     "is_linked": r.is_linked,
                     "also_editing": list(r.also_editing),
                 }
-                for r in roots
+                for r in all_roots
             ],
             "files_directory": str(directory / "files"),
             "simulations": ordered_jobs(simulations),
@@ -1315,18 +1487,34 @@ class Workspace(MachineWorkspace, ProjectCollections):
         ]
         for study in project["studies"]:
             root = Path(study["path"])
-            relative = root.relative_to(directory)
-            report = working_report(root) or root / "research/RESULTS.md"
-            lines += [
-                f"### {study['question']}",
-                "",
-                f"- [Study folder]({relative}/)",
-                f"- [Scientific results]({relative}/{report.relative_to(root).as_posix()})",
-                f"- [Evidence ledger]({relative}/STUDY_LEDGER.md)",
-                f"- [Recorded simulations and outputs]({relative}/experiments/)",
-                f"- [Results index]({relative}/RESULTS_INDEX.md)",
-                "",
-            ]
+            resolved_dir = directory.resolve()
+            resolved_root = root.resolve()
+            if resolved_root.is_relative_to(resolved_dir):
+                relative = resolved_root.relative_to(resolved_dir).as_posix()
+                report = working_report(root) or root / "research/RESULTS.md"
+                report_rel = (
+                    report.resolve().relative_to(resolved_root).as_posix()
+                    if report.resolve().is_relative_to(resolved_root)
+                    else "research/RESULTS.md"
+                )
+                lines += [
+                    f"### {study['question']}",
+                    "",
+                    f"- [Study folder]({relative}/)",
+                    f"- [Scientific results]({relative}/{report_rel})",
+                    f"- [Evidence ledger]({relative}/STUDY_LEDGER.md)",
+                    f"- [Recorded simulations and outputs]({relative}/experiments/)",
+                    f"- [Results index]({relative}/RESULTS_INDEX.md)",
+                    "",
+                ]
+            else:
+                label = study.get("campaign_id") or root.name
+                lines += [
+                    f"### {study['question']}",
+                    "",
+                    f"- External CLI study `{label}`: `{root}`",
+                    "",
+                ]
         (directory / "README.md").write_text("\n".join(lines))
 
     def write_conversation(self, identifier):
@@ -3090,7 +3278,7 @@ class Workspace(MachineWorkspace, ProjectCollections):
             ),
         }
 
-    def btw_create(self, payload):
+    def btw_create(self, payload, application=None):
         from ..btw_chat import create_btw_side_chat
 
         parent_id = payload.get("parent_project_id") or payload.get("project_id") or ""
@@ -3100,6 +3288,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
             payload.get("prompt") or "",
             title=payload.get("title"),
             auto_send=bool(payload.get("auto_send", True)),
+            campaign=payload.get("campaign"),
+            application=application,
         )
 
     def btw_close(self, payload):

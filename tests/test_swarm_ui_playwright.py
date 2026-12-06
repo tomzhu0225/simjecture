@@ -586,7 +586,17 @@ def test_workspace_study_card_swarm_badge(swarm_site, page_expect):
     page.route("**/api/workspace/project?*", intercept_project)
     page.route("**/api/workspace/study?*", intercept_study)
     page.goto(base + "/workspace#" + urlencode({"project": project, "view": "autonomous"}))
-    box = page.locator(".study-card-swarm")
+    expect(page.locator("#study-inspector-pane")).to_have_count(0)
+    expect(page.locator("#research-inspector")).to_have_attribute(
+        "data-inspector-mode", "study", timeout=5000
+    )
+    page.evaluate("window.WorkspacePanels?.set?.('right', false)")
+    swarm_tab = page.locator('#inspector-tabs wa-tab[panel="swarm"]')
+    expect(swarm_tab).to_be_visible(timeout=5000)
+    swarm_tab.click()
+    swarm_slot = page.locator("#study-swarm-slot")
+    expect(swarm_slot).to_be_visible(timeout=5000)
+    box = swarm_slot.locator(".study-card-swarm")
     expect(box).to_be_visible(timeout=5000)
     expect(box).to_contain_text("6 active · 35 total")
     expect(box).to_contain_text("Cap: 10")

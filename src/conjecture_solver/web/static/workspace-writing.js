@@ -24,6 +24,7 @@ window.WorkspaceWriting = (() => {
   const isEditableExt = (path) => /\.(tex|bib|sty|cls|bst)$/i.test(path || "");
   const isSnapshotExt = (path) => /\.(tex|bib|sty|cls|bst|md)$/i.test(path || "");
   const normRoot = (root) => root || "conversation";
+  const isStudyRoot = (root) => String(root || "").startsWith("study:");
   const rKey = (root, path) => `${normRoot(root)}::${path || ""}`;
   const sKey = (pid, root) => `${pid || ""}::${normRoot(root)}`;
   const LD_PREFIX = "ld:";
@@ -65,14 +66,15 @@ window.WorkspaceWriting = (() => {
   }
 
   function snapshotHasFile(root, snapName, relPath) {
+    if (isStudyRoot(root)) return false;
     const rec = snapBucket(activeProjectId, root);
     const snap = rec.list.find((s) => s.name === snapName);
     return Boolean(snap?.files && Object.prototype.hasOwnProperty.call(snap.files, relPath));
   }
 
   async function fetchSnapshots(pid, root = "conversation", { force = false } = {}) {
-    if (!pid || !ctx || window.WorkspacePlugins?.isEnabled?.("writing") === false) return;
     const cleanRoot = normRoot(root);
+    if (!pid || !ctx || isStudyRoot(cleanRoot) || window.WorkspacePlugins?.isEnabled?.("writing") === false) return;
     const rec = snapBucket(pid, cleanRoot);
     if (!force && (rec.loaded || rec.loading)) return;
     rec.loading = true;
@@ -126,7 +128,7 @@ window.WorkspaceWriting = (() => {
   }
 
   async function flushDirtyDraft(root, path, helpers) {
-    if (!isEditableExt(path) || helpers?.isRootReadOnly?.()) return true;
+    if (!isEditableExt(path) || isStudyRoot(root) || helpers?.isRootReadOnly?.()) return true;
     const draft = draftByPath.get(rKey(root, path));
     const currentText = draft ? draft.text : helpers?.getLiveText?.();
     const isDirty = helpers?.isDirty?.() || (draft && currentText !== undefined && currentText !== draft.savedText);
@@ -181,7 +183,7 @@ window.WorkspaceWriting = (() => {
   async function saveFile(root, path, content, helpers, { silent = false, overrideBaseSha = null } = {}) {
     const pid = resetIfProjectChanged();
     const cleanRoot = normRoot(root);
-    if (!pid || !path || ctx?.readonly?.() || helpers?.isRootReadOnly?.()) return false;
+    if (!pid || !path || ctx?.readonly?.() || isStudyRoot(cleanRoot) || helpers?.isRootReadOnly?.()) return false;
     const key = rKey(cleanRoot, path);
     const existingDraft = draftByPath.get(key);
     const baseSha = overrideBaseSha || existingDraft?.baseSha256 || helpers?.getBaseSha256?.() || null;
@@ -263,7 +265,7 @@ window.WorkspaceWriting = (() => {
   async function compileFile(root, path, helpers) {
     const pid = resetIfProjectChanged();
     const cleanRoot = normRoot(root);
-    if (!pid || !isTex(path) || ctx?.readonly?.()) return;
+    if (!pid || !isTex(path) || ctx?.readonly?.() || isStudyRoot(cleanRoot)) return;
     const entry = entryFor(cleanRoot, path);
     if (entry.compiling) return;
     if (!(await flushDirtyDraft(cleanRoot, path, helpers))) return;
@@ -466,7 +468,13 @@ window.WorkspaceWriting = (() => {
   function openSaveVersionDialog(file, helpers) {
     const pid = resetIfProjectChanged();
     const root = normRoot(helpers?.getRoot?.());
-    if (!pid || ctx?.readonly?.() || document.getElementById("writing-save-version-dialog")) return;
+    if (
+      !pid ||
+      ctx?.readonly?.() ||
+      isStudyRoot(root) ||
+      helpers?.isRootReadOnly?.() ||
+      document.getElementById("writing-save-version-dialog")
+    ) return;
     fetchSnapshots(pid, root);
     const dialog = el("dialog", undefined, "organization-dialog writing-version-dialog");
     dialog.id = "writing-save-version-dialog";
@@ -546,7 +554,7 @@ window.WorkspaceWriting = (() => {
   async function loadLatexdiffPdf(root, path, snapName, helpers) {
     const pid = resetIfProjectChanged();
     const cleanRoot = normRoot(root);
-    if (!pid || !canLatexdiff || !isTex(path)) return;
+    if (!pid || !canLatexdiff || !isTex(path) || isStudyRoot(cleanRoot)) return;
     const key = `${rKey(cleanRoot, path)}::${snapName}`;
     let entry = latexdiffByKey.get(key);
     if (entry?.loading || entry?.data) return;
@@ -590,6 +598,15 @@ window.WorkspaceWriting = (() => {
       getViewModes: (file, rCtx, helpers) => {
         const pid = resetIfProjectChanged();
         const root = normRoot(helpers?.getRoot?.());
+        if (isStudyRoot(root)) {
+          if (isTex(file?.path)) {
+            return [
+              ["split", "workspace.writing.viewSplit"],
+              ["pdf", "workspace.writing.previewPdf"],
+            ];
+          }
+          return [];
+        }
         if (pid) fetchSnapshots(pid, root);
         if (isTex(file?.path)) {
           return [
@@ -604,9 +621,10 @@ window.WorkspaceWriting = (() => {
         }
         return [];
       },
-      getHeaderActions: (file, rCtx, helpers) => (
-        isTex(file?.path) ? [buildCompileButton(file, rCtx, helpers)] : []
-      ),
+      getHeaderActions: (file, rCtx, helpers) => {
+        const root = normRoot(helpers?.getRoot?.());
+        return (isTex(file?.path) && !isStudyRoot(root)) ? [buildCompileButton(file, rCtx, helpers)] : [];
+      },
       getOverflowActions: (file, rCtx, helpers) => {
         const root = normRoot(helpers?.getRoot?.());
         const items = [];
@@ -620,7 +638,7 @@ window.WorkspaceWriting = (() => {
             });
           }
         }
-        if (!rCtx?.readonly?.()) {
+        if (!rCtx?.readonly?.() && !isStudyRoot(root) && !helpers?.isRootReadOnly?.()) {
           items.push({
             label: msg("workspace.writing.saveVersionMenu"),
             onclick: () => openSaveVersionDialog(file, helpers),
@@ -631,6 +649,7 @@ window.WorkspaceWriting = (() => {
       getDiffOptions: (data, rCtx, helpers) => {
         const pid = resetIfProjectChanged();
         const root = normRoot(helpers?.getRoot?.());
+        if (isStudyRoot(root)) return [];
         if (pid) fetchSnapshots(pid, root);
         const snaps = pid ? snapBucket(pid, root).list : [];
         const opts = snaps.map((snap) => {
@@ -648,14 +667,15 @@ window.WorkspaceWriting = (() => {
         return opts;
       },
       getCustomDiffValue: (data, rCtx, helpers) => {
-        if (!canLatexdiff || !isTex(data.path)) return "";
-        const ldSnap = latexdiffModeByPath.get(rKey(helpers?.getRoot?.(), data.path)) || "";
+        const root = normRoot(helpers?.getRoot?.());
+        if (!canLatexdiff || !isTex(data.path) || isStudyRoot(root)) return "";
+        const ldSnap = latexdiffModeByPath.get(rKey(root, data.path)) || "";
         return ldSnap ? `${LD_PREFIX}${ldSnap}` : "";
       },
       onDiffOptionSelect: (val, data, rCtx, helpers) => {
         const root = normRoot(helpers?.getRoot?.());
         const key = rKey(root, data.path);
-        if (canLatexdiff && val.startsWith(LD_PREFIX)) {
+        if (!isStudyRoot(root) && canLatexdiff && val.startsWith(LD_PREFIX)) {
           const snapName = val.slice(LD_PREFIX.length);
           latexdiffModeByPath.set(key, snapName);
           loadLatexdiffPdf(root, data.path, snapName, helpers);
@@ -686,7 +706,7 @@ window.WorkspaceWriting = (() => {
       },
       renderView: (mode, body, data, rCtx, helpers) => {
         const root = normRoot(helpers?.getRoot?.());
-        const canEdit = !rCtx.readonly?.() && !helpers?.isRootReadOnly?.();
+        const canEdit = !rCtx.readonly?.() && !isStudyRoot(root) && !helpers?.isRootReadOnly?.();
         if (mode === "primary" && isEditableExt(data.path) && canEdit) {
           body.append(buildDirectEditor(data, helpers));
           return true;

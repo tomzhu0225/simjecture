@@ -185,12 +185,16 @@ def test_project_links_and_mode_switches_preserve_selected_older_study():
         + navigation_source()
         + """
 const state = {project:{id:'owner', studies:[{campaign:'older'}, {campaign:'latest'}]},
-  routeStudy:'older', mode:'autonomous', view:'project', routing:false};
+  routeStudy:'older', mode:'autonomous', view:'project', routing:false,
+  studyCache:{older:{live:{experiments:[{id:'e1'}], swarm:{counts:{total:35, active:6}}}}}};
 const elements = new Map();
 const $ = id => {
   if (!elements.has(id)) elements.set(id, new Element('div'));
   return elements.get(id);
 };
+document.querySelectorAll = () => [];
+let panelSetCalls = 0;
+window.WorkspacePanels = {set() { panelSetCalls++; }};
 const location = {hash:''};
 const refreshTools = async () => {};
 const renderStudies = async () => {};
@@ -199,22 +203,54 @@ let explainerCalls = 0;
 const showStudyExplainer = () => explainerCalls++;
 """
         + client_function("projectHash")
-        + client_function("renderStudyNavigation")
+        + client_function("syncSelectedStudy")
+        + client_function("syncInspectorMode")
         + client_function("mode")
         + """
 mode('interactive');
 assert.equal(explainerCalls, 0, 'Interactive must not show the study explainer');
+assert.equal($('research-inspector').dataset.inspectorMode, 'interactive');
+assert.equal($('inspector-tabs').hidden, false);
+for (const id of [
+  'study-inspector-tab',
+  'study-inspector-panel',
+  'study-swarm-slot',
+  'study-simulations-slot',
+]) {
+  assert.equal($(id).hidden, true);
+}
+assert.equal($('study-inspector-pane').hidden, undefined);
+assert.equal($('study-files-slot').hidden, undefined);
 let params = new URLSearchParams(location.hash);
 assert.equal(params.get('view'), 'interactive');
 assert.equal(params.get('study'), 'older');
 mode('autonomous');
 assert.equal(explainerCalls, 1, 'Autonomous study must invoke the study explainer');
+assert.equal(panelSetCalls, 0, 'Entering study mode must not force-open the right bar');
+assert.equal($('research-inspector').dataset.inspectorMode, 'study');
+assert.equal($('inspector-tabs').hidden, false);
+assert.equal($('inspector-tabs').active, 'study');
+assert.equal($('inspector-tabs').attributes.active, 'study');
+for (const id of [
+  'study-inspector-tab',
+  'study-inspector-panel',
+  'study-swarm-slot',
+  'study-simulations-slot',
+]) {
+  assert.equal($(id).hidden, false);
+}
+assert.equal($('swarm-count').textContent, '35');
+assert.equal($('simulation-count').textContent, '1');
 params = new URLSearchParams(location.hash);
 assert.equal(params.get('view'), 'autonomous');
 assert.equal(params.get('study'), 'older');
 assert.equal(state.routeStudy, 'older');
 assert.equal(new URLSearchParams(projectHash('other', {view:'autonomous'})).get('study'), null);
 assert.equal(new URLSearchParams(projectHash('owner', {study:'latest'})).get('study'), 'latest');
+mode('interactive');
+assert.equal($('inspector-tabs').active, 'files');
+assert.equal($('study-inspector-tab').hidden, true);
+assert.equal($('study-inspector-panel').hidden, true);
 """
     )
 
@@ -325,7 +361,8 @@ const state = {project:{id:'old',studies:[{campaign:'old'}]},
  mode:'autonomous',studyRequest:0};
 let resolve;
 const api = () => new Promise(done=>resolve=done);
-const renderStudyNavigation = () => {throw Error('Stale navigation rendered');};
+const syncSelectedStudy = () => {throw Error('Stale navigation rendered');};
+const syncInspectorMode = () => {throw Error('Stale inspector rendered');};
 const $ = () => {throw Error('Stale studies rendered');};
 """
         + client_function("renderStudies")

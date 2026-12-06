@@ -9,6 +9,8 @@ window.WorkspaceRefs = (() => {
   let closeBacklinkMenu = null;
   const selectedByProject = new Map();
   const candidatesCache = new Map();
+  const boundSlashInputs = new WeakSet();
+  const boundSlashMeta = new WeakMap();
   const acState = {
     open: false,
     mode: "ref",
@@ -18,6 +20,9 @@ window.WorkspaceRefs = (() => {
     query: "",
     items: [],
     activeIndex: 0,
+    anchorInput: null,
+    anchorForm: null,
+    getCampaign: null,
   };
 
   const MAX_REFS = 8;
@@ -224,6 +229,9 @@ window.WorkspaceRefs = (() => {
     acState.open = false;
     acState.items = [];
     acState.activeIndex = 0;
+    acState.anchorInput = null;
+    acState.anchorForm = null;
+    acState.getCampaign = null;
     if (acEl) {
       acEl.remove();
       acEl = null;
@@ -232,9 +240,11 @@ window.WorkspaceRefs = (() => {
   }
 
   function positionAutocomplete() {
-    const bar = $("conversation-refs-bar");
-    const form = $("chat-form");
-    const anchor = bar && !bar.hidden ? bar : form;
+    const targetInput = acState.anchorInput || $("chat-input");
+    const form = acState.anchorForm || targetInput?.closest?.("form") || $("chat-form");
+    const isMainChat = !acState.anchorInput || acState.anchorInput.id === "chat-input";
+    const bar = isMainChat ? $("conversation-refs-bar") : null;
+    const anchor = (bar && !bar.hidden) ? bar : (form || targetInput);
     if (!acEl || !anchor) return;
     const rect = anchor.getBoundingClientRect();
     const formRect = form ? form.getBoundingClientRect() : rect;
@@ -249,31 +259,39 @@ window.WorkspaceRefs = (() => {
   function selectAutocompleteIndex(idx) {
     const item = acState.items[idx];
     if (!item) return;
-    const input = $("chat-input");
+    const targetInput = acState.anchorInput || $("chat-input");
     if (acState.mode === "slash") {
-      if (input) {
-        input.value = `${SLASH_CMD_BTW} `;
-        input.selectionStart = input.selectionEnd = input.value.length;
-        globalThis.WorkspaceComposer?.update?.("chat-input");
-        input.focus();
+      if (targetInput) {
+        targetInput.value = `${SLASH_CMD_BTW} `;
+        targetInput.selectionStart = targetInput.selectionEnd = targetInput.value.length;
+        if (targetInput.id === "chat-input") {
+          globalThis.WorkspaceComposer?.update?.("chat-input");
+        } else {
+          targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        targetInput.focus();
       }
       closeAutocomplete();
       return;
     }
-    if (acState.fromTyping && input && acState.triggerStart >= 0) {
-      const val = input.value;
+    if (acState.fromTyping && targetInput && acState.triggerStart >= 0) {
+      const val = targetInput.value;
       const before = val.slice(0, acState.triggerStart);
       const after = val.slice(acState.triggerEnd);
-      input.value = `${before}${after}`;
-      input.selectionStart = input.selectionEnd = before.length;
-      globalThis.WorkspaceComposer?.update?.("chat-input");
+      targetInput.value = `${before}${after}`;
+      targetInput.selectionStart = targetInput.selectionEnd = before.length;
+      if (targetInput.id === "chat-input") {
+        globalThis.WorkspaceComposer?.update?.("chat-input");
+      } else {
+        targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
     }
     addReference(item);
     closeAutocomplete();
-    input?.focus();
+    targetInput?.focus();
   }
 
-  function openSlashAutocomplete(query) {
+  function openSlashAutocomplete(query, anchor = null) {
     const pid = ctx?.project()?.id;
     if (!pid || ctx?.readonly?.()) return;
     const clean = String(query || "").toLowerCase();
@@ -286,6 +304,9 @@ window.WorkspaceRefs = (() => {
     acState.fromTyping = true;
     acState.query = clean;
     acState.activeIndex = 0;
+    acState.anchorInput = anchor?.input || $("chat-input");
+    acState.anchorForm = anchor?.form || acState.anchorInput?.closest?.("form") || $("chat-form");
+    acState.getCampaign = typeof anchor?.getCampaign === "function" ? anchor.getCampaign : null;
     if (!acEl) {
       acEl = el("div", undefined, "refs-autocomplete");
       acEl.setAttribute("role", "listbox");
@@ -408,6 +429,9 @@ window.WorkspaceRefs = (() => {
     acState.triggerStart = triggerStart;
     acState.triggerEnd = triggerEnd;
     acState.activeIndex = 0;
+    acState.anchorInput = null;
+    acState.anchorForm = null;
+    acState.getCampaign = null;
     const seq = ++acSeq;
     clearTimeout(acTimer);
     const run = async () => {
@@ -710,8 +734,9 @@ window.WorkspaceRefs = (() => {
     }
     const group = $("inspector-tabs");
     if (!show && group && (group.getAttribute("active") === "side-chat" || group.active === "side-chat")) {
-      group.setAttribute("active", "files");
-      group.active = "files";
+      const fallback = $("research-inspector")?.dataset?.inspectorMode === "study" ? "study" : "files";
+      group.setAttribute("active", fallback);
+      group.active = fallback;
     }
   }
 
@@ -780,17 +805,19 @@ window.WorkspaceRefs = (() => {
     await loadSideChatDetail(sideChatId);
   }
 
-  async function launchBtw(promptText = "") {
+  async function launchBtw(promptText = "", opts = {}) {
     const parent = ctx?.project?.();
     if (!parent || ctx?.readonly?.() || btwState.busy) return;
     btwState.busy = true;
     try {
       const cleanPrompt = String(promptText || "").trim();
-      const res = await ctx.api("btw/create", {
+      const payload = {
         parent_project_id: parent.id,
         prompt: cleanPrompt,
         auto_send: Boolean(cleanPrompt),
-      });
+      };
+      if (opts?.campaign) payload.campaign = String(opts.campaign);
+      const res = await ctx.api("btw/create", payload);
       const created = res.side_chat || { project_id: res.project_id, id: res.project_id, title: cleanPrompt || t("workspace.btw.tab") };
       const sid = created.project_id || created.id || res.project_id;
       btwState.parentId = parent.id;
@@ -853,6 +880,24 @@ window.WorkspaceRefs = (() => {
     if (!sideChat || !message) return;
     const plain = stripMarkdown(message.content || "");
     const excerpt = plain.length > 360 ? `${plain.slice(0, 359)}…` : plain;
+    const studyPanel = $("autonomous-panel");
+    const studyInput = studyPanel && !studyPanel.hidden
+      ? studyPanel.querySelector(".study-live-composer-input")
+      : null;
+    if (studyInput && !studyInput.disabled) {
+      const snippet = excerpt || String(sideChat.name || sideChat.title || "").trim();
+      if (snippet) {
+        const quoted = `> ${snippet}`;
+        const existing = studyInput.value;
+        const sep = existing && !existing.endsWith("\n") ? "\n\n" : (existing ? "\n" : "");
+        studyInput.value = `${existing}${sep}${quoted}\n`;
+        studyInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      studyInput.focus();
+      studyInput.selectionStart = studyInput.selectionEnd = studyInput.value.length;
+      ctx.notify(msg("workspace.btw.insertedIntoMain"));
+      return;
+    }
     const rawTitle = String(sideChat.name || sideChat.title || sideChat.id || "").trim();
     const label = plain
       ? (plain.length > 72 ? `${plain.slice(0, 71)}…` : plain)
@@ -909,7 +954,7 @@ window.WorkspaceRefs = (() => {
     return bar;
   }
 
-  function buildBtwTabStrip(detail) {
+  function buildBtwTabStrip(detail, activeSummary) {
     const strip = el("div", undefined, "btw-tabstrip");
     const tabsEl = el("div", undefined, "btw-tabs");
     tabsEl.setAttribute("role", "tablist");
@@ -982,7 +1027,10 @@ window.WorkspaceRefs = (() => {
       addBtn.dataset.btwAction = "new";
       SimjectureI18n.attribute(addBtn, "title", () => t("workspace.btw.newSideChat"));
       SimjectureI18n.attribute(addBtn, "aria-label", () => t("workspace.btw.newSideChat"));
-      addBtn.onclick = () => launchBtw("");
+      addBtn.onclick = () => {
+        const studyCampaign = detail?.study_campaign || activeSummary?.study_campaign || null;
+        launchBtw("", studyCampaign ? { campaign: studyCampaign } : {});
+      };
       strip.append(addBtn);
     }
     return { strip, tabsEl };
@@ -991,7 +1039,10 @@ window.WorkspaceRefs = (() => {
   function buildBtwSubbar(detail, activeSummary) {
     const bar = el("div", undefined, "btw-subbar");
     const forkCount = Number(detail?.forked_message_count ?? detail?.forked_history_count ?? activeSummary?.forked_message_count ?? 0);
-    const badgeKey = forkCount === 0 ? "workspace.btw.forkedBadgeEmpty" : forkCount === 1 ? "workspace.btw.forkedBadgeOne" : "workspace.btw.forkedBadge";
+    const hasStudy = Boolean(detail?.forked_study_attached ?? activeSummary?.forked_study_attached);
+    const badgeKey = hasStudy
+      ? (forkCount === 0 ? "workspace.btw.forkedBadgeStudy" : "workspace.btw.forkedBadgeWithStudy")
+      : (forkCount === 0 ? "workspace.btw.forkedBadgeEmpty" : forkCount === 1 ? "workspace.btw.forkedBadgeOne" : "workspace.btw.forkedBadge");
     const forkBtn = el("button", undefined, "btw-fork-badge");
     forkBtn.type = "button";
     forkBtn.setAttribute("aria-expanded", String(btwState.forkOpen));
@@ -1017,7 +1068,7 @@ window.WorkspaceRefs = (() => {
     }
     for (const item of items) {
       const row = el("div", undefined, "btw-fork-item");
-      const roleLabel = item.role === "user" ? t("ui.you") : "Simjecture";
+      const roleLabel = item.role === "user" ? t("ui.you") : item.role === "study" ? t("workspace.btw.roleStudy") : "Simjecture";
       row.append(
         el("span", `${roleLabel}:`, "btw-fork-role"),
         el("span", String(item.text || "").replace(/\s+/g, " ").trim(), "btw-fork-text"),
@@ -1115,6 +1166,8 @@ window.WorkspaceRefs = (() => {
       detail?.running,
       detail?.messages,
       detail?.files,
+      Boolean(detail?.forked_study_attached ?? activeSummary?.forked_study_attached),
+      detail?.forked_history_preview?.length || 0,
       Boolean(ctx?.readonly?.()),
     ]);
     if (!force && sig === btwState.lastSig) return;
@@ -1134,7 +1187,7 @@ window.WorkspaceRefs = (() => {
     host.replaceChildren();
     if (!btwState.activeId && !btwState.list.length) return;
 
-    const { strip, tabsEl } = buildBtwTabStrip(detail);
+    const { strip, tabsEl } = buildBtwTabStrip(detail, activeSummary);
     host.append(strip);
     host.append(buildBtwSubbar(detail, activeSummary));
     host.append(buildBtwForkPreview(detail));
@@ -1254,17 +1307,86 @@ window.WorkspaceRefs = (() => {
     }
   }
 
-  function tryHandleSlashCommand() {
-    const input = $("chat-input");
-    if (!input) return false;
-    const raw = input.value.trim();
+  function tryHandleSlashText(rawText, opts = {}) {
+    const raw = String(rawText || "").trim();
     const match = raw.match(/^\/btw(?:\s+([\s\S]*))?$/i);
     if (!match) return false;
     closeAutocomplete();
+    launchBtw(match[1] || "", opts);
+    return true;
+  }
+
+  function tryHandleSlashCommand() {
+    const input = $("chat-input");
+    if (!input) return false;
+    if (!tryHandleSlashText(input.value)) return false;
     input.value = "";
     globalThis.WorkspaceComposer?.update?.("chat-input");
-    launchBtw(match[1] || "");
     return true;
+  }
+
+  function bindSlashBtw(inputEl, formEl, opts = {}) {
+    if (!inputEl) return;
+    boundSlashMeta.set(inputEl, {
+      form: formEl || inputEl.closest?.("form") || null,
+      getCampaign: typeof opts?.getCampaign === "function" ? opts.getCampaign : null,
+    });
+    if (boundSlashInputs.has(inputEl)) return;
+    boundSlashInputs.add(inputEl);
+    const checkSlash = () => {
+      if (inputEl.disabled) {
+        if (acState.open && acState.mode === "slash" && acState.anchorInput === inputEl) {
+          closeAutocomplete();
+        }
+        return;
+      }
+      const pos = inputEl.selectionStart ?? inputEl.value.length;
+      const before = inputEl.value.slice(0, pos);
+      const slashMatch = pos === inputEl.value.length ? before.match(/^\/([a-zA-Z]*)$/) : null;
+      if (slashMatch) {
+        const meta = boundSlashMeta.get(inputEl) || {};
+        openSlashAutocomplete(slashMatch[1], {
+          input: inputEl,
+          form: meta.form || inputEl.closest?.("form") || null,
+          getCampaign: meta.getCampaign || null,
+        });
+      } else if (acState.open && acState.mode === "slash" && acState.anchorInput === inputEl) {
+        closeAutocomplete();
+      }
+    };
+    inputEl.addEventListener("input", checkSlash);
+    inputEl.addEventListener("click", checkSlash);
+    inputEl.addEventListener("keydown", (e) => {
+      if (!acState.open || acState.anchorInput !== inputEl) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveIndex(acState.activeIndex + 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveIndex(acState.activeIndex - 1);
+      } else if (e.key === "Enter" || e.key === "Tab") {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter" && acState.mode === "slash" && inputEl.value.trim().toLowerCase() === SLASH_CMD_BTW) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const meta = boundSlashMeta.get(inputEl) || {};
+          const campaign = meta.getCampaign?.() || acState.getCampaign?.() || null;
+          inputEl.value = "";
+          inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+          tryHandleSlashText(SLASH_CMD_BTW, campaign ? { campaign } : {});
+          return;
+        }
+        if (acState.items.length) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          selectAutocompleteIndex(acState.activeIndex);
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAutocomplete();
+      }
+    }, true);
   }
 
   function render(project) {
@@ -1291,7 +1413,7 @@ window.WorkspaceRefs = (() => {
       if (match) {
         const atIndex = pos - match[2].length - 1;
         openAutocomplete({ fromTyping: true, query: match[2], triggerStart: atIndex, triggerEnd: pos });
-      } else if (acState.open && acState.fromTyping) {
+      } else if (acState.open && acState.fromTyping && (!acState.anchorInput || acState.anchorInput === input)) {
         closeAutocomplete();
       }
     };
@@ -1299,7 +1421,7 @@ window.WorkspaceRefs = (() => {
       input.addEventListener("input", checkTrigger);
       input.addEventListener("click", checkTrigger);
       input.addEventListener("keydown", (e) => {
-        if (!acState.open) return;
+        if (!acState.open || (acState.anchorInput && acState.anchorInput !== input)) return;
         if (e.key === "ArrowDown") { e.preventDefault(); setActiveIndex(acState.activeIndex + 1); }
         else if (e.key === "ArrowUp") { e.preventDefault(); setActiveIndex(acState.activeIndex - 1); }
         else if (e.key === "Enter" || e.key === "Tab") {
@@ -1337,7 +1459,12 @@ window.WorkspaceRefs = (() => {
     });
     document.addEventListener("mousedown", (e) => {
       if (!acState.open || !acEl) return;
-      if (acEl.contains(e.target) || trigger?.contains(e.target) || e.target === input) return;
+      if (
+        acEl.contains(e.target) ||
+        trigger?.contains(e.target) ||
+        e.target === input ||
+        e.target === acState.anchorInput
+      ) return;
       closeAutocomplete();
     });
     window.addEventListener("resize", () => { if (acState.open) positionAutocomplete(); });
@@ -1350,5 +1477,8 @@ window.WorkspaceRefs = (() => {
     clear,
     renderMessageRefs,
     tryHandleSlashCommand,
+    tryHandleSlashText,
+    launchBtw,
+    bindSlashBtw,
   };
 })();
