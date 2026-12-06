@@ -63,11 +63,24 @@ def preview(parent):
         if any(part.startswith(("_", ".")) for part in Path(name).parts):
             continue
         files.append(dict(path=name, bytes=p.stat().st_size))
+    swarm_policy = manifest.get("swarm_policy")
+    swarm_enabled = (
+        bool(swarm_policy.get("enabled"))
+        if isinstance(swarm_policy, dict) and "enabled" in swarm_policy
+        else None
+    )
+    max_swarm_workers = (
+        swarm_policy.get("max_workers")
+        if isinstance(swarm_policy, dict) and swarm_enabled is not False
+        else None
+    )
     return dict(
         hypothesis=manifest["hypothesis"],
         files=files,
         capabilities=manifest.get("capabilities"),
         allow_solver_development=manifest.get("solver_development_policy", {}).get("allowed"),
+        swarm_enabled=swarm_enabled,
+        max_swarm_workers=max_swarm_workers,
         **(
             {"machine_ids": list(manifest["execution_pool"]["workers"])}
             if manifest.get("execution_pool")

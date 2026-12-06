@@ -19,8 +19,12 @@ MODES = ("minimal",)
 
 
 def configure_parser(parser):
-    parser.add_argument("operation", nargs="?", choices=("extend", "budget", "limits"))
+    parser.add_argument(
+        "operation", nargs="?", choices=("extend", "budget", "limits", "swarm-stop")
+    )
     parser.add_argument("--limits-file", type=Path, help="JSON operating settings for study limits")
+    parser.add_argument("--swarm-id", help="Autonomous swarm ID for study swarm-stop")
+    parser.add_argument("--worker-id", help="Autonomous swarm worker ID for study swarm-stop")
     parser.add_argument("--campaign", type=Path, required=True)
     parser.add_argument("--hypothesis-file", type=Path)
     parser.add_argument("--instructions-file", type=Path)
@@ -129,6 +133,19 @@ def configure_parser(parser):
         default=None,
         help="Research director can stop experiments and request replans",
     )
+    parser.add_argument(
+        "--swarm",
+        dest="swarm_enabled",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Allow the leader worker to spawn isolated parallel swarm workers (default: enabled)",
+    )
+    parser.add_argument(
+        "--max-swarm-workers",
+        type=int,
+        default=None,
+        help="Optional cap on concurrent autonomous swarm workers (omit for uncapped)",
+    )
     parser.add_argument("--quiet", action="store_true", help="Suppress live terminal progress")
     parser.add_argument(
         "--allow-solver-development",
@@ -175,6 +192,18 @@ def selected_mode(root, requested=None, state_dir=None):
 
 def run(args):
     if getattr(args, "operation", None):
+        if args.operation == "swarm-stop":
+            root = args.campaign.expanduser().resolve()
+            if not (root / "research.json").is_file():
+                raise ValueError("Stopping a swarm requires an existing study")
+            result = ResearchService(root).swarm_stop(
+                swarm_id=getattr(args, "swarm_id", None),
+                worker_id=getattr(args, "worker_id", None),
+                reason=args.reason or "Operator stopped autonomous swarm via CLI",
+                actor="operator",
+            )
+            print(json.dumps(result, indent=2))
+            return 0
         if args.operation == "limits":
             from .research_limits import configure_limits, operating_limits
 
@@ -289,6 +318,36 @@ def _run(args):
             if mode == "minimal"
             else None
         )
+    chosen_swarm = getattr(args, "swarm_enabled", None)
+    chosen_max_swarm = getattr(args, "max_swarm_workers", None)
+    if chosen_max_swarm is not None and (
+        type(chosen_max_swarm) is not int or chosen_max_swarm < 1
+    ):
+        raise ValueError("--max-swarm-workers must be a positive integer (>= 1)")
+    if previous:
+        saved_swarm = previous.get("request", {}).get("swarm_enabled", False)
+        saved_max_swarm = previous.get("request", {}).get("max_swarm_workers")
+        if chosen_swarm is not None and chosen_swarm != saved_swarm:
+            raise ValueError("Autonomous swarm policy is part of the saved launch contract")
+        if chosen_max_swarm is not None and chosen_max_swarm != saved_max_swarm:
+            raise ValueError("Maximum swarm worker limit is part of the saved launch contract")
+        args.swarm_enabled = saved_swarm
+        args.max_swarm_workers = saved_max_swarm
+    elif existing_research:
+        saved_policy = existing_research.get("swarm_policy")
+        saved_swarm = bool(saved_policy.get("enabled")) if isinstance(saved_policy, dict) else False
+        saved_max_swarm = (
+            saved_policy.get("max_workers") if isinstance(saved_policy, dict) else None
+        )
+        if chosen_swarm is not None and chosen_swarm != saved_swarm:
+            raise ValueError("Autonomous swarm policy is immutable within a study")
+        if chosen_max_swarm is not None and chosen_max_swarm != saved_max_swarm:
+            raise ValueError("Maximum swarm worker limit is immutable within a study")
+        args.swarm_enabled = saved_swarm
+        args.max_swarm_workers = saved_max_swarm
+    else:
+        args.swarm_enabled = True if chosen_swarm is None else chosen_swarm
+        args.max_swarm_workers = chosen_max_swarm
     saved_execution = previous.get("execution_backend")
     if not saved_execution and (args.campaign / "research.json").exists():
         saved_execution = read(args.campaign / "research.json").get(
@@ -435,6 +494,12 @@ def _run(args):
             inherited_development = prior.solver_development_policy()["allowed"]
             if inherited_development is not None:
                 args.allow_solver_development = inherited_development
+        prior_swarm = prior.manifest.get("swarm_policy")
+        if isinstance(prior_swarm, dict):
+            if chosen_swarm is None and "enabled" in prior_swarm:
+                args.swarm_enabled = bool(prior_swarm["enabled"])
+            if chosen_max_swarm is None and args.swarm_enabled:
+                args.max_swarm_workers = prior_swarm.get("max_workers")
         hypothesis = hypothesis or prior.manifest["hypothesis"]
         if not python_only:
             args.capabilities = args.capabilities or prior.manifest.get("capabilities")
@@ -445,6 +510,8 @@ def _run(args):
     reserve = getattr(args, "report_reserve_seconds", None)
     if reserve is None and not existing_research:
         reserve = default_report_reserve(args.wall_seconds)
+    if args.max_swarm_workers is not None and not args.swarm_enabled:
+        raise ValueError("--max-swarm-workers cannot be set when --no-swarm is active")
     service = ResearchService.create(
         args.campaign,
         hypothesis if hypothesis is not None else existing_research["hypothesis"],
@@ -458,6 +525,8 @@ def _run(args):
         max_total_bytes=getattr(args, "max_total_bytes", None),
         allow_solver_development=args.allow_solver_development,
         artifact_policy=getattr(args, "artifact_policy", None),
+        swarm_enabled=args.swarm_enabled,
+        max_swarm_workers=args.max_swarm_workers,
         method_review_scope=existing_research.get("method_review_scope", "study")
         if existing_research
         else "used_instruments",
@@ -511,6 +580,8 @@ def _run(args):
             director_model=args.director_model,
             director_reasoning_effort=args.director_reasoning_effort,
             director_enabled=args.director_enabled,
+            swarm_enabled=args.swarm_enabled,
+            max_swarm_workers=args.max_swarm_workers,
             attention_config=args.attention_config,
             allow_solver_development=args.allow_solver_development,
             capability_directory=str(args.capabilities) if args.capabilities else None,

@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
-import json
 import os
 import re
 import signal
@@ -20,65 +19,54 @@ import sys
 import threading
 import time
 import uuid
-from collections import deque
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
-
 from ..mvp_launch import ProcessIdentity, process_identity_matches, read_process_identity
-from ..research_helpers import output_path, relative_path
+from ..research_helpers import relative_path
 from ..research_service import put
+from ..swarm_core import (
+    DEFAULT_MAX_CONCURRENT as DEFAULT_MAX_CONCURRENT,
+)
+from ..swarm_core import (
+    MAX_BOARD_MESSAGE_CHARS as MAX_BOARD_MESSAGE_CHARS,
+)
+from ..swarm_core import (
+    SWARM_ACTIVE_STATES,
+    SWARM_NON_SUCCESS_TERMINAL,
+    aggregate_swarm_status,
+    board_head_seq,
+    slugify,
+    summarize_member_counts,
+    swarm_lock,
+    validate_added_member,
+    validate_swarm_spec,
+)
+from ..swarm_core import (
+    SWARM_ROLES as SWARM_ROLES,
+)
+from ..swarm_core import (
+    SWARM_STRATEGIES as SWARM_STRATEGIES,
+)
+from ..swarm_core import (
+    SwarmMemberSpec as SwarmMemberSpec,
+)
+from ..swarm_core import (
+    SwarmSpec as SwarmSpec,
+)
+from ..swarm_core import (
+    append_board as append_board,
+)
+from ..swarm_core import (
+    read_board as read_board,
+)
 from .jobs import TERMINAL, cancel, list_jobs, read, resolve, selected_inputs, snapshot
 from .steering import submit_worker_steering
 from .subagents import SubagentTaskSpec, import_subagent_outputs, launch_subagent, subagent_snapshot
 
-SWARM_STRATEGIES = frozenset(
-    {"parallel_explore", "divide_and_conquer", "adversarial_verify", "custom"}
-)
-SWARM_ROLES = frozenset(
-    {
-        "coordinator",
-        "explorer",
-        "analyst",
-        "solver",
-        "verifier",
-        "falsifier",
-        "critic",
-        "synthesizer",
-        "worker",
-    }
-)
-MAX_SWARM_MEMBERS = 8
-MAX_CONCURRENT_WORKERS = 4
-MAX_BOARD_MESSAGE_CHARS = 8000
-
-
-class SwarmMemberSpec(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-    name: str = Field(min_length=2, max_length=80)
-    role: str = Field(default="worker", min_length=2, max_length=40)
-    task: str = Field(min_length=8, max_length=8000)
-    completion_criteria: str = Field(min_length=8, max_length=4000)
-    outputs: list[str] = Field(min_length=1, max_length=16)
-    input_files: list[str] | None = None
-    depends_on: list[str] = Field(default_factory=list, max_length=8)
-    timeout_seconds: float = Field(default=600, ge=5, le=7200, allow_inf_nan=False)
-    backend: str | None = Field(default=None, max_length=30)
-    model: str | None = Field(default=None, max_length=200)
-    reasoning_effort: str | None = Field(default=None, max_length=20)
-
-
-class SwarmSpec(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-    title: str = Field(default="Research swarm", min_length=2, max_length=140)
-    objective: str = Field(default="", max_length=8000)
-    strategy: str = Field(default="parallel_explore", max_length=40)
-    members: list[SwarmMemberSpec] = Field(min_length=1, max_length=MAX_SWARM_MEMBERS)
-    max_concurrent: int = Field(default=MAX_CONCURRENT_WORKERS, ge=1, le=MAX_CONCURRENT_WORKERS)
-    wait: bool = False
+_slug = slugify
+_swarm_lock = swarm_lock
+_validate_swarm_spec = validate_swarm_spec
 
 
 def _is_alive(record: dict[str, Any] | None) -> bool:
@@ -88,56 +76,6 @@ def _is_alive(record: dict[str, Any] | None) -> bool:
         return False
 
 
-def _slug(value: str, fallback: str = "swarm") -> str:
-    cleaned = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")[:48]
-    return cleaned or fallback
-
-
-def _validate_swarm_spec(payload: dict[str, Any]) -> tuple[SwarmSpec, dict[str, int]]:
-    spec = SwarmSpec.model_validate(payload)
-    if spec.strategy not in SWARM_STRATEGIES:
-        raise ValueError(f"Unsupported swarm strategy: {spec.strategy}")
-    names: list[str] = []
-    seen_lower: set[str] = set()
-    for member in spec.members:
-        key = member.name.lower()
-        if key in seen_lower:
-            raise ValueError(f"Duplicate swarm member name: {member.name}")
-        seen_lower.add(key)
-        names.append(member.name)
-        cleaned_outputs = [str(output_path(item)) for item in member.outputs]
-        if len(set(cleaned_outputs)) != len(cleaned_outputs):
-            raise ValueError(f"Member {member.name!r} outputs must be distinct relative paths")
-        member.outputs = cleaned_outputs
-    name_set = set(names)
-    indegree = {name: 0 for name in names}
-    children: dict[str, list[str]] = {name: [] for name in names}
-    for member in spec.members:
-        if len(set(member.depends_on)) != len(member.depends_on):
-            raise ValueError(f"Member {member.name!r} lists duplicate dependencies")
-        for dep in member.depends_on:
-            if dep == member.name:
-                raise ValueError(f"Member {member.name!r} cannot depend on itself")
-            if dep not in name_set:
-                raise ValueError(f"Member {member.name!r} depends on unknown member {dep!r}")
-            children[dep].append(member.name)
-            indegree[member.name] += 1
-    queue = deque(name for name, deg in indegree.items() if deg == 0)
-    stages: dict[str, int] = {name: 0 for name in queue}
-    visited = 0
-    while queue:
-        current = queue.popleft()
-        visited += 1
-        for nxt in children[current]:
-            stages[nxt] = max(stages.get(nxt, 0), stages[current] + 1)
-            indegree[nxt] -= 1
-            if indegree[nxt] == 0:
-                queue.append(nxt)
-    if visited != len(names):
-        raise ValueError("Swarm member dependencies contain a cycle")
-    return spec, stages
-
-
 def _swarm_root(project_dir: Path, swarm_id: str) -> Path:
     if not re.fullmatch(r"swarm-[a-z0-9-]{1,100}", swarm_id or ""):
         raise ValueError("Unknown swarm")
@@ -145,61 +83,6 @@ def _swarm_root(project_dir: Path, swarm_id: str) -> Path:
     if root.is_symlink() or not (root / "swarm.json").is_file():
         raise ValueError("Unknown swarm")
     return root
-
-
-@contextlib.contextmanager
-def _swarm_lock(swarm_dir: Path):
-    swarm_dir.mkdir(parents=True, exist_ok=True)
-    with (swarm_dir / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
-
-def read_board(swarm_dir: Path, *, limit: int = 120) -> list[dict[str, Any]]:
-    path = swarm_dir / "board.jsonl"
-    if not path.is_file() or path.is_symlink():
-        return []
-    messages: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8", errors="replace") as stream:
-        for line in stream:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                item = json.loads(line)
-                if isinstance(item, dict):
-                    messages.append(item)
-            except ValueError:
-                continue
-    return messages[-limit:]
-
-
-def append_board(
-    swarm_dir: Path,
-    *,
-    sender: str,
-    sender_role: str,
-    content: str,
-    recipient: str = "all",
-    kind: str = "finding",
-    attachments: list[str] | None = None,
-) -> dict[str, Any]:
-    text_body = str(content or "").strip()
-    if not text_body or len(text_body) > MAX_BOARD_MESSAGE_CHARS:
-        raise ValueError(f"Board message must be 1 to {MAX_BOARD_MESSAGE_CHARS} characters")
-    entry = {
-        "id": "msg_" + uuid.uuid4().hex[:14],
-        "timestamp": time.time(),
-        "sender": str(sender)[:80],
-        "sender_role": str(sender_role)[:40],
-        "recipient": str(recipient or "all")[:80],
-        "kind": str(kind or "finding")[:32],
-        "content": text_body,
-        "attachments": [str(a)[:240] for a in (attachments or [])[:16]],
-    }
-    with _swarm_lock(swarm_dir), (swarm_dir / "board.jsonl").open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    return entry
 
 
 def _collect_upstream_artifacts(
@@ -384,21 +267,38 @@ def launch_swarm(workspace, project_id: str, payload: dict[str, Any]) -> dict[st
         put(swarm_dir / "swarm.json", swarm_record)
     brief_lines = [f"Swarm '{spec.title}' launched ({spec.strategy}, {len(members)} agents)."]
     if spec.objective:
-        brief_lines.append(f"Objective: {spec.objective}")
-    for m in members:
+        brief_lines.append(f"Objective: {spec.objective[:800]}")
+    used_chars = sum(len(line) + 1 for line in brief_lines)
+    for idx, m in enumerate(members):
         deps = f" [after {', '.join(m['depends_on'])}]" if m["depends_on"] else ""
-        brief_lines.append(f"- @{m['name']} ({m['role']}){deps}: {m['task'].splitlines()[0][:140]}")
+        line = f"- @{m['name']} ({m['role']}){deps}: {m['task'].splitlines()[0][:140]}"
+        if used_chars + len(line) + 64 > MAX_BOARD_MESSAGE_CHARS:
+            remaining = len(members) - idx
+            brief_lines.append(f"... and {remaining} more agents.")
+            break
+        brief_lines.append(line)
+        used_chars += len(line) + 1
     append_board(
         swarm_dir,
         sender="Coordinator",
         sender_role="coordinator",
         recipient="all",
         kind="brief",
-        content="\n".join(brief_lines),
+        content="\n".join(brief_lines)[:MAX_BOARD_MESSAGE_CHARS],
     )
     _start_controller(project_dir, swarm_dir)
     if spec.wait:
-        deadline = time.monotonic() + sum(m["timeout_seconds"] for m in members) + 30
+        stage_budget = sum(
+            max(m["timeout_seconds"] for m in members if m["stage"] == st)
+            for st in sorted({m["stage"] for m in members})
+        )
+        if spec.max_concurrent is None:
+            wait_budget = min(stage_budget, 14400.0) + 30.0
+        else:
+            total_work = sum(m["timeout_seconds"] for m in members)
+            parallel_bound = max(stage_budget, total_work / spec.max_concurrent)
+            wait_budget = min(parallel_bound, total_work, 14400.0) + 30.0
+        deadline = time.monotonic() + wait_budget
         while time.monotonic() < deadline:
             snap = swarm_snapshot(project_dir, swarm_id, include_board=False, include_files=False)
             terminal_swarm = {"completed", "partial", "failed", "cancelled"}
@@ -479,19 +379,8 @@ def _refresh_member_state(
 
 def _aggregate_status(members: list[dict[str, Any]], controller_live: bool, saved: str) -> str:
     statuses = [m.get("status", "queued") for m in members]
-    if any(m.get("live") for m in members) or controller_live:
-        return "running"
-    if saved == "cancelled" or (statuses and all(s == "cancelled" for s in statuses)):
-        return "cancelled"
-    if statuses and all(s == "succeeded" for s in statuses):
-        return "completed"
-    if any(s == "succeeded" for s in statuses) and any(
-        s in {"failed", "cancelled", "timed_out", "interrupted", "skipped"} for s in statuses
-    ):
-        return "partial"
-    if any(s in {"failed", "timed_out", "interrupted"} for s in statuses):
-        return "failed"
-    return saved
+    any_live = controller_live or any(m.get("live") for m in members)
+    return aggregate_swarm_status(statuses, saved_status=saved, live_controller=any_live)
 
 
 def swarm_snapshot(
@@ -508,17 +397,9 @@ def swarm_snapshot(
         _refresh_member_state(project_dir, m, include_files=include_files)
         for m in record.get("members", [])
     ]
+    statuses = [m.get("status", "queued") for m in members]
     status = _aggregate_status(members, controller_live, record.get("status", "running"))
-    counts = {
-        "total": len(members),
-        "active": sum(1 for m in members if m.get("status") in {"queued", "running"}),
-        "waiting": sum(1 for m in members if m.get("status") == "waiting_deps"),
-        "succeeded": sum(1 for m in members if m.get("status") == "succeeded"),
-        "failed": sum(
-            1 for m in members if m.get("status") in {"failed", "timed_out", "interrupted"}
-        ),
-        "cancelled": sum(1 for m in members if m.get("status") in {"cancelled", "skipped"}),
-    }
+    counts = summarize_member_counts(statuses)
     now = time.time()
     finished_at = record.get("finished_at")
     result = {
@@ -526,6 +407,7 @@ def swarm_snapshot(
         "title": record.get("title", "Research swarm"),
         "objective": record.get("objective", ""),
         "strategy": record.get("strategy", "parallel_explore"),
+        "max_concurrent": record.get("max_concurrent"),
         "status": status,
         "live": controller_live or any(m.get("live") for m in members),
         "created_at": record.get("created_at", now),
@@ -536,6 +418,7 @@ def swarm_snapshot(
         "source_turn": record.get("source_turn"),
         "scientific_status": "exploration",
         "counts": counts,
+        "head_seq": board_head_seq(swarm_dir),
         "members": members,
     }
     if include_board:
@@ -600,20 +483,7 @@ def list_swarms(project_dir: Path) -> list[dict[str, Any]]:
                     "live": live,
                     "created_at": min((j.get("created_at", 0) for j in jobs), default=0),
                     "elapsed_seconds": max((j.get("elapsed_seconds", 0) for j in jobs), default=0),
-                    "counts": {
-                        "total": len(members),
-                        "active": sum(
-                            1 for m in members if m["status"] in {"queued", "running"}
-                        ),
-                        "waiting": 0,
-                        "succeeded": sum(1 for m in members if m["status"] == "succeeded"),
-                        "failed": sum(
-                            1
-                            for m in members
-                            if m["status"] in {"failed", "timed_out", "interrupted"}
-                        ),
-                        "cancelled": sum(1 for m in members if m["status"] == "cancelled"),
-                    },
+                    "counts": summarize_member_counts([m["status"] for m in members]),
                     "members": members,
                 }
             )
@@ -680,6 +550,7 @@ def control_swarm(
     *,
     worker_id: str | None = None,
     worker_spec: dict[str, Any] | None = None,
+    max_concurrent: int | None = None,
 ) -> dict[str, Any]:
     """Perform lifecycle actions on a swarm or individual worker."""
     project_dir = workspace.directory(project_id).resolve()
@@ -769,26 +640,14 @@ def control_swarm(
     if action == "add_worker":
         if not isinstance(worker_spec, dict):
             raise ValueError("Provide a worker specification")
-        with _swarm_lock(swarm_dir):
+        with swarm_lock(swarm_dir):
             record = read(swarm_dir / "swarm.json")
             members = record.get("members", [])
-            if len(members) >= MAX_SWARM_MEMBERS:
-                raise ValueError(f"A swarm supports at most {MAX_SWARM_MEMBERS} agents")
-            member_spec = SwarmMemberSpec.model_validate(worker_spec)
-            member_spec.outputs = [str(output_path(o)) for o in member_spec.outputs]
-            if any(m["name"].lower() == member_spec.name.lower() for m in members):
-                raise ValueError(f"Duplicate swarm member name: {member_spec.name}")
-            known_names = {m["name"]: m for m in members}
-            for dep in member_spec.depends_on:
-                if dep not in known_names:
-                    raise ValueError(f"Unknown upstream member: {dep}")
-            stage = max(
-                (known_names[d].get("stage", 0) + 1 for d in member_spec.depends_on), default=0
-            )
+            member_spec, stage = validate_added_member(members, worker_spec)
             selected_inputs(project_dir, member_spec.input_files)
             entry = {
                 "name": member_spec.name,
-                "slug": _slug(member_spec.name, f"member-{len(members) + 1}"),
+                "slug": slugify(member_spec.name, f"member-{len(members) + 1}"),
                 "role": member_spec.role,
                 "task": member_spec.task,
                 "completion_criteria": member_spec.completion_criteria,
@@ -819,6 +678,29 @@ def control_swarm(
             recipient=member_spec.name,
             kind="brief",
             content=f"Added @{member_spec.name} ({member_spec.role}): {member_spec.task[:200]}",
+        )
+        return swarm_snapshot(project_dir, swarm_id)
+
+    if action == "set_max_concurrent":
+        if max_concurrent is not None and (
+            isinstance(max_concurrent, bool)
+            or not isinstance(max_concurrent, int)
+            or max_concurrent < 1
+        ):
+            raise ValueError("max_concurrent must be null (uncapped) or an integer >= 1")
+        with swarm_lock(swarm_dir):
+            record = read(swarm_dir / "swarm.json")
+            record["max_concurrent"] = max_concurrent
+            record["updated_at"] = time.time()
+            put(swarm_dir / "swarm.json", record)
+        cap_label = "uncapped" if max_concurrent is None else str(max_concurrent)
+        append_board(
+            swarm_dir,
+            sender="Operator",
+            sender_role="coordinator",
+            recipient="all",
+            kind="brief",
+            content=f"Updated max concurrent workers to {cap_label}.",
         )
         return swarm_snapshot(project_dir, swarm_id)
 
@@ -947,13 +829,13 @@ def run_swarm_controller(swarm_dir: Path) -> int:
                     m["status"] = "cancelled"
                     changed = True
         else:
-            max_conc = int(record.get("max_concurrent") or MAX_CONCURRENT_WORKERS)
+            raw_max_conc = record.get("max_concurrent")
+            max_conc = None if raw_max_conc is None else max(1, int(raw_max_conc))
             for m in members:
                 if m.get("job_id") or m.get("status") not in {"queued", "waiting_deps"}:
                     continue
                 deps = [member_map[d] for d in m.get("depends_on", []) if d in member_map]
-                failed_states = {"failed", "cancelled", "timed_out", "interrupted", "skipped"}
-                if any(d.get("status") in failed_states for d in deps):
+                if any(d.get("status") in SWARM_NON_SUCCESS_TERMINAL for d in deps):
                     m["status"] = "skipped"
                     changed = True
                     append_board(
@@ -970,7 +852,7 @@ def run_swarm_controller(swarm_dir: Path) -> int:
                 deps_ready = all(d.get("status") == "succeeded" and d.get("job_id") for d in deps)
                 if not deps_ready:
                     continue
-                if active_live >= max_conc:
+                if max_conc is not None and active_live >= max_conc:
                     continue
                 upstream = _collect_upstream_artifacts(project_dir, member_map, m["depends_on"])
                 up_summary = _upstream_handoff_summary(project_dir, member_map, m["depends_on"])
@@ -1001,9 +883,9 @@ def run_swarm_controller(swarm_dir: Path) -> int:
                         content=f"Could not launch @{m['name']}: {error}",
                     )
 
-        pending = any(m.get("status") in {"queued", "waiting_deps", "running"} for m in members)
+        pending = any(m.get("status") in SWARM_ACTIVE_STATES for m in members)
         if changed:
-            with _swarm_lock(swarm_dir):
+            with swarm_lock(swarm_dir):
                 fresh = read(swarm_dir / "swarm.json")
                 by_name = {m["name"]: m for m in members}
                 merged = [
@@ -1016,14 +898,12 @@ def run_swarm_controller(swarm_dir: Path) -> int:
                 fresh["members"] = merged
                 fresh["updated_at"] = time.time()
                 put(swarm_dir / "swarm.json", fresh)
-                pending = any(
-                    m.get("status") in {"queued", "waiting_deps", "running"} for m in merged
-                )
+                pending = any(m.get("status") in SWARM_ACTIVE_STATES for m in merged)
         if not pending and active_live == 0:
-            with _swarm_lock(swarm_dir):
+            with swarm_lock(swarm_dir):
                 fresh = read(swarm_dir / "swarm.json")
                 merged = fresh.get("members", members)
-                if any(m.get("status") in {"queued", "waiting_deps", "running"} for m in merged):
+                if any(m.get("status") in SWARM_ACTIVE_STATES for m in merged):
                     continue
                 final_status = _aggregate_status(
                     merged, False, "cancelled" if cancelled else "completed"

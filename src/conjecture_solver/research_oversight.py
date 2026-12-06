@@ -87,6 +87,21 @@ def trace_summary(path):
     return dict(actions=actions, messages=messages[-3:], kinds=dict(kinds))
 
 
+def _swarm_deliverable_signature(items):
+    if isinstance(items, dict):
+        return sorted(
+            (str(k), str(v.get("sha256") if isinstance(v, dict) else v))
+            for k, v in items.items()
+        )
+    if isinstance(items, list):
+        return sorted(
+            (str(d.get("name") or d.get("path") or ""), str(d.get("sha256") or ""))
+            for d in items
+            if isinstance(d, dict)
+        )
+    return []
+
+
 def durable_signature(service):
     snapshot = service.status(compact=True)
     # Output-size/time changes and noisy model narration are not scientific progress.
@@ -97,13 +112,31 @@ def durable_signature(service):
             and not p.is_symlink()
             and p.suffix in {".py", ".F90", ".f90", ".par", ".json", ".md"}
             and p.name not in {"lab.py", "RESEARCH_GUIDE.md", "RESEARCH_BRIEF.md"}
-            and p.stat().st_size <= 131072
         ):
-            from .research_service import sha
+            try:
+                if p.stat().st_size > 131072:
+                    continue
+                from .research_service import sha
 
-            files.append((str(p.relative_to(service.work)), sha(p)))
+                files.append((str(p.relative_to(service.work)), sha(p)))
+            except FileNotFoundError:
+                continue
             if len(files) >= 100:
                 break
+    succeeded_swarm_workers = sorted(
+        (
+            w["id"],
+            w.get("swarm_id"),
+            _swarm_deliverable_signature(w.get("deliverables")),
+        )
+        for w in service._all("swarm_workers")
+        if isinstance(w, dict) and w.get("status") == "succeeded" and w.get("id")
+    )
+    swarm_imports = sorted(
+        (r["id"], r.get("destination"), r.get("sha256"))
+        for r in service._all("swarm_imports")
+        if isinstance(r, dict) and r.get("id")
+    )
     return fingerprint(
         dict(
             files=files,
@@ -114,6 +147,8 @@ def durable_signature(service):
             commitments=snapshot["commitments"],
             reviews=snapshot["reviews"],
             notebook=[n["id"] for n in service.notes(limit=100)["notes"]],
+            swarm_workers=succeeded_swarm_workers,
+            swarm_imports=swarm_imports,
         )
     )
 
@@ -128,11 +163,13 @@ class ResearchOversight:
         for action in trace["actions"]:
             polling = re.search(
                 r"\blab\.(?:status|brief|notes|review_status|director_status|waiting_status|"
-                r"report_assessment_status)\s*\(|--call\s+['\"]?(?:status|waiting_status)\b",
+                r"report_assessment_status|swarm_status|swarm_read_board)\s*\("
+                r"|--call\s+['\"]?(?:status|waiting_status|swarm_status|swarm_read_board)\b",
                 action,
             )
             writes = re.search(
-                r"\blab\.(?:run|analyze|method|commit|note|assess_report|register_capability)\s*\("
+                r"\blab\.(?:run|analyze|method|commit|note|assess_report|register_capability|"
+                r"swarm_spawn|swarm_add|swarm_post|swarm_stop|swarm_retry|swarm_import)\s*\("
                 r"|write_text\(|write_bytes\(",
                 action,
             )
@@ -309,9 +346,13 @@ SCHEMA:
             failures = (method or self.state).get("review_failures", 0) + 1
             delay = min(1800, 120 * 2 ** min(failures - 1, 4))
             if method:
+                with self.service.lock():
+                    current = self.service._read("methods", method["id"])
+                    current["review_failures"] = failures
+                    current["retry_after"] = time.time() + delay
+                    put(self.service.root / "methods" / (method["id"] + ".json"), current)
                 method["review_failures"] = failures
-                method["retry_after"] = time.time() + delay
-                put(self.service.root / "methods" / (method["id"] + ".json"), method)
+                method["retry_after"] = current["retry_after"]
             if method is None:
                 self.state["review_failures"] = failures
                 self.state["oversight_retry_after"] = time.time() + delay
@@ -321,16 +362,17 @@ SCHEMA:
             return
         put(d / "verdict.json", verdict)
         if method:
-            current = self.service._read("methods", method["id"])
-            if fingerprint(current) != fingerprint(method):
-                raise ValueError("Method proposal changed during review")
-            current.update(
-                status="resolved",
-                verdict=verdict,
-                reviewed_at=time.time(),
-                packet_sha256=fingerprint(packet),
-            )
-            put(self.service.root / "methods" / (method["id"] + ".json"), current)
+            with self.service.lock():
+                current = self.service._read("methods", method["id"])
+                if fingerprint(current) != fingerprint(method):
+                    raise ValueError("Method proposal changed during review")
+                current.update(
+                    status="resolved",
+                    verdict=verdict,
+                    reviewed_at=time.time(),
+                    packet_sha256=fingerprint(packet),
+                )
+                put(self.service.root / "methods" / (method["id"] + ".json"), current)
         self.state["last_oversight_at"] = time.time()
         self.state["review_failures"] = 0
         self.state.pop("oversight_retry_after", None)

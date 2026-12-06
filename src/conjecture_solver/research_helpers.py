@@ -22,7 +22,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .research_helper_runtime import file_sha as sha
-from .research_helper_runtime import owned_alive, recover_usage, regular_file, stop_native
+from .research_helper_runtime import (
+    owned_alive,
+    recover_usage,
+    regular_file,
+    stop_native,
+    supervisor_alive,
+)
 
 ACTIVE = {"queued", "running"}
 HELP_ID = r"^help_[a-f0-9]{24}$"
@@ -539,6 +545,10 @@ def execute_helper(root, identifier):
     directory = service.root / "helpers" / identifier
     options = json.loads((directory / "launch.json").read_text())
     parent_control = options.pop("parent_control", None)
+    supervisor_record = options.pop(
+        "supervisor_record", str(service.root / "operator_input" / "supervisor.json")
+    )
+    supervisor_record_path = Path(supervisor_record) if supervisor_record else None
     args = argparse.Namespace(
         **options,
         campaign=service.root,
@@ -551,12 +561,21 @@ def execute_helper(root, identifier):
     class HelperRunner(AgentSupervisor):
         def boundary(self):
             if parent_control and Path(parent_control).is_file():
-                control = json.loads(Path(parent_control).read_text())
-                if control.get("command") in {"pause", "cancel"}:
-                    self.cancelled = True
+                with suppress(OSError, ValueError):
+                    control = json.loads(Path(parent_control).read_text())
+                    if control.get("command") in {"pause", "cancel"}:
+                        self.cancelled = True
+            if not supervisor_alive(supervisor_record_path):
+                self.cancelled = True
             return super().boundary()
 
     from .agent_skills import skill_context
+    from .provider_retry import (
+        ProviderFailure,
+        jittered_retry_delay,
+        provider_cooldown_remaining,
+        record_provider_cooldown,
+    )
 
     runner = HelperRunner(args)
     runner.state["deadline"] = record["deadline"]
@@ -582,11 +601,52 @@ the checks actually performed and remaining limitations. Otherwise use blocked
 and explain the obstacle. Process exit or saying 'done' is not a handoff.
 Time remaining: {max(0, record["deadline"] - time.time()):.0f} seconds.
 """
-    turn = directory / "turn-00001"
-    turn.mkdir(exist_ok=True)
     returncode = 1
     try:
-        returncode = runner.launch(turn, prompt)
+        for attempt in range(1, 4):
+            cooldown = provider_cooldown_remaining(service.root)
+            if cooldown["fatal"]:
+                break
+            if cooldown["remaining_seconds"] > 0:
+                wait_until = min(record["deadline"], cooldown["retry_after"])
+                while time.time() < wait_until and not runner.boundary():
+                    time.sleep(min(0.2, max(0.0, wait_until - time.time())))
+            if runner.boundary() or time.time() >= record["deadline"]:
+                expired = time.time() >= record["deadline"] and not runner.cancelled
+                returncode = 124 if expired else 1
+                break
+            turn = directory / f"turn-{attempt:05d}"
+            turn.mkdir(exist_ok=True)
+            try:
+                returncode = runner.launch(turn, prompt)
+                break
+            except ProviderFailure as error:
+                returncode = error.returncode if error.returncode is not None else 1
+                if not error.retryable:
+                    record_provider_cooldown(
+                        service.root,
+                        delay_seconds=0.0,
+                        category=error.category,
+                        source=f"helper:{identifier}",
+                    )
+                    break
+                delay = jittered_retry_delay(attempt, retry_after=error.retry_after)
+                if error.rate_limited or error.category == "rate_limit":
+                    record_provider_cooldown(
+                        service.root,
+                        delay_seconds=delay,
+                        category="rate_limit",
+                        source=f"helper:{identifier}",
+                    )
+                if attempt >= 3 or runner.boundary() or time.time() >= record["deadline"]:
+                    break
+                shared = provider_cooldown_remaining(service.root)
+                wait_until = min(
+                    record["deadline"],
+                    max(time.time() + delay, shared["retry_after"]),
+                )
+                while time.time() < wait_until and not runner.boundary():
+                    time.sleep(min(0.2, max(0.0, wait_until - time.time())))
     finally:
         stop_native(directory)
         if runner.cancelled:

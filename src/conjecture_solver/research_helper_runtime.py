@@ -9,6 +9,7 @@ import signal
 import stat
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 
 @contextmanager
@@ -46,65 +47,207 @@ def owned_alive(identity):
     return bool(current and current["starttime"] == str(identity["starttime"]))
 
 
-def stop_native(directory, *, turn="turn-00001"):
-    """Reap the recorded native session, including children surviving its leader.
+def supervisor_alive(record_path: Path | None) -> bool:
+    """Verify the recorded study supervisor identity is still alive when present."""
+    if record_path is None:
+        return True
+    path = Path(record_path)
+    if path.is_symlink():
+        return False
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    pid = data.get("pid")
+    starttime = data.get("starttime")
+    if not isinstance(pid, int) or pid < 1 or starttime is None:
+        return False
+    if str(starttime) == "unavailable":
+        return process_stat(pid) is not None
+    return owned_alive({"pid": pid, "starttime": str(starttime)})
+
+
+def _identity_paths(directory: Path, turn: str | None) -> list[Path]:
+    directory = Path(directory)
+    if turn is not None:
+        return [directory / turn / "child_identity.json"]
+    paths: list[Path] = []
+    seen: set[Path] = set()
+    candidates = [
+        *sorted(directory.glob("turn-*/child_identity.json")),
+        *(
+            sorted((directory / "supervisor").glob("turn-*/child_identity.json"))
+            if (directory / "supervisor").is_dir()
+            else []
+        ),
+        directory / "cli" / "turn" / "child_identity.json",
+    ]
+    for candidate in candidates:
+        if not candidate.is_file() or candidate.is_symlink():
+            continue
+        resolved = candidate.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            paths.append(candidate)
+    return paths
+
+
+def stop_native(directory: Path, *, turn: str | None = None) -> None:
+    """Reap recorded native session(s), including children surviving their leader.
 
     PID plus Linux start time survives exec without authorizing a reused PID.
-    Helpers must not daemonize or detach tools into other sessions.
+    Helpers and swarm workers must not daemonize or detach tools into other sessions.
     """
-    path = directory / turn / "child_identity.json"
-    if not path.is_file():
-        return
-    identity = json.loads(path.read_text())
-    leader = process_stat(identity["pid"])
-    if leader and leader["starttime"] != str(identity["starttime"]):
-        return
-    members = []
-    for path in Path("/proc").iterdir():
-        if not path.name.isdigit():
+    targets: list[tuple[int, int]] = []
+    for path in _identity_paths(Path(directory), turn):
+        if not path.is_file() or path.is_symlink():
             continue
-        current = process_stat(int(path.name))
-        if (
-            current
-            and current["session"] == identity["pid"]
-            and int(current["starttime"]) >= int(identity["starttime"])
-        ):
-            members.append(current)
+        try:
+            identity = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(identity, dict):
+            continue
+        pid = identity.get("pid")
+        starttime = identity.get("starttime")
+        if not isinstance(pid, int) or starttime is None:
+            continue
+        try:
+            start_int = int(starttime)
+        except (TypeError, ValueError):
+            continue
+        leader = process_stat(pid)
+        if leader and leader["starttime"] != str(starttime):
+            continue
+        targets.append((pid, start_int))
+    if not targets:
+        return
+    members: list[dict[str, Any]] = []
+    for proc_entry in Path("/proc").iterdir():
+        if not proc_entry.name.isdigit():
+            continue
+        current = process_stat(int(proc_entry.name))
+        if not current:
+            continue
+        for pid, start_int in targets:
+            if current["session"] == pid and int(current["starttime"]) >= start_int:
+                members.append(current)
+                break
     for member in members:
         if owned_alive(member):
             with suppress(ProcessLookupError):
                 os.kill(member["pid"], signal.SIGKILL)
 
 
-def recover_usage(directory):
-    """Recover flushed counters after controller loss; mark unknown coverage."""
+def _turn_directories(directory: Path) -> list[Path]:
+    directory = Path(directory)
+    sup_dir = directory / "supervisor"
+    candidates = [
+        *sorted(directory.glob("turn-*")),
+        *(sorted(sup_dir.glob("turn-*")) if sup_dir.is_dir() else []),
+    ]
+    turns: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in candidates:
+        if not candidate.is_dir() or candidate.is_symlink():
+            continue
+        resolved = candidate.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            turns.append(candidate)
+    return turns
+
+
+def recover_usage(directory: Path, *, role: str = "helper") -> dict[str, Any]:
+    """Recover flushed counters across state.json and all turn-* dirs after controller loss."""
     from .provider_usage import request_accounting
 
-    turn = directory / "turn-00001"
-    response = turn / "response.json"
-    if not (turn / "child_identity.json").exists():
-        return {}
-    thread, usage = None, None
-    if response.is_file():
-        with response.open() as stream:
-            for line in stream:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                if event.get("type") == "thread.started":
-                    thread = event.get("thread_id")
-                if event.get("type") == "turn.completed":
-                    usage = event.get("usage")
-        if not usage:
-            usage = request_accounting(response)
-    if usage:
-        return {"usage_by_thread": {thread or "turn-00001": usage}}
-    missing = {"usage_incomplete_turns": 1}
-    if thread:
-        missing["usage_unreported_threads"] = {thread: "helper"}
-    else:
-        missing["usage_unidentified_calls"] = 1
-    return missing
+    directory = Path(directory)
+    state_data: dict[str, Any] | None = None
+    for candidate in (directory / "state.json", directory / "supervisor" / "state.json"):
+        if candidate.is_file() and not candidate.is_symlink():
+            try:
+                loaded = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                loaded = None
+            if isinstance(loaded, dict):
+                state_data = loaded
+                break
+
+    usage_by_thread: dict[str, Any] = {}
+    unreported: dict[str, str] = {}
+    incomplete_turns = 0
+    unidentified_calls = 0
+    state_usage_keys: set[str] = set()
+    if state_data:
+        raw_threads = state_data.get("usage_by_thread")
+        if isinstance(raw_threads, dict):
+            for key, counts in raw_threads.items():
+                if isinstance(key, str) and isinstance(counts, dict):
+                    usage_by_thread[key] = counts
+                    state_usage_keys.add(key)
+        raw_unreported = state_data.get("usage_unreported_threads")
+        if isinstance(raw_unreported, dict):
+            for key in raw_unreported:
+                if isinstance(key, str):
+                    unreported[key] = role
+        incomplete_turns = int(state_data.get("usage_incomplete_turns") or 0)
+        unidentified_calls = int(state_data.get("usage_unidentified_calls") or 0)
+
+    for turn in _turn_directories(directory):
+        if not (turn / "child_identity.json").is_file():
+            continue
+        usage_recorded = state_data is not None and (turn / "usage.json").is_file()
+        response = turn / "response.json"
+        thread, usage = None, None
+        if response.is_file() and not response.is_symlink():
+            with suppress(OSError), response.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    if event.get("type") == "thread.started":
+                        thread = event.get("thread_id")
+                    if event.get("type") == "turn.completed":
+                        usage = event.get("usage")
+            if not usage:
+                usage = request_accounting(response)
+        if usage:
+            key = thread or turn.name
+            usage_by_thread[key] = usage
+            if thread:
+                unreported.pop(thread, None)
+            if (
+                usage.get("requests_without_usage", 0)
+                and not usage_recorded
+                and key not in state_usage_keys
+            ):
+                incomplete_turns += 1
+        elif not usage_recorded:
+            incomplete_turns += 1
+            if thread:
+                unreported[thread] = role
+            else:
+                unidentified_calls += 1
+
+    recovered: dict[str, Any] = {}
+    if usage_by_thread:
+        recovered["usage_by_thread"] = usage_by_thread
+    if incomplete_turns:
+        recovered["usage_incomplete_turns"] = incomplete_turns
+    if unreported:
+        recovered["usage_unreported_threads"] = unreported
+    if unidentified_calls:
+        recovered["usage_unidentified_calls"] = unidentified_calls
+    return recovered

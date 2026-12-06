@@ -14,6 +14,8 @@ window.WorkspaceSwarm = (() => {
   let inspectedWorkerJob = null;
   let inspectedWorkerLog = "";
   let swarmView = "agents";
+  let workerFilter = "all";
+  let collapsedStages = new Set();
 
   const $ = (id) => document.getElementById(id);
   const el = (tag, text, cls) => {
@@ -32,6 +34,7 @@ window.WorkspaceSwarm = (() => {
     "synthesizer",
     "worker",
   ];
+  const ALL_ROLES = ["coordinator", ...ROLES];
 
   // i18n-technical-start: default swarm task templates sent to worker agents
   function presetTemplates(strategy) {
@@ -126,6 +129,8 @@ window.WorkspaceSwarm = (() => {
     if (selector) {
       selector.onchange = () => {
         selectedSwarmId = selector.value || null;
+        workerFilter = "all";
+        collapsedStages.clear();
         detailSignature = "";
         updateDetail().catch((e) => ctx.notify(e.message, true));
       };
@@ -150,7 +155,6 @@ window.WorkspaceSwarm = (() => {
     const addMemberBtn = $("swarm-add-member");
     if (addMemberBtn) {
       addMemberBtn.onclick = () => {
-        if (draftMembers.length >= 8) return;
         draftMembers.push({
           name: SimjectureI18n.t("workspace.swarm.defaultWorkerName", {
             index: draftMembers.length + 1,
@@ -195,6 +199,7 @@ window.WorkspaceSwarm = (() => {
     updatePresetButtons();
     $("swarm-title-input").value = "";
     $("swarm-objective-input").value = "";
+    if ($("swarm-max-concurrent-input")) $("swarm-max-concurrent-input").value = "";
     $("swarm-launch-error").hidden = true;
     draftMembers = presetTemplates(activePreset);
     renderDraftMembers();
@@ -303,6 +308,8 @@ window.WorkspaceSwarm = (() => {
       depends_on: m.depends_on || [],
     }));
     // i18n-technical-end
+    const rawMax = $("swarm-max-concurrent-input")?.value?.trim() ?? "";
+    const maxConcurrent = rawMax === "" ? null : Number(rawMax);
     try {
       const created = await ctx.api("swarm-launch", {
         project: p.id,
@@ -310,10 +317,13 @@ window.WorkspaceSwarm = (() => {
         objective,
         strategy: activePreset,
         members,
+        max_concurrent: maxConcurrent,
         wait: false,
       });
       $("swarm-launch-dialog")?.close();
       selectedSwarmId = created.id;
+      workerFilter = "all";
+      collapsedStages.clear();
       detailCache = created;
       detailSignature = "";
       listSignature = "";
@@ -339,6 +349,8 @@ window.WorkspaceSwarm = (() => {
       listSignature = "";
       boardRecipient = "all";
       swarmView = "agents";
+      workerFilter = "all";
+      collapsedStages.clear();
     }
     const activeWorkers = swarms.reduce((acc, s) => acc + (s.counts?.active || 0), 0);
     const totalWorkers = swarms.reduce((acc, s) => acc + (s.counts?.total || 0), 0);
@@ -385,6 +397,8 @@ window.WorkspaceSwarm = (() => {
 
     if (!swarms.some((s) => s.id === selectedSwarmId)) {
       selectedSwarmId = swarms.find((s) => s.live)?.id || swarms[0]?.id || null;
+      workerFilter = "all";
+      collapsedStages.clear();
     }
     const sig = JSON.stringify([
       p.id,
@@ -437,6 +451,13 @@ window.WorkspaceSwarm = (() => {
     }
   }
 
+  function memberFilterBucket(member) {
+    const st = member.status || "queued";
+    if (member.live || ["waiting_deps", "queued", "running"].includes(st)) return "active";
+    if (["succeeded", "completed"].includes(st)) return "done";
+    return "failed";
+  }
+
   function renderDetail(swarm, p) {
     const host = $("swarm-detail");
     if (!host) return;
@@ -444,6 +465,7 @@ window.WorkspaceSwarm = (() => {
       p.id,
       swarm.id,
       swarm.status,
+      swarm.max_concurrent ?? null,
       swarm.counts,
       swarm.members?.map((m) => [
         m.name,
@@ -458,6 +480,8 @@ window.WorkspaceSwarm = (() => {
       inspectedWorkerJob,
       inspectedWorkerLog.length,
       swarmView,
+      workerFilter,
+      [...collapsedStages].sort((a, b) => a - b),
     ]);
     if (sig === detailSignature) return;
     detailSignature = sig;
@@ -466,6 +490,7 @@ window.WorkspaceSwarm = (() => {
       !prevFeed || prevFeed.scrollHeight - prevFeed.scrollTop - prevFeed.clientHeight < 28;
     const prevFeedScroll = prevFeed?.scrollTop || 0;
     const prevDraft = host.querySelector(".swarm-board-composer input")?.value || "";
+    const prevRosterScroll = host.querySelector(".swarm-roster-scroll")?.scrollTop || 0;
 
     host.replaceChildren();
     // Header: title + stop, one status line, and a progress bar.
@@ -495,6 +520,15 @@ window.WorkspaceSwarm = (() => {
         `swarm-pill ${swarm.status}`,
       ),
       el("span", SimjectureI18n.message(`workspace.swarm.strategy.${swarm.strategy}`), "swarm-strategy"),
+    );
+    if (swarm.max_concurrent != null) {
+      status.append(
+        el("span", SimjectureI18n.message("monitor.swarmCapBadge", { cap: swarm.max_concurrent }), "swarm-pill"),
+      );
+    } else if ((swarm.members || []).length > 8) {
+      status.append(el("span", SimjectureI18n.message("workspace.swarm.uncapped"), "swarm-pill"));
+    }
+    status.append(
       el("span", SimjectureI18n.message("workspace.swarm.progressPill", { done, total }), "swarm-progress-text"),
     );
     header.append(status);
@@ -542,43 +576,116 @@ window.WorkspaceSwarm = (() => {
       host.append(renderBoard(swarm, p, prevDraft, feedPinned, prevFeedScroll));
       return;
     }
+    const members = swarm.members || [];
+    const dense = members.length > 8;
+    let visibleMembers = members;
+    if (dense) {
+      const bucketCounts = { all: members.length, active: 0, done: 0, failed: 0 };
+      for (const m of members) bucketCounts[memberFilterBucket(m)] += 1;
+      const filterBar = el("div", undefined, "swarm-filter-bar");
+      filterBar.setAttribute("role", "group");
+      SimjectureI18n.attribute(filterBar, "aria-label", () =>
+        SimjectureI18n.t("workspace.swarm.filterGroup"),
+      );
+      for (const [id, key] of [
+        ["all", "workspace.swarm.filterAll"],
+        ["active", "workspace.swarm.filterActive"],
+        ["done", "workspace.swarm.filterDone"],
+        ["failed", "workspace.swarm.filterFailed"],
+      ]) {
+        const pill = el("button", SimjectureI18n.message(key, { count: bucketCounts[id] }), "swarm-filter-pill");
+        pill.type = "button";
+        pill.dataset.swarmFilter = id;
+        pill.setAttribute("aria-pressed", String(workerFilter === id));
+        pill.onclick = () => {
+          workerFilter = id;
+          detailSignature = "";
+          renderDetail(swarm, p);
+        };
+        filterBar.append(pill);
+      }
+      host.append(filterBar);
+      if (workerFilter !== "all") {
+        visibleMembers = members.filter((m) => memberFilterBucket(m) === workerFilter);
+      }
+    }
     const stages = new Map();
-    for (const member of swarm.members || []) {
+    for (const member of visibleMembers) {
       const stage = Number(member.stage || 0);
       if (!stages.has(stage)) stages.set(stage, []);
       stages.get(stage).push(member);
     }
-    for (const [stageIndex, stageMembers] of [...stages.entries()].sort((a, b) => a[0] - b[0])) {
-      const group = el("div", undefined, "swarm-stage-group");
-      if (stages.size > 1) {
-        group.append(
-          el(
-            "p",
-            SimjectureI18n.message("workspace.swarm.stageLabel", { stage: stageIndex + 1 }),
-            "swarm-stage-label",
+    const sortedStages = [...stages.entries()].sort((a, b) => a[0] - b[0]);
+    if (!dense) {
+      for (const [stageIndex, stageMembers] of sortedStages) {
+        const group = el("div", undefined, "swarm-stage-group");
+        if (stages.size > 1) {
+          group.append(
+            el(
+              "p",
+              SimjectureI18n.message("workspace.swarm.stageLabel", { stage: stageIndex + 1 }),
+              "swarm-stage-label",
+            ),
+          );
+        }
+        for (const member of stageMembers) {
+          group.append(renderWorkerCard(member, swarm, p, false));
+        }
+        host.append(group);
+      }
+      return;
+    }
+    const scroller = el("div", undefined, "swarm-roster-scroll is-dense");
+    for (const [stageIndex, stageMembers] of sortedStages) {
+      const group = el("details", undefined, "swarm-stage-group swarm-stage-collapsible");
+      group.dataset.stage = String(stageIndex);
+      group.open = !collapsedStages.has(stageIndex);
+      const count = stageMembers.length;
+      group.append(
+        el(
+          "summary",
+          SimjectureI18n.message(
+            count === 1 ? "workspace.swarm.stageSummaryOne" : "workspace.swarm.stageSummary",
+            {
+              stage: stageIndex + 1,
+              count,
+            },
           ),
-        );
-      }
+          "swarm-stage-summary",
+        ),
+      );
+      group.addEventListener("toggle", () => {
+        if (group.open) collapsedStages.delete(stageIndex);
+        else collapsedStages.add(stageIndex);
+      });
+      const cards = el("div", undefined, "swarm-stage-cards");
       for (const member of stageMembers) {
-        group.append(renderWorkerCard(member, swarm, p));
+        cards.append(renderWorkerCard(member, swarm, p, true));
       }
-      host.append(group);
+      group.append(cards);
+      scroller.append(group);
+    }
+    host.append(scroller);
+    if (prevRosterScroll) {
+      requestAnimationFrame(() => {
+        scroller.scrollTop = prevRosterScroll;
+      });
     }
   }
 
 
-  function renderWorkerCard(member, swarm, p) {
+  function renderWorkerCard(member, swarm, p, compact = false) {
     const card = el(
       "article",
       undefined,
-      `swarm-worker-card${member.live ? " is-running" : ""}`,
+      `swarm-worker-card${member.live ? " is-running" : ""}${compact ? " is-compact" : ""}`,
     );
     card.dataset.worker = member.name;
     const head = el("div", undefined, "swarm-worker-head");
     const title = el("div", undefined, "swarm-worker-title");
     const dot = el("span", undefined, `run-dot ${member.status || "queued"}`);
-    const roleClass = ROLES.includes(member.role) ? `role-${member.role}` : "";
-    const roleLabel = ROLES.includes(member.role)
+    const roleClass = ALL_ROLES.includes(member.role) ? `role-${member.role}` : "";
+    const roleLabel = ALL_ROLES.includes(member.role)
       ? SimjectureI18n.message(`workspace.swarm.role.${member.role}`)
       : member.role || "";
     title.append(dot, el("strong", member.name), el("span", roleLabel, `swarm-role-badge ${roleClass}`));

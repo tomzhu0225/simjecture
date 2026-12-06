@@ -9,12 +9,18 @@ import time
 from pathlib import Path
 
 from .agent_supervisor import AgentSupervisor, parse_judge_stream
-from .provider_retry import ProviderFailure, provider_failure, provider_recovered, wait_for_provider
+from .provider_retry import (
+    ProviderFailure,
+    clear_provider_cooldown,
+    provider_failure,
+    provider_recovered,
+    wait_for_provider,
+)
 from .research_audit import write_report
 from .research_development import development_guidance
 from .research_director import ResearchDirector
 from .research_finalization import ResearchFinalization
-from .research_helper_supervisor import HelperSupervision
+from .research_helper_supervisor import HelperSupervision, SwarmSupervision
 from .research_journal import AutomaticJournal, sync_journal
 from .research_oversight import ResearchOversight, durable_signature
 from .research_service import ResearchService, ResearchVerdict, fingerprint, put
@@ -82,6 +88,7 @@ TARGET:
 
 
 class ResearchSupervisor(
+    SwarmSupervision,
     HelperSupervision,
     ResearchFinalization,
     AutomaticJournal,
@@ -126,11 +133,14 @@ class ResearchSupervisor(
             "review_seconds": None,
             "unchanged_review_seconds": 900,
         }
-        if "director_policy" not in self.service.manifest:
-            self.service.manifest["director_policy"] = policy
-            put(self.root / "research.json", self.service.manifest)
-        elif self.service.manifest["director_policy"]["enabled"] != policy["enabled"]:
-            raise ValueError("Research director policy is immutable on resume")
+        with self.service.lock():
+            manifest = json.loads((self.root / "research.json").read_text())
+            if "director_policy" not in manifest:
+                manifest["director_policy"] = policy
+                put(self.root / "research.json", manifest)
+            elif manifest["director_policy"]["enabled"] != policy["enabled"]:
+                raise ValueError("Research director policy is immutable on resume")
+            self.service.manifest = manifest
         # A scheduling interval is not permission to interrupt a model request.
         # Director reviews run concurrently; an explicit operator timeout remains available.
         from .research_limits import operating_limits
@@ -180,6 +190,23 @@ class Client:
     def import_helper_artifact(self, task, artifact, destination):
         return self._call('import_helper_artifact', task=task,
                           artifact=artifact, destination=destination)
+    def swarm_spawn(self, members, **kw):
+        return self._call('swarm_spawn', members=members, **kw)
+    def swarm_add(self, swarm_id, member=None, **kw):
+        return self._call('swarm_add', swarm_id=swarm_id, member=member, **kw)
+    def swarm_status(self, swarm_id=None, **kw):
+        return self._call('swarm_status', swarm_id=swarm_id, **kw)
+    def swarm_post(self, swarm_id, message, **kw):
+        return self._call('swarm_post', swarm_id=swarm_id, message=message, **kw)
+    def swarm_read_board(self, swarm_id, **kw):
+        return self._call('swarm_read_board', swarm_id=swarm_id, **kw)
+    def swarm_stop(self, **kw):
+        return self._call('swarm_stop', **kw)
+    def swarm_retry(self, swarm_id, worker_id, **kw):
+        return self._call('swarm_retry', swarm_id=swarm_id, worker_id=worker_id, **kw)
+    def swarm_import(self, swarm_id, worker_id, artifact, destination, **kw):
+        return self._call('swarm_import', swarm_id=swarm_id, worker_id=worker_id,
+                          artifact=artifact, destination=destination, **kw)
     def machines(self): return self._call('machines')
     def fetch_remote(self, **kw): return self._call('fetch_remote', **kw)
     def read_instrument(self, capability, **kw):
@@ -289,6 +316,16 @@ lab = Client()
                 feedback += "\nRequested help and temporary-worker results:\n" + json.dumps(
                     help_feedback
                 )
+        swarm_feedback = self.swarm_feedback()
+        if swarm_feedback:
+            self._delivered_swarm_cursors = {
+                s["id"]: int(s.get("head_seq") or 0)
+                for s in swarm_feedback.get("swarms", [])
+                if isinstance(s, dict) and s.get("id")
+            }
+            feedback += "\nSwarm workers and unread board updates:\n" + json.dumps(swarm_feedback)
+        else:
+            self._delivered_swarm_cursors = {}
         if steering:
             feedback += "\nOperator guidance: " + json.dumps(steering)
         if self.service.manifest.get("continuation"):
@@ -344,6 +381,31 @@ lab = Client()
         )
         remaining = max(0, self.state["deadline"] - time.time())
         limits = self.service.storage_limits()
+        swarm_policy = self.service.manifest.get("swarm_policy") or {}
+        swarm_enabled = bool(swarm_policy.get("enabled", False))
+        swarm_cap = swarm_policy.get("max_workers")
+        swarm_section = (
+            "- **Swarm coordination (`lab.swarm_*`):** Spawn parallel isolated workers for "
+            "analysis, coding, verification, or exploration via "
+            "`s = lab.swarm_spawn([{'name': 'analyst-1', 'role': 'analyst', 'task': '...', "
+            "'completion_criteria': '...', 'outputs': ['out.json'], 'depends_on': []}], "
+            "title='...', objective='...', strategy='parallel_explore', max_concurrent=None, "
+            "input_files=['calc.py'])` "
+            f"(policy cap: {'uncapped' if swarm_cap is None else swarm_cap}; supports multi-stage "
+            "`depends_on` DAGs). List ONLY your new deliverable files in `outputs` and "
+            "`HELPER_RESULT.json['artifacts']` — do NOT list `HELPER_RESULT.json` or `inputs/...`. "
+            "Add members with `lab.swarm_add(swarm_id, member=...)`, check "
+            "progress with `lab.swarm_status(swarm_id)`, steer or exchange findings with "
+            "`lab.swarm_post(swarm_id, '...', recipient='all')` and "
+            "`lab.swarm_read_board(swarm_id, since_seq=0)`, stop with "
+            "`lab.swarm_stop(swarm_id=..., worker_id=..., reason='...')`, retry with "
+            "`lab.swarm_retry(swarm_id, worker_id)`, and pull verified outputs into `research/` "
+            "with `lab.swarm_import(swarm_id, worker_id, 'out.json', 'imported_out.json')`. "
+            "Swarm workers run isolated (`stage='exploration'`); import and submit evidence or "
+            "reviews from `research/` yourself.\n"
+            if swarm_enabled
+            else ""
+        )
         header = f"""# Research Guide
 
 You own this investigation in `{self.service.work}` with {remaining:.0f} seconds remaining.
@@ -440,9 +502,11 @@ Original hypothesis (immutable):
   findings, quantitative comparisons, reasoned judgment, and open questions) and call
   `r = lab.assess_report(report='RESULTS.md', reason='...')`, then
   `lab.wait('Await report feedback', reports=[r['id']])` and end the turn. `lab.wait` also
-  accepts `experiments`, `methods`, `reviews`, `help_requests`, or `for_operator=True`; do
-  not poll unchanged status in a loop.
-- **Requesting help (`lab.request_help`):** With the director enabled, call
+  accepts `experiments`, `methods`, `reviews`, `help_requests`, `helpers`, `swarm_workers`,
+  or `for_operator=True`; do not poll unchanged status in a loop.
+  `lab.wait(swarm_workers=[...])` accepts `sw_*` or `swarm_*` IDs and wakes as soon as any
+  listed worker finishes so you can inspect/retry or wait again for remaining workers.
+{swarm_section}- **Requesting help (`lab.request_help`):** With the director enabled, call
   `h = lab.request_help('problem and attempts', success_criteria='...', context='...',
   files=['calc.py'], feedback_requirement='required'|'advisory')`. Check
   `lab.help_status(h['id'])` and import verified outputs with
@@ -575,6 +639,8 @@ Original hypothesis (immutable):
         with (self.directory / "supervisor.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.recover_background_director()
+            self.recover_swarms()
+            clear_provider_cooldown(self.root)
             failures = 0
             self.state["status"] = "running"
             self.save()
@@ -583,9 +649,12 @@ Original hypothesis (immutable):
                     try:
                         self.attention_tick()
                         self.process_helpers()
+                        self.process_swarms()
                         if self.finalization_due() and not self.service.campaign_closeout():
                             self.finalize_report()
                             if self.service.status()["completed"] and not self.boundary():
+                                self.stop_swarms("Study completed")
+                                self.stop_helpers()
                                 write_report(self.service, self.state | {"status": "completed"})
                                 self.state["status"] = "completed"
                                 self.save()
@@ -598,6 +667,7 @@ Original hypothesis (immutable):
                         if (
                             worker_wait.get("status") == "waiting"
                             and not self.service.pending_help()
+                            and not self.service.pending_swarm_work()
                             and not self.service.campaign_closeout()
                             and now - self.state.get("parked_housekeeping_at", 0) < 30
                         ):
@@ -622,6 +692,8 @@ Original hypothesis (immutable):
                         if snapshot["completed"]:
                             if not snapshot.get("campaign_closeout"):
                                 self.finalize_report()
+                            self.stop_swarms("Study completed")
+                            self.stop_helpers()
                             self.service.cancel_active()
                             snapshot = self.service.status()
                             # Completion is the publication barrier for the final report.
@@ -683,6 +755,10 @@ Original hypothesis (immutable):
                         directory.mkdir()
                         worker_started_at = time.time()
                         delivered_help = set(self.state.get("helper_feedback_pending", []))
+                        delivered_swarm = self.state.get("swarm_feedback_pending")
+                        delivered_swarm_ids = (
+                            set(delivered_swarm) if isinstance(delivered_swarm, list) else None
+                        )
                         rc = self.launch(directory, self.prompt())
                         if rc in [0, 124]:
                             self.state["helper_feedback_pending"] = [
@@ -690,6 +766,24 @@ Original hypothesis (immutable):
                                 for identifier in self.state.get("helper_feedback_pending", [])
                                 if identifier not in delivered_help
                             ]
+                            current_swarm = self.state.get("swarm_feedback_pending")
+                            if delivered_swarm_ids is not None and isinstance(current_swarm, list):
+                                self.state["swarm_feedback_pending"] = [
+                                    identifier
+                                    for identifier in current_swarm
+                                    if identifier not in delivered_swarm_ids
+                                ]
+                            elif delivered_swarm and current_swarm == delivered_swarm:
+                                self.state["swarm_feedback_pending"] = (
+                                    [] if isinstance(current_swarm, list) else False
+                                )
+                            delivered_cursors = (
+                                getattr(self, "_delivered_swarm_cursors", None) or {}
+                            )
+                            if delivered_cursors:
+                                cursors = self.state.setdefault("swarm_board_cursor", {})
+                                for sid, seq in delivered_cursors.items():
+                                    cursors[sid] = max(int(cursors.get(sid, 0)), int(seq))
                         self.event("worker_exit_checkpoint", returncode=rc)
                         if self.boundary():
                             break
@@ -703,6 +797,7 @@ Original hypothesis (immutable):
                         if (
                             not any(r["status"] == "queued" for r in after["reviews"])
                             and not self.state.get("helper_feedback_pending")
+                            and not self.state.get("swarm_feedback_pending")
                             and wait.get("status") != "waiting"
                             and wait.get("woken_at", 0) < worker_started_at
                         ):
@@ -714,6 +809,7 @@ Original hypothesis (immutable):
                             self.save()
                         failures = 0
                         provider_recovered(self)
+                        clear_provider_cooldown(self.root)
                     except ProviderFailure as error:
                         if not wait_for_provider(self, error):
                             return 1
@@ -728,6 +824,8 @@ Original hypothesis (immutable):
                         time.sleep(min(3, max(0, self.state["deadline"] - time.time())))
                 self.state["status"] = self.boundary()
                 self.save()
+                self.stop_swarms(f"Study {self.state['status'].replace('_', ' ')}")
+                self.stop_helpers()
                 if self.state["status"] in ["budget_exhausted", "cancelled"]:
                     self.service.cancel_active()
                 self.state.pop("waiting_for", None)
@@ -738,6 +836,7 @@ Original hypothesis (immutable):
                 if getattr(self, "_attention", None) is not None:
                     self._attention.close()
                 self.stop_background_director()
+                self.stop_swarms("Research supervisor stopped")
                 self.stop_helpers()
                 self.save()
 

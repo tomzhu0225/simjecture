@@ -181,15 +181,15 @@ Use `lab.wait` when no useful work can proceed until a result arrives:
 
 ```python
 lab.wait("Await the recorded comparison", experiments=[receipt["id"]])
-# Or methods=[...], reviews=[...], reports=[...].
+# Or methods=[...], reviews=[...], reports=[...], swarm_workers=[...].
 # For an operator blocker:
 lab.wait("Await operator guidance on the unavailable instrument", for_operator=True)
 ```
 
 End the turn after calling `lab.wait`. The host parks worker inference while
-experiments, oversight, and the study clock continue, waking the worker on a
-terminal receipt, operator guidance, or director wake-up. The monitor displays
-the wait reason under **Worker awaiting feedback**.
+experiments, swarm workers, oversight, and the study clock continue, waking the worker
+on a terminal receipt, swarm worker completion, operator guidance, or director wake-up.
+The monitor displays the wait reason under **Worker awaiting feedback**.
 
 By default, new studies run without a forced periodic worker checkpoint
 (`worker_checkpoint_seconds: null`) while the director evaluates long turns
@@ -307,6 +307,75 @@ assessment for a running study. Use `assess_report` for exploratory or
 unresolved reports, and `lab.review` for formal claim verdicts (`supported`,
 `falsified`, or `unresolved`).
 
+## Autonomous swarm workers
+
+Local autonomous studies enable swarm workers by default across all five agent
+backends (`codex-glm`, `codex`, `grok`, `agy`, and `builtin`), with or without
+`--director`. Hosted workspaces and micro-studies disable autonomous swarms, and
+pre-swarm studies resumed without a saved swarm policy keep swarms off.
+
+### Leader swarm API
+
+The leader agent controls swarms directly through `lab` (matching the `--call`
+research service interface) with no built-in cap on worker count or concurrency:
+
+```python
+swarm = lab.swarm_spawn(
+    [
+        {"name": "sweep-a", "role": "analyst", "task": "...",
+         "completion_criteria": "...", "outputs": ["summary_a.json"]},
+        {"name": "merge", "role": "synthesizer", "depends_on": ["sweep-a"],
+         "task": "...", "completion_criteria": "...", "outputs": ["merged.json"]},
+    ],
+    title="Parameter sweep",
+    objective="Compare regimes across parameter subsets",
+    strategy="divide_and_conquer",
+    max_concurrent=None,  # None = uncapped (subject to study operating limits)
+)
+lab.wait("Await swarm sweep", swarm_workers=[m["id"] for m in swarm["members"]])
+```
+
+- `lab.swarm_spawn(members, *, title=..., objective=..., strategy=..., max_concurrent=None, input_files=None, key=None)`: launch a DAG of one or more parallel workers (`depends_on` links stages and stages upstream deliverables into downstream workers).
+- `lab.swarm_add(swarm_id, member=..., members=..., input_files=None)`: add workers to an existing swarm.
+- `lab.swarm_status(swarm_id=None, *, include_board=True, since_seq=0, limit=40, compact=False)`: inspect swarm counts, worker states, deliverables, and board activity.
+- `lab.swarm_post(swarm_id, message, *, recipient="all", kind="steering", steer_live=True)` and `lab.swarm_read_board(swarm_id, *, since_seq=0, limit=40)`: read and post to the locked `board.jsonl`; steering posts redirect active workers live.
+- `lab.swarm_stop(swarm_id=..., worker_id=..., reason=...)` and `lab.swarm_retry(swarm_id, worker_id, *, reason=...)`: stop or retry workers.
+- `lab.swarm_import(swarm_id, worker_id, artifact, destination, *, overwrite=False)`: copy a SHA-256-verified deliverable from `swarm_results/` into `research/` (recorded under `swarm_imports/` with `scientific_status="unreviewed"`; reserved targets such as `RESULTS.md` and `lab.py` are blocked).
+- `lab.wait(reason, swarm_workers=[...])`: park leader inference until listed workers reach a terminal state.
+
+### Isolated worker scope
+
+Each swarm worker executes in a private `swarms/<swarm_id>/workers/<member_id>/workspace/`
+with read-only (`0444`) `CONTEXT.json`, `inputs/`, and `inputs/upstream/<dep>/`
+snapshots. Workers cannot write directly to `research/` or `RESULTS.md`.
+
+Inside its workspace, a worker receives a restricted `swarm_lab.py` client backed by
+`--swarm-call`:
+
+- **Allowed:** `run` and `analyze` (forced to `stage="exploration"`), compact `status`,
+  `machines`, `brief`, `notes`, `note` (attributed to the worker), `compare`,
+  `read_instrument`, `fetch_remote`, `swarm_read_board`, and `swarm_post` on its own
+  swarm.
+- **Blocked:** recursive spawning (`depth=0`), `commit`, `method`, `review`,
+  `review_status`, `assess_report`, `report_assessment_status`, `wait`,
+  `waiting_status`, `director_ack`, `request_time`, `register_capability`,
+  `request_help`, `swarm_spawn`, `swarm_add`, `swarm_stop`, `swarm_retry`, and
+  `swarm_import`.
+
+Worker deliverables are published to read-only `swarm_results/<swarm_id>/<member_id>/`
+with SHA-256 verification. Local non-pooled `lab.run` calls acquire kernel-backed
+GPU/CPU compute slot locks so concurrent workers serialize heavy local compute without
+oversubscribing a GPU. Active swarms drain synchronously before closing report
+finalization and campaign closeout, and worker token usage rolls up under the
+`swarm_worker` role.
+
+### Independent reviewers unchanged
+
+Methods, report, and claim reviewers keep their existing prompts, schemas, and
+adjudication rules. Swarm outputs are exploratory and tagged `unreviewed` on import;
+only leader-submitted methods, `stage="evidence"` experiment receipts, commitments,
+and reports enter formal independent review.
+
 ## Research director: stop and replan
 
 New studies enable the research director by default (configure in workspace
@@ -339,6 +408,24 @@ those stops, preserves available partial data, and wakes the worker (recording
 any transport errors separately so other stops and replanning proceed). For a
 parked worker, the director can return `continue` with `wake_worker=true` to
 resume it for a parallel task while simulations keep running.
+
+For studies with autonomous swarms, each strategy review receives a compact `swarm`
+snapshot and `swarm_workers` evidence changes (active swarm workers also keep the
+5-minute review cadence instead of deferring to 15 minutes). The director has three
+strategic swarm controls:
+
+- Adjust live concurrency via `operating_limits.swarm_workers` (`0` halts new spawns,
+  `null` restores the launch cap or uncapped mode, `N >= 1` sets a live cap; see
+  [operating settings](operating-limits.md)).
+- Stop specific active workers immediately with `stop_swarm_workers: ["sw_..."]`.
+- Stop all active and queued swarm workers with `stop_swarm: true`.
+
+Both `stop_swarm_workers` and `stop_swarm` are valid on `continue` and `replan`
+decisions and forbidden on `finish`. Executed stops are recorded in
+`swarm_control_actions` on the director record, posted to the swarm board, and shown
+in **Evidence & review**. While a `replan` awaits worker acknowledgement, new swarm
+spawns are gated alongside new numerical submissions. Legacy `lab.request_help` helper
+tasks remain supported alongside direct swarms.
 
 The worker reads `lab.director_status()` and records its response:
 

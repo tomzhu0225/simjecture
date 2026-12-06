@@ -510,6 +510,7 @@ def test_detected_cli_uses_existing_transport_and_persists_brief(
         assert result["brief"] == brief | {
             "capability_directory": selected,
             "allow_solver_development": True,
+            "swarm_enabled": True,
         }
         assert (Path(result["files_directory"]) / "cli-result.txt").is_file()
         argv = load(Path(result["files_directory"]) / "cli-argv.json")

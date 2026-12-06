@@ -877,6 +877,16 @@ function renderProject(force = false) {
       )
     )
       $("study-tools").value = selectedTools;
+    if ($("study-swarm")) {
+      $("study-swarm").checked = hosted ? false : (b.swarm_enabled ?? true);
+      $("study-swarm").disabled = hosted || state.readonly;
+    }
+    if ($("study-max-swarm-workers")) {
+      $("study-max-swarm-workers").value =
+        !hosted && b.max_swarm_workers != null ? String(b.max_swarm_workers) : "";
+      $("study-max-swarm-workers").disabled =
+        hosted || state.readonly || !$("study-swarm")?.checked;
+    }
   }
 }
 async function send() {
@@ -1887,7 +1897,7 @@ setInterval(()=>{
 },1000);
 
 function briefPayload() {
-  return {
+  const payload = {
     project: state.project.id,
     question: $("brief-question").value,
     success_criteria: $("brief-criteria").value,
@@ -1898,6 +1908,15 @@ function briefPayload() {
     capability_directory: $("study-tools").value,
     machine_ids: [...$("study-machines").selectedOptions].map(o=>o.value).filter(Boolean),
   };
+  if (!hosted) {
+    const swarmEnabled = $("study-swarm") ? Boolean($("study-swarm").checked) : true;
+    const rawCap = String($("study-max-swarm-workers")?.value ?? "").trim();
+    const parsedCap = rawCap === "" ? null : Number(rawCap);
+    payload.swarm_enabled = swarmEnabled;
+    payload.max_swarm_workers =
+      swarmEnabled && parsedCap !== null && Number.isFinite(parsedCap) ? parsedCap : null;
+  }
+  return payload;
 }
 async function saveBrief() {
   const brief = await api("brief", briefPayload());
@@ -2050,6 +2069,55 @@ async function renderStudies() {
     }
     const instrument = data.live?.instrument_requirement;
     if (instrument?.prefixes?.length) card.append(el("p", SimjectureI18n.live(() => SimjectureI18n.t("ui.instrument-family-any-of-scientific-qualification-is-separate", {p0: instrument.prefixes.join(SimjectureI18n.t("ui.or")), p1: (instrument.satisfied ? SimjectureI18n.t("ui.available") : SimjectureI18n.t("ui.not-available"))})), "field-help"));
+    const liveSwarm = data.live?.swarm;
+    if ((liveSwarm?.counts?.total || 0) > 0) {
+      const box = el("div", undefined, "study-card-swarm");
+      const head = el("div", undefined, "study-card-swarm-head");
+      const activeCount = liveSwarm.counts.active || 0;
+      const totalCount = liveSwarm.counts.total || 0;
+      const capBadge = liveSwarm.effective_max_workers === 0
+        ? SimjectureI18n.message("monitor.swarmPausedBadge")
+        : liveSwarm.effective_max_workers != null
+          ? SimjectureI18n.message("monitor.swarmCapBadge", { cap: liveSwarm.effective_max_workers })
+          : SimjectureI18n.message("monitor.swarmUncappedBadge");
+      head.append(
+        el("strong", SimjectureI18n.message("workspace.swarm.tab")),
+        el("span", SimjectureI18n.message("monitor.swarmSummary", { active: activeCount, total: totalCount }), "swarm-pill"),
+        el("span", capBadge, "swarm-pill"),
+      );
+      box.append(head);
+      const workers = (liveSwarm.swarms || []).flatMap(s => s.members || []);
+      const listed = workers.length
+        ? workers
+        : [...(liveSwarm.active_workers || []), ...(liveSwarm.recent_completed || [])];
+      if (listed.length) {
+        const listDetails = el("details", undefined, "study-card-swarm-list");
+        listDetails.dataset.key = `swarm-${study.campaign}`;
+        listDetails.open = openDetails.has(listDetails.dataset.key);
+        listDetails.append(
+          el("summary", SimjectureI18n.message("workspace.studySwarmWorkers", { count: listed.length })),
+        );
+        const rows = el("div", undefined, "study-card-swarm-workers");
+        const knownRoles = ["coordinator", "explorer", "analyst", "solver", "verifier", "falsifier", "critic", "synthesizer", "worker"];
+        for (const w of listed) {
+          const row = el("div", undefined, "study-card-swarm-worker");
+          const wMeta = el("div", undefined, "study-card-swarm-worker-meta");
+          const roleText = knownRoles.includes(w.role)
+            ? SimjectureI18n.message(`workspace.swarm.role.${w.role}`)
+            : (w.role || "");
+          wMeta.append(el("strong", w.name || w.id || ""), el("span", roleText, "swarm-role-badge"));
+          const st = w.status || "queued";
+          row.append(
+            wMeta,
+            el("span", SimjectureI18n.live(() => SimjectureI18n.label(st, String(st).replaceAll("_", " "))), `run-state ${st}`),
+          );
+          rows.append(row);
+        }
+        listDetails.append(rows);
+        box.append(listDetails);
+      }
+      card.append(box);
+    }
     const controls = el("div", undefined, "study-controls");
     for (const [verb, label, allowed] of [
       ["pause", SimjectureI18n.message("ui.pause"), snap.controls?.can_pause],
@@ -2194,9 +2262,12 @@ async function boot() {
     for(const name of ["machines","settings"])document.querySelector(`[data-view="${name}"]`).hidden=true;
     for(const id of ["connect-research-tool","tools-open-machines","connection-button","continuation-chat"])$(id).hidden=true;
     if(data.hosting.wall_seconds===null){$("brief-hours").removeAttribute("max");$("brief-hours").min="0";$("brief-hours").value="0";SimjectureI18n.content(document.querySelector('label[for="brief-hours"]'), SimjectureI18n.message("ui.time-budget-hours-0-unlimited"));}else{$("brief-hours").max=String(data.hosting.wall_seconds/3600);$("brief-hours").value=$("brief-hours").max;}
-    for(const id of ["execution-backend","study-machines","research-director","review-backend","review-model","review-effort"])$(id).disabled=true;
+    for(const id of ["execution-backend","study-machines","research-director","study-swarm","study-max-swarm-workers","review-backend","review-model","review-effort"])if($(id))$(id).disabled=true;
     $("research-director").checked=false;
     $("research-director").closest("label").hidden=true;
+    if($("study-swarm"))$("study-swarm").checked=false;
+    if($("study-max-swarm-workers"))$("study-max-swarm-workers").value="";
+    if($("study-swarm-settings"))$("study-swarm-settings").hidden=true;
     $("brief-policy").value="answer";
     $("brief-policy").disabled=true;
     SimjectureI18n.bindText($("first-request-help"), () => SimjectureI18n.t("ui.the-hosted-agent-and-compute-are-ready"));$("first-request-help").hidden=false;
@@ -2527,6 +2598,15 @@ $("brief-form").oninput = () => {
   state.briefDirty = true;
   state.launchKey = null;
 };
+if ($("study-swarm")) {
+  $("study-swarm").onchange = () => {
+    const enabled = $("study-swarm").checked;
+    if ($("study-max-swarm-workers")) {
+      $("study-max-swarm-workers").disabled = hosted || state.readonly || !enabled;
+      if (!enabled) $("study-max-swarm-workers").value = "";
+    }
+  };
+}
 $("save-brief").onclick = () =>
   action($("save-brief"), async () => {
     await saveBrief();
@@ -2542,7 +2622,7 @@ async function launchStudy() {
   if (state.briefDirty || !state.project.brief) await saveBrief();
   if (!stillHere()) return;
   state.launchKey ||= crypto.randomUUID();
-  const launched = await api("launch", {
+  const launchPayload = {
     project: id,
     request_key: state.launchKey,
     capability_directory: $("study-tools").value,
@@ -2552,7 +2632,17 @@ async function launchStudy() {
     judge_model: $("review-model").value.trim(),
     judge_backend: $("review-backend").value || null,
     judge_reasoning_effort: $("review-effort").value || null,
-  });
+  };
+  if (!hosted) {
+    const swarmToggle = $("study-swarm");
+    const swarmEnabled = swarmToggle ? Boolean(swarmToggle.checked) : true;
+    const rawCap = String($("study-max-swarm-workers")?.value ?? "").trim();
+    const parsedCap = rawCap === "" ? null : Number(rawCap);
+    launchPayload.swarm_enabled = swarmEnabled;
+    launchPayload.max_swarm_workers =
+      swarmEnabled && parsedCap !== null && Number.isFinite(parsedCap) ? parsedCap : null;
+  }
+  const launched = await api("launch", launchPayload);
   const project = await api(`project?id=${encodeURIComponent(id)}`);
   if (!stillHere()) return;
   state.project = project;

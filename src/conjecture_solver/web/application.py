@@ -144,7 +144,7 @@ class SimjectureWebApplication:
 
     def study_limits(self, token, payload):
         from ..research_budget import budget_status
-        from ..research_limits import configure_limits
+        from ..research_limits import configure_limits, effective_swarm_limits
 
         self._require_mutations()
         root = self.resolve_campaign(token)
@@ -153,7 +153,79 @@ class SimjectureWebApplication:
             payload.get("limits"),
             reason=payload.get("reason") or "Operator changed study settings",
         )
-        return result | dict(budget=budget_status(root))
+        swarm_limits = effective_swarm_limits(root)
+        return result | dict(
+            budget=budget_status(root)
+            | dict(
+                swarm_enabled=swarm_limits["enabled"],
+                swarm_policy_cap=swarm_limits["policy_cap"],
+            )
+        )
+
+    def study_swarm_control(self, token: str | None, payload: dict[str, Any]) -> dict[str, Any]:
+        from ..research_service import ResearchService
+        from ..research_swarm import read_swarm_status
+
+        self._require_mutations()
+        if not isinstance(token, str) or not token:
+            raise WebApplicationError("campaign is required", status=400)
+        root = self.resolve_campaign(token)
+        if not (root / "research.json").is_file():
+            raise WebApplicationError(
+                "Swarm controls require an autonomous study.", status=409
+            )
+        action = payload.get("action")
+        if not isinstance(action, str) or action not in {
+            "stop_swarm",
+            "stop_worker",
+            "post_board",
+        }:
+            raise WebApplicationError("Unknown study swarm control action", status=400)
+        raw_swarm_id = payload.get("swarm_id") if "swarm_id" in payload else payload.get("swarm")
+        swarm_id = _optional_text({"swarm_id": raw_swarm_id}, "swarm_id", maximum=160)
+        service = ResearchService(root)
+        try:
+            if action == "stop_swarm":
+                reason = (
+                    _optional_text(payload, "reason", maximum=2400)
+                    or "Operator stopped swarm from web interface"
+                )
+                result = service.swarm_stop(
+                    swarm_id=swarm_id,
+                    reason=reason,
+                    actor="operator",
+                )
+            elif action == "stop_worker":
+                worker_id = _required_text(payload, "worker_id", maximum=160)
+                reason = (
+                    _optional_text(payload, "reason", maximum=2400)
+                    or "Operator stopped swarm worker from web interface"
+                )
+                result = service.swarm_stop(
+                    swarm_id=swarm_id,
+                    worker_id=worker_id,
+                    reason=reason,
+                    actor="operator",
+                )
+            else:
+                if not swarm_id:
+                    raise WebApplicationError("swarm_id is required", status=400)
+                message = _required_text(payload, "message", maximum=8000)
+                recipient = _optional_text(payload, "recipient", maximum=120) or "all"
+                result = service.swarm_post(
+                    swarm_id,
+                    message,
+                    recipient=recipient,
+                    kind="steering",
+                    steer_live=bool(payload.get("steer_live", True)),
+                    sender="operator",
+                    sender_role="operator",
+                )
+        except WebApplicationError:
+            raise
+        except (ValueError, KeyError, OSError) as error:
+            raise WebApplicationError(str(error), status=400) from error
+        return dict(action=action, result=result, swarm=read_swarm_status(root))
 
     def extend_study(self, token, payload):
         from ..research_budget import budget_status, extend_budget
@@ -419,6 +491,9 @@ class SimjectureWebApplication:
                 or payload.get("engine", "native") != "native"
             ):
                 raise ValueError(REMOVED_WORKFLOW_MESSAGE)
+            max_swarm_workers = payload.get("max_swarm_workers")
+            if max_swarm_workers == "":
+                max_swarm_workers = None
             extra = dict(
                 mode=mode,
                 execution_backend=payload.get("execution_backend", "bubblewrap"),
@@ -434,6 +509,13 @@ class SimjectureWebApplication:
                 judge_reasoning_effort=payload.get("judge_reasoning_effort") or None,
                 director_model=payload.get("director_model") or None,
                 director_reasoning_effort=payload.get("director_reasoning_effort") or None,
+                director_enabled=True
+                if payload.get("director_enabled") is None
+                else payload.get("director_enabled"),
+                swarm_enabled=True
+                if payload.get("swarm_enabled") is None
+                else payload.get("swarm_enabled"),
+                max_swarm_workers=max_swarm_workers,
                 allow_solver_development=payload.get("allow_solver_development", True),
                 max_experiment_bytes=payload.get("max_experiment_bytes"),
                 max_total_bytes=payload.get("max_total_bytes"),
@@ -783,6 +865,8 @@ def _engine_projection(
             budget_control=status.get("budget_control", {}),
             report_assessments=status.get("report_assessments", []),
             worker_wait=status.get("worker_wait", {}),
+            swarm=status.get("swarm", {}),
+            swarm_policy=status.get("swarm_policy", {}),
             director_policy=status.get("director_policy", {}),
             director_route=status.get("director_route", {}),
             background_review=status.get("background_review"),
@@ -974,6 +1058,7 @@ def _artifact_index(root: Path, *, raw_claims: list[dict[str, Any]]) -> list[dic
                     "report_reviews/",
                     "report_requests/",
                     "artifact_indexes/",
+                    "swarm_results/",
                 )
             )
             or relative in VISIBLE_RECORDS
@@ -1105,6 +1190,9 @@ def _revision(snapshot: Any, *, root: Path, live: bool) -> str:
         "worker_wait.json",
         "finalization.json",
         "report_requests",
+        "operating_limits.json",
+        "swarm_workers",
+        "swarms",
         "operator_input/control.json",
         "operator_input/dsh_activity.jsonl",
         "operator_input/dsh_state.json",
@@ -1113,6 +1201,28 @@ def _revision(snapshot: Any, *, root: Path, live: bool) -> str:
             pieces.append(str((root / name).stat().st_mtime_ns))
         except OSError:
             pieces.append("-")
+    swarms_dir = root / "swarms"
+    if swarms_dir.is_dir():
+        for swarm_path in sorted(swarms_dir.iterdir()):
+            if not swarm_path.is_dir() or swarm_path.is_symlink():
+                continue
+            for inner in ("swarm.json", "board.jsonl", "control.json"):
+                try:
+                    st = (swarm_path / inner).stat()
+                    pieces.append(f"{swarm_path.name}/{inner}:{st.st_mtime_ns}:{st.st_size}")
+                except OSError:
+                    pieces.append(f"{swarm_path.name}/{inner}:-")
+    swarm_workers_dir = root / "swarm_workers"
+    if swarm_workers_dir.is_dir():
+        latest_worker = 0
+        count_workers = 0
+        for entry in swarm_workers_dir.glob("*.json"):
+            with suppress(OSError):
+                count_workers += 1
+                mtime = entry.stat().st_mtime_ns
+                if mtime > latest_worker:
+                    latest_worker = mtime
+        pieces.append(f"swarm_workers:{count_workers}:{latest_worker}")
     if (root / "study-launch.json").exists():
         from ..study_status import supervisor_directory
 

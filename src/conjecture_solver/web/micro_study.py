@@ -222,6 +222,7 @@ def materialize_micro_study(workspace, identifier: str, spec: MicroStudySpec, ap
             judge_model=judge_model,
             reasoning_effort=config.get("reasoning_effort") or None,
             director_enabled=False,
+            swarm_enabled=False,
             allow_solver_development=True,
             provider_config=str(frozen) if config["backend"] == "builtin" else None,
             completion_policy=spec.completion_policy,

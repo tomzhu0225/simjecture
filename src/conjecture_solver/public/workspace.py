@@ -69,6 +69,7 @@ class HostedWorkspace:
                 "general_execution": bool(self.settings().get("executor_qualified")),
                 "native_commands": False,
                 "solver_development": False,
+                "autonomous_swarm": False,
                 "organize_projects": bool(self.store.account(owner)),
                 "knowledge": bool(self.store.account(owner)),
                 "project_files": False,
@@ -496,6 +497,13 @@ class HostedWorkspace:
     def brief(self, p, values):
         if values.get("allow_solver_development") not in (None, False):
             raise PermissionError("Solver editing is not available in hosted workspaces.")
+        if (
+            values.get("swarm_enabled") not in (None, False)
+            or values.get("max_swarm_workers") is not None
+        ):
+            raise PermissionError(
+                "Autonomous swarm workers are not available in hosted workspaces."
+            )
         question = str(
             values.get("question")
             or ("Formulate and test a scientific hypothesis using recorded numerical evidence.")
@@ -540,6 +548,7 @@ class HostedWorkspace:
             "capability_directory": "hosted-tools",
             "machine_ids": [],
             "allow_solver_development": False,
+            "swarm_enabled": False,
         }
         self.store.save_brief(p["id"], brief)
         return brief
@@ -839,6 +848,8 @@ class HostedWorkspace:
                 "capability_directory",
                 "machine_ids",
                 "allow_solver_development",
+                "swarm_enabled",
+                "max_swarm_workers",
             },
             "launch": {
                 "project",
@@ -847,6 +858,8 @@ class HostedWorkspace:
                 "execution_backend",
                 "director_enabled",
                 "allow_solver_development",
+                "swarm_enabled",
+                "max_swarm_workers",
                 "judge_model",
                 "judge_backend",
                 "judge_reasoning_effort",
@@ -888,6 +901,13 @@ class HostedWorkspace:
         if name == "launch":
             if values.get("allow_solver_development") not in (None, False):
                 raise PermissionError("Solver editing is not available in hosted workspaces.")
+            if (
+                values.get("swarm_enabled") not in (None, False)
+                or values.get("max_swarm_workers") is not None
+            ):
+                raise PermissionError(
+                    "Autonomous swarm workers are not available in hosted workspaces."
+                )
             if values.get("capability_directory") not in (
                 None,
                 "",

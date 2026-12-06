@@ -25,6 +25,30 @@ def supervisor_directory(root):
     return Path(launch.get("state_dir") or Path(root) / "supervisor")
 
 
+def _empty_swarm_status(limits=None):
+    limits = limits or {}
+    return dict(
+        enabled=bool(limits.get("enabled", False)),
+        effective_max_workers=limits.get("max_workers", 0),
+        policy_cap=limits.get("policy_cap", 0),
+        counts=dict(
+            total=0,
+            active=0,
+            queued=0,
+            waiting=0,
+            running=0,
+            succeeded=0,
+            failed=0,
+            cancelled=0,
+            skipped=0,
+        ),
+        swarms=[],
+        active_workers=[],
+        recent_completed=[],
+        recent_board=[],
+    )
+
+
 def study_status(root):
     root = Path(root)
     manifest = read(root / "research.json") or read(root / "mvp_manifest.json")
@@ -109,6 +133,15 @@ def study_status(root):
             current = request_accounting(active / "response.json")
             if current is not None:
                 by_thread[active.resolve().relative_to(directory.resolve()).as_posix()] = current
+    if mode == "minimal":
+        try:
+            from .research_swarm import active_swarm_usage_overlay
+        except ImportError:
+            active_swarm_usage_overlay = None
+        if active_swarm_usage_overlay is not None:
+            collected_swarm = set(state.get("swarm_usage_collected", []))
+            for thread_key, counter in active_swarm_usage_overlay(root, collected_swarm).items():
+                by_thread[thread_key] = counter
     counters = list(by_thread.values())
     usage = {
         k: sum(u.get(k, 0) for u in counters)
@@ -119,7 +152,9 @@ def study_status(root):
     by_role, cache_complete = {}, {}
     for name, counter in by_thread.items():
         role = state.get("usage_roles_by_thread", {}).get(name) or (
-            "memory"
+            "swarm_worker"
+            if name.startswith("sw_")
+            else "memory"
             if name.startswith("journal-summary-")
             else "reviewer"
             if name.startswith(("oversight-", "judge-", "review-"))
@@ -199,11 +234,44 @@ def study_status(root):
         registration = service.registration_status()
     from .research_budget import budget_status
     from .research_finalization import report_status
+    from .research_limits import effective_swarm_limits
+
+    if mode == "minimal":
+        swarm_limits = effective_swarm_limits(root, manifest=manifest)
+        swarm_policy = dict(
+            enabled=swarm_limits["enabled"],
+            max_workers=swarm_limits["policy_cap"] if swarm_limits["enabled"] else 0,
+            effective_max_workers=swarm_limits["max_workers"],
+            override=swarm_limits["override"],
+            default_timeout_seconds=swarm_limits["default_timeout_seconds"],
+        )
+        try:
+            from .research_swarm import read_swarm_status
+        except ImportError:
+            read_swarm_status = None
+        swarm = (
+            read_swarm_status(root, manifest=manifest)
+            if read_swarm_status is not None
+            else _empty_swarm_status(swarm_limits)
+        )
+        budget_control = budget_status(root, manifest=manifest, experiments=experiments) | dict(
+            swarm_enabled=swarm_limits["enabled"],
+            swarm_policy_cap=swarm_limits["policy_cap"],
+        )
+    else:
+        swarm_policy = dict(enabled=False, max_workers=0, effective_max_workers=0, override=None)
+        swarm = _empty_swarm_status()
+        budget_control = {
+            "supported": False,
+            "can_extend": False,
+            "swarm_enabled": False,
+            "swarm_policy_cap": 0,
+        }
 
     return dict(
-        budget_control=budget_status(root, manifest=manifest, experiments=experiments)
-        if mode == "minimal"
-        else {"supported": False, "can_extend": False},
+        budget_control=budget_control,
+        swarm=swarm,
+        swarm_policy=swarm_policy,
         finalization=report_status(root, manifest),
         report_assessments=[read(p) for p in sorted((root / "report_requests").glob("*.json"))],
         campaign_closeout=read(root / "campaign_closeout.json"),
@@ -325,6 +393,13 @@ def status_line(status):
             )
         if unreachable:
             placement += " | SSH unreachable " + ", ".join(unreachable)
+    swarm_counts = (status.get("swarm") or {}).get("counts") or {}
+    if swarm_counts.get("total", 0) > 0:
+        placement += (
+            f" | swarm {swarm_counts.get('running', 0)} running / "
+            f"{swarm_counts.get('succeeded', 0)} done / "
+            f"{swarm_counts.get('failed', 0)} failed ({swarm_counts.get('total', 0)} total)"
+        )
     return (
         f"{status['mode']} · {status['backend']}/{status['model']} · "
         f"{status.get('execution_backend', 'bubblewrap')} | "
@@ -363,6 +438,7 @@ class TerminalProgress:
                 status["activity"],
                 status["experiment_counts"],
                 [(r.get("id"), r.get("status")) for r in status["reviews"]],
+                (status.get("swarm") or {}).get("counts"),
             )
             if tty or key != previous or time.monotonic() - last >= 30:
                 line = status_line(status)

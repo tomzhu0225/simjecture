@@ -30,6 +30,11 @@ const state = {
   snapshotRequest: 0,
   pollCount: 0,
   toastTimer: null,
+  swarmSelectedId: null,
+  swarmView: "agents",
+  swarmFilter: "all",
+  swarmCollapsedStages: new Set(),
+  swarmBoardRecipient: "all",
 };
 
 const ui = {};
@@ -106,6 +111,14 @@ function bindEvents() {
   ui["close-dialog"].addEventListener("click", closeNewRunDialog);
   ui["cancel-dialog"].addEventListener("click", closeNewRunDialog);
   ui["new-run-form"].addEventListener("submit", launchCampaign);
+  const swarmEnabledCheck = document.getElementById("launch-swarm-enabled");
+  const maxSwarmField = document.getElementById("launch-max-swarm-workers");
+  if (swarmEnabledCheck && maxSwarmField) {
+    swarmEnabledCheck.addEventListener("change", () => {
+      maxSwarmField.disabled = !swarmEnabledCheck.checked;
+      if (!swarmEnabledCheck.checked) maxSwarmField.value = "";
+    });
+  }
   ui["pause-button"].addEventListener("click", () => controlCampaign("pause"));
   ui["resume-button"].addEventListener("click", () => controlCampaign("resume"));
   ui["cancel-button"].addEventListener("click", () => controlCampaign("cancel"));
@@ -258,6 +271,11 @@ async function selectCampaign(token, { history: updateHistory = true } = {}) {
   state.expandedDetails.clear();
   state.executionConsoleCache.clear();
   state.executionLoads.clear();
+  state.swarmSelectedId = null;
+  state.swarmView = "agents";
+  state.swarmFilter = "all";
+  state.swarmCollapsedStages?.clear();
+  state.swarmBoardRecipient = "all";
   resetRenderSignatures();
   setSync("connecting", SimjectureI18n.message("ui.loading"));
   await refreshSnapshot(true);
@@ -1622,6 +1640,13 @@ function renderExecutionConsole(container, item) {
 function renderResearchTrace() {
   const panel = ui["research-trace"];
   const usagePanel = ui["token-breakdown"];
+  const prevSwarmFeed = panel.querySelector(".study-swarm-board-feed");
+  const swarmUiPrev = {
+    prevDraft: panel.querySelector(".study-swarm-composer input")?.value || "",
+    feedPinned: !prevSwarmFeed || (prevSwarmFeed.scrollHeight - prevSwarmFeed.scrollTop - prevSwarmFeed.clientHeight < 28),
+    prevFeedScroll: prevSwarmFeed?.scrollTop || 0,
+    prevWorkersScroll: panel.querySelector(".study-swarm-workers")?.scrollTop || 0,
+  };
   clear(panel);
   clear(usagePanel);
   if (!state.snapshot) return;
@@ -1770,10 +1795,21 @@ function renderResearchTrace() {
         copy.append(element("p", "field-help", SimjectureI18n.live(() => SimjectureI18n.t("ui.registration-tuning-granted-per-probe-attempt-s-worker-resumed-compu", {p0: formatDuration(grant.before.timeout_seconds), p1: formatDuration(grant.after.timeout_seconds), p2: grant.before.max_attempts, p3: grant.after.max_attempts}))), element("p", "field-help", grant.request.reason));
       } else if (d.registration_action?.status === "rejected") copy.append(element("p", "warning-list", SimjectureI18n.live(() => SimjectureI18n.t("ui.registration-tuning-rejected", {p0: d.registration_action.error}))));
       for (const action of d.control_actions || []) copy.append(element("p", "field-help", SimjectureI18n.live(() => SimjectureI18n.t("ui.stop-requested-partial-data-retained-when-available", {p0: action.experiment, p1: SimjectureI18n.label(action.status), p2: (action.cancellation_confirmed ? SimjectureI18n.t("ui.stop-confirmed") : SimjectureI18n.t("ui.awaiting-confirmation")), p3: (action.error ? SimjectureI18n.t("ui.recorded-control-error", {p0: action.error}) : "")}))));
+      for (const action of d.swarm_control_actions || []) {
+        const target = action.worker_id || action.swarm_id || SimjectureI18n.t("workspace.swarm.tab");
+        copy.append(element("p", action.error ? "warning-list" : "field-help", SimjectureI18n.live(() =>
+          SimjectureI18n.t("monitor.directorSwarmAction", {
+            target,
+            status: SimjectureI18n.label(action.status || "stopped", String(action.status || "stopped").replaceAll("_", " ")),
+          }) + (action.error ? ` · ${action.error}` : ""))));
+      }
       copy.append(element("p", "field-help", SimjectureI18n.live(() => d.acknowledgement ? SimjectureI18n.t("ui.worker-2", {p0: SimjectureI18n.label(d.acknowledgement.response, String(d.acknowledgement.response ?? "").replaceAll("_", " ")), p1: d.acknowledgement.reason}) : (d.decision === "replan" ? SimjectureI18n.t("ui.awaiting-worker-plan-or-challenge") : SimjectureI18n.t("ui.no-replan-acknowledgement-required")))));
       card.append(element("span", "event-mark", d.decision === "replan" ? "↻" : "✓"), copy);director.append(card);
     }
     panel.append(director);
+  }
+  if (engine.swarm?.enabled || (engine.swarm?.counts?.total || 0) > 0) {
+    panel.append(renderStudySwarm(engine.swarm, swarmUiPrev));
   }
   if (engine.solver_development?.policy) {
     const development = element("section", "solver-development"), policy = engine.solver_development.policy;
@@ -1902,6 +1938,336 @@ function renderResearchTrace() {
     row.append(mark, copy);
     panel.append(row);
   }
+}
+
+const STUDY_SWARM_ROLES = [
+  "coordinator", "explorer", "analyst", "solver", "verifier",
+  "falsifier", "critic", "synthesizer", "worker",
+];
+
+function studySwarmBucket(member) {
+  const st = member.status || "queued";
+  if (["waiting_deps", "queued", "running"].includes(st)) return "active";
+  if (["succeeded", "completed"].includes(st)) return "done";
+  return "failed";
+}
+
+async function studySwarmControl(payload, noticeKey = "monitor.swarmStoppedNotice", onSuccess = null) {
+  if (!state.selectedCampaign || !state.allowMutations) return false;
+  try {
+    await api("/api/workspace/study-swarm-control", {
+      method: "POST",
+      body: { campaign: state.selectedCampaign, ...payload },
+    });
+    if (onSuccess) onSuccess();
+    showToast(SimjectureI18n.message(noticeKey));
+    await refreshSnapshot(true);
+    return true;
+  } catch (error) {
+    showToast(error.message, true);
+    return false;
+  }
+}
+
+function renderStudySwarm(swarmData, uiPrev) {
+  const section = element("section", "study-swarm");
+  const swarms = swarmData.swarms || [];
+  let selected = swarms.find((s) => s.id === state.swarmSelectedId)
+    || swarms.find((s) => s.status === "running" || (s.counts?.active || 0) > 0)
+    || swarms[0]
+    || null;
+  state.swarmSelectedId = selected?.id || null;
+
+  const header = element("div", "study-swarm-header");
+  const badges = element("div", "study-swarm-badges");
+  const activeCount = swarmData.counts?.active || 0;
+  const totalCount = swarmData.counts?.total || 0;
+  badges.append(
+    element("h3", null, SimjectureI18n.message("workspace.swarm.tab")),
+    element("span", "study-swarm-badge", SimjectureI18n.message("monitor.swarmSummary", { active: activeCount, total: totalCount })),
+  );
+  const cap = swarmData.effective_max_workers;
+  const capEl = element(
+    "span",
+    cap === 0 ? "study-swarm-badge is-paused" : "study-swarm-badge",
+    cap === 0
+      ? SimjectureI18n.message("monitor.swarmPausedBadge")
+      : cap != null
+        ? SimjectureI18n.message("monitor.swarmCapBadge", { cap })
+        : SimjectureI18n.message("monitor.swarmUncappedBadge"),
+  );
+  badges.append(capEl);
+  header.append(badges);
+
+  const actions = element("div", "study-swarm-actions");
+  if (swarms.length > 1) {
+    const select = element("select", "study-swarm-select");
+    SimjectureI18n.attribute(select, "aria-label", () => SimjectureI18n.t("workspace.swarm.selectSwarm"));
+    for (const s of swarms) {
+      select.append(option(s.id, `${s.title || s.id} (${s.counts?.succeeded || 0}/${s.counts?.total || 0})`));
+    }
+    if (selected) select.value = selected.id;
+    select.addEventListener("change", () => {
+      state.swarmSelectedId = select.value || null;
+      state.swarmFilter = "all";
+      state.swarmCollapsedStages.clear();
+      renderResearchTrace();
+    });
+    actions.append(select);
+  }
+  const hasActive = activeCount > 0 || selected?.status === "running" || (selected?.counts?.active || 0) > 0;
+  if (state.allowMutations && selected && hasActive) {
+    const stopBtn = element("button", "button quiet danger study-swarm-stop", SimjectureI18n.message("workspace.swarm.stopSwarm"));
+    stopBtn.type = "button";
+    stopBtn.addEventListener("click", async () => {
+      stopBtn.disabled = true;
+      await studySwarmControl({ action: "stop_swarm", swarm_id: selected.id });
+      stopBtn.disabled = false;
+    });
+    actions.append(stopBtn);
+  }
+  if (actions.childElementCount) header.append(actions);
+  section.append(header);
+
+  if (!selected) {
+    section.append(element("p", "field-help study-swarm-empty", SimjectureI18n.message("monitor.swarmEmpty")));
+    return section;
+  }
+
+  const subnav = element("div", "study-swarm-subnav");
+  subnav.setAttribute("role", "group");
+  for (const [id, key, count] of [
+    ["agents", "workspace.swarm.viewAgents", (selected.members || []).length],
+    ["board", "workspace.swarm.viewBoard", (selected.board || []).length],
+  ]) {
+    const btn = element("button", "study-swarm-subnav-btn");
+    btn.type = "button";
+    btn.dataset.studySwarmView = id;
+    btn.setAttribute("aria-pressed", String(state.swarmView === id));
+    btn.append(element("span", null, SimjectureI18n.message(key)), element("span", "study-swarm-count", String(count)));
+    btn.addEventListener("click", () => {
+      state.swarmView = id;
+      renderResearchTrace();
+    });
+    subnav.append(btn);
+  }
+  section.append(subnav);
+  section.append(
+    state.swarmView === "board"
+      ? renderStudySwarmBoard(selected, uiPrev)
+      : renderStudySwarmAgents(selected, uiPrev),
+  );
+  return section;
+}
+
+function renderStudySwarmAgents(swarm, uiPrev) {
+  const wrap = element("div", "study-swarm-agents");
+  const members = swarm.members || [];
+  const dense = members.length > 8;
+  let visible = members;
+  if (dense) {
+    const counts = { all: members.length, active: 0, done: 0, failed: 0 };
+    for (const m of members) counts[studySwarmBucket(m)] += 1;
+    const filters = element("div", "study-swarm-filters");
+    filters.setAttribute("role", "group");
+    SimjectureI18n.attribute(filters, "aria-label", () => SimjectureI18n.t("workspace.swarm.filterGroup"));
+    for (const [id, key] of [
+      ["all", "workspace.swarm.filterAll"],
+      ["active", "workspace.swarm.filterActive"],
+      ["done", "workspace.swarm.filterDone"],
+      ["failed", "workspace.swarm.filterFailed"],
+    ]) {
+      const btn = element("button", "study-swarm-filter", SimjectureI18n.message(key, { count: counts[id] }));
+      btn.type = "button";
+      btn.dataset.studySwarmFilter = id;
+      btn.setAttribute("aria-pressed", String(state.swarmFilter === id));
+      btn.addEventListener("click", () => {
+        state.swarmFilter = id;
+        renderResearchTrace();
+      });
+      filters.append(btn);
+    }
+    wrap.append(filters);
+    if (state.swarmFilter !== "all") {
+      visible = members.filter((m) => studySwarmBucket(m) === state.swarmFilter);
+    }
+  }
+  const stages = new Map();
+  for (const m of visible) {
+    const stage = Number(m.stage || 0);
+    if (!stages.has(stage)) stages.set(stage, []);
+    stages.get(stage).push(m);
+  }
+  const list = element("div", dense ? "study-swarm-workers is-dense" : "study-swarm-workers");
+  const sortedStages = [...stages.entries()].sort((a, b) => a[0] - b[0]);
+  for (const [stageIndex, stageMembers] of sortedStages) {
+    if (dense) {
+      const group = element("details", "study-swarm-stage");
+      group.dataset.stage = String(stageIndex);
+      group.open = !state.swarmCollapsedStages.has(stageIndex);
+      const count = stageMembers.length;
+      group.append(element("summary", "study-swarm-stage-summary", SimjectureI18n.message(
+        count === 1 ? "workspace.swarm.stageSummaryOne" : "workspace.swarm.stageSummary",
+        {
+          stage: stageIndex + 1,
+          count,
+        },
+      )));
+      group.addEventListener("toggle", () => {
+        if (group.open) state.swarmCollapsedStages.delete(stageIndex);
+        else state.swarmCollapsedStages.add(stageIndex);
+      });
+      const cards = element("div", "study-swarm-stage-cards");
+      for (const m of stageMembers) cards.append(renderStudySwarmWorkerCard(m, swarm, true));
+      group.append(cards);
+      list.append(group);
+    } else {
+      const group = element("div", "study-swarm-stage");
+      if (sortedStages.length > 1) {
+        group.append(element("p", "study-swarm-stage-label", SimjectureI18n.message("workspace.swarm.stageLabel", { stage: stageIndex + 1 })));
+      }
+      const cards = element("div", "study-swarm-stage-cards");
+      for (const m of stageMembers) cards.append(renderStudySwarmWorkerCard(m, swarm, false));
+      group.append(cards);
+      list.append(group);
+    }
+  }
+  wrap.append(list);
+  if (uiPrev?.prevWorkersScroll) {
+    requestAnimationFrame(() => { list.scrollTop = uiPrev.prevWorkersScroll; });
+  }
+  return wrap;
+}
+
+function renderStudySwarmWorkerCard(member, swarm, compact) {
+  const card = element("article", compact ? "study-swarm-worker is-compact" : "study-swarm-worker");
+  card.dataset.workerId = member.id || member.name || "";
+  card.dataset.status = member.status || "queued";
+  const head = element("div", "study-swarm-worker-head");
+  const title = element("div", "study-swarm-worker-title");
+  title.append(element("strong", null, member.name || member.id || ""));
+  if (member.role) {
+    const roleLabel = STUDY_SWARM_ROLES.includes(member.role)
+      ? SimjectureI18n.message(`workspace.swarm.role.${member.role}`)
+      : SimjectureI18n.live(() => SimjectureI18n.label(member.role, String(member.role).replaceAll("_", " ")));
+    title.append(element("span", "study-swarm-role", roleLabel));
+  }
+  if (member.elapsed_seconds != null) {
+    title.append(element("span", "study-swarm-elapsed", formatDuration(member.elapsed_seconds)));
+  }
+  const badge = element("span", "status-badge");
+  setBadge(badge, member.status || "queued", member.status || "queued");
+  head.append(title, badge);
+  card.append(head);
+  if (member.depends_on?.length) {
+    card.append(element("p", "study-swarm-meta", SimjectureI18n.message("workspace.swarm.dependsOn", { deps: member.depends_on.join(", ") })));
+  }
+  if (member.summary) card.append(element("p", "study-swarm-summary", member.summary));
+  else if (member.error) card.append(element("p", "study-swarm-error", member.error));
+  if (member.deliverables?.length) {
+    const box = element("div", "study-swarm-deliverables");
+    for (const d of member.deliverables) {
+      const link = element("a", "study-swarm-artifact", d.name || d.path);
+      link.href = artifactUrl(d.path);
+      link.target = "_blank";
+      link.rel = "noopener";
+      box.append(link);
+    }
+    card.append(box);
+  }
+  const active = ["waiting_deps", "queued", "running"].includes(member.status) && !member.cancel_requested;
+  if (state.allowMutations && active) {
+    const actions = element("div", "study-swarm-worker-actions");
+    const stopBtn = element("button", "button quiet danger study-swarm-stop-worker", SimjectureI18n.message("monitor.swarmStopWorker"));
+    stopBtn.type = "button";
+    stopBtn.addEventListener("click", async () => {
+      stopBtn.disabled = true;
+      await studySwarmControl({ action: "stop_worker", swarm_id: swarm.id, worker_id: member.id });
+      stopBtn.disabled = false;
+    });
+    actions.append(stopBtn);
+    card.append(actions);
+  }
+  return card;
+}
+
+function renderStudySwarmBoard(swarm, uiPrev) {
+  const wrap = element("div", "study-swarm-board");
+  const feed = element("div", "study-swarm-board-feed");
+  const entries = swarm.board || [];
+  if (!entries.length) {
+    feed.append(element("p", "field-help", SimjectureI18n.message("workspace.swarm.boardEmpty")));
+  } else {
+    for (const msg of entries) {
+      const row = element("div", "study-swarm-board-msg");
+      row.classList.add(`kind-${msg.kind || "message"}`);
+      const meta = element("div", "study-swarm-board-meta");
+      meta.append(element("strong", null, msg.sender || ""));
+      if (msg.recipient) {
+        meta.append(element("span", null, msg.recipient === "all"
+          ? SimjectureI18n.live(() => `→ ${SimjectureI18n.t("workspace.swarm.targetAll")}`)
+          : `→ @${msg.recipient}`));
+      }
+      if (msg.kind) {
+        meta.append(element("span", "study-swarm-badge", SimjectureI18n.live(() => SimjectureI18n.label(msg.kind, msg.kind))));
+      }
+      row.append(meta, element("p", "study-swarm-board-body", msg.content || ""));
+      feed.append(row);
+    }
+  }
+  wrap.append(feed);
+  if (state.allowMutations) {
+    const form = element("form", "study-swarm-composer");
+    const row = element("div", "study-swarm-composer-row");
+    const select = element("select");
+    SimjectureI18n.attribute(select, "aria-label", () => SimjectureI18n.t("workspace.swarm.boardTarget"));
+    select.append(option("all", SimjectureI18n.message("workspace.swarm.targetAll")));
+    for (const m of swarm.members || []) select.append(option(m.name || m.id, `@${m.name || m.id}`));
+    select.value = [...select.options].some((o) => o.value === state.swarmBoardRecipient)
+      ? state.swarmBoardRecipient
+      : "all";
+    select.addEventListener("change", () => { state.swarmBoardRecipient = select.value; });
+    const input = element("input");
+    input.type = "text";
+    input.maxLength = 8000;
+    input.value = uiPrev?.prevDraft || "";
+    SimjectureI18n.attribute(input, "placeholder", () => SimjectureI18n.t("workspace.swarm.boardPlaceholder"));
+    const sendBtn = element("button", "button primary", SimjectureI18n.message("workspace.swarm.boardSend"));
+    sendBtn.type = "submit";
+    row.append(select, input, sendBtn);
+    form.append(row);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const message = input.value.trim();
+      if (!message) return;
+      input.value = "";
+      sendBtn.disabled = true;
+      input.disabled = true;
+      const ok = await studySwarmControl(
+        { action: "post_board", swarm_id: swarm.id, message, recipient: select.value },
+        "workspace.swarm.boardPostedNotice",
+        () => {
+          const liveInput = ui["research-trace"]?.querySelector(".study-swarm-composer input");
+          if (liveInput && liveInput.value.trim() === message) liveInput.value = "";
+        },
+      );
+      const liveInput = ui["research-trace"]?.querySelector(".study-swarm-composer input");
+      const liveBtn = ui["research-trace"]?.querySelector('.study-swarm-composer button[type="submit"]');
+      if (!ok) {
+        if (liveInput && !liveInput.value) liveInput.value = message;
+        else if (!liveInput) input.value = message;
+      }
+      if (liveInput) liveInput.disabled = false;
+      if (liveBtn) liveBtn.disabled = false;
+      input.disabled = false;
+      sendBtn.disabled = false;
+    });
+    wrap.append(form);
+  }
+  requestAnimationFrame(() => {
+    feed.scrollTop = uiPrev?.feedPinned ? feed.scrollHeight : (uiPrev?.prevFeedScroll || 0);
+  });
+  return wrap;
 }
 
 function engineEventSummary(event) {
@@ -2033,12 +2399,21 @@ async function launchCampaign(event) {
     max_command_seconds: Number(form.get("max_command_seconds")),
   };
   if (payload.mode === "minimal") payload.allow_solver_development = document.getElementById("launch-solver-development").value === "allow";
+  const swarmEnabledInput = document.getElementById("launch-swarm-enabled");
+  const maxSwarmInput = document.getElementById("launch-max-swarm-workers");
+  if (swarmEnabledInput && !swarmEnabledInput.checked) {
+    payload.swarm_enabled = false;
+  } else if (maxSwarmInput && maxSwarmInput.value.trim() !== "") {
+    payload.swarm_enabled = true;
+    payload.max_swarm_workers = Number(maxSwarmInput.value);
+  }
   ui["launch-button"].disabled = true;
   SimjectureI18n.bindText(ui["launch-button"], () => SimjectureI18n.t("ui.launching"));
   ui["new-run-error"].hidden = true;
   try {
     const result = await api("/api/campaigns", { method: "POST", body: payload });
     ui["new-run-form"].reset();
+    if (maxSwarmInput) maxSwarmInput.disabled = false;
     closeNewRunDialog();
     await refreshCampaigns();
     state.selectedCampaign = result.campaign;
@@ -2048,6 +2423,11 @@ async function launchCampaign(event) {
     state.expandedDetails.clear();
     state.executionConsoleCache.clear();
     state.executionLoads.clear();
+    state.swarmSelectedId = null;
+    state.swarmView = "agents";
+    state.swarmFilter = "all";
+    state.swarmCollapsedStages?.clear();
+    state.swarmBoardRecipient = "all";
     loadGraphPositions();
     resetRenderSignatures();
     renderCampaignPicker();

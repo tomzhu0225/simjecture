@@ -255,6 +255,14 @@
               <span data-i18n="ui.agent-watchdog-seconds">Command timeout (seconds)</span>
               <input name="max_command_seconds" type="number" min="1" max="86400" value="600">
             </label>
+            <label class="checkbox-field">
+              <input name="swarm_enabled" id="launch-swarm-enabled" type="checkbox" checked>
+              <span data-i18n="monitor.swarmEnabled">Swarm workers (parallel research agents)</span>
+            </label>
+            <label>
+              <span data-i18n="monitor.swarmMaxWorkers">Max concurrent swarm workers</span>
+              <input name="max_swarm_workers" id="launch-max-swarm-workers" type="number" min="1" step="1" placeholder="Uncapped" data-i18n-placeholder="workspace.studySwarmCapPlaceholder">
+            </label>
           </div>
         </details>
         <p class="form-error" id="new-run-error" role="alert" hidden></p>
