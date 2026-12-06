@@ -38,8 +38,17 @@ class ReportService:
                 raise ValueError("Resolve the pending director replan before finishing")
             if any(not r.get("delivered_at") for r in steering(self.root)):
                 raise ValueError("New operator guidance must be considered before finishing")
-            for kind in ("experiments", "methods", "reviews", "report_requests"):
-                if any(r["status"] in {"queued", "running"} for r in self._all(kind)):
+            for kind in (
+                "experiments",
+                "methods",
+                "reviews",
+                "report_requests",
+                "helper_tasks",
+                "swarm_workers",
+            ):
+                if any(
+                    r["status"] in {"queued", "running", "waiting_deps"} for r in self._all(kind)
+                ):
                     raise ValueError(f"Cannot finish with pending {kind}")
             assessment = self.report_assessment_status(report)
             if (
@@ -77,36 +86,44 @@ class ReportService:
         path = self.root / "finalization.json"
         if not path.exists():
             return
-        try:
-            final = json.loads(path.read_text())
-            if final.get("report_status") not in {"reviewed", "needs_revision"}:
+        with self.lock():
+            if not path.exists():
                 return
-            verdict = ReportAssessment.model_validate(final["assessment"]).model_dump(mode="json")
-            for key in ("report", "packet"):
-                if not isinstance(final.get(key), str):
+            try:
+                final = json.loads(path.read_text())
+                if final.get("report_status") not in {"reviewed", "needs_revision"}:
                     return
-                target = (self.root / final[key]).resolve()
-                if not target.is_relative_to(self.root) or sha(target) != final[key + "_sha256"]:
-                    return  # A changed snapshot cannot fulfil any request.
-        except (OSError, KeyError, ValueError):
-            return  # Incomplete historical metadata is not an accepted assessment.
-        for record in self._all("report_requests"):
-            if (
-                record["status"] in {"queued", "running", "failed", "deferred"}
-                and record["report_sha256"] == final["report_sha256"]
-                and record["packet_sha256"] == final["packet_sha256"]
-                and record["report"] == final["report"]
-                and record["packet"] == final["packet"]
-            ):
-                if record.get("error"):
-                    record.setdefault("previous_errors", []).append(record.pop("error"))
-                record.update(
-                    status="resolved",
-                    assessment=verdict,
-                    resolved_at=final.get("finished_at") or final.get("updated_at"),
-                    reviewed_during_finalization=True,
+                verdict = ReportAssessment.model_validate(final["assessment"]).model_dump(
+                    mode="json"
                 )
-                put(self.root / "report_requests" / (record["id"] + ".json"), record)
+                for key in ("report", "packet"):
+                    if not isinstance(final.get(key), str):
+                        return
+                    target = (self.root / final[key]).resolve()
+                    if (
+                        not target.is_relative_to(self.root)
+                        or sha(target) != final[key + "_sha256"]
+                    ):
+                        return  # A changed snapshot cannot fulfil any request.
+            except (OSError, KeyError, ValueError):
+                return  # Incomplete historical metadata is not an accepted assessment.
+            for record in self._all("report_requests"):
+                if (
+                    record["status"] in {"queued", "running", "failed", "deferred"}
+                    and record["report_sha256"] == final["report_sha256"]
+                    and record["packet_sha256"] == final["packet_sha256"]
+                    and record["report"] == final["report"]
+                    and record["packet"] == final["packet"]
+                ):
+                    if record.get("error"):
+                        record.setdefault("previous_errors", []).append(record.pop("error"))
+                    record.update(
+                        status="resolved",
+                        assessment=verdict,
+                        resolved_at=final.get("finished_at") or final.get("updated_at"),
+                        reviewed_during_finalization=True,
+                    )
+                    put(self.root / "report_requests" / (record["id"] + ".json"), record)
 
     def freeze_report(self, report="RESULTS.md"):
         from .research_service import fingerprint, put, sha

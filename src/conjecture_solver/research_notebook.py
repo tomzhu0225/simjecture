@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
+import uuid
 from collections import Counter
 from typing import Literal
 
@@ -38,11 +40,15 @@ def shorten(value, length=400):
 
 
 class NotebookService:
-    def note(self, statement, *, kind="observation", **kwargs):
+    def note(self, statement, *, kind="observation", author=None, **kwargs):
         """Append a research note; corrections supersede rather than erase history."""
         from .research_service import fingerprint, put
 
         body = ResearchNote(statement=statement, kind=kind, **kwargs).model_dump(mode="json")
+        if author is not None:
+            if not isinstance(author, str) or not 1 <= len(author.strip()) <= 200:
+                raise ValueError("Note author must be a compact non-empty string")
+            body["author"] = author.strip()
         if not statement.strip():
             raise ValueError("Note statement cannot be blank")
         if any(len(x) > 2000 for x in body["sources"]):
@@ -511,12 +517,21 @@ class NotebookService:
 
         body = self.brief()
         put(self.root / "research_brief.json", body)
-        temp = self.work / ".RESEARCH_BRIEF.tmp"
-        temp.write_text(
+        target = self.work / "RESEARCH_BRIEF.md"
+        temp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        content = (
             "# Current research brief\n\n"
             "Summary of experiments, reviews, and notes.\n\n```json\n"
             + json.dumps(body, ensure_ascii=False)
             + "\n```\n"
         )
-        temp.replace(self.work / "RESEARCH_BRIEF.md")
+        try:
+            with temp.open("w", encoding="utf-8") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, target)
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
         return body

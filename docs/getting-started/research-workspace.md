@@ -90,11 +90,38 @@ In the right-hand inspector:
   outputs).
 - **Commands** shows agent shell commands run in the conversation's shared `files/`
   folder.
+- **Swarm** launches and monitors interactive multi-agent swarms (**Agents** and
+  **Board** views) and imports worker deliverables into conversation files.
 - **Files** gives direct access to uploads, reports, figures, and shared artifacts.
 
 Continuing a study from its detailed view prepares a linked follow-up phase in the
 owning conversation (or creates one for standalone CLI studies) once you submit the
 continuation dialog.
+
+## Multi-agent swarms
+
+Both interactive conversations and autonomous studies support parallel multi-agent
+swarms with no built-in cap on worker count or concurrency.
+
+- **Interactive swarms:** enable **Swarm** mode in the conversation agent picker, or
+  open **Swarm → Custom…** in the right-hand inspector to define a custom roster and
+  `depends_on` stages. Leave **Max concurrent workers** blank (**Uncapped**) to run
+  all ready workers concurrently, or enter a positive integer cap. Swarms with more
+  than 8 workers add status filters (**All**, **Active**, **Done**, **Issues**) and
+  collapsible stage groups.
+- **Autonomous swarm workers:** local studies enable **Swarm workers · parallel
+  research agents** by default under **Execution settings** (and in the monitor's new
+  study dialog; disabled on hosted workspaces). Leave **Max concurrent swarm workers**
+  blank for uncapped parallelism or set a launch cap. The leader agent spawns isolated
+  parallel workers for coding, analysis, and exploration while `research/` and formal
+  reviews stay under leader and independent reviewer control—see
+  [autonomous swarm workers](../how-to/minimal-oversight.md#autonomous-swarm-workers).
+- **Study Monitor swarm panel:** workspace study cards show a compact worker count
+  once swarms run, and **Evidence & review** displays a live swarm panel with
+  active/total/cap badges, **Agents** and **Board** views, deliverable links,
+  per-worker **Stop worker** / **Stop swarm** controls, and a shared board composer
+  for live steering. Adjust the live worker limit at any time from **Run settings**
+  ([operating settings](../how-to/operating-limits.md)).
 
 ## Permanent files, arranged by project
 
@@ -120,6 +147,8 @@ artifacts/
           research_report.json
           research/               # Project input snapshot and RESULTS.md
           experiments/            # Immutable receipts, source snapshots, and outputs
+          swarms/                 # Autonomous swarm specs, boards, and worker workspaces
+          swarm_results/          # Verified read-only swarm deliverables
 ```
 
 Browser uploads support files up to 20 MB; copy larger datasets directly into the

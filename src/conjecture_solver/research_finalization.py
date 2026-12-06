@@ -405,6 +405,10 @@ class ResearchFinalization:
         if prior.get("finished_at") and prior.get("budget_revision", 0) == revision:
             return
         self.stop_background_director()
+        if hasattr(self, "stop_swarms"):
+            self.stop_swarms("Protected report time")
+        if hasattr(self, "stop_helpers"):
+            self.stop_helpers()
         self._finalizing = True
         remaining = max(0, self.state["deadline"] - time.time() - 5)
         budget = min(remaining, self.service.manifest["finalization_policy"]["reserve_seconds"])

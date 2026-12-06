@@ -7,10 +7,17 @@ import signal
 import time
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 from .research_helper_runtime import owned_alive, stop_native
 from .research_helpers import ACTIVE
 from .research_limits import operating_limits
+from .research_swarm import (
+    SWARM_WORKER_ACTIVE,
+    _effective_swarm_limits,
+    _read_json_safe,
+)
+from .swarm_core import read_board
 
 
 class HelperSupervision:
@@ -25,15 +32,16 @@ class HelperSupervision:
             "backend": getattr(self.args, "backend", "codex"),
             "model": self.args.model,
             "parent_control": str(self.directory / "control.json"),
+            "supervisor_record": str(self.root / "operator_input" / "supervisor.json"),
         }
         for name in ("executable", "provider_config", "reasoning_effort"):
             value = getattr(self.args, name, None)
             if value is not None:
                 options[name] = str(value) if isinstance(value, Path) else value
         if dispatch:
-            self.service.dispatch_helpers(
-                options, maximum=operating_limits(self.root)["helper_workers"] or 2
-            )
+            helper_override = operating_limits(self.root).get("helper_workers")
+            helper_cap = 2 if helper_override is None else helper_override
+            self.service.dispatch_helpers(options, maximum=helper_cap)
         snapshot = self.service.help_status()
         collected = set(self.state.get("helper_usage_collected", []))
         changed = False
@@ -108,3 +116,257 @@ class HelperSupervision:
                 break
             time.sleep(0.05)
         self.process_helpers(dispatch=False)
+
+
+def _drain_notice_seconds() -> float:
+    from . import research_limits
+
+    return float(getattr(research_limits, "SWARM_DRAIN_NOTICE_SECONDS", 120.0))
+
+
+class SwarmSupervision:
+    """Supervisor integration for autonomous multi-agent swarm workers."""
+
+    def _swarm_launch_options(self) -> dict[str, Any]:
+        options: dict[str, Any] = {
+            "backend": getattr(self.args, "backend", "codex"),
+            "model": self.args.model,
+            "parent_control": str(self.directory / "control.json"),
+            "supervisor_record": str(self.root / "operator_input" / "supervisor.json"),
+            "supervisor_run_id": self.state.get("run_id"),
+        }
+        for name in ("executable", "provider_config", "reasoning_effort"):
+            value = getattr(self.args, name, None)
+            if value is not None:
+                options[name] = str(value) if isinstance(value, Path) else value
+        return options
+
+    def _fold_swarm_usage(self, prefix: str, usage: dict[str, Any]) -> None:
+        if not isinstance(usage, dict):
+            return
+        for thread, counts in (usage.get("usage_by_thread") or {}).items():
+            key = f"{prefix}:{thread}"
+            self.state.setdefault("usage_by_thread", {})[key] = counts
+            self.state.setdefault("usage_roles_by_thread", {})[key] = "swarm_worker"
+        for thread in usage.get("usage_unreported_threads") or {}:
+            self.state.setdefault("usage_unreported_threads", {})[f"{prefix}:{thread}"] = (
+                "swarm_worker"
+            )
+        self.state["usage_unidentified_calls"] = self.state.get(
+            "usage_unidentified_calls", 0
+        ) + int(usage.get("usage_unidentified_calls") or 0)
+        self.state["usage_incomplete_turns"] = self.state.get(
+            "usage_incomplete_turns", 0
+        ) + int(usage.get("usage_incomplete_turns") or 0)
+
+    def recover_swarms(self) -> None:
+        """Reap orphaned swarm workers from prior runs and salvage usage on startup/resume."""
+        if not (self.root / "swarms").is_dir() and not (self.root / "swarm_workers").is_dir():
+            return
+        current_run_id = self.state.get("run_id")
+        for worker in self.service._all("swarm_workers"):
+            if worker.get("status") not in SWARM_WORKER_ACTIVE:
+                continue
+            worker_dir = self.root / worker["worker_dir"]
+            launch = _read_json_safe(worker_dir / "launch.json")
+            prior_run_id = launch.get("supervisor_run_id")
+            identity = worker.get("process_identity")
+            if prior_run_id and current_run_id and prior_run_id != current_run_id:
+                if owned_alive(identity):
+                    with suppress(ProcessLookupError):
+                        os.kill(identity["pid"], signal.SIGKILL)
+                stop_native(worker_dir)
+        self.service.reconcile_swarms()
+        self.process_swarms(dispatch=False)
+
+    def _maybe_send_swarm_drain_notice(self, now: float) -> None:
+        from .research_service import put
+
+        policy = self.service.manifest.get("finalization_policy")
+        if not isinstance(policy, dict) or "compute_deadline" not in policy:
+            return
+        remaining = float(policy["compute_deadline"]) - now
+        if not (0.0 < remaining <= _drain_notice_seconds()):
+            return
+        notified_swarms: set[str] = set()
+        for worker in self.service._all("swarm_workers"):
+            if worker.get("status") != "running" or worker.get("drain_notified"):
+                continue
+            with self.service.lock():
+                current = self.service._read("swarm_workers", worker["id"])
+                if current.get("status") != "running" or current.get("drain_notified"):
+                    continue
+                current["drain_notified"] = True
+                current["updated_at"] = now
+                put(self.root / "swarm_workers" / f"{current['id']}.json", current)
+            notified_swarms.add(worker["swarm_id"])
+        for swarm_id in sorted(notified_swarms):
+            with suppress(OSError, ValueError):
+                self.service.swarm_post(
+                    swarm_id,
+                    f"Protected report time begins in {remaining:.0f}s. Wrap up current work, "
+                    "save deliverables, and write HELPER_RESULT.json now.",
+                    recipient="all",
+                    kind="alert",
+                    steer_live=True,
+                    sender="supervisor",
+                    sender_role="coordinator",
+                )
+
+    def process_swarms(self, *, dispatch: bool = True) -> None:
+        """Poll swarms (1s throttle), send drain warnings, dispatch workers, roll up usage."""
+        if not (self.root / "swarms").is_dir() and not (self.root / "swarm_workers").is_dir():
+            return
+        now = time.time()
+        if dispatch and now < getattr(self, "_next_swarm_poll", 0.0):
+            return
+        self._next_swarm_poll = now + 1.0
+        started: list[dict[str, Any]] = []
+        if dispatch:
+            self._maybe_send_swarm_drain_notice(now)
+            limits = _effective_swarm_limits(self.root, manifest=self.service.manifest)
+            started = self.service.dispatch_swarms(
+                self._swarm_launch_options(), maximum=limits["max_workers"]
+            )
+            for item in started:
+                self.event(
+                    "swarm_worker_started",
+                    swarm=item["swarm_id"],
+                    worker=item["id"],
+                    name=item["name"],
+                    role=item["role"],
+                )
+        else:
+            self.service.reconcile_swarms()
+        snapshot = self.service.swarm_status(None, include_board=False, compact=True)
+        workers = self.service._all("swarm_workers")
+        collected = set(self.state.get("swarm_usage_collected", []))
+        notified_workers = set(self.state.get("swarm_feedback_notified", []))
+        notified_swarms = set(self.state.get("swarm_completed_notified", []))
+        changed = False
+        for item in started:
+            if item["swarm_id"] in notified_swarms:
+                notified_swarms.discard(item["swarm_id"])
+                changed = True
+        for worker in workers:
+            for idx, attempt_usage in enumerate(worker.get("usage_attempts") or []):
+                marker = f"{worker['id']}:attempt:{idx}"
+                if marker not in collected:
+                    self._fold_swarm_usage(f"{worker['id']}:a{idx}", attempt_usage)
+                    collected.add(marker)
+                    changed = True
+            if worker["status"] in SWARM_WORKER_ACTIVE:
+                continue
+            attempt_idx = int(worker.get("retry_count") or 0)
+            attempt_marker = f"{worker['id']}:attempt:{attempt_idx}"
+            if attempt_marker not in collected:
+                self._fold_swarm_usage(
+                    f"{worker['id']}:a{attempt_idx}", worker.get("usage") or {}
+                )
+                collected.add(attempt_marker)
+                changed = True
+                self.event(
+                    "swarm_worker_finished",
+                    swarm=worker["swarm_id"],
+                    worker=worker["id"],
+                    name=worker["name"],
+                    status=worker["status"],
+                    attempt=attempt_idx,
+                )
+            if attempt_marker not in notified_workers:
+                pending = self.state.setdefault("swarm_feedback_pending", [])
+                if attempt_marker not in pending:
+                    pending.append(attempt_marker)
+                notified_workers.add(attempt_marker)
+                changed = True
+        for swarm in snapshot.get("swarms", []):
+            sid = swarm["id"]
+            if swarm.get("status") == "running":
+                if sid in notified_swarms:
+                    notified_swarms.discard(sid)
+                    changed = True
+            elif sid not in notified_swarms:
+                self.state.pop("waiting_for", None)
+                self.service.wake_worker("Swarm completed: " + sid)
+                notified_swarms.add(sid)
+                changed = True
+        if changed:
+            self.state.update(
+                swarm_usage_collected=sorted(collected),
+                swarm_feedback_notified=sorted(notified_workers),
+                swarm_completed_notified=sorted(notified_swarms),
+                usage_updated_at=time.time(),
+            )
+            self.save()
+
+    def swarm_feedback(self) -> dict[str, Any]:
+        """Compact swarm summary and unread board updates for the Leader worker prompt."""
+        if not (self.root / "swarms").is_dir() and not (self.root / "swarm_workers").is_dir():
+            return {}
+        snapshot = self.service.swarm_status(None, include_board=False, compact=True)
+        if not snapshot.get("swarms"):
+            return {}
+        cursors = self.state.get("swarm_board_cursor", {})
+        unread: list[dict[str, Any]] = []
+        for swarm in snapshot["swarms"]:
+            sid = swarm["id"]
+            swarm_dir = self.root / "swarms" / sid
+            since = int(cursors.get(sid, 0))
+            entries = read_board(swarm_dir, since_seq=since, limit=12)
+            for entry in entries:
+                unread.append({**entry, "swarm_id": sid})
+        unread.sort(key=lambda e: (float(e.get("timestamp") or 0.0), int(e.get("seq") or 0)))
+        return {
+            "enabled": snapshot["enabled"],
+            "effective_max_workers": snapshot["effective_max_workers"],
+            "counts": snapshot["counts"],
+            "active_workers": snapshot["active_workers"],
+            "recent_completed": snapshot["recent_completed"],
+            "unread_board": unread[-12:],
+            "swarms": [
+                {
+                    "id": s["id"],
+                    "title": s["title"],
+                    "status": s["status"],
+                    "counts": s["counts"],
+                    "head_seq": s["head_seq"],
+                }
+                for s in snapshot["swarms"][:8]
+            ],
+        }
+
+    def stop_swarms(
+        self,
+        reason: str = "Research supervisor stopped",
+        *,
+        wait_seconds: float = 8.0,
+    ) -> None:
+        """Synchronously stop active swarm workers, reap native trees, and collect all usage."""
+        if not (self.root / "swarms").is_dir() and not (self.root / "swarm_workers").is_dir():
+            return
+        self.service.cancel_swarms(reason, actor="supervisor")
+        until = time.monotonic() + max(0.0, float(wait_seconds))
+        while time.monotonic() < until:
+            self.service.reconcile_swarms()
+            if not any(
+                w["status"] in SWARM_WORKER_ACTIVE for w in self.service._all("swarm_workers")
+            ):
+                break
+            time.sleep(0.05)
+        for worker in self.service._all("swarm_workers"):
+            if worker["status"] not in SWARM_WORKER_ACTIVE:
+                continue
+            identity = worker.get("process_identity")
+            if owned_alive(identity):
+                with suppress(ProcessLookupError):
+                    os.kill(identity["pid"], signal.SIGKILL)
+            stop_native(self.root / worker["worker_dir"])
+        until = time.monotonic() + 2.0
+        while time.monotonic() < until:
+            self.service.reconcile_swarms()
+            if not any(
+                w["status"] in SWARM_WORKER_ACTIVE for w in self.service._all("swarm_workers")
+            ):
+                break
+            time.sleep(0.05)
+        self.process_swarms(dispatch=False)

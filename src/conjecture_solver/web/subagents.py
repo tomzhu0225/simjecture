@@ -40,7 +40,7 @@ class SubagentTaskSpec(BaseModel):
     name: str = Field(default="Subagent task", min_length=2, max_length=120)
     task: str = Field(min_length=8, max_length=8000)
     completion_criteria: str = Field(min_length=8, max_length=4000)
-    outputs: list[str] = Field(min_length=1, max_length=16)
+    outputs: list[str] = Field(min_length=1, max_length=32)
     input_files: list[str] | None = None
     timeout_seconds: float = Field(default=600, ge=5, le=7200, allow_inf_nan=False)
 
@@ -387,14 +387,25 @@ def run_subagent(root: Path) -> int:
     timeout = max(5.0, request["created_at"] + request["timeout_seconds"] - time.time())
     deadline = request["created_at"] + request["timeout_seconds"]
     stopped = False
+    child: subprocess.Popen[bytes] | None = None
 
     def handle_stop(*_):
         nonlocal stopped
         stopped = True
 
-    signal.signal(signal.SIGTERM, handle_stop)
-    signal.signal(signal.SIGINT, handle_stop)
-    child = None
+    def handle_steer(*_):
+        current = child
+        if current is not None and current.poll() is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.kill(current.pid, signal.SIGUSR1)
+
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    prev_sigterm = prev_sigint = prev_sigusr1 = None
+    if in_main_thread:
+        prev_sigterm = signal.signal(signal.SIGTERM, handle_stop)
+        prev_sigint = signal.signal(signal.SIGINT, handle_stop)
+        if hasattr(signal, "SIGUSR1"):
+            prev_sigusr1 = signal.signal(signal.SIGUSR1, handle_steer)
     try:
         from ..console_log import ConsoleLog
 
@@ -461,6 +472,13 @@ def run_subagent(root: Path) -> int:
     except Exception as error:
         state.update(status="failed", error=str(error))
     finally:
+        if in_main_thread:
+            if prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            if prev_sigint is not None:
+                signal.signal(signal.SIGINT, prev_sigint)
+            if prev_sigusr1 is not None and hasattr(signal, "SIGUSR1"):
+                signal.signal(signal.SIGUSR1, prev_sigusr1)
         if child and child.poll() is None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)

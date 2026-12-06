@@ -845,6 +845,12 @@
                       </select>
                       <label class="research-director-option"><input id="research-director" type="checkbox" checked /><span data-i18n="ui.research-director-may-stop-a-costly-experiment-and-change-the-plan">Research director · live strategy oversight</span></label>
                       <p class="field-help" data-i18n="workspace.directorHelp">Monitors strategy during experiments and retains data from stopped runs.</p>
+                      <div id="study-swarm-settings">
+                        <label class="research-director-option"><input id="study-swarm" type="checkbox" checked /><span data-i18n="workspace.studySwarmToggle">Swarm workers · parallel research agents</span></label>
+                        <p class="field-help" data-i18n="workspace.studySwarmHelp">Allows the leader worker to spawn isolated parallel agents for analysis, coding, and verification.</p>
+                        <label for="study-max-swarm-workers" data-i18n="workspace.studySwarmCapLabel">Max concurrent swarm workers (optional)</label>
+                        <input id="study-max-swarm-workers" type="number" min="1" step="1" placeholder="Uncapped" data-i18n-placeholder="workspace.studySwarmCapPlaceholder" />
+                      </div>
                       <div id="review-agent-settings">
                       <label for="review-backend" data-i18n="ui.reviewer-and-director-agent">Reviewer and director agent</label>
                       <select id="review-backend"><option value="" data-i18n="ui.same-as-conversation-agent">Same as conversation agent</option></select>
@@ -1068,6 +1074,8 @@
         <input id="swarm-title-input" maxlength="140" placeholder="e.g. Euler positivity exploration" data-i18n-placeholder="workspace.swarm.titlePlaceholder" required />
         <label for="swarm-objective-input" data-i18n="workspace.swarm.objectiveLabel">Shared research objective</label>
         <textarea id="swarm-objective-input" rows="2" maxlength="8000" placeholder="Shared problem statement visible to every worker…" data-i18n-placeholder="workspace.swarm.objectivePlaceholder"></textarea>
+        <label for="swarm-max-concurrent-input" data-i18n="workspace.swarm.maxConcurrentLabel">Max concurrent workers (optional)</label>
+        <input id="swarm-max-concurrent-input" type="number" min="1" step="1" placeholder="Uncapped" data-i18n-placeholder="workspace.swarm.maxConcurrentPlaceholder" />
         <div class="section-line">
           <h2 data-i18n="workspace.swarm.rosterLabel">Agents</h2>
           <button id="swarm-add-member" class="secondary" type="button" data-i18n="workspace.swarm.addMember">＋ Add agent</button>

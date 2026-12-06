@@ -361,6 +361,7 @@ def readable_study_path(root, name, project=None):
         study_root / "guided_commissioning_input",
         study_root / "experiments",
         study_root / "helper_results",
+        study_root / "swarm_results",
         study_root / "STUDY_LEDGER.md",
         study_root / "research_report.json",
     )
@@ -986,19 +987,21 @@ def agent_tools(
             members: list[dict],
             objective: str = "",
             strategy: str = "parallel_explore",
-            max_concurrent: int = 4,
+            max_concurrent: int | None = None,
             wait: bool = True,
         ) -> str:
-            """Launch a coordinated multi-agent swarm (1 to 8 workers) with roles, optional DAG
-            dependencies (depends_on), per-worker models, and a shared message board.
+            """Launch a coordinated multi-agent swarm with roles, optional DAG dependencies
+            (depends_on), per-worker models, and a shared message board.
 
             Args:
                 title: Short human-readable title for this swarm.
-                members: List of 1..8 member specs with name, role, task, completion_criteria,
-                    outputs, optional input_files, depends_on, timeout_seconds, backend, model.
+                members: Non-empty list of member specs with name, role, task,
+                    completion_criteria, outputs, optional input_files, depends_on,
+                    timeout_seconds, backend, model.
                 objective: Shared research objective visible to all swarm workers.
                 strategy: parallel_explore, divide_and_conquer, adversarial_verify, or custom.
-                max_concurrent: Maximum active workers running simultaneously (1..4).
+                max_concurrent: Optional cap on simultaneously active workers (>= 1); omit or
+                    pass null for uncapped parallelism.
                 wait: Wait for all swarm stages to complete before returning.
             """
             result = workspace.launch_swarm(
@@ -1086,21 +1089,23 @@ def agent_tools(
             action: str,
             worker_id: str = "",
             worker: dict | None = None,
+            max_concurrent: int | None = None,
         ) -> str:
-            """Control a swarm: stop_swarm, stop_worker, retry_worker, or add_worker.
+            """Control a swarm: stop_swarm, stop_worker, retry_worker, add_worker, or
+            set_max_concurrent.
 
             Args:
                 swarm_id: Swarm identifier.
-                action: stop_swarm, stop_worker, retry_worker, or add_worker.
+                action: stop_swarm, stop_worker, retry_worker, add_worker, or set_max_concurrent.
                 worker_id: Member name or job ID for stop_worker / retry_worker.
                 worker: Member specification dictionary for add_worker.
+                max_concurrent: New concurrency cap (>= 1) or null for uncapped when using
+                    set_max_concurrent.
             """
-            return json.dumps(
-                workspace.swarm_control(
-                    project,
-                    dict(swarm=swarm_id, action=action, worker_id=worker_id, worker=worker),
-                )
-            )
+            payload = dict(swarm=swarm_id, action=action, worker_id=worker_id, worker=worker)
+            if action == "set_max_concurrent":
+                payload["max_concurrent"] = max_concurrent
+            return json.dumps(workspace.swarm_control(project, payload))
 
         tools += [
             draft_study,
@@ -1150,17 +1155,22 @@ def agent_tools(
 
         tools += [knowledge_search, knowledge_read]
     if swarm_dir is not None:
-        from .web.swarm import append_board, read_board
+        from .swarm_core import append_board, read_board
 
         @tool
-        def swarm_board_read(limit: int = 40) -> str:
-            """Read recent shared messages, sibling findings, and steering on the swarm board.
+        def swarm_board_read(limit: int = 40, since_seq: int = 0) -> str:
+            """Read shared messages, sibling findings, and steering on the swarm board.
 
             Args:
-                limit: Maximum number of recent board entries to read (1..120).
+                limit: Maximum number of board entries to read (1..120).
+                since_seq: Optional sequence cursor; values > 0 read entries strictly after it.
             """
             bounded = min(max(1, int(limit)), 120)
-            return json.dumps(read_board(Path(swarm_dir), limit=bounded), ensure_ascii=False)
+            cursor = max(0, int(since_seq))
+            return json.dumps(
+                read_board(Path(swarm_dir), since_seq=cursor, limit=bounded),
+                ensure_ascii=False,
+            )
 
         @tool
         def swarm_board_post(
@@ -1514,23 +1524,24 @@ def run_external(
     emit("tool", name=config["backend"], arguments={"task": "Working in project files"})
     emit("activity", state="connecting", label="Connecting to " + config["backend"])
     # Native CLI agents can access the same durable brief and installation bridge.
-    bridge = (
-        "\nWhen the user wants a study brief and the proposal is ready, write a JSON object "
-        f"to STUDY_BRIEF.json in {scratch_dir}, with question, success_criteria, constraints, "
-        "hours (0.01 to 168), completion_policy ('answer' or 'repair'). "
-        "question must be a text string; success_criteria and constraints may be "
-        "text strings or lists of text strings, joined with blank lines on import. "
-        "Each text field must fit within 20,000 characters after joining. This prepares "
-        "an editable brief; it does not launch a study. Existing project files are available. "
-        "New studies automatically receive all available installed tools; the agent chooses "
-        "the tools used for each experiment. Use instrument with its installed catalogue tool "
-        "or variant ID only when a solver is an explicit scientific requirement. "
-        "capability_directory='auto' exposes all available tools; a registered descriptor "
-        "file/directory restricts them, and an empty string selects Python only. "
-        "Omitted tool fields preserve the saved brief's access setting. "
-        "Include machine_ids when using prepared remote workers."
-    )
+    bridge = ""
     if workspace:
+        bridge = (
+            "\nWhen the user wants a study brief and the proposal is ready, write a JSON object "
+            f"to STUDY_BRIEF.json in {scratch_dir}, with question, success_criteria, constraints, "
+            "hours (0.01 to 168), completion_policy ('answer' or 'repair'). "
+            "question must be a text string; success_criteria and constraints may be "
+            "text strings or lists of text strings, joined with blank lines on import. "
+            "Each text field must fit within 20,000 characters after joining. This prepares "
+            "an editable brief; it does not launch a study. Existing project files are available. "
+            "New studies automatically receive all available installed tools; the agent chooses "
+            "the tools used for each experiment. Use instrument with its installed catalogue tool "
+            "or variant ID only when a solver is an explicit scientific requirement. "
+            "capability_directory='auto' exposes all available tools; a registered descriptor "
+            "file/directory restricts them, and an empty string selects Python only. "
+            "Omitted tool fields preserve the saved brief's access setting. "
+            "Include machine_ids when using prepared remote workers."
+        )
         bridge += (
             f"\nUse {sys.executable} for the workspace bridge and project file analysis. "
             "Scientific runtimes may have separate interpreters. "
@@ -1571,7 +1582,9 @@ def run_external(
             "'strategy':'parallel_explore','members':[...],'wait':True}), "
             f"w.swarm_detail({conv_id!r}, 'swarm-id'), "
             f"w.swarm_message({conv_id!r}, {{'swarm':'swarm-id','recipient':'all',"
-            "'message':'...'}) and w.swarm_import("
+            "'message':'...'}), w.swarm_control("
+            f"{conv_id!r}, {{'swarm':'swarm-id','action':'add_worker|stop_worker|"
+            "retry_worker|stop_swarm|set_max_concurrent'}), and w.swarm_import("
             f"{conv_id!r}, {{'swarm':'swarm-id','worker':'member-name'}}). "
             "For a self-contained autonomous study inside a turn use w.run_micro_study("
             f"{conv_id!r}, {{'question':'Is mass conserved?',"
@@ -1612,7 +1625,7 @@ def run_external(
 
     steering_dir = turn
     supervisor.steering_requested = lambda: has_pending_steering(steering_dir)
-    current_prompt = bridge + "\n\n" + prompt
+    current_prompt = f"{bridge}\n\n{prompt}" if bridge else prompt
     initial_pending = consume_pending_steering(steering_dir)
     if initial_pending:
         emit(
@@ -1645,7 +1658,9 @@ def run_external(
             if supervisor.state.get("worker_cursor"):
                 current_prompt = injected
             else:
-                current_prompt = f"{bridge}\n\n{prompt}\n\n{injected}"
+                current_prompt = (
+                    f"{bridge}\n\n{prompt}\n\n{injected}" if bridge else f"{prompt}\n\n{injected}"
+                )
     finally:
         if workspace and supervisor.state.get("worker_cursor"):
             save_session(root.parent, config, cursor=supervisor.state["worker_cursor"])

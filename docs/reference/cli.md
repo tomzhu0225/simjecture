@@ -57,10 +57,13 @@ simjecture study --campaign DIR --hypothesis-file H --instructions-file I
 | `--max-experiment-bytes`, `--max-total-bytes` | Sets initial per-experiment and aggregate logical storage caps (independent of host free disk space) |
 | `--machine-registry DIR --machine ID` | Selects one or more local/SSH execution workers (repeatable; defaults to local execution) |
 | `--director` / `--no-director` | Enables (default) or disables strategy oversight; `--judge-model`, `--director-model`, and `--judge-reasoning-effort` configure oversight and review models |
+| `--swarm` / `--no-swarm` | Enables (default) or disables autonomous swarm workers for the new study (disabled on hosted workspaces; pre-swarm studies keep swarms disabled on resume) |
+| `--max-swarm-workers N` | Optional launch cap (`>= 1`) on concurrent autonomous swarm workers (omitted = uncapped; rejected with `--no-swarm`) |
 | `--continue-from DIR` | Starts a linked follow-up phase with a fresh budget and selected context ([continuation and steering](../how-to/continuation-steering.md)) |
 | `study budget --campaign DIR` | Reads the authoritative study clock and extension history |
 | `study extend --campaign DIR --hours H --request-key KEY` | Grants additional wall time live without restarting ([live budget extensions](../how-to/extend-study.md)) |
-| `study limits --campaign DIR [--limits-file FILE --reason TEXT]` | Inspects or updates runtime operating settings such as `worker_action_limit`, `worker_checkpoint_seconds`, `review_seconds`, and `helper_workers` ([operating settings](../how-to/operating-limits.md)) |
+| `study limits --campaign DIR [--limits-file FILE --reason TEXT]` | Inspects or updates runtime operating settings such as `worker_action_limit`, `worker_checkpoint_seconds`, `review_seconds`, `helper_workers`, `swarm_workers`, and `swarm_worker_timeout_seconds` ([operating settings](../how-to/operating-limits.md)) |
+| `study swarm-stop --campaign DIR [--swarm-id ID] [--worker-id ID] [--reason TEXT]` | Stops a specific autonomous swarm worker, a named swarm, or all active swarms in a running study |
 
 ### Execution and resume behavior
 
@@ -70,9 +73,11 @@ simjecture study --campaign DIR --hypothesis-file H --instructions-file I
   Each worker turn receives the preceding turn's tool calls/results plus the current
   evidence brief, while independent reviewers run in separate contexts.
 - **Resume:** re-running with the same campaign directory preserves the saved launch
-  contract, initial storage allowances, report reserve, director policy, and absolute
-  deadline. Attempting to change initial allowances or report reserve on resume is
-  rejected.
+  contract, initial storage allowances, report reserve, director policy, swarm policy,
+  and absolute deadline. Pre-swarm studies without a saved swarm policy resume with
+  swarms disabled. Attempting to change initial allowances or report reserve on resume
+  is rejected.
 - **Credentials:** keep provider keys out of committed files and shared study records.
-  See [stop and replan](../how-to/minimal-oversight.md#research-director-stop-and-replan)
+  See [autonomous swarm workers](../how-to/minimal-oversight.md#autonomous-swarm-workers),
+  [stop and replan](../how-to/minimal-oversight.md#research-director-stop-and-replan),
   and [Web interface](../getting-started/web-interface.md).

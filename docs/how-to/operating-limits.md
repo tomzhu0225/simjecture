@@ -23,11 +23,16 @@ response gates new experiments without interrupting its own response turn.
 | `worker_action_limit` | `null` | End a built-in API turn after that many actions and save a checkpoint. |
 | `worker_checkpoint_seconds` | `null` | Set a hard wall-time cap per worker turn (may interrupt in-flight requests). |
 | `review_seconds` | `null` | Set the timeout for director and independent review calls within the remaining campaign budget. |
+| `helper_workers` | `null` | Set concurrent helper worker capacity (`null` uses the default of `2`; `0` pauses helper dispatch; any `N >= 1` sets an explicit cap with no built-in upper bound). |
+| `swarm_workers` | `null` | Set concurrent autonomous swarm worker capacity (`null` inherits the launch cap or runs uncapped; `0` halts new spawns; any `N >= 1` sets an explicit cap up to `--max-swarm-workers`). |
+| `swarm_worker_timeout_seconds` | `null` | Set default per-worker swarm timeout in seconds (`> 0`, up to `7200` s; `null` uses `600` s, clamped to the compute deadline). |
 
 With `review_seconds: null`, an existing study keeps its recorded director allowance;
 otherwise the turn allowance applies (the study CLI defaults to 600 seconds). Older
 studies with a saved 120-second director policy keep that value unless you raise
 `review_seconds`. The optional journal synthesizer keeps its own smaller budget.
+When autonomous swarm mode is disabled at launch (`--no-swarm`, hosted trials, or
+pre-swarm studies on resume), `swarm_workers` overrides cannot enable spawning.
 
 Changes apply to subsequent calls. A currently running model request keeps its existing
 settings. The scientific hypothesis, acceptance rules, experiment timeouts and total
@@ -37,9 +42,11 @@ wall/storage/memory allowances do not change.
 
 In a study card or its experiment monitor, use **Run settings**, beside the deadline.
 Leave a field blank to remove the local worker ceiling or use the recorded review
-allowance. Enter a reason and save. The same settings are available to CLI operators
-and the research director. Public hosted trials retain their operator-managed service
-quotas and do not expose this administrative control.
+allowance. When swarm workers are enabled for the study, **Max concurrent swarm
+workers** is shown in the same form (leave blank for uncapped or the launch limit, or
+enter `0` to pause new spawns). Enter a reason and save. The same settings are
+available to CLI operators and the research director. Public hosted trials retain
+their operator-managed service quotas and do not expose this administrative control.
 
 ## Command line
 
@@ -55,7 +62,10 @@ Write the requested changes to a JSON file, for example `limits.json`:
 {
   "worker_action_limit": null,
   "worker_checkpoint_seconds": null,
-  "review_seconds": 900
+  "review_seconds": 900,
+  "helper_workers": null,
+  "swarm_workers": 12,
+  "swarm_worker_timeout_seconds": 600
 }
 ```
 
@@ -66,10 +76,13 @@ simjecture study limits --campaign /path/to/study \
   --limits-file limits.json --reason "Allow time to inspect the complete diagnostic"
 ```
 
-Omitted fields keep their current values; setting `null` clears an override. Invalid
-updates are rejected before persistence. The active policy is stored in
-`operating_limits.json`, with change history under `operating_limit_changes/`.
-Resume loads this policy without modifying the original launch contract.
+Omitted fields keep their current values; setting `null` clears an override, and
+setting `helper_workers` or `swarm_workers` to `0` pauses new spawns without stopping
+running experiments. Invalid updates (including raising `swarm_workers` above the
+study's `--max-swarm-workers` launch cap) are rejected before persistence. The active
+policy is stored in `operating_limits.json`, with change history under
+`operating_limit_changes/`. Resume loads this policy without modifying the original
+launch contract.
 
 The director can return an `operating_limits` update in its decision without
 changing campaign deadlines, resource reservations, or storage delegation policies.

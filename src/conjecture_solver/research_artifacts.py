@@ -107,6 +107,9 @@ class ArtifactService:
         from .mvp_agent import BubblewrapSandbox
 
         used = BubblewrapSandbox._tree_bytes(self.root / "experiments")
+        for directory in (self.root / "swarms", self.root / "swarm_results"):
+            if directory.exists():
+                used += BubblewrapSandbox._tree_bytes(directory)
         reserved = 0
         for record in self._all("experiments"):
             local = BubblewrapSandbox._tree_bytes(

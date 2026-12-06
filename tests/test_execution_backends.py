@@ -106,10 +106,17 @@ def test_parent_death_cleans_up_experiment_descendants(tmp_path, backend):
         parent.wait(timeout=5)
         end = time.monotonic() + 5
         while psutil.pid_exists(pid) and time.monotonic() < end:
-            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+            try:
+                if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                    break
+            except psutil.NoSuchProcess:
                 break
             time.sleep(0.05)
-        assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+        with suppress(psutil.NoSuchProcess):
+            assert (
+                not psutil.pid_exists(pid)
+                or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+            )
     finally:
         if parent.poll() is None:
             parent.kill()

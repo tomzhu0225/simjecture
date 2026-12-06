@@ -6,6 +6,8 @@ import csv
 import hashlib
 import json
 import math
+import os
+import uuid
 from collections import Counter
 from pathlib import Path
 
@@ -222,6 +224,9 @@ def write_report(service, state):
                 "oversight_count",
                 "oversight_feedback",
                 "usage_by_thread",
+                "usage_roles_by_thread",
+                "usage_unreported_threads",
+                "usage_unidentified_calls",
                 "usage_incomplete_turns",
                 "provider_retry_count",
                 "journal_summary_count",
@@ -237,6 +242,20 @@ def write_report(service, state):
         errors.append(dict(component="navigation", error=f"{type(error).__name__}: {error}"[:500]))
         put(service.root / "research_report.json", report)
     return report
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path = Path(path)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _write_navigation(service, state, snapshot):
@@ -280,10 +299,7 @@ def _write_navigation(service, state, snapshot):
         for output in experiment.get("outputs", []):
             index.append(f"- [{output}]({base}/workspace/{quote(output)})")
         index += [f"- [Receipt]({base}.json)", ""]
-    destination = service.root / "RESULTS_INDEX.md"
-    temporary = destination.with_suffix(".tmp")
-    temporary.write_text("\n".join(index))
-    temporary.replace(destination)
+    _atomic_write_text(service.root / "RESULTS_INDEX.md", "\n".join(index))
     rows = [
         "# Evidence ledger",
         "",
@@ -311,43 +327,46 @@ def _write_navigation(service, state, snapshot):
         "",
         "Full receipts and review outcomes are in research_report.json.",
     ]
-    path = service.root / "STUDY_LEDGER.md"
-    temp = path.with_suffix(".tmp")
-    temp.write_text("\n".join(rows) + "\n")
-    temp.replace(path)
+    _atomic_write_text(service.root / "STUDY_LEDGER.md", "\n".join(rows) + "\n")
     # Small machine-readable ledger for comparison scripts; failed attempts stay visible.
     table = service.root / "experiments.tsv"
-    temp = table.with_suffix(".tmp")
-    with temp.open("w", newline="") as stream:
-        writer = csv.writer(stream, delimiter="\t")
-        writer.writerow(
-            [
-                "id",
-                "purpose",
-                "parent",
-                "plan",
-                "stage",
-                "execution",
-                "capability",
-                "source_sha256",
-                "wall_seconds",
-                "args",
-            ]
-        )
-        for e in sorted(snapshot["experiments"], key=lambda e: e["created_at"]):
-            b = e["binding"]
+    temp = table.with_name(f".{table.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temp.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream, delimiter="\t")
             writer.writerow(
                 [
-                    e["id"],
-                    e.get("purpose"),
-                    e.get("parent_experiment"),
-                    e.get("plan"),
-                    e.get("stage", "evidence"),
-                    e["status"],
-                    b.get("capability"),
-                    b.get("inputs", {}).get(b.get("source")),
-                    e.get("execution", {}).get("wall_seconds"),
-                    json.dumps(b.get("args", [])),
+                    "id",
+                    "purpose",
+                    "parent",
+                    "plan",
+                    "stage",
+                    "execution",
+                    "capability",
+                    "source_sha256",
+                    "wall_seconds",
+                    "args",
                 ]
             )
-    temp.replace(table)
+            for e in sorted(snapshot["experiments"], key=lambda e: e["created_at"]):
+                b = e["binding"]
+                writer.writerow(
+                    [
+                        e["id"],
+                        e.get("purpose"),
+                        e.get("parent_experiment"),
+                        e.get("plan"),
+                        e.get("stage", "evidence"),
+                        e["status"],
+                        b.get("capability"),
+                        b.get("inputs", {}).get(b.get("source")),
+                        e.get("execution", {}).get("wall_seconds"),
+                        json.dumps(b.get("args", [])),
+                    ]
+                )
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, table)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise

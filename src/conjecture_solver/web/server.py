@@ -543,6 +543,8 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                                 "usage_details",
                                 "instrument_requirement",
                                 "background_review",
+                                "swarm",
+                                "swarm_policy",
                             )
                         },
                         steering=steering(root),
@@ -716,6 +718,10 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                 result = self.server.application.extend_study(payload.get("campaign"), payload)
             elif endpoint == "study-limits":
                 result = self.server.application.study_limits(payload.get("campaign"), payload)
+            elif endpoint == "study-swarm-control":
+                result = self.server.application.study_swarm_control(
+                    payload.get("campaign"), payload
+                )
             elif endpoint == "new-study":
                 result = workspace.new_study(payload.get("project"))
             elif endpoint == "prepare":

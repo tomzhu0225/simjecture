@@ -12,7 +12,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .agent_supervisor import AgentSupervisor, parse_judge_stream
 from .research_development import development_guidance
 from .research_helpers import HelperAssignment, HelpReply
-from .research_limits import OperatingLimits, configure_limits, operating_limits
+from .research_limits import (
+    OperatingLimits,
+    _validate_swarm_policy_limits,
+    configure_limits,
+    effective_swarm_limits,
+    operating_limits,
+)
 from .research_registration import RegistrationTuning
 from .research_resources import StorageIncrease
 from .research_service import fingerprint, put
@@ -31,6 +37,14 @@ class DirectorVerdict(BaseModel):
     scientific_feasibility: Literal["adequate", "limited", "unknown"]
     budget_feasibility: Literal["feasible", "at_risk", "infeasible", "unknown"]
     stop_experiments: list[str] = Field(default_factory=list, max_length=8)
+    stop_swarm_workers: list[str] = Field(
+        default_factory=list,
+        description="Active swarm worker IDs to stop immediately.",
+    )
+    stop_swarm: bool = Field(
+        default=False,
+        description="Stop all active/queued swarm workers immediately.",
+    )
     wake_worker: bool = Field(
         default=False,
         description=(
@@ -66,7 +80,7 @@ class DirectorVerdict(BaseModel):
     )
     operating_limits: OperatingLimits | None = Field(
         default=None,
-        description="Adjust worker action/checkpoint and reviewer limits; "
+        description="Adjust worker action/checkpoint, reviewer, and helper/swarm limits; "
         "null removes a local ceiling.",
     )
     helper_tasks: list[HelperAssignment] = Field(default_factory=list, max_length=8)
@@ -78,6 +92,8 @@ class DirectorVerdict(BaseModel):
             if not self.closeout_report or any(
                 (
                     self.stop_experiments,
+                    self.stop_swarm_workers,
+                    self.stop_swarm,
                     self.wake_worker,
                     self.park_worker,
                     self.report_assessment,
@@ -98,12 +114,46 @@ class DirectorVerdict(BaseModel):
             raise ValueError("Stopping an experiment requires decision=replan")
         if len(set(self.stop_experiments)) != len(self.stop_experiments):
             raise ValueError("Stop IDs must be distinct")
+        if len(set(self.stop_swarm_workers)) != len(self.stop_swarm_workers):
+            raise ValueError("Stop swarm worker IDs must be distinct")
         if self.park_worker and (self.wake_worker or self.decision == "replan"):
             raise ValueError("Parking cannot also wake the worker or require a replan response")
         return self
 
 
 class ResearchDirector:
+    def _director_swarm_snapshot(self):
+        if hasattr(self.service, "swarm_status"):
+            return self.service.swarm_status(None, include_board=True, limit=12, compact=True)
+        try:
+            from .research_swarm import read_swarm_status
+
+            return read_swarm_status(
+                self.root, manifest=self.service.manifest, board_limit=12, compact=True
+            )
+        except ImportError:
+            limits = effective_swarm_limits(self.root, manifest=self.service.manifest)
+            return dict(
+                enabled=limits["enabled"],
+                effective_max_workers=limits["max_workers"],
+                policy_cap=limits["policy_cap"],
+                counts=dict(
+                    total=0,
+                    active=0,
+                    queued=0,
+                    waiting=0,
+                    running=0,
+                    succeeded=0,
+                    failed=0,
+                    cancelled=0,
+                    skipped=0,
+                ),
+                swarms=[],
+                active_workers=[],
+                recent_completed=[],
+                recent_board=[],
+            )
+
     def director_packet(self):
         from .research_continuation import steering
 
@@ -120,6 +170,7 @@ class ResearchDirector:
                 "report_requests",
                 "help_requests",
                 "helper_tasks",
+                "swarm_workers",
             )
         }
         previous = self.state.get("director_seen_records", {})
@@ -154,6 +205,7 @@ class ResearchDirector:
             finalization=snapshot.get("finalization", {}),
             snapshot=self.context_brief(max_bytes=8000),
             help_requests=self.service.help_status(),
+            swarm=self._director_swarm_snapshot(),
             active_experiments=active,
             worker_waiting_for=list(self.state.get("waiting_for", [])),
             worker_wait=snapshot.get("worker_wait", {}),
@@ -214,9 +266,14 @@ class ResearchDirector:
 
 ## Controls & Delegated Actions
 - **Operating limits:** Adjust `worker_action_limit`, `worker_checkpoint_seconds`,
-  `review_seconds`, or `helper_workers` (1–16; null uses default 2 or removes a local
-  ceiling) when local limits impede progress. Prefer natural handoffs over interrupting
-  active model calls.
+  `review_seconds`, `helper_workers` (0 pauses helpers; null uses default 2),
+  `swarm_workers` (null = uncapped/launch cap, 0 = halt new spawns, N >= 1 = cap), or
+  `swarm_worker_timeout_seconds` when local limits impede progress. Prefer natural handoffs
+  over interrupting active model calls.
+- **Swarm oversight:** `swarm` shows active/completed autonomous swarm workers and recent
+  board posts managed by the leader. Resize concurrency via `operating_limits.swarm_workers`
+  (set `0` to halt new spawns). Use `stop_swarm_workers` (IDs from `swarm.active_workers`)
+  or `stop_swarm=true` on `continue` or `replan` to stop unproductive swarm work.
 - **Help requests:** Address every queued help request with `helper_tasks` (referencing
   request ID, scope, explicit output files, completion criteria, and `timeout_seconds`) or
   `help_replies`. Helpers run concurrently in isolated copies of the frozen context; do
@@ -267,6 +324,8 @@ class ResearchDirector:
   for temporary waits.
 """
             + development_guidance(development_policy)
+            + "\nReturn ONLY a single valid JSON object matching SCHEMA "
+            "(no prose, no markdown code fences)."
             + "\nSCHEMA:\n"
             + json.dumps(DirectorVerdict.model_json_schema())
             + "\nPACKET:\n"
@@ -275,6 +334,7 @@ class ResearchDirector:
 
     def director_strategy_signature(self, packet):
         """Exclude changing clocks/telemetry; retain changes to work and steering."""
+        swarm = packet.get("swarm") or {}
         return fingerprint(
             dict(
                 active=[
@@ -291,6 +351,27 @@ class ResearchDirector:
                     }
                     for r in packet["active_experiments"]
                 ],
+                active_swarm=[
+                    {
+                        k: w.get(k)
+                        for k in (
+                            "id",
+                            "swarm_id",
+                            "name",
+                            "role",
+                            "stage",
+                            "status",
+                            "cancel_requested",
+                        )
+                    }
+                    for w in swarm.get("active_workers", [])
+                ],
+                swarm_limit=dict(
+                    enabled=swarm.get("enabled"),
+                    effective_max_workers=swarm.get("effective_max_workers"),
+                    policy_cap=swarm.get("policy_cap"),
+                    override=(packet.get("operating_limits") or {}).get("swarm_workers"),
+                ),
                 records=packet["record_index"],
                 operator_steering=packet["operator_steering"],
                 pending_replan=packet["pending_replan"],
@@ -309,8 +390,10 @@ class ResearchDirector:
         # Pre-existing studies retain their recorded cadence.
         maximum = policy.get("unchanged_review_seconds", interval)
         previous = self.state.get("director_feedback", {})
+        active_swarm = (packet.get("swarm") or {}).get("active_workers") or []
         parked_idle = (
             not packet["active_experiments"]
+            and not active_swarm
             and packet.get("worker_wait", {}).get("status") == "waiting"
         )
         if (
@@ -320,6 +403,7 @@ class ResearchDirector:
             or (previous.get("budget_feasibility") != "feasible" and not parked_idle)
             or packet["pending_replan"]
             or packet["remaining_seconds"] <= maximum
+            or bool(active_swarm)
             or (
                 not packet["active_experiments"]
                 and packet.get("worker_wait", {}).get("status") != "waiting"
@@ -358,8 +442,11 @@ class ResearchDirector:
         # The background transport has its own state, process identity and log files.
         from .research_oversight import trace_summary
 
+        if getattr(self, "_finalizing", False):
+            return
         getattr(self, "attention_tick", lambda directory: None)(directory)
         getattr(self, "process_helpers", lambda: None)()
+        getattr(self, "process_swarms", lambda: None)()
 
         if time.time() >= getattr(self, "_next_live_director_check", 0):
             self._next_live_director_check = time.time() + 10
@@ -499,6 +586,7 @@ class ResearchDirector:
             not background
             and not force
             and not self.service._all("experiments")
+            and not self.service._all("swarm_workers")
             and self.state.get("round", 0) < 2
             and not self.service._all("registration_attempts")
             and not (self.service.work / "RESULTS.md").is_file()
@@ -607,10 +695,21 @@ class ResearchDirector:
                 verdict["operating_limits"] = validated.operating_limits.model_dump(
                     exclude_unset=True
                 )
+                _validate_swarm_policy_limits(
+                    self.service.manifest,
+                    operating_limits(self.root) | verdict["operating_limits"],
+                )
             known = {r["id"] for r in packet["active_experiments"]}
             if any(i not in known for i in verdict["stop_experiments"]):
                 raise ValueError(
                     "Director stop list must contain this packet's active experiment IDs"
+                )
+            known_swarm_workers = {
+                w["id"] for w in (packet.get("swarm") or {}).get("active_workers", [])
+            }
+            if any(i not in known_swarm_workers for i in verdict["stop_swarm_workers"]):
+                raise ValueError(
+                    "Director swarm stop list must contain this packet's active swarm worker IDs"
                 )
             identifier = (
                 "director_" + fingerprint(dict(packet=fingerprint(packet), verdict=verdict))[:24]
@@ -625,6 +724,7 @@ class ResearchDirector:
                     dict(experiment=experiment, status="stop_pending", cancellation_confirmed=False)
                     for experiment in verdict["stop_experiments"]
                 ],
+                swarm_control_actions=[],
                 authority="Execution strategy",
                 **verdict,
             )
@@ -654,6 +754,23 @@ class ResearchDirector:
                     reason=verdict["rationale"][:2400],
                 )
                 put(folder / (identifier + ".json"), record)
+                if (
+                    record["operating_limits_action"].get("changed")
+                    and "swarm_workers" in verdict["operating_limits"]
+                ):
+                    cap = record["operating_limits_action"]["limits"]["swarm_workers"]
+                    cap_label = (
+                        "uncapped"
+                        if cap is None
+                        else "0 (paused)"
+                        if cap == 0
+                        else str(cap)
+                    )
+                    self._post_director_swarm_notice(
+                        packet,
+                        f"Director {identifier} updated swarm_workers={cap_label}: "
+                        f"{verdict['rationale'][:300]}",
+                    )
             if verdict["time_request"]:
                 record["time_request_action"] = self.service.request_time(
                     **verdict["time_request"],
@@ -712,6 +829,66 @@ class ResearchDirector:
                         error=action["error"],
                     )
                 put(folder / (identifier + ".json"), record)
+            if verdict["stop_swarm"]:
+                action = dict(swarm_id="*", status="stop_pending")
+                record["swarm_control_actions"].append(action)
+                put(folder / (identifier + ".json"), record)
+                try:
+                    stopped = self.service.swarm_stop(
+                        reason=f"{identifier}: {verdict['rationale']}"[:2400],
+                        actor=identifier,
+                    )
+                    action.update(
+                        status="stopped",
+                        stopped_workers=stopped.get("stopped_workers", []),
+                    )
+                    self._post_director_swarm_notice(
+                        packet,
+                        f"Director {identifier} stopped all active swarm work: "
+                        f"{verdict['rationale'][:300]}",
+                    )
+                except (OSError, RuntimeError, ValueError, KeyError, AttributeError) as error:
+                    action.update(status="stop_failed", error=str(error)[:500])
+                    self.event(
+                        "director_swarm_control_failed",
+                        decision=identifier,
+                        swarm_id="*",
+                        error=action["error"],
+                    )
+                put(folder / (identifier + ".json"), record)
+            elif verdict["stop_swarm_workers"]:
+                stopped_ids = []
+                for worker_id in verdict["stop_swarm_workers"]:
+                    action = dict(worker_id=worker_id, status="stop_pending")
+                    record["swarm_control_actions"].append(action)
+                    put(folder / (identifier + ".json"), record)
+                    try:
+                        stopped = self.service.swarm_stop(
+                            worker_id=worker_id,
+                            reason=f"{identifier}: {verdict['rationale']}"[:2400],
+                            actor=identifier,
+                        )
+                        action.update(
+                            status="stopped",
+                            stopped_workers=stopped.get("stopped_workers", []),
+                        )
+                        stopped_ids.append(worker_id)
+                    except (OSError, RuntimeError, ValueError, KeyError, AttributeError) as error:
+                        action.update(status="stop_failed", error=str(error)[:500])
+                        self.event(
+                            "director_swarm_control_failed",
+                            decision=identifier,
+                            worker_id=worker_id,
+                            error=action["error"],
+                        )
+                    put(folder / (identifier + ".json"), record)
+                if stopped_ids:
+                    self._post_director_swarm_notice(
+                        packet,
+                        f"Director {identifier} stopped swarm workers {', '.join(stopped_ids)}: "
+                        f"{verdict['rationale'][:300]}",
+                        worker_ids=stopped_ids,
+                    )
             put(d / "verdict.json", record)
             self.state.update(
                 last_director_at=time.time(),
@@ -744,8 +921,7 @@ class ResearchDirector:
                         raise ValueError(
                             "Resolve the pending replan or granted recovery before parking"
                         )
-                    wait = self.service.wait(
-                        verdict["next_action"],
+                    wait_kwargs = dict(
                         experiments=[r["id"] for r in packet["active_experiments"]],
                         help_requests=[
                             r["id"]
@@ -765,6 +941,14 @@ class ResearchDirector:
                         ],
                         for_operator=True,
                     )
+                    active_swarm_ids = [
+                        r["id"]
+                        for r in self.service._all("swarm_workers")
+                        if r.get("status") in {"queued", "running", "waiting_deps"}
+                    ]
+                    if active_swarm_ids:
+                        wait_kwargs["swarm_workers"] = active_swarm_ids
+                    wait = self.service.wait(verdict["next_action"], **wait_kwargs)
                     record["worker_wait_action"] = dict(status="parked", wait=wait)
                     # Parking is this review's action, not new worker evidence.
                     # Compare the next packet with the wait we just installed;
@@ -781,6 +965,49 @@ class ResearchDirector:
             return wake_worker
         except (ValueError, KeyError, OSError) as error:
             return self.director_error(error)
+
+    def _post_director_swarm_notice(self, packet, message, *, worker_ids=None):
+        if not hasattr(self.service, "swarm_post"):
+            return
+        swarm_data = packet.get("swarm") or {}
+        targets = []
+        if worker_ids:
+            worker_set = set(worker_ids)
+            for worker in swarm_data.get("active_workers", []):
+                if worker.get("id") in worker_set and worker.get("swarm_id"):
+                    targets.append(worker["swarm_id"])
+            for swarm in swarm_data.get("swarms", []):
+                members = swarm.get("members", [])
+                if any(m.get("id") in worker_set for m in members) and swarm.get("id"):
+                    targets.append(swarm["id"])
+        else:
+            for swarm in swarm_data.get("swarms", []):
+                counts = swarm.get("counts") or {}
+                if (
+                    swarm.get("id")
+                    and (
+                        counts.get("active", 0) > 0
+                        or swarm.get("status") in {"running", "queued", "waiting_deps"}
+                    )
+                ):
+                    targets.append(swarm["id"])
+            if not targets:
+                for worker in swarm_data.get("active_workers", []):
+                    if worker.get("swarm_id"):
+                        targets.append(worker["swarm_id"])
+        for swarm_id in dict.fromkeys(targets):
+            try:
+                self.service.swarm_post(
+                    swarm_id,
+                    message,
+                    recipient="all",
+                    kind="alert",
+                    steer_live=False,
+                    sender="director",
+                    sender_role="coordinator",
+                )
+            except (OSError, ValueError, KeyError, AttributeError):
+                continue
 
     def director_error(self, error):
         self.state.update(
