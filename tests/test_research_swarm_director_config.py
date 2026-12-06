@@ -6,10 +6,11 @@ import json
 import threading
 import time
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
 
+from conjecture_solver import execution
 from conjecture_solver.cli import build_parser
 from conjecture_solver.research_continuation import preview
 from conjecture_solver.research_director import DirectorVerdict
@@ -285,6 +286,11 @@ def test_director_cap_stop_fault_tolerance_board_notice_and_park_worker(tmp_path
 
 
 def test_native_study_request_legacy_resume_backfill_cli_and_continuation(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        execution,
+        "require_execution_backend",
+        lambda backend: {"backend": backend, "available": True},
+    )
     req = NativeStudyRequest(
         hypothesis="Test default swarm enabled on native study request",
         campaign_id="study-default-swarm",
@@ -451,12 +457,11 @@ def test_micro_study_disables_swarm_by_default(tmp_path, monkeypatch):
 
 
 def test_hosted_workspace_and_worker_disable_and_forbid_autonomous_swarm(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi.testclient")
     from conjecture_solver.public.server import create_app
     from conjecture_solver.public.worker import execute as execute_hosted
     from tests.test_public_workspace import project as make_project
     from tests.test_public_workspace import session as make_session
-
-    pytest.importorskip("fastapi.testclient")
     (tmp_path / "provider.json").write_text(
         json.dumps(
             {
@@ -727,8 +732,9 @@ def test_http_study_swarm_live_and_control_endpoints(tmp_path, monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
+    opener = build_opener(ProxyHandler({}))
     try:
-        with urlopen(f"{base}/api/workspace/study?id={token}") as resp:
+        with opener.open(f"{base}/api/workspace/study?id={token}", timeout=30) as resp:
             body = json.loads(resp.read())
         assert body["live"]["swarm"]["counts"]["running"] == 1
         assert body["live"]["swarm_policy"]["enabled"] is True
@@ -744,7 +750,7 @@ def test_http_study_swarm_live_and_control_endpoints(tmp_path, monkeypatch):
                 headers=headers,
                 method="POST",
             )
-            with urlopen(req) as resp:
+            with opener.open(req, timeout=30) as resp:
                 return resp.status, json.loads(resp.read())
 
         with pytest.raises(HTTPError) as missing_tok:
@@ -794,7 +800,7 @@ def test_http_study_swarm_live_and_control_endpoints(tmp_path, monkeypatch):
         assert ro.value.code == 403
     finally:
         server.shutdown()
-        thread.join()
+        thread.join(timeout=5)
         server.server_close()
 
     # create_campaign forwards swarm_enabled, max_swarm_workers, and director_enabled.

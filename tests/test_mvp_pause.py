@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,6 +16,7 @@ from conjecture_solver.mvp_control import (
     read_clock,
     read_pause_state,
 )
+from tests._runtime_guards import has_bubblewrap
 
 
 def _action(**values: Any) -> str:
@@ -63,7 +63,7 @@ class ScriptedClient:
         )
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_runner_pauses_at_action_boundary_without_a_report(tmp_path: Path) -> None:
     output = tmp_path / "pause-run"
     config = MVPAgentConfig(
@@ -132,6 +132,7 @@ def test_runner_pauses_at_action_boundary_without_a_report(tmp_path: Path) -> No
     assert "resumed from the action boundary" in report.final_answer
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_resumed_runner_enforces_the_accumulated_wall_budget(tmp_path: Path) -> None:
     output = tmp_path / "accumulated-budget"
     t0 = datetime(2026, 8, 15, tzinfo=UTC)

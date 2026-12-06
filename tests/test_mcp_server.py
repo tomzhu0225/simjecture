@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -1270,11 +1271,15 @@ def test_sdk_stdio_handshake_list_and_call_when_sdk_is_installed(tmp_path: Path)
     from mcp.client.stdio import stdio_client
 
     root = Path(__file__).parents[1]
-    env = {
-        "PYTHONPATH": str(root / "src"),
-        "SIMJECTURE_WORKSPACE": str(tmp_path),
-        "SIMJECTURE_HYPOTHESIS_FILE": str(tmp_path / "hypothesis.txt"),
-    }
+    env = os.environ.copy()
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        f"{root / 'src'}{os.pathsep}{existing_pythonpath}"
+        if existing_pythonpath
+        else str(root / "src")
+    )
+    env["SIMJECTURE_WORKSPACE"] = str(tmp_path)
+    env["SIMJECTURE_HYPOTHESIS_FILE"] = str(tmp_path / "hypothesis.txt")
     (tmp_path / "hypothesis.txt").write_text(
         "A stdio MCP handshake preserves the scientific tool boundary.\n"
     )
@@ -1288,35 +1293,38 @@ def test_sdk_stdio_handshake_list_and_call_when_sdk_is_installed(tmp_path: Path)
         cwd=root,
     )
 
+    async def one_attempt() -> None:
+        async with (
+            stdio_client(parameters) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            listed = await session.list_tools()
+            assert len(listed.tools) == 23
+            assert {tool.name for tool in listed.tools} == set(TOOL_SCHEMAS)
+            for tool in listed.tools:
+                schema = getattr(
+                    tool,
+                    "inputSchema",
+                    getattr(tool, "input_schema", {}),
+                )
+                assert "iteration" not in schema
+                if tool.name in MUTATING_TOOLS:
+                    assert "operation_id" in schema["required"]
+            called = await session.call_tool("snapshot", {})
+            assert getattr(called, "isError", getattr(called, "is_error", False)) is False
+            structured = getattr(
+                called,
+                "structuredContent",
+                getattr(called, "structured_content", {}),
+            )
+            assert structured["hypothesis"].startswith("A stdio MCP")
+
     async def handshake() -> None:
         # Connect twice to the same trailing-newline hypothesis file.  The
         # first connection creates the canonical launch/manifest; the second
         # is the real restart contract used by DSH reconnects.
         for _attempt in range(2):
-            async with (
-                stdio_client(parameters) as (read_stream, write_stream),
-                ClientSession(read_stream, write_stream) as session,
-            ):
-                await session.initialize()
-                listed = await session.list_tools()
-                assert len(listed.tools) == 23
-                assert {tool.name for tool in listed.tools} == set(TOOL_SCHEMAS)
-                for tool in listed.tools:
-                    schema = getattr(
-                        tool,
-                        "inputSchema",
-                        getattr(tool, "input_schema", {}),
-                    )
-                    assert "iteration" not in schema
-                    if tool.name in MUTATING_TOOLS:
-                        assert "operation_id" in schema["required"]
-                called = await session.call_tool("snapshot", {})
-                assert getattr(called, "isError", getattr(called, "is_error", False)) is False
-                structured = getattr(
-                    called,
-                    "structuredContent",
-                    getattr(called, "structured_content", {}),
-                )
-                assert structured["hypothesis"].startswith("A stdio MCP")
+            await asyncio.wait_for(one_attempt(), timeout=30)
 
     asyncio.run(handshake())

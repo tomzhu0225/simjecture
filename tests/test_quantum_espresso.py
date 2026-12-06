@@ -358,11 +358,8 @@ def test_utf8_bom_case(case, tmp_path):
 
 
 def test_runtime_lock_rejects_wrong_architecture(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location(
-        "qe_bootstrap", ROOT / "src/conjecture_solver/runtime_bootstrap.py"
-    )
-    bootstrap = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bootstrap)
+    import conjecture_solver.runtime_bootstrap as bootstrap
+
     monkeypatch.setattr(bootstrap.platform, "system", lambda: "Linux")
     monkeypatch.setattr(bootstrap.platform, "machine", lambda: "aarch64")
     with pytest.raises(ValueError, match="x86_64"):

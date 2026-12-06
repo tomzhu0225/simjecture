@@ -23,6 +23,9 @@ def main():
     parser.add_argument("--kernel-profile", choices=("fla-prefill",))
     parser.add_argument("--maximum-tokens", type=int, default=4096)
     args = parser.parse_args()
+    rows = [json.loads(line) for line in args.data.read_text().splitlines() if line.strip()]
+    if not rows:
+        raise ValueError("Evaluation dataset cannot be empty")
     args.output.mkdir(parents=True, exist_ok=False)
     from simjecture_monitor.decision_model import DecisionModel
 
@@ -33,7 +36,6 @@ def main():
         kernel_profile=args.kernel_profile,
     )
     policy.temperature = 1.0
-    rows = [json.loads(line) for line in args.data.read_text().splitlines() if line]
     fields = Counter()
     families = defaultdict(Counter)
     summary = Counter()
@@ -66,11 +68,11 @@ def main():
                 summary["all_fields_exact"] += all(
                     value == str(row["targets"][name]["label"]) for name, value in answers.items()
                 )
-                choice = choice_from_answers(answers)
                 try:
+                    choice = choice_from_answers(answers)
                     packet = protocol.Observation.model_validate(row["observation"])
                     view = protocol.pack(
-                        packet, len, token_counter_id="assembly:characters", budget_tokens=100000
+                        packet, len, token_counter_id="assembly:characters", budget_tokens=1_000_000
                     )
                     if view.text != row["state"]:
                         raise ValueError("Scientific state no longer reproduces the supplied input")

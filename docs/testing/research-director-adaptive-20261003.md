@@ -157,7 +157,7 @@ An initial fixture reader assumed missing telemetry was always a dictionary;
 it was corrected to handle the explicit null/unknown value. The failed fixture
 and its cancelled receipt were preserved; the subsequent v3 test passed.
 
-Study `013-adaptive-reconnection-attribution-12h` is deployed on DESKTOP-NVML34D
+Study `013-adaptive-reconnection-attribution-12h` is deployed on `<coordinator-host>`
 with the P40 numerical worker, using **GPT-6 Luna / medium** and **GPT-6.1 Sol / high**
 for the director and independent scientific review. The 12-hour wall deadline is
 **2026-10-04 04:41:43 Asia/Shanghai**. Minimal mode, native tools, adaptive numerical
@@ -171,4 +171,4 @@ Previous studies and immutable reference installations remain available. Source
 changes are privately deployed on 0.5.3 and committed for review; they are not a new
 public release. Launch and supervision survive the browser/SSH viewer closing.
 
-The live launch exposed a GUI discovery gap for operator-added studies after server startup. Campaign polling now registers new workspace study records without a restart; a regression check covers that admission. The first real director review returned continue / budget feasible / science limited, while a FLASH refinement was running with a40ns live monitor.
+The live launch exposed a GUI discovery gap for operator-added studies after server startup. Campaign polling now registers new workspace study records without a restart; a regression check covers that admission. The first real director review returned continue / budget feasible / science limited, while a FLASH refinement was running with a 40 ns live monitor.

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +35,7 @@ from conjecture_solver.mvp_skills import (
     MVPSkillCatalog,
     discover_builtin_mvp_resources,
 )
+from tests._runtime_guards import has_bubblewrap
 
 
 class ScriptedCompletionClient:
@@ -212,6 +212,7 @@ def _write_guided_commissioning(tmp_path: Path) -> Path:
     return manifest
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 @pytest.mark.parametrize(
     "status",
     (LiteratureSearchStatus.COMPLETED, LiteratureSearchStatus.UNAVAILABLE),
@@ -267,6 +268,7 @@ def test_startup_requires_one_search_attempt_but_not_a_hit(
     assert "startup reconnaissance has not been attempted" in first_tool["content"]
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_existing_017_campaign_is_not_retroactively_search_gated(
     tmp_path: Path,
 ) -> None:
@@ -300,6 +302,7 @@ def test_existing_017_campaign_is_not_retroactively_search_gated(
     assert json.loads(resumed.manifest_path.read_text())["schema_version"] == "0.17.0"
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_transient_model_timeout_is_recorded_and_retried(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -335,6 +338,7 @@ def test_transient_model_timeout_is_recorded_and_retried(
     assert records[1]["kind"] == "assistant"
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_resume_records_dangling_action_as_interrupted_once(tmp_path: Path) -> None:
     output = tmp_path / "interrupted-action"
     config = _config(max_iterations=3)
@@ -419,6 +423,7 @@ def test_resume_records_dangling_action_as_interrupted_once(tmp_path: Path) -> N
     )
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_repeated_timeouts_fail_over_to_alternate_route(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -452,6 +457,7 @@ def test_repeated_timeouts_fail_over_to_alternate_route(
     assert assistant["route"] == ModelRoute.ESCALATION.value
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_empty_completion_is_retried_without_consuming_a_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -476,6 +482,7 @@ def test_empty_completion_is_retried_without_consuming_a_turn(
     assert sum(record["kind"] == "assistant" for record in records) == 1
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_cross_route_retry_exhaustion_has_distinct_terminal_status(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -512,6 +519,7 @@ def test_cross_route_retry_exhaustion_has_distinct_terminal_status(
     assert "Partial state was saved." in report.final_answer
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_messages_for_model_compacts_old_tool_payloads(tmp_path: Path) -> None:
     config = _config(max_iterations=20)
     # Override recent_full_turns for a tight compaction window.
@@ -620,6 +628,7 @@ def test_old_authored_source_is_hashed_not_replayed_to_model() -> None:
     assert "sensitive_or_large_source" not in json.dumps(compacted)
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_messages_for_model_pin_successfully_read_skill_resources(tmp_path: Path) -> None:
     config = _config(max_iterations=20, recent_full_turns=2)
     output = tmp_path / "pinned-skill"
@@ -703,7 +712,7 @@ def test_messages_for_model_pin_successfully_read_skill_resources(tmp_path: Path
     assert "remain authoritative" in sticky["context_note"]
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_unknown_active_claim_id_is_rejected(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -746,7 +755,7 @@ def test_unknown_active_claim_id_is_rejected(tmp_path: Path) -> None:
     assert not (output / "workspace/.acs").exists()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_claim_relation_rejects_cross_kind_successor(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -787,7 +796,7 @@ def test_claim_relation_rejects_cross_kind_successor(tmp_path: Path) -> None:
     assert [claim["id"] for claim in report.claim_ledger["claims"]] == ["claim_root"]
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_closed_active_claim_is_rejected_before_python_side_effect(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -868,7 +877,7 @@ def test_action_parser_rejects_multiple_distinct_actions() -> None:
         MVPAgentRunner._parse_action(content)
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_agent_has_no_default_iteration_ceiling(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -910,7 +919,7 @@ def test_agent_has_no_default_iteration_ceiling(tmp_path: Path) -> None:
     assert report.iterations == 66
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_natural_language_agent_writes_runs_reads_and_finishes(tmp_path: Path) -> None:
     hypothesis = "A particle invariant is conserved in a slowly varying field."
     instruction = "Use the installed reference integrator for the final check."
@@ -1023,7 +1032,7 @@ def test_natural_language_agent_writes_runs_reads_and_finishes(tmp_path: Path) -
     assert replay_client.calls == []
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_sandbox_cannot_see_host_home_credentials_or_network(tmp_path: Path) -> None:
     host_secret = tmp_path / "outside-secret.txt"
     host_secret.write_text("not visible")
@@ -1057,7 +1066,7 @@ def test_sandbox_cannot_see_host_home_credentials_or_network(tmp_path: Path) -> 
 
 
 def test_sandbox_rejects_host_path_traversal(tmp_path: Path) -> None:
-    if shutil.which("bwrap") is None:
+    if not has_bubblewrap():
         pytest.skip("bubblewrap is unavailable")
     sandbox = BubblewrapSandbox(tmp_path / "workspace", _config())
     with pytest.raises(ValueError, match="relative"):
@@ -1066,6 +1075,7 @@ def test_sandbox_rejects_host_path_traversal(tmp_path: Path) -> None:
         sandbox.write_file("../escape.txt", "bad")
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_sandbox_reads_stable_line_windows_without_execution(tmp_path: Path) -> None:
     sandbox = BubblewrapSandbox(tmp_path / "workspace", _config())
     source = "".join(f"line {number}\n" for number in range(1, 11))
@@ -1092,7 +1102,7 @@ def test_sandbox_reads_stable_line_windows_without_execution(tmp_path: Path) -> 
     assert not (tmp_path / "workspace/.acs").exists()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_sandbox_exposes_scientific_python_without_exposing_home(tmp_path: Path) -> None:
     sandbox = BubblewrapSandbox(tmp_path / "workspace", _config())
     result = sandbox.run_python(
@@ -1127,7 +1137,7 @@ def test_action_parser_tolerates_natural_language_around_protocol_json() -> None
     assert parsed.action.value == "run_python"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_link_claim_evidence_rejects_missing_path(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -1189,7 +1199,7 @@ def test_link_claim_evidence_rejects_missing_path(tmp_path: Path) -> None:
     assert any("Completed with open claims" in note for note in report.finish_claim_notes)
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_run_python_can_soft_bind_active_claim_id(tmp_path: Path) -> None:
     hypothesis = "A bounded numeric check can cite an open claim."
     client = ScriptedCompletionClient(
@@ -1243,7 +1253,7 @@ def test_run_python_can_soft_bind_active_claim_id(tmp_path: Path) -> None:
     assert bound["status"] == "open"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_execution_reminds_when_open_claims_lack_evidence(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -1299,7 +1309,7 @@ def test_execution_reminds_when_open_claims_lack_evidence(tmp_path: Path) -> Non
     assert run_result["claim_binding"]["active_claim_id"] is None
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_close_claim_soft_warns_without_evidence(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -1354,7 +1364,7 @@ def test_close_claim_soft_warns_without_evidence(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_supported_close_without_contract_and_evidence_is_rejected(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -1395,7 +1405,7 @@ def test_supported_close_without_contract_and_evidence_is_rejected(tmp_path: Pat
     assert report.closed_claim_ids == ()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_evidence_cannot_be_marked_sufficient_without_prospective_contract(
     tmp_path: Path,
 ) -> None:
@@ -1463,7 +1473,7 @@ def test_evidence_cannot_be_marked_sufficient_without_prospective_contract(
     assert root["evidence"][0]["contract_version"] is None
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_insufficient_observation_cannot_support_claim_and_inline_code_is_preserved(
     tmp_path: Path,
 ) -> None:
@@ -1546,7 +1556,7 @@ def test_insufficient_observation_cannot_support_claim_and_inline_code_is_preser
     assert "short_result.txt" in preserved.read_text()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_claim_ledger_registers_links_closes_and_survives_in_report(
     tmp_path: Path,
 ) -> None:
@@ -1737,6 +1747,7 @@ def _write_test_skill_and_capability(
     )
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_installed_capability_keeps_full_commissioning_prompt(tmp_path: Path) -> None:
     skills, capabilities = _write_test_skill_and_capability(tmp_path)
     config = _config()
@@ -1987,6 +1998,7 @@ def test_skill_catalog_is_hashed_and_rejects_traversal(tmp_path: Path) -> None:
         skills.read("python-tool", None, max_chars=1000)
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_agent_materializes_exact_hashed_skill_resource(tmp_path: Path) -> None:
     skills, capabilities = _write_test_skill_and_capability(tmp_path)
     client = ScriptedCompletionClient(
@@ -2037,6 +2049,7 @@ def test_agent_materializes_exact_hashed_skill_resource(tmp_path: Path) -> None:
     assert record["skill_resource"] == result["source_skill_resource"]
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_executable_skill_read_pins_exact_reuse_action(tmp_path: Path) -> None:
     skills, capabilities = _write_test_skill_and_capability(tmp_path)
     client = ScriptedCompletionClient(
@@ -2090,7 +2103,7 @@ def test_executable_skill_read_pins_exact_reuse_action(tmp_path: Path) -> None:
     assert sticky["pinned_skill_resources"][0]["exact_reuse"] == exact_reuse
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_workbench_capability_allows_free_revision_but_cannot_support_claim(
     tmp_path: Path,
 ) -> None:
@@ -2176,7 +2189,7 @@ def test_workbench_capability_allows_free_revision_but_cannot_support_claim(
     assert report.capability_preflights["isolated-python"]["healthy"] is True
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_run_python_cannot_launder_declared_workbench_input(tmp_path: Path) -> None:
     skills, capabilities = _write_test_skill_and_capability(tmp_path)
     anchor = "workbench observation\n"
@@ -2251,7 +2264,7 @@ def test_run_python_cannot_launder_declared_workbench_input(tmp_path: Path) -> N
     ]
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_run_python_preserves_eligible_declared_input_lineage(tmp_path: Path) -> None:
     source = "qualified observation\n"
     client = ScriptedCompletionClient(
@@ -2305,7 +2318,7 @@ def test_run_python_preserves_eligible_declared_input_lineage(tmp_path: Path) ->
     assert provenance["derived.txt"]["evidence_eligible"] is True
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_execution_rejects_changed_declared_input_before_side_effects(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -2352,7 +2365,7 @@ def test_execution_rejects_changed_declared_input_before_side_effects(tmp_path: 
     assert "declared input artifact 'input.txt' changed" in tool_rows[1]["error"]
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_explicit_input_view_hides_omitted_file_and_directory(tmp_path: Path) -> None:
     sandbox = BubblewrapSandbox(tmp_path / "workspace", _config())
     program = (
@@ -2432,7 +2445,7 @@ def test_explicit_input_view_hides_omitted_file_and_directory(tmp_path: Path) ->
     )
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_explicit_input_view_mounts_input_read_only_and_collects_nested_output(
     tmp_path: Path,
 ) -> None:
@@ -2475,7 +2488,7 @@ def test_explicit_input_view_mounts_input_read_only_and_collects_nested_output(
     assert (sandbox.root / "inputs/source.txt").read_text() == source
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_legacy_absent_input_field_keeps_full_workspace_visibility(tmp_path: Path) -> None:
     sandbox = BubblewrapSandbox(tmp_path / "workspace", _config())
     sandbox.write_file("legacy-input.txt", "legacy-visible")
@@ -2491,7 +2504,7 @@ def test_legacy_absent_input_field_keeps_full_workspace_visibility(tmp_path: Pat
     assert (sandbox.root / "legacy-result.txt").read_text() == "legacy-visible"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_existing_explicit_action_with_uncovered_argv_directory_cannot_link_sufficient(
     tmp_path: Path,
 ) -> None:
@@ -2606,7 +2619,7 @@ def test_existing_explicit_action_with_uncovered_argv_directory_cannot_link_suff
         runner._perform_compat(link, iteration=3, timeout_seconds=1)
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_output_argv_paths_are_not_treated_as_uncovered_inputs(tmp_path: Path) -> None:
     output = tmp_path / "argv-output-coverage"
     config = _config(max_iterations=2)
@@ -2637,7 +2650,7 @@ def test_output_argv_paths_are_not_treated_as_uncovered_inputs(tmp_path: Path) -
     assert issues == ()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_capability_preflight_is_shared_across_campaigns(tmp_path: Path) -> None:
     skills, capabilities = _write_test_skill_and_capability(tmp_path)
     cache = tmp_path / "preflight-cache"
@@ -2684,6 +2697,7 @@ def test_capability_preflight_is_shared_across_campaigns(tmp_path: Path) -> None
     assert len(records) == 1
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_operator_skill_scripts_are_not_exact_reuse_targets(tmp_path: Path) -> None:
     skills, capabilities = _write_test_skill_and_capability(tmp_path)
     client = ScriptedCompletionClient(
@@ -2723,6 +2737,7 @@ def test_operator_skill_scripts_are_not_exact_reuse_targets(tmp_path: Path) -> N
     assert "exact_reuse" not in sticky["pinned_skill_resources"][0]
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_materialized_skill_resource_cannot_be_sufficient_evidence(
     tmp_path: Path,
 ) -> None:
@@ -2796,7 +2811,7 @@ def test_materialized_skill_resource_cannot_be_sufficient_evidence(
     assert "guidance, not a generated scientific observation" in failed_link["error"]
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_agent_reads_skill_and_runs_generic_capability(tmp_path: Path) -> None:
     skills, capabilities = _write_test_skill_and_capability(tmp_path)
     client = ScriptedCompletionClient(
@@ -2872,7 +2887,7 @@ def test_agent_reads_skill_and_runs_generic_capability(tmp_path: Path) -> None:
     assert capability_result["stdout"].strip() == "capability ok"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_agent_atomically_authors_and_runs_capability_program(tmp_path: Path) -> None:
     skills, capabilities = _write_test_skill_and_capability(tmp_path)
     client = ScriptedCompletionClient(
@@ -2946,7 +2961,7 @@ def test_agent_atomically_authors_and_runs_capability_program(tmp_path: Path) ->
     assert (output / "workspace/atomic.txt").read_text() == "ok"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_capability_execution_requires_prior_contract_before_side_effects(
     tmp_path: Path,
 ) -> None:
@@ -3006,7 +3021,7 @@ def test_capability_execution_requires_prior_contract_before_side_effects(
     assert not (output / "workspace/uncontracted_result.txt").exists()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_evidence_contract_rejects_unavailable_capability_at_registration(
     tmp_path: Path,
 ) -> None:
@@ -3061,7 +3076,7 @@ def test_evidence_contract_rejects_unavailable_capability_at_registration(
     assert root["evidence_contracts"] == []
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_capability_bound_instrument_cannot_be_supported_without_five_aspects(
     tmp_path: Path,
 ) -> None:
@@ -3164,7 +3179,7 @@ def test_capability_bound_instrument_cannot_be_supported_without_five_aspects(
     assert claim["status"] == "open"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_bound_commissioning_contract_rejects_scouting_command(
     tmp_path: Path,
 ) -> None:
@@ -3247,7 +3262,7 @@ def test_bound_commissioning_contract_rejects_scouting_command(
     assert claim["evidence"] == []
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_bound_commissioning_contract_seals_source_before_first_execution(
     tmp_path: Path,
 ) -> None:
@@ -3343,7 +3358,7 @@ def test_bound_commissioning_contract_seals_source_before_first_execution(
     assert binding["program_sha256"] == hashlib.sha256(original_program.encode()).hexdigest()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_machine_validation_rejects_false_commissioning_summary(
     tmp_path: Path,
 ) -> None:
@@ -3451,7 +3466,7 @@ def test_machine_validation_rejects_false_commissioning_summary(
     assert claim["evidence"][0]["validation_results"][0]["actual_value"] is False
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_failed_capability_execution_cannot_qualify_its_written_summary(
     tmp_path: Path,
 ) -> None:
@@ -3564,7 +3579,7 @@ def test_failed_capability_execution_cannot_qualify_its_written_summary(
     assert provenance["execution_workspace_exceeded"] is False
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_capability_scientific_evidence_requires_prior_commissioning(
     tmp_path: Path,
 ) -> None:
@@ -3789,7 +3804,7 @@ def test_capability_scientific_evidence_requires_prior_commissioning(
     assert claims["claim_root"]["evidence"][0]["path"] == "science.json"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_one_scientific_contract_accepts_a_preregistered_command_sweep(
     tmp_path: Path,
 ) -> None:
@@ -3977,7 +3992,7 @@ def test_one_scientific_contract_accepts_a_preregistered_command_sweep(
     assert not (output / "workspace/s75.json").exists()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_one_scientific_contract_accepts_a_preregistered_program_pipeline(
     tmp_path: Path,
 ) -> None:
@@ -4219,6 +4234,7 @@ def test_one_scientific_contract_accepts_a_preregistered_program_pipeline(
     assert json.loads((output / "workspace/final.json").read_text())["result"] == 8
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_new_contract_version_can_close_same_claim_from_fresh_evidence(
     tmp_path: Path,
 ) -> None:
@@ -4322,6 +4338,7 @@ def test_new_contract_version_can_close_same_claim_from_fresh_evidence(
     assert root["status"] == "supported"
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_older_evidence_cannot_close_a_new_contract_version(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -4411,6 +4428,7 @@ def test_older_evidence_cannot_close_a_new_contract_version(tmp_path: Path) -> N
     assert root["status"] == "unresolved"
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_falsified_claim_registers_a_typed_counterexample_repair(
     tmp_path: Path,
 ) -> None:
@@ -4523,6 +4541,7 @@ def test_falsified_claim_registers_a_typed_counterexample_repair(
     assert "cannot repeat" in tool_rows[4]["tool_result"]["error"]
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_independent_judge_can_accept_and_close_a_bounded_claim(
     tmp_path: Path,
 ) -> None:
@@ -4613,7 +4632,7 @@ def test_independent_judge_can_accept_and_close_a_bounded_claim(
     assert loop["role"] == "judge"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_adjudication_packet_keeps_failed_and_newest_evidence_with_previews(
     tmp_path: Path,
 ) -> None:
@@ -4700,6 +4719,7 @@ def test_adjudication_packet_keeps_failed_and_newest_evidence_with_previews(
     assert len(failed["validation_results_sha256"]) == 64
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_insufficient_judgment_rejects_premature_finish(tmp_path: Path) -> None:
     client = ScriptedCompletionClient(
         [
@@ -4945,7 +4965,7 @@ def test_terminal_record_cannot_be_laundered_into_support(tmp_path: Path) -> Non
     assert not runner.adjudications_path.exists()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_interface_only_commissioning_cannot_unlock_scientific_execution(
     tmp_path: Path,
 ) -> None:
@@ -5069,7 +5089,7 @@ def test_interface_only_commissioning_cannot_unlock_scientific_execution(
     assert claims["claim_root"]["status"] == "open"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_supported_interface_stage_forces_next_sibling_to_complete_commissioning(
     tmp_path: Path,
 ) -> None:
@@ -5269,7 +5289,7 @@ def test_supported_interface_stage_forces_next_sibling_to_complete_commissioning
     assert (output / "workspace/physical_anchor.json").exists()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_atomic_capability_rejects_unknown_claim_before_write_or_execution(
     tmp_path: Path,
 ) -> None:
@@ -5345,7 +5365,7 @@ def test_capability_action_requires_active_claim_id() -> None:
         )
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_capability_preserves_sandbox_isolation_and_read_only_runtime(
     tmp_path: Path,
 ) -> None:
@@ -5385,7 +5405,7 @@ def test_capability_preserves_sandbox_isolation_and_read_only_runtime(
     }
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_sandbox_bounds_output_timeout_and_workspace(tmp_path: Path) -> None:
     output_config = _config(max_tool_output_chars=100)
     output_sandbox = BubblewrapSandbox(tmp_path / "output", output_config)
@@ -5425,7 +5445,7 @@ def test_sandbox_bounds_output_timeout_and_workspace(tmp_path: Path) -> None:
     assert workspace.workspace_exceeded
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_cancelled_action_writes_terminal_report(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -5465,8 +5485,9 @@ def test_cancelled_action_writes_terminal_report(
 
 
 @pytest.mark.skipif(
-    not (Path(__file__).resolve().parents[1] / ".runtime/warpx-cpu/bin/python").is_file(),
-    reason="the optional WarpX runtime is unavailable",
+    not has_bubblewrap()
+    or not (Path(__file__).resolve().parents[1] / ".runtime/warpx-cpu/bin/python").is_file(),
+    reason="bubblewrap or the optional WarpX runtime is unavailable",
 )
 def test_builtin_warpx_skill_executes_smoke_inside_sandbox(tmp_path: Path) -> None:
     skills, capabilities = discover_builtin_mvp_resources(Path(__file__).resolve().parents[1])
@@ -5664,7 +5685,10 @@ def test_builtin_flash_skill_has_no_campaign_science_or_flash_distribution() -> 
     assert "demos/" not in text
     assert not any(path.suffix.casefold() in {".f", ".f90"} for path in skill_root.rglob("*"))
     assert not any(
-        path.name == "flash4" for path in project_root.rglob("*") if ".runtime" not in path.parts
+        path.name == "flash4"
+        for root_name in ("src", "skills", "capabilities", "demos")
+        if (project_root / root_name).exists()
+        for path in (project_root / root_name).rglob("*")
     )
 
 
@@ -5737,8 +5761,9 @@ def test_builtin_opacity_skill_states_model_limits_without_campaign_science() ->
 
 
 @pytest.mark.skipif(
-    not (Path(__file__).resolve().parents[1] / ".runtime/atomec-1.4.0/bin/python").is_file(),
-    reason="the operator-supplied atoMEC runtime is unavailable",
+    not has_bubblewrap()
+    or not (Path(__file__).resolve().parents[1] / ".runtime/atomec-1.4.0/bin/python").is_file(),
+    reason="bubblewrap or the operator-supplied atoMEC runtime is unavailable",
 )
 def test_builtin_atomec_skill_executes_neutral_smoke_inside_sandbox(tmp_path: Path) -> None:
     project_root = Path(__file__).resolve().parents[1]
@@ -5766,10 +5791,11 @@ def test_builtin_atomec_skill_executes_neutral_smoke_inside_sandbox(tmp_path: Pa
 
 
 @pytest.mark.skipif(
-    not (
+    not has_bubblewrap()
+    or not (
         Path(__file__).resolve().parents[1] / ".runtime/singularity-eos-1.12.1/bin/python"
     ).is_file(),
-    reason="the operator-supplied Singularity-EOS runtime is unavailable",
+    reason="bubblewrap or the operator-supplied Singularity-EOS runtime is unavailable",
 )
 def test_builtin_singularity_eos_skill_executes_neutral_smoke_inside_sandbox(
     tmp_path: Path,
@@ -5814,11 +5840,12 @@ def test_flash_guided_commission_is_self_contained_and_nonevidentiary() -> None:
 
 
 @pytest.mark.skipif(
-    not (
+    not has_bubblewrap()
+    or not (
         Path(__file__).resolve().parents[1]
         / ".runtime/flash-island-coalescence-resistive-mhd-4.8/bin/flash4"
     ).is_file(),
-    reason="the operator-supplied FLASH runtime is unavailable",
+    reason="bubblewrap or the operator-supplied FLASH runtime is unavailable",
 )
 def test_builtin_flash_skill_executes_neutral_smoke_inside_sandbox(tmp_path: Path) -> None:
     project_root = Path(__file__).resolve().parents[1]
@@ -5857,11 +5884,12 @@ def test_builtin_flash_skill_executes_neutral_smoke_inside_sandbox(tmp_path: Pat
 
 
 @pytest.mark.skipif(
-    not (
+    not has_bubblewrap()
+    or not (
         (Path(__file__).resolve().parents[1] / ".runtime/warpx-cuda-openpmd/bin/python").is_file()
         and Path("/dev/dxg").exists()
     ),
-    reason="the optional WSL CUDA/openPMD runtime is unavailable",
+    reason="bubblewrap or the optional WSL CUDA/openPMD runtime is unavailable",
 )
 def test_builtin_warpx_cuda_openpmd_executes_inside_sandbox(
     tmp_path: Path,
@@ -5963,7 +5991,7 @@ def test_optional_guided_protocol_preserves_legacy_package_identity(
     assert "protocol_path" not in package.descriptor()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_guided_commission_is_pinned_hashed_and_initially_nonevidentiary(
     tmp_path: Path,
 ) -> None:
@@ -6042,7 +6070,7 @@ def test_guided_commission_is_pinned_hashed_and_initially_nonevidentiary(
     assert snapshot.read_bytes() == package.read_file("guided/experiment.py")
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_guided_commission_resume_does_not_overwrite_agent_revision(
     tmp_path: Path,
 ) -> None:

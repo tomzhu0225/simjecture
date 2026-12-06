@@ -208,6 +208,28 @@ def literals(source: str):
                 pos += 1
         return pos, source[start + 1 :]
 
+    regex_preceding = {
+        "",
+        "(",
+        "=",
+        "=>",
+        ",",
+        ":",
+        ";",
+        "{",
+        "}",
+        "[",
+        "!",
+        "|",
+        "&",
+        "?",
+        "return",
+        "case",
+        "throw",
+        "typeof",
+        "in",
+        "of",
+    }
     pos, previous = 0, ""
     while pos < len(source):
         if source.startswith("//", pos):
@@ -227,10 +249,12 @@ def literals(source: str):
             yield from sorted(embedded)
             embedded.clear()
             previous = "literal"
-        elif source[pos] == "/" and (
-            previous in {"", "(", "=", ",", ":", "[", "!", "|", "&", "?", "return"}
-        ):
+        elif source[pos] == "/" and previous in regex_preceding:
             pos = regex_end(pos)
+            previous = "regex"
+        elif source.startswith("=>", pos):
+            previous = "=>"
+            pos += 2
         elif source[pos].isalpha() or source[pos] in "_$":
             start = pos
             pos += 1
@@ -280,31 +304,38 @@ def technical(value: str) -> str | None:
 
 
 class HTMLCopy(HTMLParser):
-    def __init__(self, filename: str, emit):
+    VOID_TAGS = {"input", "img", "br", "hr", "meta", "link", "source", "wbr"}
+
+    def __init__(self, filename: str, emit, line_offset: int = 0):
         super().__init__(convert_charrefs=True)
-        self.filename, self.emit = filename, emit
+        self.filename, self.emit, self.line_offset = filename, emit, line_offset
         self.stack: list[tuple[str, dict[str, str | None]]] = []
 
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
+    def _emit_attrs(self, attrs: dict[str, str | None]):
         for name in ["placeholder", "title", "aria-label", "aria-valuetext", "label", "alt"]:
             if attrs.get(name):
                 self.emit(
                     self.filename,
-                    self.getpos()[0],
+                    self.line_offset + self.getpos()[0],
                     attrs[name],
                     "localized" if attrs.get("data-i18n-" + name) else None,
                     f"HTML {name}",
                 )
-        if tag not in {"input", "img", "br", "hr", "meta", "link", "source", "wbr"}:
-            self.stack.append((tag, attrs))
+
+    def handle_starttag(self, tag, attrs):
+        mapping = dict(attrs)
+        self._emit_attrs(mapping)
+        if tag not in self.VOID_TAGS:
+            self.stack.append((tag, mapping))
 
     def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)
+        self._emit_attrs(dict(attrs))
 
     def handle_endtag(self, tag):
-        if self.stack and self.stack[-1][0] == tag:
-            self.stack.pop()
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                break
 
     def handle_data(self, value):
         if not value.strip() or any(tag in {"script", "style"} for tag, _ in self.stack):
@@ -313,7 +344,7 @@ class HTMLCopy(HTMLParser):
         raw = any(tag in {"code", "pre"} for tag, _ in self.stack)
         self.emit(
             self.filename,
-            self.getpos()[0],
+            self.line_offset + self.getpos()[0],
             re.sub(r"\s+", " ", value).strip(),
             "localized" if marker else "technical" if raw else None,
             "raw code example" if raw else "HTML text",
@@ -413,7 +444,8 @@ def audit():
                     "scientific Markdown formatter; no owned UI copy",
                 )
             elif re.fullmatch(
-                r"(?:ui|workspace|monitor|panels|status|time|benchmarks|tools)\.[\w.\-]+", value
+                r"(?:ui|workspace|monitor|panels|status|time|benchmarks|tools|activity)\.[\w.\-]+",
+                value,
             ):
                 emit(path.name, line, value, "localized", "message key")
             elif any(left <= start < right for left, right, _ in excluded_ranges):
@@ -433,7 +465,6 @@ def audit():
                 )
             elif path.name == "workspace.js" and function in {
                 "setupGuideText",
-                "setupPrompt",
                 "prepareToolStudy",
             }:
                 emit(
@@ -448,7 +479,7 @@ def audit():
             elif (
                 path.name == "workspace.js"
                 and value == "This computer"
-                and 'label:$("machine-label-input").value ||' in before
+                and re.search(r'label\s*:\s*\$\("machine-label-input"\)\.value\s*\|\|\s*$', before)
             ):
                 emit(path.name, line, value, "technical", "default machine name in request")
             elif path.name == "workspace.js" and re.search(r"stage_detail:\s*$", before):
@@ -469,7 +500,7 @@ def audit():
             elif re.search(r"(?:className|\.style\.\w+|dataset\.\w+)\s*=\s*$", before):
                 emit(path.name, line, value, "technical", "class, CSS or data identifier")
             elif value.lstrip().startswith("<"):
-                HTMLCopy(path.name, emit).feed(value)
+                HTMLCopy(path.name, emit, line_offset=line - 1).feed(value)
             elif "{value}" in value and not re.search(r"[A-Za-z]{2}", value.replace("{value}", "")):
                 emit(path.name, line, value, "technical", "composed entirely of runtime data")
             else:

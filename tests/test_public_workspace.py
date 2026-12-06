@@ -1,14 +1,18 @@
 """Hosted identity, permission, and quota boundaries behind the shared workspace."""
 
 import json
+import socket
 import time
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 
 from conjecture_solver.public.server import COOKIE, create_app
+from tests._runtime_guards import has_process_cooperative, short_unix_socket_dir
 
+pytest.importorskip("fastapi")
 TestClient = pytest.importorskip("fastapi.testclient").TestClient
 
 
@@ -295,6 +299,9 @@ def test_github_flow_checks_state_pkce_verified_identity_and_never_saves_secret(
 
 
 def test_owner_requires_verified_github_id_and_has_unbounded_runtime(app, tmp_path):
+    pytest.importorskip("psutil")
+    if not has_process_cooperative():
+        pytest.skip("process-cooperative backend is unavailable")
     from conjecture_solver.public.worker import execute
 
     settings = {"public_origin": "http://testserver", "owner_github_ids": [75157161]}
@@ -321,27 +328,31 @@ def test_owner_requires_verified_github_id_and_has_unbounded_runtime(app, tmp_pa
     assert other.get("/api/workspace/bootstrap").json()["hosting"]["quota"]["tier"] == "member"
 
 
-def test_ephemeral_oauth_inlet_does_not_write_credentials(app):
-    import socket
-
-    login = app.state.login
-    login.start_inlet()
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(3)
-            client.connect(str(app.state.store.root / ".oauth-inlet.sock"))
-            client.sendall(b'{"client_id":"client","client_secret":"never-on-disk"}\n')
-            assert b"loaded in memory" in client.recv(200)
-        assert login.ready()
-        for path in app.state.store.root.iterdir():
-            if path.is_file():
-                assert b"never-on-disk" not in path.read_bytes()
-    finally:
-        login.close()
-    assert not login.ready()
+def test_ephemeral_oauth_inlet_does_not_write_credentials():
+    if not hasattr(socket, "AF_UNIX"):
+        pytest.skip("AF_UNIX sockets are unavailable")
+    with short_unix_socket_dir() as short_dir:
+        root = Path(short_dir)
+        local_app = create_app(root, dispatch=False, secure_cookies=False)
+        login = local_app.state.login
+        login.start_inlet()
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(3)
+                client.connect(str(local_app.state.store.root / ".oauth-inlet.sock"))
+                client.sendall(b'{"client_id":"client","client_secret":"never-on-disk"}\n')
+                assert b"loaded in memory" in client.recv(200)
+            assert login.ready()
+            for path in local_app.state.store.root.iterdir():
+                if path.is_file():
+                    assert b"never-on-disk" not in path.read_bytes()
+        finally:
+            login.close()
+        assert not login.ready()
 
 
 def test_interactive_worker_returns_chat_and_prepared_brief(app, monkeypatch):
+    pytest.importorskip("smolagents")
     from smolagents.models import (
         ChatMessage,
         ChatMessageToolCall,
@@ -446,6 +457,7 @@ def test_low_disk_space_blocks_both_admission_routes_without_charging(app, monke
 
 
 def test_hosted_interactive_worker_carries_brainstorming_and_replication_guidance(app, monkeypatch):
+    pytest.importorskip("smolagents")
     from smolagents.models import (
         ChatMessage,
         ChatMessageToolCall,

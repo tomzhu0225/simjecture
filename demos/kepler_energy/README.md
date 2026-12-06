@@ -8,7 +8,11 @@ question, measurements, review decisions, attribution and limitations.
 - `hypothesis.txt` and `instructions.txt`: operator inputs for a new study.
 - `record/manifest.json`: exact source, model and dependency identities,
   outcome, usage, export scope and file hashes.
-- `record/experiments/`: original receipts, code, numerical arrays and plots.
+- `record/experiments/`: original receipts, solver code and JSON numerical
+  summaries (`trajectories.npz` and workspace `errors.png` binaries are omitted
+  from the compact Git export; their SHA-256 digests remain in
+  `record/manifest.json` under `omitted_artifacts` and `reproduce.py`
+  regenerates them offline).
 - `record/commitments/` and `record/reviews/`: prospective repairs and verdicts.
 - `record/STUDY_LEDGER.md`: the generated evidence summary.
 
@@ -27,7 +31,8 @@ uv run python demos/kepler_energy/reproduce.py \
   --output artifacts/kepler-reproduction
 ```
 
-Regenerate the documentation figure from the original arrays:
+Regenerate the documentation figure (recomputing omitted arrays in a temporary
+directory when not present in `record/`):
 
 ```bash
 uv run python demos/kepler_energy/plot_results.py

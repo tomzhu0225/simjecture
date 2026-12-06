@@ -45,7 +45,7 @@ def load(name):
 
 def save(fig, name):
     OUT.mkdir(parents=True, exist_ok=True)
-    for suffix in ["png", "pdf", "svg"]:
+    for suffix in ["png", "pdf"]:
         fig.savefig(OUT / f"{name}.{suffix}", dpi=180, bbox_inches="tight")
     plt.close(fig)
 
@@ -262,7 +262,8 @@ def pressure_maps(a, meta):
         values = np.stack(
             [np.interp(target, times, a[sp + "_departure"][:, i]) for i in range(16)], axis=1
         )
-        field = np.trapezoid(values, target, axis=0) / 0.5
+        trapezoid = getattr(np, "trapezoid", np.trapz)
+        field = trapezoid(values, target, axis=0) / 0.5
         means[sp] = float(field.mean())
         expected = meta["analysis"]["cases"]["fine32"]["species"][sp]["area_time_mean"]
         if not np.isclose(means[sp], expected, rtol=0, atol=1e-7):
@@ -520,7 +521,7 @@ def main():
     macro_patch(a, meta)
     pressure_maps(a, meta)
     evidence_map("coupled", meta)
-    print("Rendered five field/evidence figures in PNG, PDF and SVG:", OUT)
+    print("Rendered five field/evidence figures in PNG and PDF:", OUT)
 
 
 if __name__ == "__main__":

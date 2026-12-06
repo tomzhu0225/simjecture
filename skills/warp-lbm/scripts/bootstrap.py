@@ -67,11 +67,20 @@ def main():
     subprocess.run([python, "-m", "pip", "check"], check=True)
     share = prefix / "share"
     share.mkdir(exist_ok=True)
+    base_ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".venv", "results")
+    source_docs = (source / "docs").resolve()
+
+    def ignore_source(directory, names):
+        ignored = set(base_ignore(directory, names))
+        if Path(directory).resolve() == source_docs and "figures" in names:
+            ignored.add("figures")
+        return ignored
+
     shutil.copytree(
         source,
         share / "source",
         dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".venv", "results"),
+        ignore=ignore_source,
     )
     shutil.copy2(package / "cylinder_lbm.py", share / "lbm_driver.py")
     freeze = subprocess.check_output([python, "-m", "pip", "freeze"], text=True)

@@ -8,6 +8,7 @@ import pytest
 
 from conjecture_solver.research_service import ResearchService, put, sha
 from conjecture_solver.study_status import study_status
+from tests._runtime_guards import has_bubblewrap
 
 
 def service(tmp_path):
@@ -160,6 +161,7 @@ def test_reached_metric_does_not_close_scientific_claim(tmp_path):
     assert not snapshot["completed"]
 
 
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap is unavailable")
 def test_system_compiler_alternatives_work_in_real_launcher(tmp_path):
     if not shutil.which("cc"):
         pytest.skip("System C compiler not installed")
@@ -171,13 +173,16 @@ def test_system_compiler_alternatives_work_in_real_launcher(tmp_path):
         "value=int(subprocess.check_output(['./probe'],text=True))\n"
         "Path('result.json').write_text(json.dumps({'compiled_value':value}))\n"
     )
-    r = s.analyze("compile.py", outputs=["result.json"])
-    deadline = time.time() + 30
-    while time.time() < deadline:
-        r = s._read("experiments", r["id"])
-        if r["status"] not in {"running", "queued"}:
-            break
-        time.sleep(.05)
+    try:
+        r = s.analyze("compile.py", outputs=["result.json"])
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            r = s._read("experiments", r["id"])
+            if r["status"] not in {"running", "queued"}:
+                break
+            time.sleep(0.05)
+    finally:
+        s.cancel_active()
     assert r["status"] == "succeeded", r
     result = s.root / "experiments" / r["id"] / "workspace/result.json"
     assert json.loads(result.read_text())["compiled_value"] == 42

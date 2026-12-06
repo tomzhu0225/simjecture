@@ -63,3 +63,15 @@ attribution and Apache 2.0 license are retained beside the distributed artwork i
 [src/conjecture_solver/web/static/brand/OPEN-SANS-NOTICE.txt](src/conjecture_solver/web/static/brand/OPEN-SANS-NOTICE.txt)
 and [APACHE-2.0.txt](src/conjecture_solver/web/static/brand/APACHE-2.0.txt).
 No font binaries or external font dependencies are included.
+
+The local web interface vendors six pinned frontend libraries under
+`src/conjecture_solver/web/static/vendor/` so the browser workspace runs offline
+without a runtime Node.js or CDN dependency. Each upstream license text is
+retained beside the distributed files:
+
+- Marked (`marked`) 18.0.10 (`marked-18.0.10.umd.js`), MIT (`LICENSE.marked.txt`).
+- DOMPurify (`dompurify`) 3.4.14 (`dompurify-3.4.14.min.js`), Apache-2.0 (`LICENSE.dompurify.txt`).
+- KaTeX (`katex`) 0.18.4 (`katex-0.18.4.min.js`, `katex-auto-render-0.18.4.min.js`), MIT (`LICENSE.katex.txt`).
+- Dagre (`dagre`) 2.0.0 (`dagre-2.0.0.min.js`), MIT (`LICENSE.dagre.txt`).
+- Web Awesome (`@awesome.me/webawesome`) 3.14.0 (`webawesome-3.14.0/`), MIT (`webawesome-3.14.0/LICENSE.md`).
+- Highlight.js (`highlight.js`) 11.11.1 (`highlight-11.11.1.min.js`, `highlight-github-dark.css`), BSD-3-Clause (`highlight-LICENSE`).

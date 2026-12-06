@@ -2,8 +2,8 @@
 
 The archived Fe02 optimization did not converge (exit_status=3/opt_conv=false).
 It is an incomplete historical case, not a passed relaxed-structure benchmark.
-See [current archive status](record/full_reference/CURRENT_STATUS.md); the old
-archival README/comparison retain historical claims, not current qualification.
+See [VALIDATION.md](VALIDATION.md); the historical comparison JSON retains
+historical claims, not current qualification.
 No new full calculation has been performed after the integrity fixes.
 
 This case exercises the same material-configured capability, launcher, workflow,

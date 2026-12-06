@@ -9,7 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from verify_record import HERE, verify
+try:
+    from .verify_record import HERE, verify
+except ImportError:
+    from verify_record import HERE, verify
 
 
 def main():

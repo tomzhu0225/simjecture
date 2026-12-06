@@ -20,6 +20,7 @@ from simjecture_monitor.action_distribution import (
 )
 from simjecture_monitor.decision_interface import compile_messages, encode_request, training_symbols
 from simjecture_monitor.events import put
+from simjecture_monitor.measured_wait import read_receipt
 
 
 def read_data(path):
@@ -35,12 +36,7 @@ def read_data(path):
 def measured_advantages(rows, root):
     groups = defaultdict(list)
     for row in rows:
-        receipt = row["outcome_receipt"]
-        path = (root / receipt["path"]).resolve()
-        raw = path.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != receipt["sha256"]:
-            raise ValueError("Outcome receipt changed")
-        outcome = json.loads(raw)
+        outcome = read_receipt(root, row["outcome_receipt"])
         if (
             outcome.get("source_kind") != "executed_worker_continuation"
             or outcome.get("status") != "completed"
@@ -52,7 +48,11 @@ def measured_advantages(rows, root):
                 "Require a verified continuation bound to this actual sampled decision"
             )
         value = outcome["utility"]
-        if not isinstance(value, (float, int)) or not math.isfinite(value):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (float, int))
+            or not math.isfinite(value)
+        ):
             raise ValueError("Measured utility must be finite")
         groups[row["return_group"]].append((row, float(value)))
     result = {}
@@ -129,7 +129,9 @@ def main():
     )
     args = parser.parse_args()
     if (
-        min(
+        not math.isfinite(args.learning_rate)
+        or not math.isfinite(args.temperature)
+        or min(
             args.steps,
             args.accumulation,
             args.rank,
@@ -142,6 +144,8 @@ def main():
         <= 0
     ):
         raise ValueError("Training limits and rates must be positive")
+    if not math.isfinite(args.kl_coefficient) or args.kl_coefficient < 0:
+        raise ValueError("KL coefficient must be finite and non-negative")
     rows = read_data(args.data)
     for row in rows:
         _, labels = compile_messages(row)
@@ -381,8 +385,18 @@ def main():
                         ).log_softmax(-1)
                         selected = labels.index(str(row["targets"][field]["label"]))
                         old = row["behavior"]["probabilities"][field]
+                        old_p = old[labels[selected]]
+                        if (
+                            isinstance(old_p, bool)
+                            or not isinstance(old_p, (float, int))
+                            or not math.isfinite(old_p)
+                            or old_p <= 0
+                        ):
+                            raise ValueError(
+                                "Behavior probability for selected label must be positive"
+                            )
                         current_logp = current_logp + logp[selected]
-                        old_logp += math.log(old[labels[selected]])
+                        old_logp += math.log(old_p)
                         reference = torch.tensor([old[k] for k in labels], device="cuda")
                         kl = kl + (logp.exp() * (logp - reference.clamp_min(1e-12).log())).sum()
                 ratio = (current_logp - old_logp).exp()

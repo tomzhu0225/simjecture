@@ -42,7 +42,7 @@ def test_qin1_verifier_rejects_inconsistent_record_with_updated_hash(tmp_path, c
     path.write_text(json.dumps(data, indent=2) + "\n")
     manifest_path = tmp_path / DEMO / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
-    manifest[str(path.relative_to(tmp_path))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    manifest[path.relative_to(tmp_path).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         verifier.verify(tmp_path)

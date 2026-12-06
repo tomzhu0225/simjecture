@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Render one coupling-case figure with fields, pressure maps and controls.
 
-Uses only data/coupled_fields.npz and data/coupled_fields.json (plus verification
-against data/benchmark_coupled.json). No solver launches or model calls.
+Uses only demos/flash_warpx_kinetic_patch/fresh_v070_visual_data/coupled_fields.npz
+and coupled_fields.json (verified against benchmark_coupled.json). No solver
+launches or model calls.
 """
 
 from __future__ import annotations
@@ -20,7 +21,10 @@ from matplotlib.colors import TwoSlopeNorm
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import FormatStrFormatter, MaxNLocator
 
-from .controls import draw_pressure_controls
+try:
+    from .controls import draw_pressure_controls
+except ImportError:
+    from controls import draw_pressure_controls
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "demos/flash_warpx_kinetic_patch/fresh_v070_visual_data"
@@ -49,7 +53,8 @@ def pressure_tiles(arrays, meta, coupled):
             [np.interp(target, times, departure[:, i]) for i in range(bins * bins)],
             axis=1,
         )
-        field = np.trapezoid(vals, target, axis=0) / (upper - lower)
+        trapezoid = getattr(np, "trapezoid", np.trapz)
+        field = trapezoid(vals, target, axis=0) / (upper - lower)
         expected = coupled["cases"][reference]["species"][sp]["area_time_mean"]
         if not np.isclose(float(field.mean()), expected, rtol=0, atol=1e-7):
             raise ValueError(f"{sp} pressure-map mean disagrees with benchmark_coupled.json")
@@ -324,7 +329,7 @@ def render():
     draw_pressure_controls(ax_f, title="(f) Numerical controls")
     ax_f.set_title("(f) Numerical controls", loc="left", fontweight="bold", fontsize=9, pad=10)
 
-    OUT.mkdir(exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
     for ext in ("pdf", "png"):
         fig.savefig(
             OUT / f"fresh-v070-coupled-fields.{ext}", dpi=400, bbox_inches="tight", pad_inches=0.08

@@ -1,8 +1,13 @@
-"""Make the documentation figure from retained arrays, without rerunning a solver."""
+"""Make the documentation figure from retained or regenerated Kepler arrays."""
 
 from __future__ import annotations
 
+import argparse
 import json
+import shutil
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 import matplotlib
@@ -14,15 +19,16 @@ import matplotlib.pyplot as plt
 HERE = Path(__file__).resolve().parent
 
 
-def plot():
-    root = HERE / "record"
-    selected = {}
-    for receipt in (root / "experiments").glob("*.json"):
-        record = json.loads(receipt.read_text())
+def _load_selected_arrays(root: Path) -> dict[int, dict[str, np.ndarray]]:
+    selected: dict[int, dict[str, np.ndarray]] = {}
+    receipts = sorted((root / "experiments").glob("*.json"))
+    for receipt in receipts:
+        record = json.loads(receipt.read_text(encoding="utf-8"))
         workspace = root / "experiments" / record["id"] / "workspace"
-        if not (workspace / "trajectories.npz").exists():
+        npz_path = workspace / "trajectories.npz"
+        if not npz_path.exists():
             continue
-        with np.load(workspace / "trajectories.npz", allow_pickle=False) as arrays:
+        with np.load(npz_path, allow_pickle=False) as arrays:
             for n in (256, 2048):
                 key = f"e0_n{n}"
                 if key + "_t" in arrays:
@@ -30,7 +36,46 @@ def plot():
                         suffix: arrays[key + suffix].copy()
                         for suffix in ("_t", "_q_kdk", "_q_exact", "_rel_energy")
                     }
-    assert set(selected) == {256, 2048}
+    if set(selected) == {256, 2048}:
+        return selected
+
+    with tempfile.TemporaryDirectory(prefix="kepler-plot-") as tmp:
+        tmp_root = Path(tmp)
+        for receipt in receipts:
+            if set(selected) == {256, 2048}:
+                break
+            record = json.loads(receipt.read_text(encoding="utf-8"))
+            workspace = root / "experiments" / record["id"] / "workspace"
+            result = json.loads((workspace / "result.json").read_text(encoding="utf-8"))
+            wanted = {
+                c["steps_per_period"]
+                for c in result["cases"]
+                if c["e"] == 0 and c["steps_per_period"] in (256, 2048)
+            } - set(selected)
+            if not wanted:
+                continue
+            run_dir = tmp_root / record["id"]
+            run_dir.mkdir(parents=True, exist_ok=True)
+            for rel in record["binding"]["inputs"]:
+                dest = run_dir / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(workspace / rel, dest)
+            command = [sys.executable, record["binding"]["source"], *record["binding"]["args"]]
+            subprocess.run(command, cwd=run_dir, check=True, timeout=300)
+            with np.load(run_dir / "trajectories.npz", allow_pickle=False) as arrays:
+                for n in wanted:
+                    key = f"e0_n{n}"
+                    selected[n] = {
+                        suffix: arrays[key + suffix].copy()
+                        for suffix in ("_t", "_q_kdk", "_q_exact", "_rel_energy")
+                    }
+    if set(selected) != {256, 2048}:
+        raise ValueError(f"Missing required Kepler trajectory cases: {sorted(selected)}")
+    return selected
+
+
+def plot(record_dir: Path = HERE / "record", output_dir: Path | None = None) -> None:
+    selected = _load_selected_arrays(record_dir)
     plt.rcParams.update(
         {
             "font.family": "DejaVu Sans",
@@ -74,12 +119,31 @@ def plot():
     for ax in axes:
         ax.set(xlabel="Time / orbital period", xlim=(0, 20))
         ax.grid(alpha=0.15)
-    output = HERE.parents[1] / "docs/_static/demos"
+    output = output_dir if output_dir is not None else HERE.parents[1] / "docs/_static/demos"
     output.mkdir(parents=True, exist_ok=True)
     for suffix in ("png", "pdf"):
         fig.savefig(output / f"kepler-energy.{suffix}", dpi=180, bbox_inches="tight")
     plt.close(fig)
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--record-dir",
+        type=Path,
+        default=HERE / "record",
+        help="Path to the Kepler record directory",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Output directory for kepler-energy.{png,pdf}",
+    )
+    args = parser.parse_args(argv)
+    plot(record_dir=args.record_dir, output_dir=args.output_dir)
+    return 0
+
+
 if __name__ == "__main__":
-    plot()
+    raise SystemExit(main())

@@ -49,6 +49,7 @@ def named(dataset):
 
 
 def export(source: Path, output: Path):
+    output = output if output.suffix == ".npz" else Path(f"{output}.npz")
     with h5py.File(source) as f:
         bounds = f["bounding box"][:].astype(float)
         strings = {
@@ -61,7 +62,8 @@ def export(source: Path, output: Path):
             raise ValueError("This handoff requires a 2D FLASH state")
         # Fail explicitly on AMR/multiple blocks. A production extension needs a
         # checked covering-grid reconstruction, not a silent choice of block 0.
-        assert bounds.shape[0] == 1, "Only a uniform, single-output-block FLASH file is supported"
+        if bounds.shape[0] != 1:
+            raise ValueError("Only a uniform, single-output-block FLASH file is supported")
         state = {
             name: f[key][0, 0].astype(float)
             for name, key in {
@@ -81,8 +83,10 @@ def export(source: Path, output: Path):
         z = zmin + (np.arange(nz) + 0.5) * dz
         time_code = float(named(f["real scalars"])["time"])
         params = named(f["real runtime parameters"])
-    assert all(np.isfinite(v).all() for v in state.values())
-    assert state["rho"].min() > 0 and state["pressure"].min() > 0
+    if not all(np.isfinite(v).all() for v in state.values()):
+        raise ValueError("Non-finite values in exported FLASH state")
+    if state["rho"].min() <= 0 or state["pressure"].min() <= 0:
+        raise ValueError("FLASH density and pressure must be positive")
     ay, residual = potential(state["bx"], state["bz"], dx, dz)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists() or output.with_suffix(".json").exists():

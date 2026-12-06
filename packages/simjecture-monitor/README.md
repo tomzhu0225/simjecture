@@ -85,3 +85,9 @@ tokenizer when training starts.
 `simjecture-attention-evaluate` evaluates a decision model on a labeled
 scientific-state dataset and reports predictions, model identities, route
 accuracy, and structural citation validity.
+
+## Specifications
+
+- [Scientific attention interface 0.1 draft](specs/scientific-attention-0.1-draft/README.md)
+- [Scientific attention interface 0.2 draft](specs/scientific-attention-0.2-draft/README.md)
+- [Constrained decoding profile (0.2 draft)](specs/scientific-attention-0.2-draft/DECODING.md)

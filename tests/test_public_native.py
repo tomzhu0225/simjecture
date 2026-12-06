@@ -71,7 +71,7 @@ def test_invalid_reduced_diagnostics_never_form_evidence(tmp_path, rows):
 
 
 def test_flash_diagnostics_use_snapshot_time_and_application_output_prefix(tmp_path, monkeypatch):
-    import h5py
+    h5py = pytest.importorskip("h5py")
     import numpy as np
 
     from conjecture_solver.public.native import analyze_flash

@@ -6,6 +6,7 @@ on:
     paths:
       - docs/**
       - demos/**
+      - research/campaigns/frc-48h-20261014/**
       - src/conjecture_solver/web/static/brand/**
       - scripts/check_docs_links.py
       - pyproject.toml

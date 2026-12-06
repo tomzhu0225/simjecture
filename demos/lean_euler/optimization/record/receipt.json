@@ -29,11 +29,11 @@
     "pid": 548582,
     "starttime": "4442199",
     "argv": [
-      "/home/tomzhu0225/src/simjecture/.venv/bin/python",
+      ".venv/bin/python",
       "-m",
       "conjecture_solver.research_service",
       "--root",
-      "/home/tomzhu0225/src/simjecture/artifacts/lean-euler/20261101/optimization-stage1/study",
+      "artifacts/lean-euler/20261101/optimization-stage1/study",
       "--execute",
       "exp_4b9d125fa0b3a21c08575f21"
     ],

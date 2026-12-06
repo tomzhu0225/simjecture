@@ -3,7 +3,9 @@
 import hashlib
 import importlib.util
 import json
+import platform
 import shutil
+import sys
 import types
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -71,20 +73,24 @@ def test_real_run_command_normal_stage(tmp_path, monkeypatch, stage):
         return types.SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(q.subprocess, "run", fake)
-    q.run_command("pw.x", f"&CONTROL calculation='{stage}' /\n", tmp_path / "run", 2, [])
+    receipts = []
+    q.run_command("pw.x", f"&CONTROL calculation='{stage}' /\n", tmp_path / "run", 2, receipts)
+    assert len(receipts) == 1
+    assert Path(receipts[0]["command"][0]).name == "pw.x"
+    assert receipts[0]["returncode"] == 0
 
 
 @pytest.mark.parametrize(
-    "smoke,status,flag",
+    "smoke,status",
     [
-        (False, "3", False),
-        (False, "0", False),
-        (True, "255", False),
-        (True, "0", False),
-        (True, "2", False),
+        (False, "3"),
+        (False, "0"),
+        (True, "255"),
+        (True, "0"),
+        (True, "2"),
     ],
 )
-def test_original_failure_repro_is_blocked(tmp_path, monkeypatch, smoke, status, flag):
+def test_original_failure_repro_is_blocked(tmp_path, monkeypatch, smoke, status):
     cfg = q.load_case(record("qe_dft_reference") / "effective_case.json")
     cfg["convergence_acceptance"] = {}
     pseudo = tmp_path / "pseudo"
@@ -250,6 +256,10 @@ def test_nonfinite_solver_result_retains_failed_summary(tmp_path, monkeypatch, f
     assert summary["physical_acceptance"] == "failed_or_unassessed"
 
 
+@pytest.mark.skipif(
+    sys.platform != "linux" or platform.machine() != "x86_64",
+    reason="QE deployment shell wrapper requires Linux x86_64",
+)
 def test_missing_uv_is_reported_before_runtime_directory_changes(tmp_path):
     import subprocess
 
@@ -265,7 +275,7 @@ def test_missing_uv_is_reported_before_runtime_directory_changes(tmp_path):
             "--project-root", str(project), "--runtime-base", str(runtime),
             "--uv", str(tmp_path / "missing-uv"),
         ],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, check=False, timeout=20,
     )
     assert result.returncode == 2
     assert "Missing uv" in result.stderr and "--uv" in result.stderr

@@ -2,7 +2,7 @@
   "scope": "Synthetic development examples; actual tokenizer counts only. No policy accuracy, latency or false-alert improvement measured.",
   "framing": "Existing pinned checkpoint chat template and route-only decision slot. Grounded output prompting needs separate validation.",
   "identity": {
-    "tokenizer": "/home/tomzhu0225/src/simjecture-monitor-coprocessor/artifacts/models/Decision-verified",
+    "tokenizer": "internlm/Intern-Decision-4B@38c9dafbbef52dd04bae943c0c6ac918419adfd5",
     "tokenizer_sha256": "94a639c4b33b192cc5a22cd3d7f0aaf6d97efa9577957a0382b55292ca4f0f00",
     "template_sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
     "system_sha256": "e7dd9b1d7b770f37ff000d564c3115a1569dffec2f0263936aee13c55503e6af",

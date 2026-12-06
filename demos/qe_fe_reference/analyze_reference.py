@@ -55,6 +55,8 @@ starts = [r for r in controls if "starting_magnetization" in r["settings"]]
 
 def moment_delta(row):
     value = row["magnetization"]["mean_total_muB_per_atom"]
+    if mean is None or value is None:
+        return None
     return abs(abs(value) - abs(mean))
 
 
@@ -68,31 +70,38 @@ states = cfg["projection_states"]
 dos = np.loadtxt(root / "dos/dos.dat")
 fermi = summary["energy_reference"]["value_ev"]
 dos_at_fermi = [float(np.interp(fermi, dos[:, 0], dos[:, i])) for i in (1, 2)]
-spin_data = np.load(root / "verified_projections.npz")
+with np.load(root / "verified_projections.npz") as spin_data:
+    spin_labels = spin_data["spin_labels"].tolist()
+    spin_band_slices = spin_data["band_slices"].tolist()
+    path_k_points = int(spin_data["k"].shape[0])
 branch_checks = []
 for row in starts:
     initial = next(iter(row["settings"]["starting_magnetization"].values()))
     final = row["magnetization"]["mean_total_muB_per_atom"]
+    delta = moment_delta(row)
     branch_checks.append(
         {
             "initial_polarization": initial,
             "final_mean_total_muB_per_atom": final,
             "delta_mev_per_atom": row["delta_mev_per_atom"],
-            "absolute_moment_difference_muB_per_atom": moment_delta(row),
+            "absolute_moment_difference_muB_per_atom": delta,
             "same_or_spin_reversed_branch": bool(
-                moment_delta(row) <= 0.05
+                delta is not None
+                and final is not None
+                and delta <= 0.05
                 and abs(row["delta_mev_per_atom"]) <= 3
                 and np.sign(initial) == np.sign(final)
             ),
         }
     )
+cutoff_moment_delta = None if cutoff is None else moment_delta(cutoff)
+kgrid_moment_delta = None if kgrid is None else moment_delta(kgrid)
 checks = {
     "workflow_passed": qualification["status"] == "qualified",
     "one_atom_bcc_reference": len(structure["atoms"]) == 1,
     "broad_PBE_lattice_range": 2.7 <= a <= 3.0,
     "broad_FM_moment_range": mean is not None and 1.8 <= mean <= 2.6,
-    "two_spin_outputs": summary["spin_components"] == 2
-    and spin_data["spin_labels"].tolist() == ["up", "down"],
+    "two_spin_outputs": summary["spin_components"] == 2 and spin_labels == ["up", "down"],
     "no_insulator_gap_gate": summary["path_gap_ev"] is None,
     "finite_spectral_weight_at_scf_fermi": all(np.isfinite(dos_at_fermi))
     and sum(dos_at_fermi) > 1e-4,
@@ -100,12 +109,12 @@ checks = {
     and all(mapping.get(x) == 2 for x in states),
     "higher_cutoff_2mev_per_atom": cutoff is not None and abs(cutoff["delta_mev_per_atom"]) <= 2,
     "denser_k_3mev_per_atom": kgrid is not None and abs(kgrid["delta_mev_per_atom"]) <= 3,
-    "cutoff_and_k_moment_stability_005muB": cutoff is not None
-    and kgrid is not None
-    and moment_delta(cutoff) <= 0.05
-    and moment_delta(kgrid) <= 0.05,
+    "cutoff_and_k_moment_stability_005muB": cutoff_moment_delta is not None
+    and kgrid_moment_delta is not None
+    and cutoff_moment_delta <= 0.05
+    and kgrid_moment_delta <= 0.05,
     "smaller_width_moment_stability_005muB": bool(widths)
-    and all(moment_delta(row) <= 0.05 for row in widths),
+    and all((d := moment_delta(row)) is not None and d <= 0.05 for row in widths),
     "multiple_starting_polarizations_checked": len(starts) >= 3
     and all(row["same_or_spin_reversed_branch"] for row in branch_checks),
 }
@@ -117,15 +126,15 @@ report = {
         "magnetization": mag,
         "final_scf_fermi_energy_ev": fermi,
         "spin_DOS_at_scf_fermi_states_per_ev_cell": dos_at_fermi,
-        "spin_band_slices": spin_data["band_slices"].tolist(),
-        "path_k_points": int(spin_data["k"].shape[0]),
+        "spin_band_slices": spin_band_slices,
+        "path_k_points": path_k_points,
         "selected_projector_l": {str(x): mapping.get(x) for x in states},
     },
     "reference_context": {
         "PBE_FLAPW_lattice_angstrom": 2.83,
         "PBE_FLAPW_mean_moment_muB_per_atom": 2.22,
         "delta_lattice_angstrom": a - 2.83,
-        "delta_mean_total_moment_muB_per_atom": mean - 2.22,
+        "delta_mean_total_moment_muB_per_atom": None if mean is None else mean - 2.22,
         "source": "https://arxiv.org/pdf/1005.0297 (Rahman et al., PRB81,184423,2010)",
         "comparability": (
             "Different all-electron/PP method, grids and smearing; "
@@ -153,6 +162,6 @@ report = {
         "No SOC/noncollinear or autonomous LLM/API validation is implied.",
     ],
 }
-output.write_text(json.dumps(report, indent=2) + "\n")
-print(json.dumps(report, indent=2))
+output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+print(json.dumps(report, indent=2, allow_nan=False))
 raise SystemExit(0 if all(checks.values()) else 1)

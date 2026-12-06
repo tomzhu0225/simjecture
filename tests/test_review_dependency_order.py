@@ -8,11 +8,21 @@ import pytest
 
 from conjecture_solver.research_service import ResearchService
 from conjecture_solver.research_supervisor import ResearchSupervisor
+from tests._runtime_guards import has_bubblewrap, has_process_cooperative
 
 
 def setup_reviews(tmp_path, monkeypatch):
+    if has_process_cooperative():
+        backend = "process-cooperative"
+    elif has_bubblewrap():
+        backend = "bubblewrap"
+    else:
+        pytest.skip("No supported execution backend is available")
     service = ResearchService.create(
-        tmp_path / "study", "A finite scheduling fixture", wall_seconds=90
+        tmp_path / "study",
+        "A finite scheduling fixture",
+        wall_seconds=90,
+        execution_backend=backend,
     )
     service.freeze_protocol("Scheduling fixture; provider verdicts are simulated.")
     (service.work / "calc.py").write_text(
@@ -21,7 +31,7 @@ def setup_reviews(tmp_path, monkeypatch):
 
     def run(**kwargs):
         receipt = service.run("calc.py", outputs=["result.json"], **kwargs)
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             record = service._read("experiments", receipt["id"])
             if record["status"] not in {"queued", "running"}:

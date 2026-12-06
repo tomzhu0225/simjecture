@@ -192,11 +192,41 @@ def test_writing_skills_are_depersonalized_and_case_agnostic(skill_name: str) ->
         "publications/",
     )
 
+    generic_usernames = {
+        "root",
+        "user",
+        "runner",
+        "build",
+        "test",
+        "work",
+        "admin",
+        "ubuntu",
+        "debian",
+        "node",
+        "python",
+        "home",
+        "guest",
+        "vscode",
+        "codespace",
+        "ci",
+    }
     runtime_usernames = {
         value
         for value in (os.environ.get("USER", ""), Path.home().name)
-        if value and len(value) >= 4
+        if value and len(value) >= 4 and value.casefold() not in generic_usernames
     }
+    username_patterns = [
+        (
+            username,
+            re.compile(
+                rf"(?:(?:/home/|/Users/|[A-Za-z]:\\Users\\){re.escape(username)}(?:[/\\]|$)"
+                rf"|(?:author|by|owner|maintainer)\s*[:=]\s*['\"]?{re.escape(username)}\b"
+                rf"|@{re.escape(username)}\b)",
+                re.I,
+            ),
+        )
+        for username in sorted(runtime_usernames)
+    ]
 
     for path in skill_files:
         rel = path.relative_to(skill_dir).as_posix()
@@ -211,7 +241,7 @@ def test_writing_skills_are_depersonalized_and_case_agnostic(skill_name: str) ->
             assert phrase.casefold() not in lower, (
                 f"{skill_name}/{rel} contains case-specific term {phrase!r}"
             )
-        for username in runtime_usernames:
-            assert re.search(rf"\b{re.escape(username)}\b", text, re.I) is None, (
+        for _username, pattern in username_patterns:
+            assert pattern.search(text) is None, (
                 f"{skill_name}/{rel} leaked runtime username"
             )

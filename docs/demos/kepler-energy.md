@@ -66,8 +66,11 @@ four cases over twenty orbital periods.
 
 The [source record](https://github.com/tomzhu0225/simjecture/tree/main/demos/kepler_energy)
 contains the operator's hypothesis and instructions, six experiment receipts,
-original numerical code and arrays, both commitments, both reviews and the
-generated study ledger. No API key is needed to inspect it.
+original solver code and JSON numerical summaries, both commitments, both
+reviews and the generated study ledger. Heavy binary trajectory arrays
+(`trajectories.npz`) and per-workspace `errors.png` plots are omitted from the
+compact Git record; their SHA-256 hashes remain in `record/manifest.json` and
+`reproduce.py` regenerates them offline. No API key is needed to inspect it.
 
 From a repository checkout, verify the retained hashes, numerical measurements
 and review/commitment relationships:

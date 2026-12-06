@@ -6,12 +6,12 @@ The narration speaks in the project voice (“we / 我们”). The voices are st
 
 ## Primary evidence
 
-- [Measured sweep report](https://github.com/tomzhu0225/simjecture/blob/feature/benchmark-leaderboard/docs/testing/owned-llm-benchmark-20261001.md)
-- [Sanitized original host grades](https://github.com/tomzhu0225/simjecture/blob/feature/benchmark-leaderboard/src/conjecture_solver/llm_bench/results/owned-2026-10-01.json)
-- [Separate valuation ledger](https://github.com/tomzhu0225/simjecture/blob/feature/benchmark-leaderboard/src/conjecture_solver/llm_bench/results/owned-2026-10-01-valuation.json)
-- [Current publication definitions](https://github.com/tomzhu0225/simjecture/blob/feature/benchmark-leaderboard/src/conjecture_solver/llm_bench/official.py)
-- [Benchmark protocol and chart guide](https://github.com/tomzhu0225/simjecture/blob/feature/benchmark-leaderboard/docs/how-to/llm-bench.md)
-- [Dated price table and vendor source links](https://github.com/tomzhu0225/simjecture/blob/feature/benchmark-leaderboard/src/conjecture_solver/llm_bench/leaderboard.py)
+- [Measured sweep report](https://github.com/tomzhu0225/simjecture/blob/main/docs/testing/owned-llm-benchmark-20261001.md)
+- [Sanitized original host grades](https://github.com/tomzhu0225/simjecture/blob/main/src/conjecture_solver/llm_bench/results/owned-2026-10-01.json)
+- [Separate valuation ledger](https://github.com/tomzhu0225/simjecture/blob/main/src/conjecture_solver/llm_bench/results/owned-2026-10-01-valuation.json)
+- [Current publication definitions](https://github.com/tomzhu0225/simjecture/blob/main/src/conjecture_solver/llm_bench/official.py)
+- [Benchmark protocol and chart guide](https://github.com/tomzhu0225/simjecture/blob/main/docs/how-to/llm-bench.md)
+- [Dated price table and vendor source links](https://github.com/tomzhu0225/simjecture/blob/main/src/conjecture_solver/llm_bench/leaderboard.py)
 
 No new paid inference was performed to create these videos. The visuals read the exported dashboard and do not change the host grades. Narration uses measured configuration names; the `deepseek-flash` API identifier is not asserted to prove a particular provider revision.
 

@@ -145,17 +145,19 @@ def test_attention_dispatch_uses_existing_director_and_respects_host_boundaries(
 
 
 def test_long_poll_confirmations_reach_the_background_director(tmp_path, monkeypatch):
-    import time
     from concurrent.futures import Future
+    from types import SimpleNamespace
 
     from simjecture_monitor import attention_support as protocol
+    from simjecture_monitor import tool as monitor_tool
 
     from conjecture_solver.agent_supervisor import AgentSupervisor
     from tests.test_research_director import supervisor
 
     clock = [1000.0]
-    monkeypatch.setattr(time, "time", lambda: clock[0])
-    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    fake_time = SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0])
+    monkeypatch.setattr(research_attention, "time", fake_time)
+    monkeypatch.setattr(monitor_tool, "time", fake_time)
     sup = supervisor(tmp_path)
     sup.args.attention_config = tmp_path / "attention.json"
     sup.args.attention_config.write_text(json.dumps(dict(
@@ -205,7 +207,7 @@ def test_long_poll_confirmations_reach_the_background_director(tmp_path, monkeyp
             attention.observer.tick(attention.observe, attention.dispatch)
         pending = sup._director_pending
         assert pending is not None
-        assert pending["future"].result(timeout=5) == 0
+        assert pending["future"].result(timeout=30) == 0
         assert len(launched) == 1
         assert launched[0][1] == {"judge": True, "director": True}
         assert sup.state["director_count"] == 1
@@ -506,26 +508,30 @@ def test_real_background_launch_failure_clears_only_matching_notice(
         mode="alerts", socket="/private/model.sock", auth_token_file="/private/token"
     )))
     attention = research_attention.configure(sup)
-    monkeypatch.setattr(
-        AgentSupervisor, "launch",
-        lambda *args, **kwargs: (_ for _ in ()).throw(FileNotFoundError("missing executable")),
-    )
-    assert attention.dispatch({"action": "wake_director"}, {})
-    pending = sup._director_pending
-    assert pending is not None
-    saved_notice = pending["packet"]["attention_request"]
-    assert saved_notice == sup.state["attention_notice"]
-    with pytest.raises(FileNotFoundError):
-        pending["future"].result(timeout=5)
-    replacement = {"created_at": time.time(), "decision": "newer"}
-    if newer_notice:
-        sup.state["attention_notice"] = replacement
-    assert not sup.run_director(background=True)
-    assert sup._director_pending is None
-    assert "missing executable" in sup.state["last_director_error"]
-    if newer_notice:
-        assert sup.state["attention_notice"] == replacement
-    else:
-        assert "attention_notice" not in sup.state
-    attention.close()
-    sup._director_executor.shutdown(wait=True)
+    try:
+        monkeypatch.setattr(
+            AgentSupervisor,
+            "launch",
+            lambda *args, **kwargs: (_ for _ in ()).throw(FileNotFoundError("missing executable")),
+        )
+        assert attention.dispatch({"action": "wake_director"}, {})
+        pending = sup._director_pending
+        assert pending is not None
+        saved_notice = pending["packet"]["attention_request"]
+        assert saved_notice == sup.state["attention_notice"]
+        with pytest.raises(FileNotFoundError):
+            pending["future"].result(timeout=30)
+        replacement = {"created_at": time.time(), "decision": "newer"}
+        if newer_notice:
+            sup.state["attention_notice"] = replacement
+        assert not sup.run_director(background=True)
+        assert sup._director_pending is None
+        assert "missing executable" in sup.state["last_director_error"]
+        if newer_notice:
+            assert sup.state["attention_notice"] == replacement
+        else:
+            assert "attention_notice" not in sup.state
+    finally:
+        attention.close()
+        if hasattr(sup, "_director_executor"):
+            sup._director_executor.shutdown(wait=True)

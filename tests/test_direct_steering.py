@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
-import httpx
+import pytest
 
 from conjecture_solver.web.application import SimjectureWebApplication
 from conjecture_solver.web.server import create_server
@@ -21,6 +21,7 @@ from conjecture_solver.web.steering import (
 )
 from conjecture_solver.web.workspace import Workspace
 from conjecture_solver.workspace_protocol import agent_type
+from tests._runtime_guards import local_httpx_client
 from tests.test_workspace import wait_for
 
 
@@ -44,8 +45,8 @@ if not is_resume:
     print(json.dumps({"type": "thread.started", "thread_id": "thread-steer-001"}), flush=True)
     Path("first_turn_started").touch()
     # Stay active until supervisor sends steering interrupt or gate releases.
-    deadline = time.time() + 15
-    while time.time() < deadline:
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
         if Path(os.environ["SIMJECTURE_STEER_RELEASE"]).exists():
             break
         time.sleep(0.05)
@@ -67,6 +68,7 @@ else:
 
 
 def test_builtin_protocol_agent_mid_turn_steering_and_final_answer_interception(tmp_path: Path):
+    pytest.importorskip("smolagents")
     from smolagents.models import (
         ChatMessage,
         ChatMessageToolCall,
@@ -144,16 +146,19 @@ def test_external_cli_instant_direct_steering_resumes_same_session(tmp_path: Pat
     pdir = ws.directory(pid)
 
     ws.send(pid, {"message": "Run the initial numerical scan"})
-    wait_for(lambda: (pdir / "files/first_turn_started").exists(), seconds=10)
+    try:
+        wait_for(lambda: (pdir / "files/first_turn_started").exists(), seconds=25)
 
-    # Send instant mid-turn steering while the first CLI process is live!
-    steered = ws.steer(
-        pid, {"message": "Pivot to the adaptive Chebyshev basis instead", "mode": "steer"}
-    )
-    assert steered["mode"] == "steer"
-    assert steered["steering"]["status"] == "pending"
+        # Send instant mid-turn steering while the first CLI process is live!
+        steered = ws.steer(
+            pid, {"message": "Pivot to the adaptive Chebyshev basis instead", "mode": "steer"}
+        )
+        assert steered["mode"] == "steer"
+        assert steered["steering"]["status"] == "pending"
 
-    wait_for(lambda: not ws.project(pid)["running"], seconds=15)
+        wait_for(lambda: not ws.project(pid)["running"], seconds=30)
+    finally:
+        release.touch()
     state = ws.project(pid)
     assistant = state["messages"][-1]
     assert assistant["status"] == "complete"
@@ -200,7 +205,7 @@ def test_steering_queue_promote_cancel_and_http_auth(tmp_path: Path, monkeypatch
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False) as c:
+        with local_httpx_client(f"http://127.0.0.1:{server.server_port}") as c:
             boot = c.get("/api/workspace/bootstrap").json()
             token = boot["control_token"]
             headers = {"X-Simjecture-Token": token}

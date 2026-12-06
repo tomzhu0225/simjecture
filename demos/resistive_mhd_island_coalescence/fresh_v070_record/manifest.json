@@ -87,9 +87,24 @@
   "post_run_review": null,
   "scope": "Original numerical receipts, sources, methods, claim/report reviews and compact artifacts. Bulk solver states, licensed solver implementations and private provider streams are excluded. Integrity verification is not numerical replay or scientific endorsement.",
   "omitted_declared_files": {
+    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/calculation.py": {
+      "sha256": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
+      "bytes": 6787,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/fields.tar.gz": {
       "sha256": "23215b2ff65750d33ae688d6f5f3207d7628d1a51b124234cf13ff6ea169d290",
       "bytes": 339961353,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/native/flash.par": {
+      "sha256": "3b1b47ea90d9c879bf350ab3c3ee8481336a1d0d61d9ac3ff69307fd6a712847",
+      "bytes": 1782,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/native/flash_run.dat": {
@@ -97,14 +112,59 @@
       "bytes": 1550531,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/native/flash_run.log": {
+      "sha256": "76eb18bb0f53b26b4777cbebc789b1cb053bd20c291efd7e970d6fded9cca21e",
+      "bytes": 593788,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/native/stdout.txt": {
+      "sha256": "a2f9768b3ebdfc9d3b32e9f7c43b5e58075b9d8acebc057a919da2c019b1cb2f",
+      "bytes": 622628,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/result.json": {
+      "sha256": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
+      "bytes": 275306,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_2f42b96d98fb476429596b6c/workspace/assets/literature_basis.md": {
+      "sha256": "b3837a433a90125145174939e149ac059e3af5982ccc567ad7ba7e491bc886a9",
+      "bytes": 2329,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_2f42b96d98fb476429596b6c/workspace/assets/operator_validation.json": {
+      "sha256": "08ac3d4b43a6cafdabbf6f078c3fb3dfce542082a10f08852de267e5d70f537d",
+      "bytes": 1665,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_2f42b96d98fb476429596b6c/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/.simjecture-flash-guided-output": {
       "sha256": "67d1f5ea486320558047f5cff49a53b2b0f1eaca0f699ba9abc1c1f60bcedc67",
       "bytes": 49,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/flash.par": {
+      "sha256": "d85dd7177a73bf7184934b2ff33e5b2b5e615a69b0bcc550ed0d7f24d9eceac1",
+      "bytes": 1779,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/flash_run.dat": {
       "sha256": "ee3297f2204fbcaf25c439dcacfa499de70d08f0b240cbad7b66c088930b05a4",
       "bytes": 357436,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/flash_run.log": {
+      "sha256": "c95a77747b029fa42ef81655c247ad896f4cd4945a5cb23a9b84a9c1688391b5",
+      "bytes": 151493,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/flash_run_forced_hdf5_plt_cnt_0000": {
@@ -242,14 +302,49 @@
       "bytes": 580876,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/launcher_stderr.txt": {
+      "sha256": "b02b461e24dcd2e6b070047f42137aa8a806941ce4796a6bb96cf4a506dd057d",
+      "bytes": 504,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/launcher_stdout.txt": {
+      "sha256": "947da9e5911d7aa6a603d90c3b2cc30bd15302f8c986a310e706965f09a70301",
+      "bytes": 142272,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/validation.json": {
+      "sha256": "f64f382c707c3193cc44f66b3e74f1b1ee1a456f7c426763d8964fdfdf6ed84f",
+      "bytes": 9563,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_349433d01686c1d23c0186c8/workspace/calculation.py": {
+      "sha256": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
+      "bytes": 6373,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_349433d01686c1d23c0186c8/workspace/fields.tar.gz": {
       "sha256": "8bc6196dd2effe999de347e8f7b4afa7cbf68b5c4b8ed80f73bf33c596a396a5",
       "bytes": 35309730,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_349433d01686c1d23c0186c8/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_349433d01686c1d23c0186c8/workspace/native/flash.par": {
+      "sha256": "45ae9d1be88c2c0f202b6f331c1f9e9f30c66aa0a0037119e510bbc92dabfd9c",
+      "bytes": 1779,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_349433d01686c1d23c0186c8/workspace/native/flash_run.dat": {
       "sha256": "a9327f52173f741e0e0e457de16ff7b2a29c51bb2fd7dd6c164b9b91e93ee220",
       "bytes": 859631,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_349433d01686c1d23c0186c8/workspace/native/flash_run.log": {
+      "sha256": "a4d5e38fe937623be1d9f532a4697894959a4a1a530300d4c78e334fa6bb1443",
+      "bytes": 336888,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_349433d01686c1d23c0186c8/workspace/native/flash_run_forced_hdf5_plt_cnt_0000": {
@@ -872,9 +967,34 @@
       "bytes": 580876,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_349433d01686c1d23c0186c8/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_349433d01686c1d23c0186c8/workspace/native/stdout.txt": {
+      "sha256": "8292fa0c42b2c2cdfa941be6b3547147e188671b2eeb8d8e88a4af1e68725438",
+      "bytes": 344308,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_349433d01686c1d23c0186c8/workspace/result.json": {
+      "sha256": "ab2f0e5d71d3bd2b8f3d476537410b0d6e94a475e79958f84a5d972766277a9d",
+      "bytes": 118548,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_40aac93038caa57671014925/workspace/calculation.py": {
+      "sha256": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
+      "bytes": 10102,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_40aac93038caa57671014925/workspace/fields.tar.gz": {
       "sha256": "1940583a65f83fa78de078598222d9c049e4d6bd6f0dc5b97ae690a823e8b2f2",
       "bytes": 23417078,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_40aac93038caa57671014925/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_40aac93038caa57671014925/workspace/magnetic_series.h5": {
@@ -882,9 +1002,44 @@
       "bytes": 155221910,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_40aac93038caa57671014925/workspace/native/flash.par": {
+      "sha256": "5563687c942645e9e77b1d182b211a27f41564cbc1ce9d9575b3421d3d97471c",
+      "bytes": 1797,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_40aac93038caa57671014925/workspace/native/flash_run.dat": {
       "sha256": "30629a65e6348c88b41ef081f6853d2aadc8edcadae803b0ef9b538d835c160f",
       "bytes": 1026951,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_40aac93038caa57671014925/workspace/native/flash_run.log": {
+      "sha256": "29ee4f4f945b6b9162f1bdb2b07ffcce276639b7b77ded54ce4f000ac6a3ec71",
+      "bytes": 420486,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_40aac93038caa57671014925/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_40aac93038caa57671014925/workspace/native/stdout.txt": {
+      "sha256": "4ce4df71e1030e9e24bef27830a171c07155c8d070adc8af15ede99c30d1653a",
+      "bytes": 415972,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_40aac93038caa57671014925/workspace/null_diagnostic.py": {
+      "sha256": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
+      "bytes": 1112,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_40aac93038caa57671014925/workspace/result.json": {
+      "sha256": "536f8244692049b02d4941a695bb8d34596df2689c7f8727a65e6d2c6837987f",
+      "bytes": 435253,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/calculation.py": {
+      "sha256": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
+      "bytes": 6373,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/fields.tar.gz": {
@@ -892,9 +1047,24 @@
       "bytes": 35400475,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/native/flash.par": {
+      "sha256": "81552e21eacd2a64682dae8d8dfcd9ea0ac50d158e4c3f512d2783b24052f6ec",
+      "bytes": 1796,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/native/flash_run.dat": {
       "sha256": "a748acc07eccea5b82590fdac42f76949b976b4aaaeb837a3363ce5f9a744621",
       "bytes": 897936,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/native/flash_run.log": {
+      "sha256": "8454fdf7bc39c18104c0ad17361215dd02316640534e33fc2efcdf72fbde2bc7",
+      "bytes": 348950,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/native/flash_run_forced_hdf5_plt_cnt_0000": {
@@ -1517,9 +1687,39 @@
       "bytes": 580876,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/native/stdout.txt": {
+      "sha256": "0cddfbcc4c7f52e10357218bf1caad032c5ee3b25fb3c02ea8b894a3838a7f3b",
+      "bytes": 359304,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/result.json": {
+      "sha256": "3f32fdb6c7aed5b4cf550d72d5eb9449396615fc1be9124866c2a01b0487f251",
+      "bytes": 118563,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/calculation.py": {
+      "sha256": "c3f362653d863059093b187b43df0091e592f043831a37e58c850d766d48de53",
+      "bytes": 7006,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/fields.tar.gz": {
       "sha256": "21d965bb3b784b8c3bf0f04c108a9e3c2b937415c07e125eb7ced6a65d77d17f",
       "bytes": 783902893,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/native/flash.par": {
+      "sha256": "4a3901dd384e7b9ce00812b2c8e5ed4e6e2d890239ce9fd189c919fedb49f9b1",
+      "bytes": 1782,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/native/flash_run.dat": {
@@ -1527,9 +1727,54 @@
       "bytes": 1170066,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/native/flash_run.log": {
+      "sha256": "95293c03eb56ac51322097b5da14d63d04382b6b69a563d5c03c9ed1fc1b4bd9",
+      "bytes": 473982,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/native/stdout.txt": {
+      "sha256": "554db286a9d626775da1a29f014141154a8b4baed8abfff3975489f3040e9bfa",
+      "bytes": 473680,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/result.json": {
+      "sha256": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
+      "bytes": 275613,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_5705eedd35d71964238c0e87/workspace/bracket_check.py": {
+      "sha256": "deb1b61eaef73c972f1173ebbbb579a9da507bc8b566c527c01a6edb03312ea4",
+      "bytes": 907,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_5705eedd35d71964238c0e87/workspace/bracket_result.json": {
+      "sha256": "f07263bc3d68860293d1ab781cf091defab19fca90a45e2470fcf14fceea153b",
+      "bytes": 2530,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_5705eedd35d71964238c0e87/workspace/null_diagnostic.py": {
+      "sha256": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
+      "bytes": 1112,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_5705eedd35d71964238c0e87/workspace/upper_bracket.h5": {
       "sha256": "16066e91f7af31100dae0a8db84585f6b8b42bc60b6290d526d97a1fefe2ca54",
       "bytes": 2153740,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_5705eedd35d71964238c0e87/workspace/upper_bracket_identity.json": {
+      "sha256": "f01be5761f7f25b250d23ead12dca05a80c7dc5ea18aa2ca7fcf5e56203817fc",
+      "bytes": 575,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_58adb12d461c94104daeff23/workspace/calculation.py": {
+      "sha256": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
+      "bytes": 10102,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_58adb12d461c94104daeff23/workspace/fields.tar.gz": {
@@ -1537,9 +1782,19 @@
       "bytes": 42268020,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_58adb12d461c94104daeff23/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_58adb12d461c94104daeff23/workspace/magnetic_series.h5": {
       "sha256": "3f2e47bce6955fc2e1385b30819b356009e3e39bb637ba2a56634635a1b33061",
       "bytes": 221061998,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_58adb12d461c94104daeff23/workspace/native/flash.par": {
+      "sha256": "d87a39c3e0066b08160a0183c0f55f36bdacb501be82d33c246e91d44c36c7ba",
+      "bytes": 1782,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_58adb12d461c94104daeff23/workspace/native/flash_run.dat": {
@@ -1547,9 +1802,44 @@
       "bytes": 2219341,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_58adb12d461c94104daeff23/workspace/native/flash_run.log": {
+      "sha256": "aa3f2899b15453a6d945f7df0f23d9c34c88f2cf04bd22f5498572b15931a6f0",
+      "bytes": 781631,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_58adb12d461c94104daeff23/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_58adb12d461c94104daeff23/workspace/native/stdout.txt": {
+      "sha256": "f0a3e817e7d85ea46b8d254ed41adb100a9455e1ee4a899400e0ad484da42353",
+      "bytes": 879924,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_58adb12d461c94104daeff23/workspace/null_diagnostic.py": {
+      "sha256": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
+      "bytes": 1112,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_58adb12d461c94104daeff23/workspace/result.json": {
+      "sha256": "e9d84fcf16129c6f4019f134a867b1e3f6a5e54ff9213ede60d6e745f9f5ab85",
+      "bytes": 382200,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/calculation.py": {
+      "sha256": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
+      "bytes": 10102,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/fields.tar.gz": {
       "sha256": "134edd27072be3b1f5cf5f7791df5866f00df4c25f76d4806d2ea9d1ad8efcfa",
       "bytes": 23665880,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/magnetic_series.h5": {
@@ -1557,9 +1847,59 @@
       "bytes": 108244916,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/native/flash.par": {
+      "sha256": "24393df15bca4e5eca731f0876b444896f088f5da58cecb60e20a5d1b7b617b8",
+      "bytes": 1797,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/native/flash_run.dat": {
       "sha256": "60e35b4880b5e25301fea9964fdf7c35fb2f5ce81b7e06e318bdd20daf585327",
       "bytes": 1465461,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/native/flash_run.log": {
+      "sha256": "97087cb35efcd55a11a7455c0a3b14c1d7511d625f48e8b62f00f10f2d6cfd7d",
+      "bytes": 538619,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/native/stdout.txt": {
+      "sha256": "c16f453e15d64c9f4b2e9b9943361a6aaa4a8fc36f3a3a573f15ff9cf90cd8ea",
+      "bytes": 583668,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/null_diagnostic.py": {
+      "sha256": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
+      "bytes": 1112,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/result.json": {
+      "sha256": "939a9903c53219d9de5ba2cbd11589a09c9c16489d45537b2b484e2b4062ccaa",
+      "bytes": 334540,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_7eb023a1353c625c137e6b4e/workspace/amplitude_calibration.json": {
+      "sha256": "ef93ad24bdfd29236d4692290e08dc7946641141152c0f78451179ff18baa5a5",
+      "bytes": 1055,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_7eb023a1353c625c137e6b4e/workspace/amplitude_check.py": {
+      "sha256": "cfeee1cf2dfeda7aff30ee6dd2b6afd202a0398db70db7cb7aae3fdcb3f39540",
+      "bytes": 1739,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_7eb023a1353c625c137e6b4e/workspace/conditional_calibration.json": {
+      "sha256": "a46316deb8ddd56cb3312e5e5645cf81bfc2d62e4e9b15858ee9f88fef86539c",
+      "bytes": 5879,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/calculation.py": {
+      "sha256": "afd21ba54ad9e6bf3813fe86165719c9278ec90ccdde9a258271b6433591dd52",
+      "bytes": 6647,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/fields.tar.gz": {
@@ -1567,9 +1907,24 @@
       "bytes": 257451400,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/native/flash.par": {
+      "sha256": "95e20485e564006dd1949125f00acbd8ab627c5b3a7ba1244d00e7e06153416b",
+      "bytes": 1799,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/native/flash_run.dat": {
       "sha256": "506e3ff45e7f5d26a3534159af9ea9ae16ddcad4a9eede6ed35df8e054be6018",
       "bytes": 818976,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/native/flash_run.log": {
+      "sha256": "cafb8babfbc2d3b38de5e4329da0bed015409e1ed771b4918b177d679a7aa225",
+      "bytes": 391526,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/native/flash_run_forced_hdf5_plt_cnt_0000": {
@@ -3392,9 +3747,79 @@
       "bytes": 1236236,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/native/stdout.txt": {
+      "sha256": "d653fc43bf6f5418ec77c93f7e4b0a8f4ae29c7fe99a95b8e15778919f21c09c",
+      "bytes": 341832,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/result.json": {
+      "sha256": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
+      "bytes": 375573,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_8adee806b81f5d005af5e201/workspace/base384_1000.json": {
+      "sha256": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
+      "bytes": 275613,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_8adee806b81f5d005af5e201/workspace/base384_2000.json": {
+      "sha256": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
+      "bytes": 575517,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_8adee806b81f5d005af5e201/workspace/cadence_comparison.json": {
+      "sha256": "b14284705c775d687c02d47d86fe75ca2de6f1171b76debf338e920845265269",
+      "bytes": 1337,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_8adee806b81f5d005af5e201/workspace/final_qualification.json": {
+      "sha256": "87da50e1818b85589a03878c9eb7e1c85888ebcc49270a37f2eb7df4c0f4a2dc",
+      "bytes": 5066,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_8adee806b81f5d005af5e201/workspace/final_qualification.py": {
+      "sha256": "34e392beb918543706e92388e8db06e9ef2842f3e98966c0c113c99eedf5bc2c",
+      "bytes": 3713,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_8adee806b81f5d005af5e201/workspace/fine512.json": {
+      "sha256": "e9d84fcf16129c6f4019f134a867b1e3f6a5e54ff9213ede60d6e745f9f5ab85",
+      "bytes": 382200,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_8adee806b81f5d005af5e201/workspace/previous_spatial.json": {
+      "sha256": "4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534",
+      "bytes": 789906,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_8adee806b81f5d005af5e201/workspace/retention_pilot.json": {
+      "sha256": "259f0777ddcc8e8b2b046f210519a5f571dba1c3fe03074b31745b3195ba09e4",
+      "bytes": 401678,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9a9dff759f89368261125a4b/workspace/calculation.py": {
+      "sha256": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
+      "bytes": 6787,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_9a9dff759f89368261125a4b/workspace/fields.tar.gz": {
       "sha256": "a92f7134538f21ee697cf1299285ea05f314b9f24d343f0f2e665f1938ec58f4",
       "bytes": 471830963,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9a9dff759f89368261125a4b/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9a9dff759f89368261125a4b/workspace/native/flash.par": {
+      "sha256": "0fefb69783260c0997e2e4d00fa482f8bff82ccfdfd89952266c099b3f1223f5",
+      "bytes": 1799,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_9a9dff759f89368261125a4b/workspace/native/flash_run.dat": {
@@ -3402,9 +3827,44 @@
       "bytes": 2189496,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_9a9dff759f89368261125a4b/workspace/native/flash_run.log": {
+      "sha256": "0c06bd41ae5d40384550bd7ad97cb2efa4eadceb2ec605ee5952d399de907577",
+      "bytes": 823094,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9a9dff759f89368261125a4b/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9a9dff759f89368261125a4b/workspace/native/stdout.txt": {
+      "sha256": "31352365eb920f56c20e6815ad57efdf83c62d081bfb658e85edd9aaf98cafd0",
+      "bytes": 878376,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9a9dff759f89368261125a4b/workspace/result.json": {
+      "sha256": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
+      "bytes": 375667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/calculation.py": {
+      "sha256": "32b881192cc8680863f5d6ab4223e75349fa4b5e8fdfc1c6ae07b802e7d52b7c",
+      "bytes": 8596,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_9ed2782a9af6b2446c71285a/workspace/fields.tar.gz": {
       "sha256": "e39d947832230c936107393dd0707607691b78e3a796827a428866a82f777aec",
       "bytes": 1088598581,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/native/flash.par": {
+      "sha256": "4ca0a16e550b2c0ed6466631f7975fa4b614194f8d85509b71d3adb5165ea5ea",
+      "bytes": 1799,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_9ed2782a9af6b2446c71285a/workspace/native/flash_run.dat": {
@@ -3412,14 +3872,59 @@
       "bytes": 1658866,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/native/flash_run.log": {
+      "sha256": "1284179e4e79cf0e1ed14b86acdfceabd0abb10e77f665e6b8cbdd9f87ed0636",
+      "bytes": 656002,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/native/stdout.txt": {
+      "sha256": "a461552564ddf593543a7788565339949d1c82cecfdf832e092bf56328e2de5b",
+      "bytes": 670640,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/null_diagnostic.py": {
+      "sha256": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
+      "bytes": 1112,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/result.json": {
+      "sha256": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
+      "bytes": 575517,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/calculation.py": {
+      "sha256": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
+      "bytes": 6373,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/fields.tar.gz": {
       "sha256": "213040b83730597cfadc1f8958b812993e1bfa161faac11608a2bf8684b64274",
       "bytes": 35264104,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/native/flash.par": {
+      "sha256": "24f29e6601d2983ce89c8e5ed4cb210420112b26f26c3469facbb05b809d3588",
+      "bytes": 1795,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/native/flash_run.dat": {
       "sha256": "e64f004a47397f3412e963d7aa69421cfbc104aa07a3e5c67cab9fcec7f94206",
       "bytes": 828846,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/native/flash_run.log": {
+      "sha256": "f39d3a419590dc96173f5a08c34bc6268e4b8c131683fb644f232f1dac51117b",
+      "bytes": 327194,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/native/flash_run_forced_hdf5_plt_cnt_0000": {
@@ -4042,14 +4547,59 @@
       "bytes": 580876,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/native/stdout.txt": {
+      "sha256": "23f52673aa565a38450e74ef1f329c5315e41e4a15ad597341af4bfc6ac7b7a9",
+      "bytes": 332256,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/result.json": {
+      "sha256": "86788abfd261edaf32438c683d9e29e540bce2ac380cad281d7dc4e679fbf818",
+      "bytes": 118491,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_aaef37fed668e2be86673215/workspace/calculation.py": {
+      "sha256": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
+      "bytes": 6787,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_aaef37fed668e2be86673215/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/calculation.py": {
+      "sha256": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
+      "bytes": 6373,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/fields.tar.gz": {
       "sha256": "691ab04feaeb9bacd5e3e8c1af4bef84497207a226e533bbbf8e624c3b16a6ce",
       "bytes": 35393359,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/native/flash.par": {
+      "sha256": "ad6883bdf3d9d21975fc1fad8c34545a0a5eb30a197b194eac89e6f65bdc1797",
+      "bytes": 1796,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/native/flash_run.dat": {
       "sha256": "847fd5516bfb3c857ae932d0a22b831b0b886398438336055e4c6e4755dee292",
       "bytes": 893471,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/native/flash_run.log": {
+      "sha256": "e6f8ae19b51a1c9a6e6d14acd90c25a47843d6206d9ae6f719841e7156175e32",
+      "bytes": 347544,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/native/flash_run_forced_hdf5_plt_cnt_0000": {
@@ -4672,9 +5222,59 @@
       "bytes": 580876,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/native/stdout.txt": {
+      "sha256": "ea94a619cefa177b1e89b673ae3d13d38559376a74e7822ba04a50ffc9b5af56",
+      "bytes": 357556,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/result.json": {
+      "sha256": "1c901d77ac4d8da4ffced069aeebe18adb454b500a8fe8ab650c06d502ae5eb1",
+      "bytes": 118572,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/analysis_inputs.json": {
+      "sha256": "04f0ee2881c36976bc6e284e355e5e3a692a3bd86444a66a2b722b4cc8e2434d",
+      "bytes": 1046,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_1000_128_base.json": {
+      "sha256": "c8398e4825631cd1813c5392087494980cc3af7b346a116ff7161ac2d6d8596f",
+      "bytes": 118579,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_1000_192_base.json": {
+      "sha256": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
+      "bytes": 275481,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_1000_256.tar.gz": {
       "sha256": "534bab861b43b136863f6418d768aebb9277ae3d7a33c17468232c02259a93d6",
       "bytes": 338337201,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_1000_256_base.json": {
+      "sha256": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
+      "bytes": 275433,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_1000_256_cfl.json": {
+      "sha256": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
+      "bytes": 275306,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_2000_128_base.json": {
+      "sha256": "3f32fdb6c7aed5b4cf550d72d5eb9449396615fc1be9124866c2a01b0487f251",
+      "bytes": 118563,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_2000_192_base.json": {
+      "sha256": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
+      "bytes": 375573,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_2000_256.tar.gz": {
@@ -4682,9 +5282,39 @@
       "bytes": 469568664,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_2000_256_base.json": {
+      "sha256": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
+      "bytes": 375718,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_2000_256_cfl.json": {
+      "sha256": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
+      "bytes": 375667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/qualification.json": {
       "sha256": "b49f72c198bb229e74959773576190e552cd7bdc165ecf2f76708828af925b55",
       "bytes": 9515727,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/qualify.py": {
+      "sha256": "b8d89704dab1d0eb31295c2407f0ffd2e3b45eb05283ce4bd1811f02061cc2a0",
+      "bytes": 5274,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bcf499766e6d03faf83066d7/workspace/calculation.py": {
+      "sha256": "c3f362653d863059093b187b43df0091e592f043831a37e58c850d766d48de53",
+      "bytes": 7006,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_bcf499766e6d03faf83066d7/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/calculation.py": {
+      "sha256": "afd21ba54ad9e6bf3813fe86165719c9278ec90ccdde9a258271b6433591dd52",
+      "bytes": 6647,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/fields.tar.gz": {
@@ -4692,9 +5322,24 @@
       "bytes": 185478610,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/native/flash.par": {
+      "sha256": "c07281ac6732acc5cd097f9b9c4838dc21fa3e71ff48a6279e9554098778f78a",
+      "bytes": 1782,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/native/flash_run.dat": {
       "sha256": "f075dd9daca996704c0c84e1069c5623bf376bf4ce18307050bf92c023062945",
       "bytes": 583741,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/native/flash_run.log": {
+      "sha256": "f1a0499c8b9278e9f93c61211e4de9e4cbd1e4eb846d3dd6cdc8d991a1b5740a",
+      "bytes": 289352,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/native/flash_run_forced_hdf5_plt_cnt_0000": {
@@ -6017,9 +6662,34 @@
       "bytes": 1236236,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/native/stdout.txt": {
+      "sha256": "feafab304602c946460c1ac11c2e08a714992088c57972cebd48cac8b5901521",
+      "bytes": 244140,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/result.json": {
+      "sha256": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
+      "bytes": 275481,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/calculation.py": {
+      "sha256": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
+      "bytes": 10102,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/fields.tar.gz": {
       "sha256": "e71691b839a29dd3957e7423f43f23aa7804adf053873a84beea9b6423482e00",
       "bytes": 2383852,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/magnetic_series.h5": {
@@ -6027,9 +6697,39 @@
       "bytes": 13484030,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/native/flash.par": {
+      "sha256": "48c15e1348350d8cc88c20a498930e4e21656238c5b310681ada8ecdf4125972",
+      "bytes": 1782,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/native/flash_run.dat": {
       "sha256": "c1ccd4db2ac11b99edb493ebff7df0b2d1a5999994b058a16cdc28e3862c6914",
       "bytes": 388221,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/native/flash_run.log": {
+      "sha256": "6b7966fa3a328c9aff0582677f19927682d027b52cc5ee0cea5d2beadb5a8fc1",
+      "bytes": 227784,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/native/stdout.txt": {
+      "sha256": "3b84102e411f261de5e8e461010a2c11be3e05bf2dfb5dc3b245a6af72a02af7",
+      "bytes": 167596,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/null_diagnostic.py": {
+      "sha256": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
+      "bytes": 1112,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/result.json": {
+      "sha256": "259f0777ddcc8e8b2b046f210519a5f571dba1c3fe03074b31745b3195ba09e4",
+      "bytes": 401678,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/S1000_n384_magnetic.h5": {
@@ -6040,6 +6740,31 @@
     "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/S2000_n384_magnetic.h5": {
       "sha256": "1beadde2acf221fb84777b4150a35b5deaac9cf213a3e7fabdd2f91fe7334bc5",
       "bytes": 245418745,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/base256_1000.json": {
+      "sha256": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
+      "bytes": 275433,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/base256_2000.json": {
+      "sha256": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
+      "bytes": 375718,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/cfl_1000.json": {
+      "sha256": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
+      "bytes": 275306,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/cfl_2000.json": {
+      "sha256": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
+      "bytes": 375667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/null_diagnostic.py": {
+      "sha256": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
+      "bytes": 1112,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/raw_S1000_n192_i0.h5": {
@@ -6252,14 +6977,99 @@
       "bytes": 4775180,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/reduce_archive.py": {
+      "sha256": "68df90d157c8ef5a746fe64635d3504b713c57c82450223d2bda2aff3b41fa25",
+      "bytes": 2888,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S1000_n192.json": {
+      "sha256": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
+      "bytes": 275481,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S1000_n256.json": {
+      "sha256": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
+      "bytes": 275433,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S1000_n384.json": {
+      "sha256": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
+      "bytes": 275613,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S2000_n192.json": {
+      "sha256": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
+      "bytes": 375573,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S2000_n256.json": {
+      "sha256": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
+      "bytes": 375718,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S2000_n384.json": {
+      "sha256": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
+      "bytes": 575517,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_inputs.json": {
+      "sha256": "b367ef5046006d07a093772f94b800ac9edb3ed595342025723c78103723b867",
+      "bytes": 4198,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_qualification.json": {
+      "sha256": "4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534",
+      "bytes": 789906,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_qualification.py": {
+      "sha256": "d1631ad03fbf1d048c9148a991d8ee3e2a5fbd421ed4bc1266c80172b9e10471",
+      "bytes": 5533,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_d72d5627834d2ca1456a280c/workspace/calculation.py": {
+      "sha256": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
+      "bytes": 6787,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_d72d5627834d2ca1456a280c/workspace/fields.tar.gz": {
       "sha256": "2d731b1903527e15e69f076bd5c0c59bb8abbdc8b29c48ab6f14c1babd7c49fa",
       "bytes": 469568664,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_d72d5627834d2ca1456a280c/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_d72d5627834d2ca1456a280c/workspace/native/flash.par": {
+      "sha256": "cd171d4859bfaff53130f9f255dae23c1c3c99c47086660f307003cc7bcb8354",
+      "bytes": 1799,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_d72d5627834d2ca1456a280c/workspace/native/flash_run.dat": {
       "sha256": "8d3331d912610f792bb9a3e50dadfea6d8ab8b9465eb0c723293f0a30b3f34fc",
       "bytes": 1098626,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_d72d5627834d2ca1456a280c/workspace/native/flash_run.log": {
+      "sha256": "e24433bc8321b3654dbdf17f49df6ce5f60d659a7ba781679b3114ff6641524d",
+      "bytes": 479586,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_d72d5627834d2ca1456a280c/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_d72d5627834d2ca1456a280c/workspace/native/stdout.txt": {
+      "sha256": "93d1c745b76d57dbc8370e756c1d46c5c874e3c6272c77e92a44bf90e6977d51",
+      "bytes": 451312,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_d72d5627834d2ca1456a280c/workspace/result.json": {
+      "sha256": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
+      "bytes": 375718,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_ed30761478eaae5229acd789/workspace/S1000_n384_magnetic.h5": {
@@ -6270,6 +7080,26 @@
     "experiments/exp_ed30761478eaae5229acd789/workspace/S2000_n384_magnetic.h5": {
       "sha256": "1beadde2acf221fb84777b4150a35b5deaac9cf213a3e7fabdd2f91fe7334bc5",
       "bytes": 245418745,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ed30761478eaae5229acd789/workspace/calibrate_transient.py": {
+      "sha256": "6560d0693c614be0b2ebaed3e2199970041ea3c33314de3b9112acfe13178c1b",
+      "bytes": 3038,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ed30761478eaae5229acd789/workspace/conditional_calibration.json": {
+      "sha256": "a46316deb8ddd56cb3312e5e5645cf81bfc2d62e4e9b15858ee9f88fef86539c",
+      "bytes": 5879,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ed30761478eaae5229acd789/workspace/effective_width_calibration.json": {
+      "sha256": "9dec460f1bb7626d11cb439806d1ed4fa3274bce53544290ccc02cab2e613cb5",
+      "bytes": 91861,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ed30761478eaae5229acd789/workspace/effective_width_calibration.py": {
+      "sha256": "9dfd1f0ed4e7443c636ad314648885956e7968df1da5fa92ae24f819dde08b1a",
+      "bytes": 2419,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_ed30761478eaae5229acd789/workspace/raw_S1000_n384_i0.h5": {
@@ -6342,9 +7172,39 @@
       "bytes": 4775180,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_ed30761478eaae5229acd789/workspace/record_closures.py": {
+      "sha256": "ab67709e38904a01df4b4a8aafdd96eab0d28ec362eaf9709491456d7181f527",
+      "bytes": 168,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ed30761478eaae5229acd789/workspace/spatial_S1000_n384.json": {
+      "sha256": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
+      "bytes": 275613,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ed30761478eaae5229acd789/workspace/spatial_S2000_n384.json": {
+      "sha256": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
+      "bytes": 575517,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/calculation.py": {
+      "sha256": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
+      "bytes": 6787,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/fields.tar.gz": {
       "sha256": "534bab861b43b136863f6418d768aebb9277ae3d7a33c17468232c02259a93d6",
       "bytes": 338337201,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/native/flash.par": {
+      "sha256": "7fc3811a7fd774edd7c84ebe5c63ef7daa7182669b071f63645ec688e2383a49",
+      "bytes": 1782,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/native/flash_run.dat": {
@@ -6352,14 +7212,54 @@
       "bytes": 779261,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/native/flash_run.log": {
+      "sha256": "94aea02d1d3147817bf056131433f4a4739328398a3667e1039ee253c6911c71",
+      "bytes": 350920,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/native/stdout.txt": {
+      "sha256": "5b9c76b6303bccabc87b138d059194aad38cf96a320463d4f136b03966a89d80",
+      "bytes": 320684,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/result.json": {
+      "sha256": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
+      "bytes": 275433,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/calculation.py": {
+      "sha256": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
+      "bytes": 6373,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/fields.tar.gz": {
       "sha256": "6036e18be192e2c7cdc7e2bb689e400f1b16b424b1e07af4c2a5897d289c516f",
       "bytes": 35362279,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/native/flash.par": {
+      "sha256": "57bd7e25666b6f5c102b6fa1ef47f5a111a7f1d4d92874b34e7aaf621319b0d4",
+      "bytes": 1779,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/native/flash_run.dat": {
       "sha256": "6b314f0767375b49952d7d4ea8d7d17fa550e80b42709247d502555af04b9cc0",
       "bytes": 887361,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/native/flash_run.log": {
+      "sha256": "08038a0fc2b206d3089df81d5c140668fa2a9fe0a58da88872c8ee98d8a72745",
+      "bytes": 345620,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/native/flash_run_forced_hdf5_plt_cnt_0000": {
@@ -6981,12 +7881,37 @@
       "sha256": "1ae8877161d2cbb4b96eccae90629fd2d3414ce8ed02c3fa825a85f12dc6db81",
       "bytes": 580876,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/native/stderr.txt": {
+      "sha256": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
+      "bytes": 840,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/native/stdout.txt": {
+      "sha256": "d569dd2c7482643a1db4e17fc58b9f32b73c8d1de3b302c77eece81a05d94685",
+      "bytes": 355164,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/result.json": {
+      "sha256": "c8398e4825631cd1813c5392087494980cc3af7b346a116ff7161ac2d6d8596f",
+      "bytes": 118579,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     }
   },
   "omitted_other_files": {
-    "review_objects/b49f72c198bb229e74959773576190e552cd7bdc165ecf2f76708828af925b55": {
-      "sha256": "b49f72c198bb229e74959773576190e552cd7bdc165ecf2f76708828af925b55",
-      "bytes": 9515727,
+    "research/METHODS.md": {
+      "sha256": "9578fe68b3d1ecf7b7120d567a9992aab59e5ff08984aa6dffe606fb6518b82b",
+      "bytes": 3969,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/RESEARCH_BRIEF.md": {
+      "sha256": "29e31dacbc4e346d3d0e991eab110348157806f45f1530ff4c587a20dcc60efc",
+      "bytes": 15334,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/RESEARCH_GUIDE.md": {
+      "sha256": "4fff87d5a5eceef9ae8011e7ad6d872948478b895892152e7a2e2523abddbd13",
+      "bytes": 28603,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "research/S1000_n384_magnetic.h5": {
@@ -6994,9 +7919,184 @@
       "bytes": 175922740,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "research/S1000_n384_reduction.json": {
+      "sha256": "543e9f636397263b1c8895c7274defb1f3311dbcaa248a1720bb4e92fe2e1f99",
+      "bytes": 242107,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "research/S2000_n384_magnetic.h5": {
       "sha256": "1beadde2acf221fb84777b4150a35b5deaac9cf213a3e7fabdd2f91fe7334bc5",
       "bytes": 245418745,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/S2000_n384_reduction.json": {
+      "sha256": "a94b5f9148acc018622cfbec3ed7963b28b4a032c409fdc744cc2f02b7a59ec8",
+      "bytes": 295257,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/amplitude_calibration.json": {
+      "sha256": "ef93ad24bdfd29236d4692290e08dc7946641141152c0f78451179ff18baa5a5",
+      "bytes": 1055,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/amplitude_check.py": {
+      "sha256": "cfeee1cf2dfeda7aff30ee6dd2b6afd202a0398db70db7cb7aae3fdcb3f39540",
+      "bytes": 1739,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/analysis_inputs.json": {
+      "sha256": "04f0ee2881c36976bc6e284e355e5e3a692a3bd86444a66a2b722b4cc8e2434d",
+      "bytes": 1046,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/assets/literature_basis.md": {
+      "sha256": "b3837a433a90125145174939e149ac059e3af5982ccc567ad7ba7e491bc886a9",
+      "bytes": 2329,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/assets/operator_validation.json": {
+      "sha256": "08ac3d4b43a6cafdabbf6f078c3fb3dfce542082a10f08852de267e5d70f537d",
+      "bytes": 1665,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/assets/runtime_validation.json": {
+      "sha256": "b923cbdf35cb0a8eb2af290eb7c009717802caa6acc6f1e622caa71a4e8e3b1a",
+      "bytes": 9582,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/base256_1000.json": {
+      "sha256": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
+      "bytes": 275433,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/base256_2000.json": {
+      "sha256": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
+      "bytes": 375718,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/base384_1000.json": {
+      "sha256": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
+      "bytes": 275613,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/base384_2000.json": {
+      "sha256": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
+      "bytes": 575517,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/bracket_check.py": {
+      "sha256": "deb1b61eaef73c972f1173ebbbb579a9da507bc8b566c527c01a6edb03312ea4",
+      "bytes": 907,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/cadence_comparison.json": {
+      "sha256": "b14284705c775d687c02d47d86fe75ca2de6f1171b76debf338e920845265269",
+      "bytes": 1337,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/calculation.py": {
+      "sha256": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
+      "bytes": 10102,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/calibrate_transient.py": {
+      "sha256": "6560d0693c614be0b2ebaed3e2199970041ea3c33314de3b9112acfe13178c1b",
+      "bytes": 3038,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/cfl_1000.json": {
+      "sha256": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
+      "bytes": 275306,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/cfl_2000.json": {
+      "sha256": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
+      "bytes": 375667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/conditional_calibration.json": {
+      "sha256": "a46316deb8ddd56cb3312e5e5645cf81bfc2d62e4e9b15858ee9f88fef86539c",
+      "bytes": 5879,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/conditional_repair_prediction.json": {
+      "sha256": "8c0b4ee9d5da643952d0c0f4dbd8e566f22ade4d27246b8f6e1e42e4674d138d",
+      "bytes": 12177,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/conditional_repair_proposal.md": {
+      "sha256": "a25725681de17ed3d8f831864584dbddc1e9bb8be25dfab9d1a42c8d7a620e63",
+      "bytes": 16306,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/contrast.json": {
+      "sha256": "441b6e5a03a8ddd6b54ad720169561aefe3129f3f962e9b3170e14fc54f87c07",
+      "bytes": 5709,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/effective_width_calibration.json": {
+      "sha256": "9dec460f1bb7626d11cb439806d1ed4fa3274bce53544290ccc02cab2e613cb5",
+      "bytes": 91861,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/effective_width_calibration.py": {
+      "sha256": "9dfd1f0ed4e7443c636ad314648885956e7968df1da5fa92ae24f819dde08b1a",
+      "bytes": 2419,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/evaluate_contrast.py": {
+      "sha256": "04a9773bb09658b91681a14db38bfcabbbd19a7c43406fff1f2f8859546962b2",
+      "bytes": 3844,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/fields_S1000.png": {
+      "sha256": "d1b639e982dea1d36fffbbf6291c14df9f7e15c0f54e724bacdde7033e82844c",
+      "bytes": 874265,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/fields_S2000.png": {
+      "sha256": "c1aa7e597b79c75d60a1ce2b7d40eb46ee2853a7366830fda237c51ac156f8e6",
+      "bytes": 860518,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/figure_provenance.json": {
+      "sha256": "3c22a8fc6b66e7b70a1cbfb870f07ed385d6c5d7fecda93960878c24e1a33d58",
+      "bytes": 2363,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/final_figures.py": {
+      "sha256": "25572eea26c43a0aef3b1824d66083350b4e86fe05ee8aaac6c892d7f3c22b0c",
+      "bytes": 3750,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/final_qualification.json": {
+      "sha256": "87da50e1818b85589a03878c9eb7e1c85888ebcc49270a37f2eb7df4c0f4a2dc",
+      "bytes": 5066,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/final_qualification.py": {
+      "sha256": "34e392beb918543706e92388e8db06e9ef2842f3e98966c0c113c99eedf5bc2c",
+      "bytes": 3713,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/finalize_report.py": {
+      "sha256": "2947416d3f23b2bc637fda1f3f1859d963100bd288b6b262ab43695f01c28b44",
+      "bytes": 19193,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/fine512.json": {
+      "sha256": "e9d84fcf16129c6f4019f134a867b1e3f6a5e54ff9213ede60d6e745f9f5ab85",
+      "bytes": 382200,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/input_1000_128_base.json": {
+      "sha256": "c8398e4825631cd1813c5392087494980cc3af7b346a116ff7161ac2d6d8596f",
+      "bytes": 118579,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/input_1000_192_base.json": {
+      "sha256": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
+      "bytes": 275481,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "research/input_1000_256.tar.gz": {
@@ -7004,14 +8104,94 @@
       "bytes": 338337201,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "research/input_1000_256_base.json": {
+      "sha256": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
+      "bytes": 275433,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/input_1000_256_cfl.json": {
+      "sha256": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
+      "bytes": 275306,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/input_2000_128_base.json": {
+      "sha256": "3f32fdb6c7aed5b4cf550d72d5eb9449396615fc1be9124866c2a01b0487f251",
+      "bytes": 118563,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/input_2000_192_base.json": {
+      "sha256": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
+      "bytes": 375573,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "research/input_2000_256.tar.gz": {
       "sha256": "2d731b1903527e15e69f076bd5c0c59bb8abbdc8b29c48ab6f14c1babd7c49fa",
       "bytes": 469568664,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "research/input_2000_256_base.json": {
+      "sha256": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
+      "bytes": 375718,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/input_2000_256_cfl.json": {
+      "sha256": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
+      "bytes": 375667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/island_coalescence.py": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/lab.py": {
+      "sha256": "2f94cb1eb6fe16e311f1c4ead5b4d0ac839f09c7215ea61c4d934355689e3419",
+      "bytes": 3540,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/launch_pilots.py": {
+      "sha256": "a0be2e8a1a4adc1cb01a28f0da0f0a786a51b94a3546f6854d3dec4fef4ad6fd",
+      "bytes": 1883,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/make_figures.py": {
+      "sha256": "43eec5b344402aa852b32c969f6d77abedf3a41492a92a8a8b9319dbe34a961d",
+      "bytes": 2514,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/null_diagnostic.py": {
+      "sha256": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
+      "bytes": 1112,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/prepare_spatial.py": {
+      "sha256": "0bc41cbd6c4e9e5f277bf4a1e916d22acdcea07bbb6dccb3a6f4461a9896fa85",
+      "bytes": 1679,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/previous_spatial.json": {
+      "sha256": "4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534",
+      "bytes": 789906,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/production1000.json": {
+      "sha256": "536f8244692049b02d4941a695bb8d34596df2689c7f8727a65e6d2c6837987f",
+      "bytes": 435253,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/production2000.json": {
+      "sha256": "939a9903c53219d9de5ba2cbd11589a09c9c16489d45537b2b484e2b4062ccaa",
+      "bytes": 334540,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "research/qualification.json": {
       "sha256": "b49f72c198bb229e74959773576190e552cd7bdc165ecf2f76708828af925b55",
       "bytes": 9515727,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/qualify.py": {
+      "sha256": "d26d303d2f285418b88e0f661578e27c71e9b9f63727ce5dcf2fa88f6edde174",
+      "bytes": 5321,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
     "research/raw_S1000_n192_i0.h5": {
@@ -7224,9 +8404,264 @@
       "bytes": 4775180,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     },
+    "research/record_closures.py": {
+      "sha256": "ab67709e38904a01df4b4a8aafdd96eab0d28ec362eaf9709491456d7181f527",
+      "bytes": 168,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/reduce_archive.py": {
+      "sha256": "68df90d157c8ef5a746fe64635d3504b713c57c82450223d2bda2aff3b41fa25",
+      "bytes": 2888,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/retention_pilot.json": {
+      "sha256": "259f0777ddcc8e8b2b046f210519a5f571dba1c3fe03074b31745b3195ba09e4",
+      "bytes": 401678,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/run_table.json": {
+      "sha256": "786ea42e2527604766fd8ad1f8d55e66cdc0b908493930e46f3e9694efdff117",
+      "bytes": 1177284,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/scaling.png": {
+      "sha256": "0b8bb7c1c10d94645881d6db8bc090d52250f5d77e0204bfb2f36cc4409c04cc",
+      "bytes": 119195,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/spatial_S1000_n192.json": {
+      "sha256": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
+      "bytes": 275481,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/spatial_S1000_n256.json": {
+      "sha256": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
+      "bytes": 275433,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/spatial_S1000_n384.json": {
+      "sha256": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
+      "bytes": 275613,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/spatial_S2000_n192.json": {
+      "sha256": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
+      "bytes": 375573,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/spatial_S2000_n256.json": {
+      "sha256": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
+      "bytes": 375718,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/spatial_S2000_n384.json": {
+      "sha256": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
+      "bytes": 575517,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/spatial_input_list.json": {
+      "sha256": "bf0a952c32c7e2abb6077dfbe654c97f6353f7832687f7ca6b2ff23ef55fab15",
+      "bytes": 1424,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/spatial_inputs.json": {
+      "sha256": "b367ef5046006d07a093772f94b800ac9edb3ed595342025723c78103723b867",
+      "bytes": 4198,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/spatial_qualification.json": {
+      "sha256": "4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534",
+      "bytes": 789906,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/spatial_qualification.py": {
+      "sha256": "d1631ad03fbf1d048c9148a991d8ee3e2a5fbd421ed4bc1266c80172b9e10471",
+      "bytes": 5533,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/summarize.py": {
+      "sha256": "1bd3a81f894f248f6ced9fbdb0c8256a6f9a4ed5fa6156d2837a4640d210ad24",
+      "bytes": 1319,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
     "research/upper_bracket.h5": {
       "sha256": "16066e91f7af31100dae0a8db84585f6b8b42bc60b6290d526d97a1fefe2ca54",
       "bytes": 2153740,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/upper_bracket_identity.json": {
+      "sha256": "f01be5761f7f25b250d23ead12dca05a80c7dc5ea18aa2ca7fcf5e56203817fc",
+      "bytes": 575,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "research/write_report.py": {
+      "sha256": "d3122bdaac54f78b6ac347960f678c03b15efa4a8d8e5e94d64bab5aa97afcf1",
+      "bytes": 13552,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a": {
+      "sha256": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
+      "bytes": 275613,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34": {
+      "sha256": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
+      "bytes": 375667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f": {
+      "sha256": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
+      "bytes": 1112,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/259f0777ddcc8e8b2b046f210519a5f571dba1c3fe03074b31745b3195ba09e4": {
+      "sha256": "259f0777ddcc8e8b2b046f210519a5f571dba1c3fe03074b31745b3195ba09e4",
+      "bytes": 401678,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183": {
+      "sha256": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
+      "bytes": 10102,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/32b881192cc8680863f5d6ab4223e75349fa4b5e8fdfc1c6ae07b802e7d52b7c": {
+      "sha256": "32b881192cc8680863f5d6ab4223e75349fa4b5e8fdfc1c6ae07b802e7d52b7c",
+      "bytes": 8596,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/34e392beb918543706e92388e8db06e9ef2842f3e98966c0c113c99eedf5bc2c": {
+      "sha256": "34e392beb918543706e92388e8db06e9ef2842f3e98966c0c113c99eedf5bc2c",
+      "bytes": 3713,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5": {
+      "sha256": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
+      "bytes": 6373,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/3abe7d6d6eb26513a9b8187c5682e468abdc7f388bdc92aeb8862b4f42a2dd9f": {
+      "sha256": "3abe7d6d6eb26513a9b8187c5682e468abdc7f388bdc92aeb8862b4f42a2dd9f",
+      "bytes": 362775,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/3f32fdb6c7aed5b4cf550d72d5eb9449396615fc1be9124866c2a01b0487f251": {
+      "sha256": "3f32fdb6c7aed5b4cf550d72d5eb9449396615fc1be9124866c2a01b0487f251",
+      "bytes": 118563,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b": {
+      "sha256": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
+      "bytes": 14667,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131": {
+      "sha256": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
+      "bytes": 375718,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534": {
+      "sha256": "4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534",
+      "bytes": 789906,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/536f8244692049b02d4941a695bb8d34596df2689c7f8727a65e6d2c6837987f": {
+      "sha256": "536f8244692049b02d4941a695bb8d34596df2689c7f8727a65e6d2c6837987f",
+      "bytes": 435253,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/68df90d157c8ef5a746fe64635d3504b713c57c82450223d2bda2aff3b41fa25": {
+      "sha256": "68df90d157c8ef5a746fe64635d3504b713c57c82450223d2bda2aff3b41fa25",
+      "bytes": 2888,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475": {
+      "sha256": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
+      "bytes": 275433,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac": {
+      "sha256": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
+      "bytes": 575517,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/91e23659e108224b0facf4070985c3048db8c4e0ce6b151f11ad3e1bfcea8c52": {
+      "sha256": "91e23659e108224b0facf4070985c3048db8c4e0ce6b151f11ad3e1bfcea8c52",
+      "bytes": 490506,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865": {
+      "sha256": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
+      "bytes": 375573,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/92b7f196f2171bcd6a703cf2422fea185de1f3a77aea4b898d9626ebd0a3b0e2": {
+      "sha256": "92b7f196f2171bcd6a703cf2422fea185de1f3a77aea4b898d9626ebd0a3b0e2",
+      "bytes": 363365,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/939a9903c53219d9de5ba2cbd11589a09c9c16489d45537b2b484e2b4062ccaa": {
+      "sha256": "939a9903c53219d9de5ba2cbd11589a09c9c16489d45537b2b484e2b4062ccaa",
+      "bytes": 334540,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6": {
+      "sha256": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
+      "bytes": 275481,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc": {
+      "sha256": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
+      "bytes": 6787,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/afd21ba54ad9e6bf3813fe86165719c9278ec90ccdde9a258271b6433591dd52": {
+      "sha256": "afd21ba54ad9e6bf3813fe86165719c9278ec90ccdde9a258271b6433591dd52",
+      "bytes": 6647,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/b49f72c198bb229e74959773576190e552cd7bdc165ecf2f76708828af925b55": {
+      "sha256": "b49f72c198bb229e74959773576190e552cd7bdc165ecf2f76708828af925b55",
+      "bytes": 9515727,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/b8d89704dab1d0eb31295c2407f0ffd2e3b45eb05283ce4bd1811f02061cc2a0": {
+      "sha256": "b8d89704dab1d0eb31295c2407f0ffd2e3b45eb05283ce4bd1811f02061cc2a0",
+      "bytes": 5274,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/c3f362653d863059093b187b43df0091e592f043831a37e58c850d766d48de53": {
+      "sha256": "c3f362653d863059093b187b43df0091e592f043831a37e58c850d766d48de53",
+      "bytes": 7006,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/c8398e4825631cd1813c5392087494980cc3af7b346a116ff7161ac2d6d8596f": {
+      "sha256": "c8398e4825631cd1813c5392087494980cc3af7b346a116ff7161ac2d6d8596f",
+      "bytes": 118579,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d": {
+      "sha256": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
+      "bytes": 275306,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/d1631ad03fbf1d048c9148a991d8ee3e2a5fbd421ed4bc1266c80172b9e10471": {
+      "sha256": "d1631ad03fbf1d048c9148a991d8ee3e2a5fbd421ed4bc1266c80172b9e10471",
+      "bytes": 5533,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/d512fdf24134fcae16eb83612053d949d5e8936a13da38e791972a5dccc89e84": {
+      "sha256": "d512fdf24134fcae16eb83612053d949d5e8936a13da38e791972a5dccc89e84",
+      "bytes": 413661,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/deb1b61eaef73c972f1173ebbbb579a9da507bc8b566c527c01a6edb03312ea4": {
+      "sha256": "deb1b61eaef73c972f1173ebbbb579a9da507bc8b566c527c01a6edb03312ea4",
+      "bytes": 907,
+      "reason": "Bulk artifact omitted; complete numerical replay requires original data."
+    },
+    "review_objects/e9d84fcf16129c6f4019f134a867b1e3f6a5e54ff9213ede60d6e745f9f5ab85": {
+      "sha256": "e9d84fcf16129c6f4019f134a867b1e3f6a5e54ff9213ede60d6e745f9f5ab85",
+      "bytes": 382200,
       "reason": "Bulk artifact omitted; complete numerical replay requires original data."
     }
   },
@@ -7235,6 +8670,8 @@
     "STUDY_LEDGER.md": "a855127559c509fe2b268e42c54de70c9d9554cdb4273faff1badc3f191bd0d9",
     "budget_requests/time_813c9fffe831411b88dd9d2e3a28d2f8.json": "489c254f4ac970b37f35ae18bd4f605ae95036fd627388b79d699e5e68f7ef84",
     "campaign_closeout.json": "66894b6c3a8a9f99e8fc8e15de248a91c638290d2d1df05a80c49f16a8af8021",
+    "director-acks/director_002cd218a8cda9a3396ebc93.json": "3c67c3b2c4e508011a36c2a239950bba3438684ff737baa08f7cb5aff8300eab",
+    "director-acks/director_608a5b918b9fc26fbaadc5c2.json": "5115c0cddce0bdebd2437cc3cad7e714a55ba46ee1a5c01678ebfa36a534426c",
     "director/director_002cd218a8cda9a3396ebc93.json": "702c591dbee9bc830827e0e3bb5bec803b388e8b1bd9e21c65501335ca8c2c6d",
     "director/director_07e5edb69d9cdb4378aadb00.json": "8d430ddd74be0d38513dad35a9e92ed6e8ee4d381bd80420fa5f696222dd7fb5",
     "director/director_0820d81e1741398f97ea0acc.json": "2af73c8c1c8f86efaab393e190622a90f05f4ead6101a476f7966b7d41846523",
@@ -7262,218 +8699,33 @@
     "director/director_eaec8de6726e11b945e09b8f.json": "586ef3654e1bc7cddb78e142862fe1040bd352b986be9ecc1850f19cb2573ce4",
     "director/director_f0420ca0b154f460b00a0cff.json": "435b7daff21fba56ad9a5ed5aaca9e398d3ba5991eee660192437d218faa25d8",
     "director/director_f1a98fe9d425642625d6d43a.json": "4738a8921032a19391ac363903a9c01c5111f06726efbe12dc61068efa92a6b7",
-    "director-acks/director_002cd218a8cda9a3396ebc93.json": "3c67c3b2c4e508011a36c2a239950bba3438684ff737baa08f7cb5aff8300eab",
-    "director-acks/director_608a5b918b9fc26fbaadc5c2.json": "5115c0cddce0bdebd2437cc3cad7e714a55ba46ee1a5c01678ebfa36a534426c",
-    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/calculation.py": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
-    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/native/flash.par": "3b1b47ea90d9c879bf350ab3c3ee8481336a1d0d61d9ac3ff69307fd6a712847",
-    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/native/flash_run.log": "76eb18bb0f53b26b4777cbebc789b1cb053bd20c291efd7e970d6fded9cca21e",
-    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/native/stdout.txt": "a2f9768b3ebdfc9d3b32e9f7c43b5e58075b9d8acebc057a919da2c019b1cb2f",
-    "experiments/exp_0b86a9ee47886cb02451c2c2/workspace/result.json": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
-    "experiments/exp_0b86a9ee47886cb02451c2c2.json": "9b43adcc20ae7539c7025dce4b9afee721b2c48f7a1889359b3f0058aa658c07",
-    "experiments/exp_2f42b96d98fb476429596b6c/workspace/assets/literature_basis.md": "b3837a433a90125145174939e149ac059e3af5982ccc567ad7ba7e491bc886a9",
-    "experiments/exp_2f42b96d98fb476429596b6c/workspace/assets/operator_validation.json": "08ac3d4b43a6cafdabbf6f078c3fb3dfce542082a10f08852de267e5d70f537d",
-    "experiments/exp_2f42b96d98fb476429596b6c/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/flash.par": "d85dd7177a73bf7184934b2ff33e5b2b5e615a69b0bcc550ed0d7f24d9eceac1",
-    "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/flash_run.log": "c95a77747b029fa42ef81655c247ad896f4cd4945a5cb23a9b84a9c1688391b5",
-    "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/launcher_stderr.txt": "b02b461e24dcd2e6b070047f42137aa8a806941ce4796a6bb96cf4a506dd057d",
-    "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/native/launcher_stdout.txt": "947da9e5911d7aa6a603d90c3b2cc30bd15302f8c986a310e706965f09a70301",
-    "experiments/exp_2f42b96d98fb476429596b6c/workspace/outputs/commissioning__20261025T1141/validation.json": "f64f382c707c3193cc44f66b3e74f1b1ee1a456f7c426763d8964fdfdf6ed84f",
-    "experiments/exp_2f42b96d98fb476429596b6c.json": "b91a67aa04ee1b69108ed8e5d4aa510c83254200686421afafdf9997f50be801",
-    "experiments/exp_349433d01686c1d23c0186c8/workspace/calculation.py": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
-    "experiments/exp_349433d01686c1d23c0186c8/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_349433d01686c1d23c0186c8/workspace/native/flash.par": "45ae9d1be88c2c0f202b6f331c1f9e9f30c66aa0a0037119e510bbc92dabfd9c",
-    "experiments/exp_349433d01686c1d23c0186c8/workspace/native/flash_run.log": "a4d5e38fe937623be1d9f532a4697894959a4a1a530300d4c78e334fa6bb1443",
-    "experiments/exp_349433d01686c1d23c0186c8/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_349433d01686c1d23c0186c8/workspace/native/stdout.txt": "8292fa0c42b2c2cdfa941be6b3547147e188671b2eeb8d8e88a4af1e68725438",
-    "experiments/exp_349433d01686c1d23c0186c8/workspace/result.json": "ab2f0e5d71d3bd2b8f3d476537410b0d6e94a475e79958f84a5d972766277a9d",
-    "experiments/exp_349433d01686c1d23c0186c8.json": "17f4b444dbaf642533664957988c4712ba0f9ed65d5dbfb42c1909c5a837648f",
-    "experiments/exp_40aac93038caa57671014925/workspace/calculation.py": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
-    "experiments/exp_40aac93038caa57671014925/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_40aac93038caa57671014925/workspace/native/flash.par": "5563687c942645e9e77b1d182b211a27f41564cbc1ce9d9575b3421d3d97471c",
-    "experiments/exp_40aac93038caa57671014925/workspace/native/flash_run.log": "29ee4f4f945b6b9162f1bdb2b07ffcce276639b7b77ded54ce4f000ac6a3ec71",
-    "experiments/exp_40aac93038caa57671014925/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_40aac93038caa57671014925/workspace/native/stdout.txt": "4ce4df71e1030e9e24bef27830a171c07155c8d070adc8af15ede99c30d1653a",
-    "experiments/exp_40aac93038caa57671014925/workspace/null_diagnostic.py": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
-    "experiments/exp_40aac93038caa57671014925/workspace/result.json": "536f8244692049b02d4941a695bb8d34596df2689c7f8727a65e6d2c6837987f",
-    "experiments/exp_40aac93038caa57671014925.json": "fbd6fc503464e224b544dd930556f83b29745c6d78c35fb8318f2d4229be2882",
-    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/calculation.py": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
-    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/native/flash.par": "81552e21eacd2a64682dae8d8dfcd9ea0ac50d158e4c3f512d2783b24052f6ec",
-    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/native/flash_run.log": "8454fdf7bc39c18104c0ad17361215dd02316640534e33fc2efcdf72fbde2bc7",
-    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/native/stdout.txt": "0cddfbcc4c7f52e10357218bf1caad032c5ee3b25fb3c02ea8b894a3838a7f3b",
-    "experiments/exp_42cf28ee0c7c41a2f8d923be/workspace/result.json": "3f32fdb6c7aed5b4cf550d72d5eb9449396615fc1be9124866c2a01b0487f251",
-    "experiments/exp_42cf28ee0c7c41a2f8d923be.json": "181020005b78a5101328442cfadf803e670786af8f53145db407c5074fa3fb33",
-    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/calculation.py": "c3f362653d863059093b187b43df0091e592f043831a37e58c850d766d48de53",
-    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/native/flash.par": "4a3901dd384e7b9ce00812b2c8e5ed4e6e2d890239ce9fd189c919fedb49f9b1",
-    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/native/flash_run.log": "95293c03eb56ac51322097b5da14d63d04382b6b69a563d5c03c9ed1fc1b4bd9",
-    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/native/stdout.txt": "554db286a9d626775da1a29f014141154a8b4baed8abfff3975489f3040e9bfa",
-    "experiments/exp_56eca6327dc2e3f0fd4942d4/workspace/result.json": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
-    "experiments/exp_56eca6327dc2e3f0fd4942d4.json": "ee164d4fc92062a36055fc687b687bde5e79b87d8f2082c9fde53b7bab2fe836",
-    "experiments/exp_5705eedd35d71964238c0e87/workspace/bracket_check.py": "deb1b61eaef73c972f1173ebbbb579a9da507bc8b566c527c01a6edb03312ea4",
-    "experiments/exp_5705eedd35d71964238c0e87/workspace/bracket_result.json": "f07263bc3d68860293d1ab781cf091defab19fca90a45e2470fcf14fceea153b",
-    "experiments/exp_5705eedd35d71964238c0e87/workspace/null_diagnostic.py": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
-    "experiments/exp_5705eedd35d71964238c0e87/workspace/upper_bracket_identity.json": "f01be5761f7f25b250d23ead12dca05a80c7dc5ea18aa2ca7fcf5e56203817fc",
-    "experiments/exp_5705eedd35d71964238c0e87.json": "b286671dc042af42b891f7773db04aadc1114d0986b54ecd599eb4aadade18ea",
-    "experiments/exp_58adb12d461c94104daeff23/workspace/calculation.py": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
-    "experiments/exp_58adb12d461c94104daeff23/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_58adb12d461c94104daeff23/workspace/native/flash.par": "d87a39c3e0066b08160a0183c0f55f36bdacb501be82d33c246e91d44c36c7ba",
-    "experiments/exp_58adb12d461c94104daeff23/workspace/native/flash_run.log": "aa3f2899b15453a6d945f7df0f23d9c34c88f2cf04bd22f5498572b15931a6f0",
-    "experiments/exp_58adb12d461c94104daeff23/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_58adb12d461c94104daeff23/workspace/native/stdout.txt": "f0a3e817e7d85ea46b8d254ed41adb100a9455e1ee4a899400e0ad484da42353",
-    "experiments/exp_58adb12d461c94104daeff23/workspace/null_diagnostic.py": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
-    "experiments/exp_58adb12d461c94104daeff23/workspace/result.json": "e9d84fcf16129c6f4019f134a867b1e3f6a5e54ff9213ede60d6e745f9f5ab85",
-    "experiments/exp_58adb12d461c94104daeff23.json": "1a0b54ad64d077b1b838bb8a4c5e1f54d1e5246ba57e53a06b54ae123c99bbff",
-    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/calculation.py": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
-    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/native/flash.par": "24393df15bca4e5eca731f0876b444896f088f5da58cecb60e20a5d1b7b617b8",
-    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/native/flash_run.log": "97087cb35efcd55a11a7455c0a3b14c1d7511d625f48e8b62f00f10f2d6cfd7d",
-    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/native/stdout.txt": "c16f453e15d64c9f4b2e9b9943361a6aaa4a8fc36f3a3a573f15ff9cf90cd8ea",
-    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/null_diagnostic.py": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
-    "experiments/exp_755dffd11e2a3f05a6b86b49/workspace/result.json": "939a9903c53219d9de5ba2cbd11589a09c9c16489d45537b2b484e2b4062ccaa",
-    "experiments/exp_755dffd11e2a3f05a6b86b49.json": "f3517fc6a5239904208f462c26868fcb8df91449d4fcb0a48f95ccae88ce0c5c",
-    "experiments/exp_7eb023a1353c625c137e6b4e/workspace/amplitude_calibration.json": "ef93ad24bdfd29236d4692290e08dc7946641141152c0f78451179ff18baa5a5",
-    "experiments/exp_7eb023a1353c625c137e6b4e/workspace/amplitude_check.py": "cfeee1cf2dfeda7aff30ee6dd2b6afd202a0398db70db7cb7aae3fdcb3f39540",
-    "experiments/exp_7eb023a1353c625c137e6b4e/workspace/conditional_calibration.json": "a46316deb8ddd56cb3312e5e5645cf81bfc2d62e4e9b15858ee9f88fef86539c",
-    "experiments/exp_7eb023a1353c625c137e6b4e.json": "42dd5341d5ef44b3730994b5afc500296b0f384070dcd19c3e5231ea86ba8c44",
-    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/calculation.py": "afd21ba54ad9e6bf3813fe86165719c9278ec90ccdde9a258271b6433591dd52",
-    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/native/flash.par": "95e20485e564006dd1949125f00acbd8ab627c5b3a7ba1244d00e7e06153416b",
-    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/native/flash_run.log": "cafb8babfbc2d3b38de5e4329da0bed015409e1ed771b4918b177d679a7aa225",
-    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/native/stdout.txt": "d653fc43bf6f5418ec77c93f7e4b0a8f4ae29c7fe99a95b8e15778919f21c09c",
-    "experiments/exp_82b78fe2f19144b3b6ca29af/workspace/result.json": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
-    "experiments/exp_82b78fe2f19144b3b6ca29af.json": "e1c3bc40743f55c8a5cbd6fe78385c0f32e482d6413a524390a60841e1f8d038",
-    "experiments/exp_8adee806b81f5d005af5e201/workspace/base384_1000.json": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
-    "experiments/exp_8adee806b81f5d005af5e201/workspace/base384_2000.json": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
-    "experiments/exp_8adee806b81f5d005af5e201/workspace/cadence_comparison.json": "b14284705c775d687c02d47d86fe75ca2de6f1171b76debf338e920845265269",
-    "experiments/exp_8adee806b81f5d005af5e201/workspace/final_qualification.json": "87da50e1818b85589a03878c9eb7e1c85888ebcc49270a37f2eb7df4c0f4a2dc",
-    "experiments/exp_8adee806b81f5d005af5e201/workspace/final_qualification.py": "34e392beb918543706e92388e8db06e9ef2842f3e98966c0c113c99eedf5bc2c",
-    "experiments/exp_8adee806b81f5d005af5e201/workspace/fine512.json": "e9d84fcf16129c6f4019f134a867b1e3f6a5e54ff9213ede60d6e745f9f5ab85",
-    "experiments/exp_8adee806b81f5d005af5e201/workspace/previous_spatial.json": "4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534",
-    "experiments/exp_8adee806b81f5d005af5e201/workspace/retention_pilot.json": "259f0777ddcc8e8b2b046f210519a5f571dba1c3fe03074b31745b3195ba09e4",
-    "experiments/exp_8adee806b81f5d005af5e201.json": "778b53e0532f3577ea11af5e8cffff4da5b792daaacfe959f1b90a031b05203a",
-    "experiments/exp_9a9dff759f89368261125a4b/workspace/calculation.py": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
-    "experiments/exp_9a9dff759f89368261125a4b/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_9a9dff759f89368261125a4b/workspace/native/flash.par": "0fefb69783260c0997e2e4d00fa482f8bff82ccfdfd89952266c099b3f1223f5",
-    "experiments/exp_9a9dff759f89368261125a4b/workspace/native/flash_run.log": "0c06bd41ae5d40384550bd7ad97cb2efa4eadceb2ec605ee5952d399de907577",
-    "experiments/exp_9a9dff759f89368261125a4b/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_9a9dff759f89368261125a4b/workspace/native/stdout.txt": "31352365eb920f56c20e6815ad57efdf83c62d081bfb658e85edd9aaf98cafd0",
-    "experiments/exp_9a9dff759f89368261125a4b/workspace/result.json": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
-    "experiments/exp_9a9dff759f89368261125a4b.json": "c02b5a4348dffc3a9312623436ce20e3e8b7ffda4c5cba2b93985719769ac82a",
-    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/calculation.py": "32b881192cc8680863f5d6ab4223e75349fa4b5e8fdfc1c6ae07b802e7d52b7c",
-    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/native/flash.par": "4ca0a16e550b2c0ed6466631f7975fa4b614194f8d85509b71d3adb5165ea5ea",
-    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/native/flash_run.log": "1284179e4e79cf0e1ed14b86acdfceabd0abb10e77f665e6b8cbdd9f87ed0636",
-    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/native/stdout.txt": "a461552564ddf593543a7788565339949d1c82cecfdf832e092bf56328e2de5b",
-    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/null_diagnostic.py": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
-    "experiments/exp_9ed2782a9af6b2446c71285a/workspace/result.json": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
-    "experiments/exp_9ed2782a9af6b2446c71285a.json": "7d3c0a44220a3ec8ec6323f12405e2e1ccadcfef5feae2c35e5448d9e637e790",
-    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/calculation.py": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
-    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/native/flash.par": "24f29e6601d2983ce89c8e5ed4cb210420112b26f26c3469facbb05b809d3588",
-    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/native/flash_run.log": "f39d3a419590dc96173f5a08c34bc6268e4b8c131683fb644f232f1dac51117b",
-    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/native/stdout.txt": "23f52673aa565a38450e74ef1f329c5315e41e4a15ad597341af4bfc6ac7b7a9",
-    "experiments/exp_a2d9039a3b1d3ba9ec78f86c/workspace/result.json": "86788abfd261edaf32438c683d9e29e540bce2ac380cad281d7dc4e679fbf818",
-    "experiments/exp_a2d9039a3b1d3ba9ec78f86c.json": "56406ea0a42dc4c95bae84c58ff439ec6e0d95858c41ae3fa20aba04f30b3801",
-    "experiments/exp_aaef37fed668e2be86673215/workspace/calculation.py": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
-    "experiments/exp_aaef37fed668e2be86673215/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_aaef37fed668e2be86673215.json": "586d9a302d180976c01800a71555da127e5da5826bb9e13415eb7f7c0d4811ec",
-    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/calculation.py": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
-    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/native/flash.par": "ad6883bdf3d9d21975fc1fad8c34545a0a5eb30a197b194eac89e6f65bdc1797",
-    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/native/flash_run.log": "e6f8ae19b51a1c9a6e6d14acd90c25a47843d6206d9ae6f719841e7156175e32",
-    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/native/stdout.txt": "ea94a619cefa177b1e89b673ae3d13d38559376a74e7822ba04a50ffc9b5af56",
-    "experiments/exp_b2df128c1c1ecc1d990f7dc5/workspace/result.json": "1c901d77ac4d8da4ffced069aeebe18adb454b500a8fe8ab650c06d502ae5eb1",
-    "experiments/exp_b2df128c1c1ecc1d990f7dc5.json": "55dc6bc7ae2010a66bc0940b0f30ff295dd9a47f8593ad4848e2b70f5f8bcc0c",
-    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/analysis_inputs.json": "04f0ee2881c36976bc6e284e355e5e3a692a3bd86444a66a2b722b4cc8e2434d",
-    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_1000_128_base.json": "c8398e4825631cd1813c5392087494980cc3af7b346a116ff7161ac2d6d8596f",
-    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_1000_192_base.json": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
-    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_1000_256_base.json": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
-    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_1000_256_cfl.json": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
-    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_2000_128_base.json": "3f32fdb6c7aed5b4cf550d72d5eb9449396615fc1be9124866c2a01b0487f251",
-    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_2000_192_base.json": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
-    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_2000_256_base.json": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
-    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/input_2000_256_cfl.json": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
-    "experiments/exp_bc3989c6f90215ea0fc96df9/workspace/qualify.py": "b8d89704dab1d0eb31295c2407f0ffd2e3b45eb05283ce4bd1811f02061cc2a0",
-    "experiments/exp_bc3989c6f90215ea0fc96df9.json": "809a10f236a196fb27a99ceacac646d10c0ac4b90944ebca286bfa6c69f9ddc7",
-    "experiments/exp_bcf499766e6d03faf83066d7/workspace/calculation.py": "c3f362653d863059093b187b43df0091e592f043831a37e58c850d766d48de53",
-    "experiments/exp_bcf499766e6d03faf83066d7/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_bcf499766e6d03faf83066d7.json": "5f22696e4b6480abe6c8a5b2bb5e52321e66a8107717d1b96ec3bc99cda5a449",
-    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/calculation.py": "afd21ba54ad9e6bf3813fe86165719c9278ec90ccdde9a258271b6433591dd52",
-    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/native/flash.par": "c07281ac6732acc5cd097f9b9c4838dc21fa3e71ff48a6279e9554098778f78a",
-    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/native/flash_run.log": "f1a0499c8b9278e9f93c61211e4de9e4cbd1e4eb846d3dd6cdc8d991a1b5740a",
-    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/native/stdout.txt": "feafab304602c946460c1ac11c2e08a714992088c57972cebd48cac8b5901521",
-    "experiments/exp_c90e9b96ba8406a99246fb8e/workspace/result.json": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
-    "experiments/exp_c90e9b96ba8406a99246fb8e.json": "1604aa57efcecbfce9a0e02c0a544de91a5667fc7bd236ab5c47b6bada47b2fe",
-    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/calculation.py": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
-    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/native/flash.par": "48c15e1348350d8cc88c20a498930e4e21656238c5b310681ada8ecdf4125972",
-    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/native/flash_run.log": "6b7966fa3a328c9aff0582677f19927682d027b52cc5ee0cea5d2beadb5a8fc1",
-    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/native/stdout.txt": "3b84102e411f261de5e8e461010a2c11be3e05bf2dfb5dc3b245a6af72a02af7",
-    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/null_diagnostic.py": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
-    "experiments/exp_c99f4a2aba5c70b7330e4ada/workspace/result.json": "259f0777ddcc8e8b2b046f210519a5f571dba1c3fe03074b31745b3195ba09e4",
-    "experiments/exp_c99f4a2aba5c70b7330e4ada.json": "440abad9dfa0dba84bd9f799434ba88d17d464019f81936a188a3be477df3911",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/base256_1000.json": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/base256_2000.json": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/cfl_1000.json": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/cfl_2000.json": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/null_diagnostic.py": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/reduce_archive.py": "68df90d157c8ef5a746fe64635d3504b713c57c82450223d2bda2aff3b41fa25",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S1000_n192.json": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S1000_n256.json": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S1000_n384.json": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S2000_n192.json": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S2000_n256.json": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_S2000_n384.json": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_inputs.json": "b367ef5046006d07a093772f94b800ac9edb3ed595342025723c78103723b867",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_qualification.json": "4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534",
-    "experiments/exp_cd08ebc4f1287d48388eddc6/workspace/spatial_qualification.py": "d1631ad03fbf1d048c9148a991d8ee3e2a5fbd421ed4bc1266c80172b9e10471",
-    "experiments/exp_cd08ebc4f1287d48388eddc6.json": "1d72f25de5682e8c597671158d2aedd6104feb7881569d7d43f5100ec8e6c7aa",
-    "experiments/exp_d72d5627834d2ca1456a280c/workspace/calculation.py": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
-    "experiments/exp_d72d5627834d2ca1456a280c/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_d72d5627834d2ca1456a280c/workspace/native/flash.par": "cd171d4859bfaff53130f9f255dae23c1c3c99c47086660f307003cc7bcb8354",
-    "experiments/exp_d72d5627834d2ca1456a280c/workspace/native/flash_run.log": "e24433bc8321b3654dbdf17f49df6ce5f60d659a7ba781679b3114ff6641524d",
-    "experiments/exp_d72d5627834d2ca1456a280c/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_d72d5627834d2ca1456a280c/workspace/native/stdout.txt": "93d1c745b76d57dbc8370e756c1d46c5c874e3c6272c77e92a44bf90e6977d51",
-    "experiments/exp_d72d5627834d2ca1456a280c/workspace/result.json": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
-    "experiments/exp_d72d5627834d2ca1456a280c.json": "aa46bc41650b015d5471cf87a3c7ec576bb0e0268478ba106a1e728279450224",
-    "experiments/exp_ed30761478eaae5229acd789/workspace/calibrate_transient.py": "6560d0693c614be0b2ebaed3e2199970041ea3c33314de3b9112acfe13178c1b",
-    "experiments/exp_ed30761478eaae5229acd789/workspace/conditional_calibration.json": "a46316deb8ddd56cb3312e5e5645cf81bfc2d62e4e9b15858ee9f88fef86539c",
-    "experiments/exp_ed30761478eaae5229acd789/workspace/effective_width_calibration.json": "9dec460f1bb7626d11cb439806d1ed4fa3274bce53544290ccc02cab2e613cb5",
-    "experiments/exp_ed30761478eaae5229acd789/workspace/effective_width_calibration.py": "9dfd1f0ed4e7443c636ad314648885956e7968df1da5fa92ae24f819dde08b1a",
-    "experiments/exp_ed30761478eaae5229acd789/workspace/record_closures.py": "ab67709e38904a01df4b4a8aafdd96eab0d28ec362eaf9709491456d7181f527",
-    "experiments/exp_ed30761478eaae5229acd789/workspace/spatial_S1000_n384.json": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
-    "experiments/exp_ed30761478eaae5229acd789/workspace/spatial_S2000_n384.json": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
-    "experiments/exp_ed30761478eaae5229acd789.json": "542f5bdd2d1de30e19c4e2c0195bd560ec865dd709d646acfe476f748c083bfd",
-    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/calculation.py": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
-    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/native/flash.par": "7fc3811a7fd774edd7c84ebe5c63ef7daa7182669b071f63645ec688e2383a49",
-    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/native/flash_run.log": "94aea02d1d3147817bf056131433f4a4739328398a3667e1039ee253c6911c71",
-    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/native/stdout.txt": "5b9c76b6303bccabc87b138d059194aad38cf96a320463d4f136b03966a89d80",
-    "experiments/exp_f2da6ae1b2ce992ddf16cf82/workspace/result.json": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
-    "experiments/exp_f2da6ae1b2ce992ddf16cf82.json": "6ea968655077d77b50b95c9fd0f682bc2632155e3c6915da2e0f291cd47ceb34",
-    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/calculation.py": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
-    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/native/flash.par": "57bd7e25666b6f5c102b6fa1ef47f5a111a7f1d4d92874b34e7aaf621319b0d4",
-    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/native/flash_run.log": "08038a0fc2b206d3089df81d5c140668fa2a9fe0a58da88872c8ee98d8a72745",
-    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/native/stderr.txt": "8376a589157706a9b2265e40086c3e1bf504cbba9ae7600379e558dc612a5a51",
-    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/native/stdout.txt": "d569dd2c7482643a1db4e17fc58b9f32b73c8d1de3b302c77eece81a05d94685",
-    "experiments/exp_ff929c68f5acb2eafb2f340b/workspace/result.json": "c8398e4825631cd1813c5392087494980cc3af7b346a116ff7161ac2d6d8596f",
-    "experiments/exp_ff929c68f5acb2eafb2f340b.json": "316d3f2fb6a3846c5ee1f617979919d3bb1007f0d219d34111a64ba3e460c409",
     "experiments.tsv": "d62f5e9210f81d81fbe47ce289bc252d35a5f2e651fab4c05fdefa1e6c06dfae",
+    "experiments/exp_0b86a9ee47886cb02451c2c2.json": "9b43adcc20ae7539c7025dce4b9afee721b2c48f7a1889359b3f0058aa658c07",
+    "experiments/exp_2f42b96d98fb476429596b6c.json": "b91a67aa04ee1b69108ed8e5d4aa510c83254200686421afafdf9997f50be801",
+    "experiments/exp_349433d01686c1d23c0186c8.json": "17f4b444dbaf642533664957988c4712ba0f9ed65d5dbfb42c1909c5a837648f",
+    "experiments/exp_40aac93038caa57671014925.json": "fbd6fc503464e224b544dd930556f83b29745c6d78c35fb8318f2d4229be2882",
+    "experiments/exp_42cf28ee0c7c41a2f8d923be.json": "181020005b78a5101328442cfadf803e670786af8f53145db407c5074fa3fb33",
+    "experiments/exp_56eca6327dc2e3f0fd4942d4.json": "ee164d4fc92062a36055fc687b687bde5e79b87d8f2082c9fde53b7bab2fe836",
+    "experiments/exp_5705eedd35d71964238c0e87.json": "b286671dc042af42b891f7773db04aadc1114d0986b54ecd599eb4aadade18ea",
+    "experiments/exp_58adb12d461c94104daeff23.json": "1a0b54ad64d077b1b838bb8a4c5e1f54d1e5246ba57e53a06b54ae123c99bbff",
+    "experiments/exp_755dffd11e2a3f05a6b86b49.json": "f3517fc6a5239904208f462c26868fcb8df91449d4fcb0a48f95ccae88ce0c5c",
+    "experiments/exp_7eb023a1353c625c137e6b4e.json": "42dd5341d5ef44b3730994b5afc500296b0f384070dcd19c3e5231ea86ba8c44",
+    "experiments/exp_82b78fe2f19144b3b6ca29af.json": "e1c3bc40743f55c8a5cbd6fe78385c0f32e482d6413a524390a60841e1f8d038",
+    "experiments/exp_8adee806b81f5d005af5e201.json": "778b53e0532f3577ea11af5e8cffff4da5b792daaacfe959f1b90a031b05203a",
+    "experiments/exp_9a9dff759f89368261125a4b.json": "c02b5a4348dffc3a9312623436ce20e3e8b7ffda4c5cba2b93985719769ac82a",
+    "experiments/exp_9ed2782a9af6b2446c71285a.json": "7d3c0a44220a3ec8ec6323f12405e2e1ccadcfef5feae2c35e5448d9e637e790",
+    "experiments/exp_a2d9039a3b1d3ba9ec78f86c.json": "56406ea0a42dc4c95bae84c58ff439ec6e0d95858c41ae3fa20aba04f30b3801",
+    "experiments/exp_aaef37fed668e2be86673215.json": "586d9a302d180976c01800a71555da127e5da5826bb9e13415eb7f7c0d4811ec",
+    "experiments/exp_b2df128c1c1ecc1d990f7dc5.json": "55dc6bc7ae2010a66bc0940b0f30ff295dd9a47f8593ad4848e2b70f5f8bcc0c",
+    "experiments/exp_bc3989c6f90215ea0fc96df9.json": "809a10f236a196fb27a99ceacac646d10c0ac4b90944ebca286bfa6c69f9ddc7",
+    "experiments/exp_bcf499766e6d03faf83066d7.json": "5f22696e4b6480abe6c8a5b2bb5e52321e66a8107717d1b96ec3bc99cda5a449",
+    "experiments/exp_c90e9b96ba8406a99246fb8e.json": "1604aa57efcecbfce9a0e02c0a544de91a5667fc7bd236ab5c47b6bada47b2fe",
+    "experiments/exp_c99f4a2aba5c70b7330e4ada.json": "440abad9dfa0dba84bd9f799434ba88d17d464019f81936a188a3be477df3911",
+    "experiments/exp_cd08ebc4f1287d48388eddc6.json": "1d72f25de5682e8c597671158d2aedd6104feb7881569d7d43f5100ec8e6c7aa",
+    "experiments/exp_d72d5627834d2ca1456a280c.json": "aa46bc41650b015d5471cf87a3c7ec576bb0e0268478ba106a1e728279450224",
+    "experiments/exp_ed30761478eaae5229acd789.json": "542f5bdd2d1de30e19c4e2c0195bd560ec865dd709d646acfe476f748c083bfd",
+    "experiments/exp_f2da6ae1b2ce992ddf16cf82.json": "6ea968655077d77b50b95c9fd0f682bc2632155e3c6915da2e0f291cd47ceb34",
+    "experiments/exp_ff929c68f5acb2eafb2f340b.json": "316d3f2fb6a3846c5ee1f617979919d3bb1007f0d219d34111a64ba3e460c409",
     "guided_commissioning_input/assets/literature_basis.md": "b3837a433a90125145174939e149ac059e3af5982ccc567ad7ba7e491bc886a9",
     "guided_commissioning_input/assets/operator_validation.json": "08ac3d4b43a6cafdabbf6f078c3fb3dfce542082a10f08852de267e5d70f537d",
     "guided_commissioning_input/assets/runtime_validation.json": "b923cbdf35cb0a8eb2af290eb7c009717802caa6acc6f1e622caa71a4e8e3b1a",
@@ -7500,113 +8752,9 @@
     "report_reviews/985916ab5f394c66bcc748594432713179d386556f881a295f853584b2ce0293/RESULTS.md": "6a54730d84e89a2deea44e13ebdae10c10816e2aa87ca8bfbf504cfc3ba5749b",
     "report_reviews/985916ab5f394c66bcc748594432713179d386556f881a295f853584b2ce0293/assessment.json": "b88250efbb8c39685cb822be9291261941951fee7cce4f6eb34d93cb8ee84afa",
     "report_reviews/985916ab5f394c66bcc748594432713179d386556f881a295f853584b2ce0293/packet.json": "7554413d8697377409967881019d2c373f8ec549d4f6ca6a9a5078950229853c",
-    "research/METHODS.md": "9578fe68b3d1ecf7b7120d567a9992aab59e5ff08984aa6dffe606fb6518b82b",
-    "research/RESEARCH_BRIEF.md": "29e31dacbc4e346d3d0e991eab110348157806f45f1530ff4c587a20dcc60efc",
-    "research/RESEARCH_GUIDE.md": "4fff87d5a5eceef9ae8011e7ad6d872948478b895892152e7a2e2523abddbd13",
-    "research/RESULTS.md": "6a54730d84e89a2deea44e13ebdae10c10816e2aa87ca8bfbf504cfc3ba5749b",
-    "research/S1000_n384_reduction.json": "543e9f636397263b1c8895c7274defb1f3311dbcaa248a1720bb4e92fe2e1f99",
-    "research/S2000_n384_reduction.json": "a94b5f9148acc018622cfbec3ed7963b28b4a032c409fdc744cc2f02b7a59ec8",
-    "research/amplitude_calibration.json": "ef93ad24bdfd29236d4692290e08dc7946641141152c0f78451179ff18baa5a5",
-    "research/amplitude_check.py": "cfeee1cf2dfeda7aff30ee6dd2b6afd202a0398db70db7cb7aae3fdcb3f39540",
-    "research/analysis_inputs.json": "04f0ee2881c36976bc6e284e355e5e3a692a3bd86444a66a2b722b4cc8e2434d",
-    "research/assets/literature_basis.md": "b3837a433a90125145174939e149ac059e3af5982ccc567ad7ba7e491bc886a9",
-    "research/assets/operator_validation.json": "08ac3d4b43a6cafdabbf6f078c3fb3dfce542082a10f08852de267e5d70f537d",
-    "research/assets/runtime_validation.json": "b923cbdf35cb0a8eb2af290eb7c009717802caa6acc6f1e622caa71a4e8e3b1a",
-    "research/base256_1000.json": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
-    "research/base256_2000.json": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
-    "research/base384_1000.json": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
-    "research/base384_2000.json": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
-    "research/bracket_check.py": "deb1b61eaef73c972f1173ebbbb579a9da507bc8b566c527c01a6edb03312ea4",
-    "research/cadence_comparison.json": "b14284705c775d687c02d47d86fe75ca2de6f1171b76debf338e920845265269",
-    "research/calculation.py": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
-    "research/calibrate_transient.py": "6560d0693c614be0b2ebaed3e2199970041ea3c33314de3b9112acfe13178c1b",
-    "research/cfl_1000.json": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
-    "research/cfl_2000.json": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
-    "research/conditional_calibration.json": "a46316deb8ddd56cb3312e5e5645cf81bfc2d62e4e9b15858ee9f88fef86539c",
-    "research/conditional_repair_prediction.json": "8c0b4ee9d5da643952d0c0f4dbd8e566f22ade4d27246b8f6e1e42e4674d138d",
-    "research/conditional_repair_proposal.md": "a25725681de17ed3d8f831864584dbddc1e9bb8be25dfab9d1a42c8d7a620e63",
-    "research/contrast.json": "441b6e5a03a8ddd6b54ad720169561aefe3129f3f962e9b3170e14fc54f87c07",
-    "research/effective_width_calibration.json": "9dec460f1bb7626d11cb439806d1ed4fa3274bce53544290ccc02cab2e613cb5",
-    "research/effective_width_calibration.py": "9dfd1f0ed4e7443c636ad314648885956e7968df1da5fa92ae24f819dde08b1a",
-    "research/evaluate_contrast.py": "04a9773bb09658b91681a14db38bfcabbbd19a7c43406fff1f2f8859546962b2",
-    "research/fields_S1000.png": "d1b639e982dea1d36fffbbf6291c14df9f7e15c0f54e724bacdde7033e82844c",
-    "research/fields_S2000.png": "c1aa7e597b79c75d60a1ce2b7d40eb46ee2853a7366830fda237c51ac156f8e6",
-    "research/figure_provenance.json": "3c22a8fc6b66e7b70a1cbfb870f07ed385d6c5d7fecda93960878c24e1a33d58",
-    "research/final_figures.py": "25572eea26c43a0aef3b1824d66083350b4e86fe05ee8aaac6c892d7f3c22b0c",
-    "research/final_qualification.json": "87da50e1818b85589a03878c9eb7e1c85888ebcc49270a37f2eb7df4c0f4a2dc",
-    "research/final_qualification.py": "34e392beb918543706e92388e8db06e9ef2842f3e98966c0c113c99eedf5bc2c",
-    "research/finalize_report.py": "2947416d3f23b2bc637fda1f3f1859d963100bd288b6b262ab43695f01c28b44",
-    "research/fine512.json": "e9d84fcf16129c6f4019f134a867b1e3f6a5e54ff9213ede60d6e745f9f5ab85",
-    "research/input_1000_128_base.json": "c8398e4825631cd1813c5392087494980cc3af7b346a116ff7161ac2d6d8596f",
-    "research/input_1000_192_base.json": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
-    "research/input_1000_256_base.json": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
-    "research/input_1000_256_cfl.json": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
-    "research/input_2000_128_base.json": "3f32fdb6c7aed5b4cf550d72d5eb9449396615fc1be9124866c2a01b0487f251",
-    "research/input_2000_192_base.json": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
-    "research/input_2000_256_base.json": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
-    "research/input_2000_256_cfl.json": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
-    "research/island_coalescence.py": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "research/lab.py": "2f94cb1eb6fe16e311f1c4ead5b4d0ac839f09c7215ea61c4d934355689e3419",
-    "research/launch_pilots.py": "a0be2e8a1a4adc1cb01a28f0da0f0a786a51b94a3546f6854d3dec4fef4ad6fd",
-    "research/make_figures.py": "43eec5b344402aa852b32c969f6d77abedf3a41492a92a8a8b9319dbe34a961d",
-    "research/null_diagnostic.py": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
-    "research/prepare_spatial.py": "0bc41cbd6c4e9e5f277bf4a1e916d22acdcea07bbb6dccb3a6f4461a9896fa85",
-    "research/previous_spatial.json": "4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534",
-    "research/production1000.json": "536f8244692049b02d4941a695bb8d34596df2689c7f8727a65e6d2c6837987f",
-    "research/production2000.json": "939a9903c53219d9de5ba2cbd11589a09c9c16489d45537b2b484e2b4062ccaa",
-    "research/qualify.py": "d26d303d2f285418b88e0f661578e27c71e9b9f63727ce5dcf2fa88f6edde174",
-    "research/record_closures.py": "ab67709e38904a01df4b4a8aafdd96eab0d28ec362eaf9709491456d7181f527",
-    "research/reduce_archive.py": "68df90d157c8ef5a746fe64635d3504b713c57c82450223d2bda2aff3b41fa25",
-    "research/retention_pilot.json": "259f0777ddcc8e8b2b046f210519a5f571dba1c3fe03074b31745b3195ba09e4",
-    "research/run_table.json": "786ea42e2527604766fd8ad1f8d55e66cdc0b908493930e46f3e9694efdff117",
-    "research/scaling.png": "0b8bb7c1c10d94645881d6db8bc090d52250f5d77e0204bfb2f36cc4409c04cc",
-    "research/spatial_S1000_n192.json": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
-    "research/spatial_S1000_n256.json": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
-    "research/spatial_S1000_n384.json": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
-    "research/spatial_S2000_n192.json": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
-    "research/spatial_S2000_n256.json": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
-    "research/spatial_S2000_n384.json": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
-    "research/spatial_input_list.json": "bf0a952c32c7e2abb6077dfbe654c97f6353f7832687f7ca6b2ff23ef55fab15",
-    "research/spatial_inputs.json": "b367ef5046006d07a093772f94b800ac9edb3ed595342025723c78103723b867",
-    "research/spatial_qualification.json": "4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534",
-    "research/spatial_qualification.py": "d1631ad03fbf1d048c9148a991d8ee3e2a5fbd421ed4bc1266c80172b9e10471",
-    "research/summarize.py": "1bd3a81f894f248f6ced9fbdb0c8256a6f9a4ed5fa6156d2837a4640d210ad24",
-    "research/upper_bracket_identity.json": "f01be5761f7f25b250d23ead12dca05a80c7dc5ea18aa2ca7fcf5e56203817fc",
-    "research/write_report.py": "d3122bdaac54f78b6ac347960f678c03b15efa4a8d8e5e94d64bab5aa97afcf1",
     "research.json": "595a179ca5adccbe65d1e86f4d4cc2a315ddd1bfe6b0b899a9e7702e86ee87ec",
+    "research/RESULTS.md": "6a54730d84e89a2deea44e13ebdae10c10816e2aa87ca8bfbf504cfc3ba5749b",
     "research_report.json": "b1d2ed85bc84c6d9338deab1e477f207bb986395d68a82398e24b4bf03640812",
-    "review_objects/136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a": "136b6f0a29912b01d7d055d84b6425fff558060148e2d71e2587910d6889205a",
-    "review_objects/15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34": "15fd6646045db6f0a2ddbcfbaf65113e5e034072c6980846a3fc73faf9de8d34",
-    "review_objects/2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f": "2127895b89607561427f6b35024e5b85761c89bac53c4e58a411e49c14c5d53f",
-    "review_objects/259f0777ddcc8e8b2b046f210519a5f571dba1c3fe03074b31745b3195ba09e4": "259f0777ddcc8e8b2b046f210519a5f571dba1c3fe03074b31745b3195ba09e4",
-    "review_objects/2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183": "2b78c89dc7551f90848e8989d2c50c379e9d3428281858c9343d2b231ec71183",
-    "review_objects/32b881192cc8680863f5d6ab4223e75349fa4b5e8fdfc1c6ae07b802e7d52b7c": "32b881192cc8680863f5d6ab4223e75349fa4b5e8fdfc1c6ae07b802e7d52b7c",
-    "review_objects/34e392beb918543706e92388e8db06e9ef2842f3e98966c0c113c99eedf5bc2c": "34e392beb918543706e92388e8db06e9ef2842f3e98966c0c113c99eedf5bc2c",
-    "review_objects/3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5": "3627bce52320c86e035fe970c4d3c95629f148da95d089767a6c6277c7a266c5",
-    "review_objects/3abe7d6d6eb26513a9b8187c5682e468abdc7f388bdc92aeb8862b4f42a2dd9f": "3abe7d6d6eb26513a9b8187c5682e468abdc7f388bdc92aeb8862b4f42a2dd9f",
-    "review_objects/3f32fdb6c7aed5b4cf550d72d5eb9449396615fc1be9124866c2a01b0487f251": "3f32fdb6c7aed5b4cf550d72d5eb9449396615fc1be9124866c2a01b0487f251",
-    "review_objects/41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b": "41df318f28226686cde60a40ba9c3cbedb9486143bdf7e1a3c58f1a1f83a023b",
-    "review_objects/450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131": "450c503db938921605e0190c1e8f834110f2284c625524c490a290905e439131",
-    "review_objects/4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534": "4cd292ddc578bb871c0a7c3c9b4428cc4c2d85be2a8e40d56f99668eba972534",
-    "review_objects/536f8244692049b02d4941a695bb8d34596df2689c7f8727a65e6d2c6837987f": "536f8244692049b02d4941a695bb8d34596df2689c7f8727a65e6d2c6837987f",
-    "review_objects/68df90d157c8ef5a746fe64635d3504b713c57c82450223d2bda2aff3b41fa25": "68df90d157c8ef5a746fe64635d3504b713c57c82450223d2bda2aff3b41fa25",
-    "review_objects/73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475": "73d0dd81f125143bc180a410792d74f353a31ced138f19bb5adf529e964b2475",
-    "review_objects/776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac": "776b54cbe6a7339fb4b13da033e49809b8bbd2a124c7d5f9f96df69a55bb64ac",
-    "review_objects/91e23659e108224b0facf4070985c3048db8c4e0ce6b151f11ad3e1bfcea8c52": "91e23659e108224b0facf4070985c3048db8c4e0ce6b151f11ad3e1bfcea8c52",
-    "review_objects/920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865": "920a14e1a5a41a70006251fbdd86f642409f0d083a1e9061f410549b7b599865",
-    "review_objects/92b7f196f2171bcd6a703cf2422fea185de1f3a77aea4b898d9626ebd0a3b0e2": "92b7f196f2171bcd6a703cf2422fea185de1f3a77aea4b898d9626ebd0a3b0e2",
-    "review_objects/939a9903c53219d9de5ba2cbd11589a09c9c16489d45537b2b484e2b4062ccaa": "939a9903c53219d9de5ba2cbd11589a09c9c16489d45537b2b484e2b4062ccaa",
-    "review_objects/94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6": "94e64fa76384b2d64eb64aa340c79183d6626ae80c806e913aed652245b0f1e6",
-    "review_objects/a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc": "a48d3b920e2ecb365307441d5201fe7a8dee59b09275ee6720821071c12c38cc",
-    "review_objects/afd21ba54ad9e6bf3813fe86165719c9278ec90ccdde9a258271b6433591dd52": "afd21ba54ad9e6bf3813fe86165719c9278ec90ccdde9a258271b6433591dd52",
-    "review_objects/b8d89704dab1d0eb31295c2407f0ffd2e3b45eb05283ce4bd1811f02061cc2a0": "b8d89704dab1d0eb31295c2407f0ffd2e3b45eb05283ce4bd1811f02061cc2a0",
-    "review_objects/c3f362653d863059093b187b43df0091e592f043831a37e58c850d766d48de53": "c3f362653d863059093b187b43df0091e592f043831a37e58c850d766d48de53",
-    "review_objects/c8398e4825631cd1813c5392087494980cc3af7b346a116ff7161ac2d6d8596f": "c8398e4825631cd1813c5392087494980cc3af7b346a116ff7161ac2d6d8596f",
-    "review_objects/cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d": "cc6f0d8dc3effb08483d080bb105acea07baf2f9263c9b3916060dcd83bb614d",
-    "review_objects/d1631ad03fbf1d048c9148a991d8ee3e2a5fbd421ed4bc1266c80172b9e10471": "d1631ad03fbf1d048c9148a991d8ee3e2a5fbd421ed4bc1266c80172b9e10471",
-    "review_objects/d512fdf24134fcae16eb83612053d949d5e8936a13da38e791972a5dccc89e84": "d512fdf24134fcae16eb83612053d949d5e8936a13da38e791972a5dccc89e84",
-    "review_objects/deb1b61eaef73c972f1173ebbbb579a9da507bc8b566c527c01a6edb03312ea4": "deb1b61eaef73c972f1173ebbbb579a9da507bc8b566c527c01a6edb03312ea4",
-    "review_objects/e9d84fcf16129c6f4019f134a867b1e3f6a5e54ff9213ede60d6e745f9f5ab85": "e9d84fcf16129c6f4019f134a867b1e3f6a5e54ff9213ede60d6e745f9f5ab85",
     "reviews/review_d8ed7a3364483fc612a029c3.json": "2bed196b0569e217c96c710b455b03246c1ac82dea951f9b37d86eeab871ed46",
     "study-mode.json": "03c8644b3a2ec85571811758fbf5b4150427868307de5e37be69776b4eb95553"
   }

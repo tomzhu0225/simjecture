@@ -17,8 +17,7 @@ The upper row shows density with magnetic field lines; the lower row shows the
 out-of-plane current. Follow the central current sheet across the four actual
 output times. Each row uses a shared color scale. These fields come from the
 fresh $S_\eta=1000$, $384^2$ refinement run—not the older commissioning example.
-[Download PDF](../_static/demos/island-field-walkthrough.pdf) ·
-[Open SVG](../_static/demos/island-field-walkthrough.svg).
+[Download PDF](../_static/demos/island-field-walkthrough.pdf).
 
 ## Follow the evidence
 

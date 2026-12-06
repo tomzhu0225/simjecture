@@ -50,7 +50,7 @@ physical disk space and Linux filesystem free space before installing.
 ## Configure and commission a material
 
 Read the `quantum-espresso` skill and its reference files under `skills/`.
-The reusable `examples/dft_workflow.py` takes a JSON configuration for structure,
+The reusable `skills/quantum-espresso/examples/dft_workflow.py` takes a JSON configuration for structure,
 species/PP mappings, functional, tolerances, meshes, path, empty bands, and controls.
 It has no default material or valence-band count.
 

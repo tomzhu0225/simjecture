@@ -44,7 +44,7 @@ The simplified advanced launch form:
 | `web --engine dsh`, `dsh-run`, `dsh-profile` | Removed; use `simjecture web` |
 | `simjecture tui` / `simjecture[tui]` | Removed; use `simjecture web` for the interactive workspace or `simjecture status` / `watch` for headless terminals |
 | `pip install 'simjecture[dsh]'` | DSH extra removed; use `workspace` for the workspace, `knowledge` for the knowledge CLI/MCP, or `mcp` for the independent low-level MCP bridge |
-| Launch archive `setup.sh --with-dsh` | `setup.sh` installs the Python workspace; no DSH bundle is shipped |
+| Launch archive `setup.sh --with-dsh` | Superseded by the workspace release installer (`install.sh` / `scripts/install-workspace.sh`); no DSH bundle is shipped |
 
 The MCP bridge, knowledge library, and low-level scientific kernel APIs remain
 available for record verification and developer integrations.

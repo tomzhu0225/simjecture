@@ -33,7 +33,7 @@ spatial, timestep, particle-count and boundary controls. It ended unresolved at
 the cutoff, with no accepted scientific verdict.** Guided commissioning passed
 on CPU and CUDA through the actual experiment launcher before the research clock.
 
-Read the [recorded investigation](../../docs/demos/flash-warpx-patch.md) for the
+Read the [recorded investigation](../../docs/demos/flash-warpx-patch-historical.md) for the
 source-to-patch relationship, measured results, failures and remaining gaps.
 The [compact audit](record/manifest.json) retains 581 files and all 40 execution
 receipts, with bulk states explicitly omitted. Verify it without a model call:
@@ -96,5 +96,5 @@ and evidence maps without solver runs or model calls:
 uv run --extra flash-demo python scripts/render_plasma_walkthroughs.py
 ```
 
-The renderer writes PNG, PDF and SVG to `docs/_static/demos/`. It verifies the
+The renderer writes PNG and PDF to `docs/_static/demos/`. It verifies the
 plotting-bundle hashes and checks pressure-map means against the recorded analysis.

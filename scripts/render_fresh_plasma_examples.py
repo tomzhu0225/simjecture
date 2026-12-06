@@ -7,7 +7,10 @@ import hashlib
 import json
 from pathlib import Path
 
-from fresh_plasma_figures import coupled_field_figures, island_field_figures
+try:
+    from fresh_plasma_figures import coupled_field_figures, island_field_figures
+except ImportError:
+    from scripts.fresh_plasma_figures import coupled_field_figures, island_field_figures
 
 
 def check_bundle(demo):

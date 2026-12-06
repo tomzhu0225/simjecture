@@ -21,7 +21,10 @@ import numpy as np
 from matplotlib.colors import TwoSlopeNorm
 from matplotlib.ticker import FormatStrFormatter
 
-from .controls import draw_island_scaling
+try:
+    from .controls import draw_island_scaling
+except ImportError:
+    from controls import draw_island_scaling
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "demos/resistive_mhd_island_coalescence/fresh_v070_visual_data"
@@ -157,7 +160,7 @@ def render():
         cb.outline.set_linewidth(0.5)
     scaling = fig.add_axes([0.12, 0.09, 0.80, 0.25])
     draw_island_scaling(scaling, title="(g) Reconnection-rate scaling")
-    OUT.mkdir(exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
     for extension in ("pdf", "png"):
         fig.savefig(
             OUT / f"fresh-v070-island-fields.{extension}",

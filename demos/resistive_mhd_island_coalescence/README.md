@@ -35,10 +35,10 @@ The supplied root hypothesis asks whether the two-dimensional,
 uniform-resistivity, compressible single-fluid MHD island-coalescence model
 has one pre-plasmoid Sweet–Parker-like branch over the nominal control range
 
-\[
+$$
 S_\eta = 1/\eta \in [250,4000], \qquad
 R \propto S_\eta^p, \qquad -0.60 \le p \le -0.40,
-\]
+$$
 
 with the inferred exponent persisting under a spatial-resolution refinement.
 Here `S_eta` is a normalized inverse-resistivity control, not a dimensional
@@ -145,5 +145,5 @@ and evidence maps without solver runs or model calls:
 uv run --extra flash-demo python scripts/render_plasma_walkthroughs.py
 ```
 
-The renderer writes PNG, PDF and SVG to `docs/_static/demos/`. It verifies the
+The renderer writes PNG and PDF to `docs/_static/demos/`. It verifies the
 plotting-bundle hashes and checks pressure-map means against the recorded analysis.

@@ -10,9 +10,8 @@ deploying sensitive workloads.
 
 Do not open a public issue for credential exposure, sandbox escape, arbitrary host
 execution, or other security-sensitive defects. Report vulnerabilities privately via
-GitHub's [Security Advisory form](https://github.com/tomzhu0225/simjecture/security/advisories/new)
-or contact the maintainer privately using the email listed in package metadata. Include
-a minimal reproduction, affected commit, and impact assessment when possible.
+GitHub's [Security Advisory form](https://github.com/tomzhu0225/simjecture/security/advisories/new).
+Include a minimal reproduction, affected commit, and impact assessment when possible.
 
 ## Credentials and execution boundaries
 

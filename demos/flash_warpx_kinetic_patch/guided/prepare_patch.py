@@ -22,9 +22,12 @@ def prepare(a):
         raise ValueError("FLASH export hash does not match its handoff manifest")
     with np.load(a.state, allow_pickle=False) as f:
         data = {k: f[k].copy() for k in f.files}
-    if a.output.exists() or a.output.with_suffix(".json").exists():
+    output = a.output if a.output.suffix == ".npz" else Path(f"{a.output}.npz")
+    if output.exists() or output.with_suffix(".json").exists():
         raise FileExistsError("Use a new prepared-patch output path")
     x, z = data["x"], data["z"]
+    if len(x) < 6 or len(z) < 6:
+        raise ValueError("Source grid requires at least six cells per axis for interpolation")
     bounds = np.array(
         [
             [a.center_x - a.half_width, a.center_x + a.half_width],
@@ -78,10 +81,10 @@ def prepare(a):
     if a.electric == "resistive":
         jcode = -(splines["ay"](zn, xn, dx=2) + splines["ay"](zn, xn, dy=2))
         ey += metadata["eta_code"] * jcode * b0 * v0
-    a.output.parent.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
     # All arrays here are (z,x[,component]); the WarpX launcher transposes them.
     np.savez_compressed(
-        a.output,
+        output,
         bx=bx,
         bz=bz,
         ey=ey,
@@ -101,7 +104,7 @@ def prepare(a):
         "source_state_sha256": hashlib.sha256(a.state.read_bytes()).hexdigest(),
         "source_flash_sha256": metadata["source_sha256"],
         "source_time_code": metadata["source_time_code"],
-        "patch_sha256": hashlib.sha256(a.output.read_bytes()).hexdigest(),
+        "patch_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
         "shape_zx": [a.nz, a.nx],
         "bounds_xz_m": (bounds * l0).tolist(),
         "cell_size_m": [dx, dz],
@@ -141,7 +144,7 @@ def prepare(a):
             "collisionless closure and physical scale need scientific review."
         ),
     }
-    a.output.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n")
+    output.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n")
     return meta
 
 
