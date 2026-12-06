@@ -120,8 +120,14 @@ def launch(project, payload):
             identifier = f"{number:03d}-{slug}"
         root = directory / identifier
         root.mkdir()
-        work = project / "files" if kind == "command" else root / "workspace"
-        work.mkdir(exist_ok=True)
+        if kind == "command" and payload.get("cwd"):
+            candidate_cwd = Path(str(payload["cwd"]))
+            if candidate_cwd.is_symlink() or not candidate_cwd.is_dir():
+                raise ValueError("Command working directory must be an existing directory")
+            work = candidate_cwd.resolve()
+        else:
+            work = project / "files" if kind == "command" else root / "workspace"
+            work.mkdir(exist_ok=True)
         inputs = []
         input_manifest = {}
         if kind == "simulation":

@@ -7,11 +7,12 @@
 .inspector-edited-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
+  gap: 4px;
+  padding: 2px 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
+  white-space: nowrap;
   color: #216b4a;
   background: #e3f5ec;
   border: 1px solid #bde5d1;
@@ -21,14 +22,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--white);
   color: var(--muted);
-  font-size: 14px;
+  font-size: 13px;
 }
 .inspector-wide-toggle:hover {
   color: var(--accent);
@@ -362,3 +363,46 @@
 .file-viewer-body .file-viewer-table-wrap { max-height: none; height: 100%; }
 .file-viewer-body .file-viewer-image { max-height: none; margin: 16px auto; }
 .file-viewer-body .file-viewer-code code.hljs { padding: 0; background: transparent; }
+
+/* Multi-root collapsible file groups & viewer root/ro/collab badges. */
+.file-root-group { margin-bottom: 6px; }
+.file-root-summary {
+  display: flex; align-items: center; gap: 5px; padding: 5px 6px;
+  border-radius: 7px; font-size: 11.5px; font-weight: 650; color: var(--ink);
+  cursor: pointer; list-style: none; user-select: none;
+}
+.file-root-summary::-webkit-details-marker { display: none; }
+.file-root-summary:hover { background: var(--soft); }
+.file-root-group.is-highlighted > .file-root-summary {
+  background: color-mix(in srgb, var(--accent) 16%, var(--soft));
+  color: var(--accent);
+}
+.file-root-caret { display: inline-block; width: 10px; font-size: 10px; color: var(--muted); transition: transform 0.12s ease; }
+.file-root-group:not([open]) .file-root-caret { transform: rotate(-90deg); }
+.file-root-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-root-tag {
+  flex: none; font-size: 10px; font-weight: 650; padding: 0 5px; border-radius: 999px;
+}
+.file-root-tag.is-git { background: #e8eefc; color: #3154a8; }
+.file-root-tag.is-missing { background: #fcebe8; color: #a73a2b; }
+[data-theme="dark"] .file-root-tag.is-git { background: #223052; color: #9ebcff; }
+[data-theme="dark"] .file-root-tag.is-missing { background: #47252a; color: #f6a49a; }
+.file-root-count {
+  margin-left: auto; flex: none; font-size: 10.5px; font-weight: 600;
+  color: var(--muted); padding: 0 5px; border-radius: 999px; background: var(--soft);
+}
+.file-root-body { padding-left: 8px; }
+.file-root-empty { margin: 4px 6px 6px; font-size: 11.5px; color: var(--muted); }
+.file-viewer-root-prefix {
+  flex: none; font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap;
+}
+.file-viewer-ro-badge {
+  flex: none; display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 5px;
+  border: 1px solid var(--line); background: var(--soft); color: var(--muted); font-size: 10.5px;
+}
+.file-viewer-collab-badge {
+  flex: 0 1 auto; min-width: 0; max-width: 170px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; padding: 1px 6px; border-radius: 999px;
+  background: #fef3dc; color: #8f5c11; font-size: 10.5px; font-weight: 600;
+}
+[data-theme="dark"] .file-viewer-collab-badge { background: #41331c; color: #f0ca7d; }

@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 ACTIVE_COMMANDS: set[int] = set()
@@ -372,6 +373,68 @@ def readable_study_path(root, name, project=None):
     raise ValueError("Use a path inside this project's files directory")
 
 
+def _agent_folder_scope(root: Path, project: str | None, workspace: Any):
+    """Return ``(rw_roots, ro_roots)`` of ``(label, resolved_path)`` for interactive agent tools."""
+    resolved_cwd = root.resolve()
+    if workspace is None or not project:
+        return [("workspace", resolved_cwd)], []
+    from .linked_folders import conversation_roots
+
+    rw_roots: list[tuple[str, Path]] = []
+    ro_roots: list[tuple[str, Path]] = []
+    for entry in conversation_roots(workspace, project):
+        if not entry.exists:
+            continue
+        pair = (entry.label, entry.base_dir.resolve())
+        if entry.mode == "rw":
+            rw_roots.append(pair)
+        else:
+            ro_roots.append(pair)
+    if not any(resolved_cwd == p or resolved_cwd.is_relative_to(p) for _, p in rw_roots + ro_roots):
+        rw_roots.append(("workspace", resolved_cwd))
+    return rw_roots, ro_roots
+
+
+def _check_no_symlink_escape(base: Path, target: Path) -> None:
+    rel = target.relative_to(base)
+    cursor = base
+    for part in rel.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError("Symlinked paths inside workspace folders are not allowed")
+
+
+def _resolve_agent_read_path(root: Path, name: str, project: str | None, workspace: Any) -> Path:
+    if workspace is None or not project:
+        return readable_study_path(root, name, project=project)
+    candidate = Path(name) if Path(name).is_absolute() else (root.resolve() / name)
+    resolved = candidate.resolve()
+    rw_roots, ro_roots = _agent_folder_scope(root, project, workspace)
+    for _, base in rw_roots + ro_roots:
+        if resolved == base or resolved.is_relative_to(base):
+            if candidate.is_relative_to(base):
+                _check_no_symlink_escape(base, candidate)
+            return resolved
+    raise ValueError("Use a path inside the conversation files or an attached folder")
+
+
+def _resolve_agent_write_path(root: Path, name: str, project: str | None, workspace: Any) -> Path:
+    if workspace is None or not project:
+        return contained(root, name)
+    candidate = Path(name) if Path(name).is_absolute() else (root.resolve() / name)
+    resolved = candidate.resolve()
+    rw_roots, ro_roots = _agent_folder_scope(root, project, workspace)
+    for label, base in ro_roots:
+        if resolved == base or resolved.is_relative_to(base):
+            raise PermissionError(f"Cannot write to read-only attached folder '{label}': {name}")
+    for _, base in rw_roots:
+        if resolved == base or resolved.is_relative_to(base):
+            if candidate.is_relative_to(base):
+                _check_no_symlink_escape(base, candidate)
+            return resolved
+    raise ValueError("Writes are restricted to conversation files and read-write attached folders")
+
+
 def agent_tools(
     root,
     deadline,
@@ -411,7 +474,7 @@ def agent_tools(
             offset: Byte offset for a file or entry offset for a directory.
             max_bytes: File page size, 1..256000; follow next_offset for more.
         """
-        p = readable_study_path(root, path, project=project)
+        p = _resolve_agent_read_path(root, path, project, workspace)
         if type(offset) is not int or offset < 0 or not 1 <= max_bytes <= 256000:
             raise ValueError("Choose a nonnegative offset and a bounded page size")
         if p.is_dir():
@@ -451,12 +514,16 @@ def agent_tools(
             path: Relative path in the working directory.
             content: Complete text to write.
         """
-        p = contained(root, path)
+        p = _resolve_agent_write_path(root, path, project, workspace)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content)
+        resolved_root = root.resolve()
+        display_path = (
+            p.relative_to(resolved_root).as_posix() if p.is_relative_to(resolved_root) else str(p)
+        )
         emit(
             "file_edit",
-            path=p.relative_to(root.resolve()).as_posix(),
+            path=display_path,
             bytes=len(content.encode()),
         )
         return f"Saved {path} ({len(content)} characters)"
@@ -488,6 +555,7 @@ def agent_tools(
                     command=command,
                     timeout_seconds=timeout,
                     kind="command",
+                    cwd=str(root.resolve()),
                 ),
             )
             emit("command", id=job["id"], name=job["name"])
@@ -1404,10 +1472,26 @@ def run_agent(
         return str(result.output)
 
 
-def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=None):
+def run_external(
+    prompt, root, config, turn, workspace=None, *, wall_seconds=None, project=None
+):
     """Reuse the native CLI supervision adapter for an interactive turn."""
     from .agent_supervisor import AgentSupervisor
 
+    project_dir = workspace.directory(project) if (workspace and project) else root.parent
+    conv_id = project or root.parent.name
+    scratch_dir = (project_dir / "files").resolve() if (workspace and project) else root.resolve()
+    extra_dirs: list[str] = []
+    if workspace and project:
+        from .linked_folders import conversation_roots
+
+        seen_dirs = {str(root.resolve())}
+        for entry in conversation_roots(workspace, project):
+            if entry.exists:
+                p_str = str(entry.base_dir.resolve())
+                if p_str not in seen_dirs:
+                    seen_dirs.add(p_str)
+                    extra_dirs.append(p_str)
     directory = turn / "cli"
     args = argparse.Namespace(
         campaign=root,
@@ -1422,6 +1506,7 @@ def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=Non
         executable=config["backend"],
         reasoning_effort=config.get("reasoning_effort") or None,
         interactive_activity=True,
+        extra_dirs=extra_dirs,
     )
     supervisor = AgentSupervisor(args)
     # An isolated helper's controller also owns the native CLI's separate session.
@@ -1429,7 +1514,7 @@ def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=Non
         supervisor.record_review_identity = True
     from .workspace_sessions import load_session, save_session
 
-    session = load_session(root.parent, config) if workspace else {}
+    session = load_session(project_dir, config) if workspace else {}
     if session.get("cursor"):
         supervisor.state["worker_cursor"] = session["cursor"]
     emit("session", resumed=bool(session.get("cursor")), backend=config["backend"])
@@ -1443,8 +1528,7 @@ def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=Non
     if workspace:
         bridge = (
             "\nWhen the user wants a study brief and the proposal is ready, write a JSON object "
-            "to STUDY_BRIEF.json in "
-            "the project files directory, with question, success_criteria, constraints, "
+            f"to STUDY_BRIEF.json in {scratch_dir}, with question, success_criteria, constraints, "
             "hours (0.01 to 168), completion_policy ('answer' or 'repair'). "
             "question must be a text string; success_criteria and constraints may be "
             "text strings or lists of text strings, joined with blank lines on import. "
@@ -1481,31 +1565,31 @@ def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=Non
         )
         bridge += (
             "\nDuring extended work share public progress with w.progress_update("
-            f"{root.parent.name!r}, 'Current stage, observed finding/blocker, and next action'). "
+            f"{conv_id!r}, 'Current stage, observed finding/blocker, and next action'). "
             "Use this at meaningful milestones; do not expose private reasoning. "
             "For interactive simulations use w.start_simulation("
-            f"{root.parent.name!r}, {{'name':'Run name','command':'python calculation.py',"
+            f"{conv_id!r}, {{'name':'Run name','command':'python calculation.py',"
             "'timeout_seconds':3600}). Run commands in foreground; this launches a background "
             "job with permanent inputs/outputs and a live browser monitor. "
-            f"w.simulation({root.parent.name!r}, 'run-id') reads status, output and files. "
+            f"w.simulation({conv_id!r}, 'run-id') reads status, output and files. "
             "For parallel multi-task delegation in isolated workspaces use w.start_subagents("
-            f"{root.parent.name!r}, {{'tasks':[{{'name':'Grid check','task':'Compare two grids.',"
+            f"{conv_id!r}, {{'tasks':[{{'name':'Grid check','task':'Compare two grids.',"
             "'completion_criteria':'Save the measured errors.','outputs':['result.json'],"
             "'input_files':[]}],'wait':True}) and w.subagent_status("
-            f"{root.parent.name!r}, 'subagent-id', import_files=['result.json']). "
+            f"{conv_id!r}, 'subagent-id', import_files=['result.json']). "
             "For coordinated multi-agent swarms with roles, DAG stages (depends_on) and a shared "
-            f"message board use w.launch_swarm({root.parent.name!r}, {{'title':'Exploration swarm',"
+            f"message board use w.launch_swarm({conv_id!r}, {{'title':'Exploration swarm',"
             "'strategy':'parallel_explore','members':[...],'wait':True}), "
-            f"w.swarm_detail({root.parent.name!r}, 'swarm-id'), "
-            f"w.swarm_message({root.parent.name!r}, {{'swarm':'swarm-id','recipient':'all',"
+            f"w.swarm_detail({conv_id!r}, 'swarm-id'), "
+            f"w.swarm_message({conv_id!r}, {{'swarm':'swarm-id','recipient':'all',"
             "'message':'...'}), w.swarm_control("
-            f"{root.parent.name!r}, {{'swarm':'swarm-id','action':'add_worker|stop_worker|"
+            f"{conv_id!r}, {{'swarm':'swarm-id','action':'add_worker|stop_worker|"
             "retry_worker|stop_swarm|set_max_concurrent'}), and w.swarm_import("
-            f"{root.parent.name!r}, {{'swarm':'swarm-id','worker':'member-name'}}). "
+            f"{conv_id!r}, {{'swarm':'swarm-id','worker':'member-name'}}). "
             "For a self-contained autonomous study inside a turn use w.run_micro_study("
-            f"{root.parent.name!r}, {{'question':'Is mass conserved?',"
+            f"{conv_id!r}, {{'question':'Is mass conserved?',"
             "'success_criteria':'Measure mass drift.','minutes':15,'wait':True}), "
-            f"or independently review files with w.review_work({root.parent.name!r}, "
+            f"or independently review files with w.review_work({conv_id!r}, "
             "{'claim':'Mass is conserved.','evidence_files':['result.json']}). "
             "If needed, set reviewer_model to a chat model ID at the review API endpoint. "
             "Use this for numerical runs instead of untracked background shell processes. "
@@ -1556,7 +1640,7 @@ def run_external(prompt, root, config, turn, workspace=None, *, wall_seconds=Non
         while True:
             rc = supervisor.launch(output, current_prompt)
             if workspace and supervisor.state.get("worker_cursor"):
-                save_session(root.parent, config, cursor=supervisor.state["worker_cursor"])
+                save_session(project_dir, config, cursor=supervisor.state["worker_cursor"])
             pending = consume_pending_steering(steering_dir)
             if not pending or steer_round >= 24:
                 break
@@ -1663,6 +1747,16 @@ def main(argv=None):
         from .web.workspace import Workspace
 
         workspace = Workspace(args.workspace)
+    project_dir = (
+        workspace.directory(args.project)
+        if (workspace and args.project)
+        else args.cwd.resolve().parent
+    )
+    scratch_dir = (
+        (project_dir / "files").resolve()
+        if (workspace and args.project)
+        else args.cwd.resolve()
+    )
     turn_dir = args.turn_dir or (args.prompt_file.parent if workspace and args.project else None)
     clean_completion = False
     try:
@@ -1670,7 +1764,7 @@ def main(argv=None):
         def expired(signum, *_):
             summary = (
                 interrupted_turn_summary(
-                    args.cwd.resolve().parent,
+                    project_dir,
                     args.prompt_file.parent,
                     args.wall_seconds,
                     timed_out=signum == signal.SIGALRM,
@@ -1691,7 +1785,7 @@ def main(argv=None):
         if args.wall_seconds is not None:
             signal.alarm(max(1, int(args.wall_seconds)))
         if config.get("backend", "builtin") != "builtin":
-            brief = args.cwd / "STUDY_BRIEF.json"
+            brief = scratch_dir / "STUDY_BRIEF.json"
             before_brief = (
                 brief.read_bytes() if brief.is_file() and not brief.is_symlink() else None
             )
@@ -1702,6 +1796,7 @@ def main(argv=None):
                 turn_dir or args.prompt_file.parent,
                 workspace,
                 wall_seconds=args.wall_seconds,
+                project=args.project,
             )
             after_brief = (
                 brief.read_bytes() if brief.is_file() and not brief.is_symlink() else None

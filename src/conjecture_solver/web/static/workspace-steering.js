@@ -23,6 +23,7 @@ window.WorkspaceSteering = (() => {
     const steerButton = $("steer-message");
     if (steerButton) {
       steerButton.onclick = () => {
+        if (window.WorkspaceRefs?.tryHandleSlashCommand?.()) return;
         ctx.action(steerButton, () => submit(currentMode()));
       };
     }

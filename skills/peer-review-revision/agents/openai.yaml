@@ -1,0 +1,4 @@
+interface:
+  display_name: "Peer-Review Revision"
+  short_description: "Triage reviews, draft rebuttals, and audit revisions"
+  default_prompt: "Use $peer-review-revision to triage peer-review comments, draft point-by-point response letters, and audit revised manuscripts, diffs, and page proofs."

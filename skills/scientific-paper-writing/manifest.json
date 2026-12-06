@@ -1,0 +1,8 @@
+{
+  "schema_version": "0.1.0",
+  "name": "scientific-paper-writing",
+  "version": "0.1.0",
+  "description": "Draft, organize, and audit scientific manuscripts, print-scale figures, LaTeX sources, bibliographies, and submission packages.",
+  "entrypoint": "SKILL.md",
+  "capability_names": []
+}

@@ -73,8 +73,11 @@ TEXT_SUFFIXES = frozenset(
 class WebApplicationError(RuntimeError):
     """A safe operator-facing error returned by the local API."""
 
-    def __init__(self, message: str, *, status: int = 400) -> None:
+    def __init__(
+        self, message: str, *, status: int = 400, payload: dict[str, Any] | None = None
+    ) -> None:
         self.status = status
+        self.payload = payload
         super().__init__(message)
 
 

@@ -1,0 +1,8 @@
+{
+  "schema_version": "0.1.0",
+  "name": "scientific-presentations",
+  "version": "0.1.0",
+  "description": "Design and audit scientific slide decks (PPTX, Beamer, HTML/PDF), defense presentations, timed spoken scripts, and science narration.",
+  "entrypoint": "SKILL.md",
+  "capability_names": []
+}

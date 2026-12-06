@@ -1,0 +1,4 @@
+interface:
+  display_name: "Scientific Presentations"
+  short_description: "Design slides, defense decks, scripts, and science narration"
+  default_prompt: "Use $scientific-presentations to design, revise, or audit academic slide decks, defense presentations, spoken scripts, or science-communication narration."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Scientific Paper Writing"
+  short_description: "Draft, organize, and audit scientific manuscripts"
+  default_prompt: "Use $scientific-paper-writing to draft, revise, or audit a scientific manuscript, its figures, and its submission package."

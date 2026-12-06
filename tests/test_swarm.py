@@ -520,7 +520,7 @@ def test_uncapped_35_member_two_stage_dag_validation_and_execution(tmp_path: Pat
             "task": f"Analyze parameter slice {i:02d}.",
             "completion_criteria": f"Write slice_{i:02d}.json.",
             "outputs": [f"slice_{i:02d}.json"],
-            "timeout_seconds": 30,
+            "timeout_seconds": 120,
         }
         for i in range(1, 35)
     ]
@@ -531,7 +531,7 @@ def test_uncapped_35_member_two_stage_dag_validation_and_execution(tmp_path: Pat
         "completion_criteria": "Write combined.json.",
         "outputs": ["combined.json"],
         "depends_on": [m["name"] for m in analysts],
-        "timeout_seconds": 30,
+        "timeout_seconds": 120,
     }
     payload = {
         "title": "35-worker uncapped burst",

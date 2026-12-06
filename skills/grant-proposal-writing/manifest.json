@@ -1,0 +1,8 @@
+{
+  "schema_version": "0.1.0",
+  "name": "grant-proposal-writing",
+  "version": "0.1.0",
+  "description": "Draft, revise, and audit Chinese (本子) and English/bilingual scientific grant and compute proposals, figures, and DOCX templates.",
+  "entrypoint": "SKILL.md",
+  "capability_names": []
+}
