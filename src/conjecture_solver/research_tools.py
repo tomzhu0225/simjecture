@@ -18,6 +18,7 @@ from .adapters.base import (
     ValidationReport,
 )
 from .autonomous_research import (
+    ResearchToolKind,
     ResearchToolManifest,
     ResearchToolResult,
 )
@@ -183,7 +184,7 @@ class SimulatorAdapterResearchTool:
             name=name or capabilities.adapter_name.replace("_", "-"),
             version=capabilities.adapter_version,
             description=description or f"Simulator adapter {capabilities.adapter_name}",
-            kind="simulator",
+            kind=ResearchToolKind.SIMULATOR,
             input_schema={
                 "type": "object",
                 "properties": {"experiment": ExperimentSpec.model_json_schema()},

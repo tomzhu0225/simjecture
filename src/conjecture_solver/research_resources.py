@@ -4,8 +4,17 @@ from __future__ import annotations
 
 import sys
 import time
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from .research_storage import dispatch_put as put
+from .research_storage import fingerprint
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _ResourceServiceBase
+else:
+    _ResourceServiceBase = object
 
 
 class StorageIncrease(BaseModel):
@@ -15,7 +24,7 @@ class StorageIncrease(BaseModel):
     reason: str = Field(min_length=16, max_length=2400)
 
 
-class ResourceService:
+class ResourceService(_ResourceServiceBase):
     def resource_policy(self):
         import json
 
@@ -24,8 +33,6 @@ class ResourceService:
 
     def configure_resource_policy(self, *, director_can_increase, reason):
         """Operator-only delegation; deliberately absent from the worker RPC API."""
-        from .research_service import put
-
         if (
             type(director_can_increase) is not bool
             or not isinstance(reason, str)
@@ -58,8 +65,6 @@ class ResourceService:
 
     def increase_storage(self, request, *, director_decision):
         """Host action following a director decision, never a worker self-grant."""
-        from .research_service import fingerprint, put
-
         request = StorageIncrease.model_validate(request).model_dump()
         if not isinstance(director_decision, str) or not director_decision.startswith("director_"):
             raise ValueError("Require the originating director decision")

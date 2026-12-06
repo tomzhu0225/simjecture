@@ -28,7 +28,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from .._atomic_json import fingerprint, put
-from ..mvp_launch import read_process_identity
+from ..process_identity import read_process_identity
 from ..research_helper_runtime import file_sha as sha
 from ..research_helper_runtime import regular_file, stop_native
 from ..research_helpers import HelperResult, output_path, relative_path

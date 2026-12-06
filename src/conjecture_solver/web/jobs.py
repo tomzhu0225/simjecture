@@ -7,7 +7,6 @@ finishing successfully. Each run owns a named folder beside its conversation.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import fcntl
 import hashlib
 import heapq
@@ -23,7 +22,8 @@ import time
 from pathlib import Path
 
 from .._atomic_json import put
-from ..mvp_launch import ProcessIdentity, process_identity_matches, read_process_identity
+from ..process_identity import ProcessIdentity, process_identity_matches, read_process_identity
+from ._runtime_common import kill_process_group, terminate_process_group
 
 TERMINAL = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
 
@@ -396,16 +396,8 @@ def run(root):
                     break
                 except subprocess.TimeoutExpired:
                     pass
-            if child.poll() is None:
-                os.killpg(child.pid, signal.SIGTERM)
-                try:
-                    child.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
+            terminate_process_group(child, timeout=3.0)
             state["returncode"] = child.returncode
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGKILL)
             console.join()
             if console.error:
                 state.update(
@@ -416,10 +408,8 @@ def run(root):
     except Exception as error:
         state.update(status="failed", error=str(error))
     finally:
-        if child:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
+        if child is not None:
+            kill_process_group(child)
         state.update(finished_at=time.time(), updated_at=time.time())
         put(root / "state.json", state)
     return 0 if state["status"] == "succeeded" else 1

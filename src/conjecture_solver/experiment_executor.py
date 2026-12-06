@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from .mvp_agent import BubblewrapSandbox, MVPAgentConfig, MVPArtifactInput
 from .mvp_skills import MVPCapabilityRegistry
@@ -88,9 +89,10 @@ def _execute_frozen(
         ),
         registry,
     )
-    sandbox.assigned_gpu_ids = gpu_ids
-    sandbox.assigned_cpus = cpus
-    sandbox.cancel_check = cancel_check
+    sandbox_runtime: Any = sandbox
+    sandbox_runtime.assigned_gpu_ids = gpu_ids
+    sandbox_runtime.assigned_cpus = cpus
+    sandbox_runtime.cancel_check = cancel_check
 
     def progress(event):
         from .research_control import read_monitor
@@ -106,21 +108,32 @@ def _execute_frozen(
         if progress_callback:
             progress_callback(update)
 
-    function = sandbox.run_capability if capability else sandbox.run_python
-    args = ((capability,) if capability else ()) + (tuple([binding["source"], *binding["args"]]),)
-    progress({"elapsed_wall_seconds": 0.0})
-    result = function(
-        *args,
-        input_artifacts=tuple(
-            MVPArtifactInput(path=p, sha256=h)
-            for p, h in binding["inputs"].items()
-            if p != binding["source"]
-        ),
-        program_path=binding["source"],
-        program_sha256=binding["inputs"][binding["source"]],
-        timeout_seconds=timeout,
-        progress_callback=progress,
+    command = tuple([binding["source"], *binding["args"]])
+    input_artifacts = tuple(
+        MVPArtifactInput(path=p, sha256=h)
+        for p, h in binding["inputs"].items()
+        if p != binding["source"]
     )
+    progress({"elapsed_wall_seconds": 0.0})
+    if capability:
+        result = sandbox.run_capability(
+            capability,
+            command,
+            input_artifacts=input_artifacts,
+            program_path=binding["source"],
+            program_sha256=binding["inputs"][binding["source"]],
+            timeout_seconds=timeout,
+            progress_callback=progress,
+        )
+    else:
+        result = sandbox.run_python(
+            command,
+            input_artifacts=input_artifacts,
+            program_path=binding["source"],
+            program_sha256=binding["inputs"][binding["source"]],
+            timeout_seconds=timeout,
+            progress_callback=progress,
+        )
     progress({"elapsed_wall_seconds": result.wall_seconds})
     artifacts = {
         str(p.relative_to(workspace)): {"sha256": sha(p), "bytes": p.stat().st_size}

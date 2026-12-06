@@ -3,6 +3,7 @@
 import csv
 import math
 from pathlib import Path
+from typing import Any
 
 ENERGIES = ("kinetic_erg", "magnetic_erg", "internal_erg")
 
@@ -81,7 +82,8 @@ def rz_result(directory):
     directory = Path(directory)
     records = []
     for path in sorted(directory.glob("stagnation_hdf5_plt_cnt_*")):
-        with h5py.File(path) as file:
+        with h5py.File(path) as h5_file:
+            file: Any = h5_file
             scalar = {k.decode().strip(): float(v) for k, v in file["real scalars"][:]}
             total = np.zeros(5)
             radii, masses = [], []

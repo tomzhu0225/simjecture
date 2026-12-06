@@ -18,6 +18,8 @@ from pathlib import Path
 def load_solver(path):
     path = Path(path).resolve(strict=True)
     spec = importlib.util.spec_from_file_location("cylinder_warp_lbm_solver", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load solver module from {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -77,7 +79,7 @@ def force_statistics(cd, cl, nd, speed, cycles=10):
 
 def simulate(args):
     import numpy as np
-    import warp as wp
+    import warp as wp  # pyright: ignore[reportMissingImports]
 
     solver, source = load_solver(args.solver_source)
     overrides = {

@@ -9,7 +9,6 @@ Provides:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import time
@@ -17,58 +16,49 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .conversation_refs_promote import (
+    MAX_BACKLINKS,
+    MAX_PROMOTE_BYTES,
+    PROVENANCE_FILE,
+    _canonical_sha256,
+    _read_json,
+    _record_backlinks,
+    _resolve_promote_source,
+    _resolve_promote_target,
+    _resolve_source_artifact_file,
+    _sha256_file,
+    _write_promoted_artifact,
+    format_conversation_refs_prompt,
+)
 from .linked_folders import (
     CONVERSATION_ROOT_ID,
-    STUDY_ROOT_PREFIX,
     conversation_roots,
     iter_workspace_files,
     resolve_conversation_root,
 )
 from .research_service import put
 from .web.application import WebApplicationError
-from .web.file_viewer import (
-    _normalize_study_rel_path,
-    file_category,
-    is_visible_study_file,
-    resolve_safe_file,
-)
-from .writing_engine import (
-    WRITING_STATE_DIR,
-    list_snapshots,
-    resolve_writing_path,
-)
+from .web.file_viewer import file_category
+from .writing_engine import list_snapshots
 
 MAX_REFS_PER_TURN = 8
 MAX_CANDIDATE_CONVERSATIONS = 40
 MAX_CANDIDATE_ARTIFACTS = 60
 MAX_CANDIDATE_VERSIONS = 40
-MAX_PROMOTE_BYTES = 64 * 1024 * 1024
-MAX_BACKLINKS = 50
-PROVENANCE_FILE = "provenance.json"
 
-
-def _read_json(path: Path, default: Any = None) -> Any:
-    if path.is_symlink() or not path.is_file():
-        return {} if default is None else default
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {} if default is None else default
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _canonical_sha256(payload: Any) -> str:
-    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    return hashlib.sha256(raw).hexdigest()
+__all__ = [
+    "MAX_BACKLINKS",
+    "MAX_CANDIDATE_ARTIFACTS",
+    "MAX_CANDIDATE_CONVERSATIONS",
+    "MAX_CANDIDATE_VERSIONS",
+    "MAX_PROMOTE_BYTES",
+    "MAX_REFS_PER_TURN",
+    "PROVENANCE_FILE",
+    "format_conversation_refs_prompt",
+    "freeze_conversation_refs",
+    "list_ref_candidates",
+    "promote_referenced_artifact",
+]
 
 
 def _latest_turn_excerpts(conv_dir: Path) -> tuple[str, str]:
@@ -168,38 +158,49 @@ def _scan_conversation_artifacts(
     return found[:limit]
 
 
-def _resolve_source_artifact_file(
-    workspace, source_project_id: str, source_path: str, source_root: str = CONVERSATION_ROOT_ID
-) -> tuple[Path, str, str]:
-    """Validate and resolve an artifact inside ``source_project_id`` (zero traversal/symlinks)."""
-    conv_dir = workspace.directory(source_project_id)
-    clean_root = (source_root or "").strip() or CONVERSATION_ROOT_ID
-    if clean_root == CONVERSATION_ROOT_ID:
-        resolved, clean_rel = resolve_safe_file(conv_dir / "files", source_path)
-        return resolved, clean_rel, CONVERSATION_ROOT_ID
-    if clean_root.startswith("simulation:"):
-        from .web.jobs import read as read_job
-        from .web.jobs import resolve as resolve_job
+def _collect_version_candidates(
+    workspace: Any,
+    cid: str,
+    title: str,
+    needle: str,
+    versions: list[dict[str, Any]],
+    seen_ver_keys: set[tuple[str, str, str]],
+) -> None:
+    if len(versions) >= MAX_CANDIDATE_VERSIONS:
+        return
+    try:
+        roots = conversation_roots(workspace, cid)
+    except ValueError:
+        return
+    for rr in roots:
+        if not rr.exists or len(versions) >= MAX_CANDIDATE_VERSIONS:
+            continue
+        snaps = list_snapshots(
+            rr.base_dir, state_root=rr.state_root if rr.is_linked else None
+        )
+        for snap in snaps:
+            key = (cid, rr.root_id, snap["name"])
+            if key in seen_ver_keys:
+                continue
+            if needle and needle not in f"{title} {rr.label} {snap['name']}".lower():
+                continue
+            seen_ver_keys.add(key)
+            versions.append(
+                {
+                    "kind": "version",
+                    "source_project_id": cid,
+                    "source_title": title,
+                    "root": rr.root_id,
+                    "snapshot_name": snap["name"],
+                    "created_at": snap["created_at"],
+                    "file_count": snap["file_count"],
+                }
+            )
+            if len(versions) >= MAX_CANDIDATE_VERSIONS:
+                break
 
-        sim_id = clean_root.removeprefix("simulation:")
-        job_dir = resolve_job(conv_dir, sim_id)
-        req = read_job(job_dir / "request.json")
-        base = conv_dir / "files" if req.get("kind") == "command" else job_dir / "workspace"
-        resolved, clean_rel = resolve_safe_file(base, source_path)
-        return resolved, clean_rel, clean_root
-    rr = resolve_conversation_root(workspace, source_project_id, clean_root)
-    if rr.root_id.startswith(STUDY_ROOT_PREFIX):
-        if not isinstance(source_path, str) or not source_path.strip() or "\x00" in source_path:
-            raise ValueError("Specify a valid relative file path")
-        if not is_visible_study_file(_normalize_study_rel_path(source_path)):
-            raise ValueError("File is not accessible in study files")
-    resolved, clean_rel = resolve_safe_file(rr.base_dir, source_path)
-    if rr.root_id.startswith(STUDY_ROOT_PREFIX) and not is_visible_study_file(clean_rel):
-        raise ValueError("File is not accessible in study files")
-    return resolved, clean_rel, rr.root_id
 
-
-def list_ref_candidates(workspace, project_id: str, query: str = "") -> dict[str, Any]:
+def list_ref_candidates(workspace: Any, project_id: str, query: str = "") -> dict[str, Any]:
     """Return autocomplete candidates: sibling/recent conversations, artifacts, and versions."""
     current_dir = workspace.directory(project_id)
     current_rec = _read_json(current_dir / "project.json")
@@ -218,45 +219,16 @@ def list_ref_candidates(workspace, project_id: str, query: str = "") -> dict[str
     conversations: list[dict[str, Any]] = []
     artifacts: list[dict[str, Any]] = []
     versions: list[dict[str, Any]] = []
-
-    # Collect saved versions from current conversation first (conversation + linked roots)
     seen_ver_keys: set[tuple[str, str, str]] = set()
 
-    def _collect_versions_for(cid: str, title: str):
-        if len(versions) >= MAX_CANDIDATE_VERSIONS:
-            return
-        try:
-            roots = conversation_roots(workspace, cid)
-        except ValueError:
-            return
-        for rr in roots:
-            if not rr.exists or len(versions) >= MAX_CANDIDATE_VERSIONS:
-                continue
-            snaps = list_snapshots(
-                rr.base_dir, state_root=rr.state_root if rr.is_linked else None
-            )
-            for snap in snaps:
-                key = (cid, rr.root_id, snap["name"])
-                if key in seen_ver_keys:
-                    continue
-                if needle and needle not in f"{title} {rr.label} {snap['name']}".lower():
-                    continue
-                seen_ver_keys.add(key)
-                versions.append(
-                    {
-                        "kind": "version",
-                        "source_project_id": cid,
-                        "source_title": title,
-                        "root": rr.root_id,
-                        "snapshot_name": snap["name"],
-                        "created_at": snap["created_at"],
-                        "file_count": snap["file_count"],
-                    }
-                )
-                if len(versions) >= MAX_CANDIDATE_VERSIONS:
-                    break
-
-    _collect_versions_for(project_id, str(current_rec.get("name") or project_id))
+    _collect_version_candidates(
+        workspace,
+        project_id,
+        str(current_rec.get("name") or project_id),
+        needle,
+        versions,
+        seen_ver_keys,
+    )
 
     for proj in others[:MAX_CANDIDATE_CONVERSATIONS]:
         cid = str(proj["id"])
@@ -285,7 +257,7 @@ def list_ref_candidates(workspace, project_id: str, query: str = "") -> dict[str
             if needle and needle not in f"{title} {art['path']}".lower():
                 continue
             artifacts.append({k: v for k, v in art.items() if k != "mtime"})
-        _collect_versions_for(cid, title)
+        _collect_version_candidates(workspace, cid, title, needle, versions, seen_ver_keys)
 
     return {
         "conversations": conversations[:MAX_CANDIDATE_CONVERSATIONS],
@@ -349,8 +321,109 @@ def _resolve_btw_reply(
     return "", None
 
 
+def _populate_artifact_ref(
+    workspace: Any,
+    entry: dict[str, Any],
+    item: dict[str, Any],
+    src_id: str,
+    src_title: str,
+) -> None:
+    src_path = str(item.get("path") or "").strip()
+    src_root = str(item.get("root") or CONVERSATION_ROOT_ID).strip()
+    if not src_path:
+        raise ValueError("Artifact reference requires path")
+    try:
+        resolved, clean_path, clean_root = _resolve_source_artifact_file(
+            workspace, src_id, src_path, src_root
+        )
+        stat = resolved.stat()
+        sha = _sha256_file(resolved) if stat.st_size <= 32 * 1024 * 1024 else None
+        cat = file_category(resolved.suffix)
+        entry.update(
+            path=clean_path,
+            root=clean_root,
+            bytes=stat.st_size,
+            sha256=sha,
+            category=cat,
+            artifacts=[
+                {
+                    "path": clean_path,
+                    "root": clean_root,
+                    "bytes": stat.st_size,
+                    "sha256": sha,
+                    "category": cat,
+                }
+            ],
+        )
+        if not entry["label"]:
+            entry["label"] = f"{src_title} / {clean_path}"
+    except ValueError as err:
+        if "missing" in str(err).lower() or "not found" in str(err).lower():
+            entry.update(path=src_path, root=src_root, missing=True)
+            if not entry["label"]:
+                entry["label"] = f"{src_title} / {src_path}"
+        else:
+            raise
+
+
+def _populate_btw_ref(
+    entry: dict[str, Any],
+    item: dict[str, Any],
+    src_dir: Path,
+    src_id: str,
+    src_title: str,
+    latest_reply: str,
+) -> None:
+    req_turn = str(item.get("turn") or "").strip() or None
+    raw_idx = item.get("message_index")
+    msg_idx = raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else None
+    verified_reply, resolved_turn = _resolve_btw_reply(
+        src_dir, turn_id=req_turn, message_index=msg_idx
+    )
+    fallback_excerpt = str(item.get("excerpt") or "").strip()
+    reply_body = (verified_reply or latest_reply or fallback_excerpt)[:2400]
+    short_preview = re.sub(r"\s+", " ", reply_body).strip()[:240]
+    arts = _scan_conversation_artifacts(src_dir, src_id, src_title, limit=12)
+    entry.update(
+        reply_excerpt=reply_body,
+        excerpt=short_preview,
+        turn=resolved_turn or req_turn,
+        message_index=msg_idx,
+        artifacts=[
+            {k: a[k] for k in ("path", "root", "bytes", "sha256", "category")}
+            for a in arts
+        ],
+    )
+    if not entry["label"]:
+        entry["label"] = f"Side chat: {src_title}"
+
+
+def _populate_version_ref(
+    workspace: Any,
+    entry: dict[str, Any],
+    item: dict[str, Any],
+    src_id: str,
+    src_title: str,
+) -> None:
+    snap_name = str(item.get("snapshot_name") or "").strip()
+    src_root = str(item.get("root") or CONVERSATION_ROOT_ID).strip()
+    if not snap_name:
+        raise ValueError("Version reference requires snapshot_name")
+    rr = resolve_conversation_root(workspace, src_id, src_root)
+    snaps = list_snapshots(rr.base_dir, state_root=rr.state_root if rr.is_linked else None)
+    match = next((s for s in snaps if s["name"] == snap_name), None)
+    entry.update(
+        root=rr.root_id,
+        snapshot_name=snap_name,
+        missing=match is None,
+        file_count=match["file_count"] if match else 0,
+    )
+    if not entry["label"]:
+        entry["label"] = f"{src_title}@{snap_name}"
+
+
 def freeze_conversation_refs(
-    workspace,
+    workspace: Any,
     project_id: str,
     turn_dir: Path,
     raw_refs: list[dict[str, Any]] | None,
@@ -396,85 +469,11 @@ def freeze_conversation_refs(
                 for a in arts
             ]
         elif kind == "artifact":
-            src_path = str(item.get("path") or "").strip()
-            src_root = str(item.get("root") or CONVERSATION_ROOT_ID).strip()
-            if not src_path:
-                raise ValueError("Artifact reference requires path")
-            try:
-                resolved, clean_path, clean_root = _resolve_source_artifact_file(
-                    workspace, src_id, src_path, src_root
-                )
-                stat = resolved.stat()
-                sha = _sha256_file(resolved) if stat.st_size <= 32 * 1024 * 1024 else None
-                cat = file_category(resolved.suffix)
-                entry.update(
-                    path=clean_path,
-                    root=clean_root,
-                    bytes=stat.st_size,
-                    sha256=sha,
-                    category=cat,
-                    artifacts=[
-                        {
-                            "path": clean_path,
-                            "root": clean_root,
-                            "bytes": stat.st_size,
-                            "sha256": sha,
-                            "category": cat,
-                        }
-                    ],
-                )
-                if not entry["label"]:
-                    entry["label"] = f"{src_title} / {clean_path}"
-            except ValueError as err:
-                if "missing" in str(err).lower() or "not found" in str(err).lower():
-                    entry.update(path=src_path, root=src_root, missing=True)
-                    if not entry["label"]:
-                        entry["label"] = f"{src_title} / {src_path}"
-                else:
-                    raise
+            _populate_artifact_ref(workspace, entry, item, src_id, src_title)
         elif kind == "btw":
-            req_turn = str(item.get("turn") or "").strip() or None
-            raw_idx = item.get("message_index")
-            msg_idx = (
-                raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else None
-            )
-            verified_reply, resolved_turn = _resolve_btw_reply(
-                src_dir, turn_id=req_turn, message_index=msg_idx
-            )
-            fallback_excerpt = str(item.get("excerpt") or "").strip()
-            reply_body = (verified_reply or latest_reply or fallback_excerpt)[:2400]
-            short_preview = re.sub(r"\s+", " ", reply_body).strip()[:240]
-            arts = _scan_conversation_artifacts(src_dir, src_id, src_title, limit=12)
-            entry.update(
-                reply_excerpt=reply_body,
-                excerpt=short_preview,
-                turn=resolved_turn or req_turn,
-                message_index=msg_idx,
-                artifacts=[
-                    {k: a[k] for k in ("path", "root", "bytes", "sha256", "category")}
-                    for a in arts
-                ],
-            )
-            if not entry["label"]:
-                entry["label"] = f"Side chat: {src_title}"
-        else:  # version
-            snap_name = str(item.get("snapshot_name") or "").strip()
-            src_root = str(item.get("root") or CONVERSATION_ROOT_ID).strip()
-            if not snap_name:
-                raise ValueError("Version reference requires snapshot_name")
-            rr = resolve_conversation_root(workspace, src_id, src_root)
-            snaps = list_snapshots(
-                rr.base_dir, state_root=rr.state_root if rr.is_linked else None
-            )
-            match = next((s for s in snaps if s["name"] == snap_name), None)
-            entry.update(
-                root=rr.root_id,
-                snapshot_name=snap_name,
-                missing=match is None,
-                file_count=match["file_count"] if match else 0,
-            )
-            if not entry["label"]:
-                entry["label"] = f"{src_title}@{snap_name}"
+            _populate_btw_ref(entry, item, src_dir, src_id, src_title, latest_reply)
+        else:
+            _populate_version_ref(workspace, entry, item, src_id, src_title)
         entry["snapshot_sha256"] = _canonical_sha256(entry)
         frozen.append(entry)
     put(turn_dir / "conversation_refs.json", {"schema_version": 1, "refs": frozen})
@@ -482,133 +481,7 @@ def freeze_conversation_refs(
     return frozen
 
 
-def _record_backlinks(
-    workspace, source_conv_id: str, turn_id: str, frozen_refs: list[dict[str, Any]]
-) -> None:
-    """Record bidirectional ``referenced_by`` back-links on referenced conversations."""
-    src_rec = _read_json(workspace.directory(source_conv_id) / "project.json")
-    src_title = str(src_rec.get("name") or source_conv_id)
-    now = time.time()
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for ref in frozen_refs:
-        target_id = str(ref.get("source_project_id") or "")
-        if not target_id or target_id == source_conv_id:
-            continue
-        grouped.setdefault(target_id, []).append(ref)
-    for target_id, refs in grouped.items():
-        try:
-            t_dir = workspace.directory(target_id)
-        except ValueError:
-            continue
-        rec_path = t_dir / "project.json"
-        rec = _read_json(rec_path)
-        if not rec:
-            continue
-        existing = list(rec.get("referenced_by") or [])
-        seen = {
-            (
-                str(b.get("project_id")),
-                str(b.get("turn_id")),
-                str(b.get("kind")),
-                str(b.get("label")),
-            )
-            for b in existing
-            if isinstance(b, dict)
-        }
-        changed = False
-        for ref in refs:
-            key = (source_conv_id, turn_id, str(ref["kind"]), str(ref["label"]))
-            if key in seen:
-                continue
-            seen.add(key)
-            existing.append(
-                {
-                    "project_id": source_conv_id,
-                    "title": src_title,
-                    "turn_id": turn_id,
-                    "kind": ref["kind"],
-                    "label": ref["label"],
-                    "created_at": now,
-                }
-            )
-            changed = True
-        if changed:
-            rec["referenced_by"] = existing[-MAX_BACKLINKS:]
-            put(rec_path, rec)
-
-
-def format_conversation_refs_prompt(frozen_refs: list[dict[str, Any]]) -> str:
-    """Format verified frozen references compactly for the agent prompt (no full transcripts)."""
-    if not frozen_refs:
-        return ""
-    lines = ["\nREFERENCED CONVERSATIONS & ARTIFACTS (frozen verified context snapshots):"]
-    for ref in frozen_refs:
-        kind = ref.get("kind", "conversation")
-        sha_short = str(ref.get("snapshot_sha256") or "")[:12]
-        if ref.get("missing"):
-            lines.append(
-                f"- [{kind}] {ref.get('label')} (source={ref.get('source_project_id')}, MISSING)"
-            )
-            continue
-        if kind == "conversation":
-            lines.append(
-                f"- [conversation] \"{ref.get('source_title')}\" "
-                f"(id={ref.get('source_project_id')}, snapshot={sha_short})"
-            )
-            if ref.get("summary_excerpt"):
-                lines.append(f"  Summary: {ref['summary_excerpt']}")
-            for art in (ref.get("artifacts") or [])[:8]:
-                a_sha = str(art.get("sha256") or "")[:12]
-                lines.append(
-                    f"  * artifact: {art['path']} (root={art['root']}, "
-                    f"{art['bytes']} B, sha256={a_sha})"
-                )
-        elif kind == "artifact":
-            a_sha = str(ref.get("sha256") or "")[:16]
-            lines.append(
-                f"- [artifact] {ref.get('path')} from \"{ref.get('source_title')}\" "
-                f"(id={ref.get('source_project_id')}, root={ref.get('root')}, "
-                f"{ref.get('bytes', 0)} B, sha256={a_sha})"
-            )
-        elif kind == "btw":
-            lines.append(
-                f"- [side-chat] \"{ref.get('source_title')}\" "
-                f"(id={ref.get('source_project_id')}, snapshot={sha_short})"
-            )
-            body = str(ref.get("reply_excerpt") or ref.get("excerpt") or "").strip()
-            if body:
-                lines.append(f"  Side-chat reply: {body}")
-            for art in (ref.get("artifacts") or [])[:8]:
-                a_sha = str(art.get("sha256") or "")[:12]
-                lines.append(
-                    f"  * artifact: {art['path']} (root={art['root']}, "
-                    f"{art['bytes']} B, sha256={a_sha})"
-                )
-        else:
-            lines.append(
-                f"- [version] snapshot \"{ref.get('snapshot_name')}\" from "
-                f"\"{ref.get('source_title')}\" (id={ref.get('source_project_id')}, "
-                f"root={ref.get('root')}, files={ref.get('file_count', 0)})"
-            )
-    lines.append(
-        "Use verified artifacts and SHA-256 hashes above; promote figures into the active folder "
-        "before citing them in manuscripts. Prior conversation summaries are context, not proof."
-    )
-    return "\n".join(lines) + "\n"
-
-
-def _record_provenance(state_root: Path, entry: dict[str, Any]) -> None:
-    if state_root.is_symlink():
-        raise ValueError("State root cannot be a symlink")
-    state_root.mkdir(parents=True, exist_ok=True)
-    prov_path = state_root / PROVENANCE_FILE
-    existing = _read_json(prov_path, default=[])
-    records = list(existing) if isinstance(existing, list) else []
-    records.append(entry)
-    put(prov_path, records[-500:])
-
-
-def promote_referenced_artifact(workspace, payload: dict[str, Any]) -> dict[str, Any]:
+def promote_referenced_artifact(workspace: Any, payload: dict[str, Any]) -> dict[str, Any]:
     """Copy a verified artifact from another conversation into this conversation's target root."""
     project_id = str(payload.get("project_id") or payload.get("id") or "").strip()
     source_project_id = str(payload.get("source_project_id") or "").strip()
@@ -616,99 +489,27 @@ def promote_referenced_artifact(workspace, payload: dict[str, Any]) -> dict[str,
     source_root = str(payload.get("source_root") or CONVERSATION_ROOT_ID).strip()
     if not project_id or not source_project_id or not source_path:
         raise ValueError("Specify project_id, source_project_id, and source_path")
-
-    src_file, clean_src, clean_src_root = _resolve_source_artifact_file(
-        workspace, source_project_id, source_path, source_root
-    )
-    src_size = src_file.stat().st_size
-    if src_size > MAX_PROMOTE_BYTES:
-        raise ValueError("Artifact exceeds 64 MiB promotion limit")
-    actual_sha = _sha256_file(src_file)
     expected_sha = str(payload.get("expected_sha256") or "").strip()
-    if expected_sha and actual_sha != expected_sha:
-        raise WebApplicationError(
-            "conflict",
-            status=409,
-            payload={
-                "error": "conflict",
-                "reason": "source_sha256_mismatch",
-                "expected_sha256": expected_sha,
-                "current_sha256": actual_sha,
-            },
-        )
-
+    src_file, clean_src, clean_src_root, src_size, actual_sha = _resolve_promote_source(
+        workspace, source_project_id, source_path, source_root, expected_sha
+    )
     req_target_root = str(payload.get("target_root") or "primary_or_conversation").strip()
-    if req_target_root in {"", "primary_or_conversation"}:
-        roots = conversation_roots(workspace, project_id)
-        primary_rw = next(
-            (r for r in roots if r.is_linked and r.primary and r.exists and r.mode == "rw"),
-            None,
-        )
-        target = primary_rw or resolve_conversation_root(
-            workspace, project_id, CONVERSATION_ROOT_ID
-        )
-    else:
-        target = resolve_conversation_root(workspace, project_id, req_target_root)
-
+    target = _resolve_promote_target(workspace, project_id, req_target_root)
     if target.mode != "rw":
         raise WebApplicationError(
             f"Folder '{target.label}' is attached read-only", status=403
         )
-
     raw_target_path = str(payload.get("target_path") or "").strip() or f"figures/{src_file.name}"
-    dest_file, clean_target = resolve_writing_path(
-        target.base_dir, raw_target_path, must_exist=False
-    )
     overwrite = bool(payload.get("overwrite", False))
-    if dest_file.exists() and not overwrite:
-        existing_sha = _sha256_file(dest_file)
-        if existing_sha != actual_sha:
-            raise WebApplicationError(
-                "conflict",
-                status=409,
-                payload={
-                    "error": "conflict",
-                    "reason": "target_exists",
-                    "target_path": clean_target,
-                    "current_sha256": existing_sha,
-                    "current_mtime": dest_file.stat().st_mtime,
-                },
-            )
-
-    raw_bytes = src_file.read_bytes()
-    dest_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest_file.with_name(f".{dest_file.name}.{time.time_ns()}.tmp")
-    try:
-        tmp.write_bytes(raw_bytes)
-        tmp.replace(dest_file)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-    src_rec = _read_json(workspace.directory(source_project_id) / "project.json")
-    src_title = str(src_rec.get("name") or source_project_id)
-    provenance = {
-        "target_path": clean_target,
-        "sha256": actual_sha,
-        "bytes": src_size,
-        "source_project_id": source_project_id,
-        "source_title": src_title,
-        "source_path": clean_src,
-        "source_root": clean_src_root,
-        "promoted_at": time.time(),
-    }
-    state_root = (
-        target.state_root
-        if target.is_linked
-        else (target.base_dir / WRITING_STATE_DIR)
+    return _write_promoted_artifact(
+        workspace,
+        source_project_id,
+        src_file,
+        clean_src,
+        clean_src_root,
+        src_size,
+        actual_sha,
+        target,
+        raw_target_path,
+        overwrite,
     )
-    _record_provenance(state_root, provenance)
-    return {
-        "promoted": True,
-        "target_root": target.root_id,
-        "target_root_label": target.label,
-        "target_path": clean_target,
-        "sha256": actual_sha,
-        "bytes": src_size,
-        "provenance": provenance,
-    }
-

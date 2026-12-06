@@ -12,13 +12,22 @@ import json
 import re
 import shutil
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 if __package__:
     from .elmer import digest, positive, read, require, run_process, runtime, save
 else:
-    from elmer import digest, positive, read, require, run_process, runtime, save
+    from elmer import (  # pyright: ignore[reportMissingImports]
+        digest,
+        positive,
+        read,
+        require,
+        run_process,
+        runtime,
+        save,
+    )
 
 MU0 = 4 * np.pi * 1e-7
 
@@ -97,7 +106,7 @@ def validate(config):
 
 
 def mesh_case(case, config_path, mesh_path, *, timeout, memory_gib):
-    import meshio
+    import meshio  # pyright: ignore[reportMissingImports]
 
     config = validate(read(config_path))
     case = Path(case).resolve()
@@ -387,7 +396,7 @@ def audit(case):
             abs(sum(currents[n] for n in terms) - drive[k]) / max(abs(drive[k]), 1)
             for terms in config["current_balances"]
         ]
-        sampled = pv.PolyData([p["position_m"] for p in config["probes"]]).sample(grid)
+        sampled: Any = pv.PolyData([p["position_m"] for p in config["probes"]]).sample(grid)
         require(np.all(sampled["vtkValidPointMask"] == 1), "Probe outside mesh")
         probes = np.asarray(sampled["magnetic flux density"])
         require(np.isfinite(probes).all(), "Non-finite probe fields")
@@ -494,12 +503,12 @@ def plot(case):
     import pyvista as pv
 
     config = read(case / "case.json")
-    grid = pv.read(sorted((case / "mesh").glob("fields_t*.vtu"))[-1])
+    grid: Any = pv.read(sorted((case / "mesh").glob("fields_t*.vtu"))[-1])
     point = config["probes"][0]["position_m"]
     x = np.linspace(grid.bounds[0], grid.bounds[1], 241)
     y = np.linspace(grid.bounds[2], grid.bounds[3], 241)
     xx, yy = np.meshgrid(x, y)
-    sampled = pv.PolyData(
+    sampled: Any = pv.PolyData(
         np.column_stack([xx.ravel(), yy.ravel(), np.full(xx.size, point[2])])
     ).sample(grid)
     b = np.linalg.norm(sampled["magnetic flux density"], axis=1)
@@ -522,7 +531,7 @@ def plot(case):
 
 def wire_demo(directory, *, rlc=False):
     """Independent straight-cylinder control. No private CAD or machine parameters."""
-    import gmsh
+    import gmsh  # pyright: ignore[reportMissingImports]
 
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=False)

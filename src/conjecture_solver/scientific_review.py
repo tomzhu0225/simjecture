@@ -57,7 +57,7 @@ class ScientificReviews:
         if not claim.evidence_contracts:
             raise ValueError("Review requires a proposed contract")
         contract = claim.evidence_contracts[-1]
-        body = dict(
+        body: dict[str, Any] = dict(
             stage=stage,
             claim_id=claim.id,
             claim_kind=claim.kind.value,

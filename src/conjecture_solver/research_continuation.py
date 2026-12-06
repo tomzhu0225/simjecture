@@ -8,8 +8,10 @@ import time
 import uuid
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
-from .research_service import ResearchService, put
+from .research_service import ResearchService
+from .research_storage import dispatch_put as put
 from .study_status import read
 
 MAX_FILE = 1024 * 1024
@@ -238,7 +240,7 @@ def submit(root, message, *, key=None):
                 return record
         if len(steering(root)) >= 64:
             raise ValueError("This phase already has 64 guidance entries; prepare a continuation")
-        record = dict(
+        record: dict[str, Any] = dict(
             id="steer_" + uuid.uuid4().hex,
             created_at=time.time(),
             author="operator",

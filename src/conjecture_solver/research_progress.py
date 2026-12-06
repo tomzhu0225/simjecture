@@ -4,8 +4,17 @@ from __future__ import annotations
 
 import math
 import time
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from .research_storage import dispatch_put as put
+from .research_storage import fingerprint
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _ProgressServiceBase
+else:
+    _ProgressServiceBase = object
 
 
 class ProgressRequest(BaseModel):
@@ -22,11 +31,9 @@ class ProgressRequest(BaseModel):
     limitations: list[str] = Field(default_factory=list, max_length=16)
 
 
-class ProgressService:
+class ProgressService(_ProgressServiceBase):
     def progress(self, **kwargs):
         """Record a target observation from a successful, hash-verified JSON output."""
-        from .research_service import fingerprint, put
-
         body = ProgressRequest.model_validate(kwargs).model_dump(mode="json")
         if any(not x or len(x) > 1200 for x in body["limitations"]):
             raise ValueError("Progress limitations must be nonempty and ≤1200 characters")

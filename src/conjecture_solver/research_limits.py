@@ -97,7 +97,9 @@ def _validate_swarm_policy_limits(manifest: dict[str, Any], after: dict[str, Any
 
 
 def configure_limits(root, values, *, actor="operator", reason):
-    from .research_service import ResearchService, fingerprint, put
+    from .research_service import ResearchService
+    from .research_storage import dispatch_put as put
+    from .research_storage import fingerprint
 
     if not isinstance(values, dict) or not values:
         raise ValueError("Supply operating settings to change")

@@ -15,6 +15,7 @@ from .agent_routes import review_route
 from .mvp_launch import (
     MVPLaunchPlan,
     MVPLaunchRequest,
+    ReasoningEngine,
     ResumeError,
     load_supervisor_record,
     process_identity_matches,
@@ -29,8 +30,8 @@ class NativeStudyRequest(MVPLaunchRequest):
         "bubblewrap"
     )
     mode: Literal["minimal"] = "minimal"
-    engine: Literal["native"] = "native"
-    dsh_session_id: None = None
+    engine: ReasoningEngine = "native"
+    dsh_session_id: str | None = None
     backend: Literal["codex-glm", "codex", "grok", "agy", "builtin"] = "codex-glm"
     completion_policy: Literal["answer", "repair"] = "repair"
     provider_config: str | None = None
@@ -63,7 +64,11 @@ class NativeStudyRequest(MVPLaunchRequest):
     )
 
     @model_validator(mode="after")
-    def validate_initial_budgets(self):
+    def validate_initial_budgets(self) -> NativeStudyRequest:
+        if self.engine != "native":
+            raise ValueError("Native study modes cannot use the legacy DSH engine")
+        if self.dsh_session_id is not None:
+            raise ValueError("dsh_session_id is not supported for native studies")
         if (
             self.max_experiment_bytes is not None
             and self.max_total_bytes is not None
@@ -80,7 +85,7 @@ class NativeStudyRequest(MVPLaunchRequest):
         return self
 
 
-def materialize_native(request, *, resume=False):
+def materialize_native(request: NativeStudyRequest, *, resume: bool = False) -> MVPLaunchPlan:
     if request.mode != "minimal" or request.engine != "native":
         from .mvp_launch import REMOVED_WORKFLOW_MESSAGE
 
@@ -116,12 +121,13 @@ def materialize_native(request, *, resume=False):
         judge_executable=request.judge_executable,
         judge_provider_config=request.judge_provider_config,
     )
+    review_executable = review["executable"]
     if review["backend"] == "builtin":
         from .workspace_agent import read_provider, require_runtime
 
         require_runtime()
         read_provider(review["provider_config"], api_only=True)
-    elif shutil.which(review["executable"]) is None:
+    elif not review_executable or shutil.which(review_executable) is None:
         raise ValueError("Reviewer executable not found; install its CLI first")
     if request.engine != "native":
         raise ValueError("Native study modes cannot use the legacy DSH engine")
@@ -277,6 +283,8 @@ def materialize_native(request, *, resume=False):
     if request.artifact_policy is not None:
         argv += ["--artifact-policy", request.artifact_policy]
     if request.machine_ids:
+        if not request.machine_registry:
+            raise ValueError("Execution pools require minimal mode and a machine registry")
         argv += ["--machine-registry", request.machine_registry]
         for machine in request.machine_ids:
             argv += ["--machine", machine]
@@ -285,7 +293,7 @@ def materialize_native(request, *, resume=False):
     for name in ("judge_backend", "judge_executable", "judge_provider_config"):
         value = getattr(request, name)
         if value:
-            argv += ["--" + name.replace("_", "-"), value]
+            argv += ["--" + name.replace("_", "-"), str(value)]
     argv += ["--completion-policy", request.completion_policy]
     if request.provider_config:
         argv += ["--provider-config", request.provider_config]
@@ -296,7 +304,7 @@ def materialize_native(request, *, resume=False):
     for name in ("director_model", "director_reasoning_effort"):
         value = getattr(request, name)
         if value:
-            argv += ["--" + name.replace("_", "-"), value]
+            argv += ["--" + name.replace("_", "-"), str(value)]
     argv += ["--director" if request.director_enabled else "--no-director"]
     argv += ["--swarm" if request.swarm_enabled else "--no-swarm"]
     if request.max_swarm_workers is not None:
@@ -334,7 +342,7 @@ def materialize_native(request, *, resume=False):
     )
 
 
-def resume_native(root):
+def resume_native(root: str | Path) -> MVPLaunchPlan:
     record = read(Path(root) / "study-launch.json")
     if not record.get("request"):
         raise ResumeError("Repeat the original study command to resume this direct CLI study")
@@ -352,12 +360,12 @@ def resume_native(root):
     return materialize_native(NativeStudyRequest.model_validate(saved), resume=True)
 
 
-def control_native(root, action):
-    root = Path(root)
-    identity = load_supervisor_record(root)
+def control_native(root: str | Path, action: str) -> str:
+    study_root = Path(root)
+    identity = load_supervisor_record(study_root)
     if not identity or not process_identity_matches(identity):
         raise ResumeError("Study is not running; no control signal sent")
     if action not in ["pause", "cancel"]:
         raise ValueError("Unknown control action (expected 'pause' or 'cancel')")
-    put(supervisor_directory(root) / "control.json", dict(command=action))
+    put(supervisor_directory(study_root) / "control.json", dict(command=action))
     return f"{action} requested for native study"

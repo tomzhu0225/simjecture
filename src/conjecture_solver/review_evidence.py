@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -45,7 +46,9 @@ class EvidenceRequest(BaseModel):
 def fetch_evidence(service, requests):
     results = []
     for request in requests:
-        result = dict(request=request, authority="recorded_artifact_not_scientific_approval")
+        result: dict[str, Any] = dict(
+            request=request, authority="recorded_artifact_not_scientific_approval"
+        )
         try:
             if request.get("asset") is not None:
                 selection = AssetSelection.model_validate(request["asset"]).model_dump()

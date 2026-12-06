@@ -6,14 +6,20 @@ import json
 import re
 import time
 from collections import Counter
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agent_supervisor import parse_judge_stream
 from .provider_retry import provider_failure
-from .research_service import fingerprint, put
+from .research_storage import dispatch_put as put
+from .research_storage import fingerprint, sha
 from .review_evidence import EvidenceRequest, fetch_evidence
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchSupervisorHost as _ResearchOversightBase
+else:
+    _ResearchOversightBase = object
 
 
 class OversightVerdict(BaseModel):
@@ -116,8 +122,6 @@ def durable_signature(service):
             try:
                 if p.stat().st_size > 131072:
                     continue
-                from .research_service import sha
-
                 files.append((str(p.relative_to(service.work)), sha(p)))
             except FileNotFoundError:
                 continue
@@ -153,7 +157,7 @@ def durable_signature(service):
     )
 
 
-class ResearchOversight:
+class ResearchOversight(_ResearchOversightBase):
     def observe_turn(self, directory, before):
         trace = trace_summary(directory / "response.json")
         changed = durable_signature(self.service) != before
@@ -312,6 +316,7 @@ SCHEMA:
         d = self.directory / f"oversight-{self.state['oversight_count']:05d}"
         d.mkdir(exist_ok=True)
         self.save()
+        verdict: dict[str, Any] | None = None
         try:
             for attempt in range(3):
                 turn = d if not attempt else d / f"evidence-{attempt}"
@@ -359,6 +364,8 @@ SCHEMA:
             self.state["last_oversight_at"] = now
             self.event("oversight_invalid", error=str(error))
             self.save()
+            return
+        if verdict is None:
             return
         put(d / "verdict.json", verdict)
         if method:

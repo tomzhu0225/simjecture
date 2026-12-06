@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import signal
 import stat
+from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, TypeGuard
 
 from .process_identity import is_self_or_own_session, is_valid_pid, proc_available
 
 
+class ProcessStat(TypedDict):
+    pid: int
+    ppid: int
+    session: int
+    starttime: str
+
+
 @contextmanager
-def regular_file(path, *, maximum=None):
+def regular_file(path: str | Path, *, maximum: int | None = None) -> Iterator[io.BufferedReader]:
     # NONBLOCK prevents FIFO substitution from blocking before fstat; NOFOLLOW
     # also checks the opened object rather than a racy earlier pathname check.
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -26,12 +35,12 @@ def regular_file(path, *, maximum=None):
         yield stream
 
 
-def file_sha(path):
+def file_sha(path: str | Path) -> str:
     with regular_file(path) as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def process_stat(pid):
+def process_stat(pid: Any) -> ProcessStat | None:
     if not is_valid_pid(pid) or not proc_available():
         return None
     try:
@@ -41,12 +50,14 @@ def process_stat(pid):
         fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
         if fields[0] == "Z":
             return None
-        return dict(pid=int(pid), ppid=int(fields[1]), session=int(fields[3]), starttime=fields[19])
+        return ProcessStat(
+            pid=int(pid), ppid=int(fields[1]), session=int(fields[3]), starttime=fields[19]
+        )
     except (OSError, ValueError, IndexError):
         return None
 
 
-def owned_alive(identity):
+def owned_alive(identity: Any) -> TypeGuard[dict[str, Any]]:
     if not isinstance(identity, dict):
         return False
     pid = identity.get("pid")
@@ -151,7 +162,7 @@ def stop_native(directory: Path, *, turn: str | None = None) -> None:
     proc_root = Path("/proc")
     if not proc_root.is_dir():
         return
-    members: list[dict[str, Any]] = []
+    members: list[ProcessStat] = []
     try:
         proc_entries = list(proc_root.iterdir())
     except OSError:

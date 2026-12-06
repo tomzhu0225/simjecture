@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from .research_storage import fingerprint
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _DevelopmentServiceBase
+else:
+    _DevelopmentServiceBase = object
 
 
 class SolverDevelopment(BaseModel):
@@ -17,7 +24,7 @@ class SolverDevelopment(BaseModel):
     build_experiments: list[str] = Field(default_factory=list, max_length=16)
 
 
-class DevelopmentService:
+class DevelopmentService(_DevelopmentServiceBase):
     def solver_development_policy(self):
         """Never infer new permission for a study created before this policy existed."""
         return self.manifest.get("solver_development_policy") or dict(
@@ -39,8 +46,6 @@ class DevelopmentService:
         return value
 
     def solver_development_status(self, *, compact=False):
-        from .research_service import fingerprint
-
         methods = self._all("methods")
         builds = []
         for record in self._all("capability_additions"):

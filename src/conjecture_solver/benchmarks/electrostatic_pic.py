@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
-from typing import Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 import numpy as np
 from pydantic import Field, model_validator
@@ -79,11 +79,19 @@ class PICNumericalConfig(StrictModel):
             raise ValueError("diagnostic windows must be ordered inside the simulated time")
         return self
 
+    if TYPE_CHECKING:
+
+        def __hash__(self) -> int: ...
+
 
 class PICConfig(PICNumericalConfig):
     """Legacy fixed-pair benchmark configuration."""
 
     stream_drift: float = Field(default=0.9, gt=0, lt=1)
+
+    if TYPE_CHECKING:
+
+        def __hash__(self) -> int: ...
 
 
 DEFAULT_PIC_CONFIG = PICConfig()

@@ -226,7 +226,7 @@ def study_findings(snapshot, manifest):
 
 def write_report(service, state):
     from .research_journal import sync_journal
-    from .research_service import put
+    from .research_storage import dispatch_put as put
 
     snapshot = service.status(compact=True)
     errors = []

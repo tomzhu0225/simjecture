@@ -15,8 +15,11 @@ class HostedKnowledge:
         self.store, self.owner = store, owner
         self.organization = Organization(store, owner, workspace)
         self.organization.require_member()
+        tenant = self.organization.tenant
+        if tenant is None:
+            raise PermissionError("Sign in to use hosted knowledge")
         self.workspace = workspace
-        self.source = digest(self.organization.tenant + ":" + workspace + ":conversations")[:24]
+        self.source = digest(tenant + ":" + workspace + ":conversations")[:24]
 
     def _scope(self):
         return (

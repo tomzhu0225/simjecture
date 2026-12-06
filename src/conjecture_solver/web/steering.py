@@ -19,8 +19,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from ..mvp_launch import ProcessIdentity, process_identity_matches
-from ..research_service import put
+from ..process_identity import ProcessIdentity, process_identity_matches
+from ..research_storage import put
 
 STEERING_MODES = frozenset({"steer", "interrupt", "queue"})
 MAX_STEER_CHARS = 8000
@@ -176,6 +176,8 @@ def list_turn_steering(turn_dir: Path) -> list[dict[str, Any]]:
 def list_queued_steering(project_dir: Path) -> list[dict[str, Any]]:
     data = _load_json(_queue_path(project_dir), {"items": []})
     items = data.get("items") if isinstance(data, dict) else []
+    if not isinstance(items, list):
+        return []
     return [item for item in items if isinstance(item, dict) and item.get("status") == "queued"]
 
 

@@ -1,0 +1,397 @@
+"""Provider, model-catalogue, and agent-selection mixin for ``web.workspace``."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import platform
+import re
+import subprocess
+import tomllib
+from contextlib import suppress
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+from .workspace_io import (
+    SWARM_MODES,
+    text,
+    ws_load,
+    ws_model_for,
+    ws_private_json,
+    ws_public_error,
+    ws_put,
+    ws_shutil,
+    ws_subprocess,
+    ws_time,
+)
+
+if TYPE_CHECKING:
+    from .workspace_io import _WorkspaceHost
+
+    _ProviderBase = _WorkspaceHost
+else:
+    _ProviderBase = object
+
+
+class ProviderWorkspaceMixin(_ProviderBase):
+    """Provider settings, API endpoint config, model discovery, and agent selection."""
+
+    def settings(self) -> dict[str, Any]:
+        config = ws_load(self.settings_path)
+        api = self.api_config()
+        shutil_mod = ws_shutil()
+        return {k: v for k, v in config.items() if k != "api_key"} | {
+            "has_key": bool(api.get("api_key")),
+            "api_configured": bool(api.get("base_url")),
+            "base_url": api.get("base_url", ""),
+            "steering_mode": config.get("steering_mode", "steer"),
+            "runtime_installed": importlib.util.find_spec("smolagents") is not None,
+            "machine": platform.node(),
+            "platform": platform.system(),
+            "clis": [
+                {"id": name, "path": shutil_mod.which(name)}
+                for name in ("codex", "codex-glm", "grok", "agy")
+            ],
+            "data_directory": str(self.root),
+            "default_agent": self.default_agent(),
+            "execution": self.execution,
+        }
+
+    def api_config(self) -> dict[str, Any]:
+        if self.api_path.exists():
+            return ws_load(self.api_path)
+        legacy = ws_load(self.settings_path)
+        return legacy if legacy.get("backend") == "builtin" else {}
+
+    def default_agent(self) -> dict[str, Any]:
+        shutil_mod = ws_shutil()
+        candidates = [ws_load(self.preferences_path)]
+        candidates += [p.get("agent", {}) for p in self.projects()]
+        candidates += [ws_load(self.settings_path)]
+        for config in candidates:
+            backend, model = config.get("backend"), config.get("model", "")
+            available = (
+                bool(self.api_config())
+                if backend == "builtin"
+                else bool(
+                    backend in {"codex", "codex-glm", "grok", "agy"} and shutil_mod.which(backend)
+                )
+            )
+            if available and model and self.model_matches_backend(backend, model):
+                return dict(
+                    backend=backend,
+                    model=model,
+                    reasoning_effort=config.get("reasoning_effort") or "",
+                )
+        backend = next(
+            (name for name in ("codex", "codex-glm", "grok", "agy") if shutil_mod.which(name)),
+            "builtin",
+        )
+        model = self.local_models(backend)["default"]
+        return dict(backend=backend, model=model, reasoning_effort="")
+
+
+    @staticmethod
+    def model_matches_backend(backend: Any, model: str) -> bool:
+        if any(c.isspace() for c in model):
+            return False
+        if backend == "agy" and model.startswith(("grok-", "glm-")):
+            return False
+        return not (backend == "grok" and model.startswith(("gemini-", "claude-", "glm-", "gpt-")))
+
+    def normalize_agent(self, agent: dict[str, Any]) -> dict[str, Any]:
+        agent = dict(agent)
+        if not self.model_matches_backend(agent.get("backend"), agent.get("model", "")):
+            # Keep the intended agent but discard the foreign model, rather than
+            # silently switching providers. The next selection records the repair.
+            agent["model"] = ""
+            agent["reasoning_effort"] = ""
+        return agent
+
+    def local_models(self, backend: str) -> dict[str, Any]:
+        """Read public model metadata, never authentication files or CLI credentials."""
+        models: list[dict[str, Any]] = []
+        default = ""
+        if backend == "codex":
+            home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+            with suppress(OSError, ValueError):
+                cache = ws_load(home / "models_cache.json")
+                models = [
+                    dict(id=m["slug"], name=m.get("display_name") or m["slug"])
+                    for m in cache.get("models", [])
+                    if m.get("slug")
+                ]
+            with suppress(OSError, ValueError):
+                default = tomllib.loads((home / "config.toml").read_text()).get("model", "")
+        elif backend == "grok":
+            models = [dict(id="grok-4.7", name="Grok 4.7"), dict(id="grok-4.6", name="Grok 4.6")]
+            default = "grok-4.7"
+        elif backend == "codex-glm":
+            models = [dict(id="glm-5.3", name="GLM 5.3")]
+            default = "glm-5.3"
+        elif backend == "agy":
+            cache = ws_load(self.root / "model-catalogues" / "agy.json")
+            models = cache.get("models", [])
+        legacy = ws_load(self.settings_path)
+        if (
+            legacy.get("backend") == backend
+            and legacy.get("model")
+            and self.model_matches_backend(backend, legacy["model"])
+        ):
+            default = legacy["model"]
+        if default and not any(m["id"] == default for m in models):
+            models.insert(0, dict(id=default, name=default))
+        return dict(
+            models=models,
+            default=default or (models[0]["id"] if models else ""),
+            note="Suggested models depend on your CLI login, or enter any model ID.",
+        )
+
+    def models(self, backend: str) -> dict[str, Any]:
+        if backend not in {"builtin", "codex", "codex-glm", "grok", "agy"}:
+            raise ValueError("Unknown agent")
+        if backend == "agy":
+            cache_path = self.root / "model-catalogues" / "agy.json"
+            cached = ws_load(cache_path)
+            if cached.get("at", 0) > ws_time().time() - 300:
+                return cached
+            try:
+                response = ws_subprocess().run(
+                    ["agy", "models"], capture_output=True, text=True, timeout=15
+                )
+                if response.returncode:
+                    raise ValueError("AGY could not list models; check its login")
+                models: list[dict[str, Any]] = []
+                for line in response.stdout.splitlines():
+                    parts = line.split("\t", 1)
+                    if len(parts) == 2 and re.fullmatch(r"[\w./:-]+", parts[0]):
+                        models.append(dict(id=parts[0], name=parts[1].strip()))
+                if not models:
+                    raise ValueError("AGY did not return its model catalogue")
+                result: dict[str, Any] = dict(
+                    models=models,
+                    default=models[0]["id"],
+                    at=ws_time().time(),
+                    note="Models reported by your installed AGY CLI.",
+                )
+                with self.lock():
+                    ws_private_json(cache_path, result)
+                return result
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                fallback: dict[str, Any] = self.local_models(backend)
+                fallback["note"] = (
+                    "Could not read AGY's model list. Run agy models to check your login, "
+                    "or enter a model ID."
+                )
+                fallback["warning"] = True
+                return fallback
+        if backend != "builtin":
+            return self.local_models(backend)
+        import httpx
+
+        config = self.api_config()
+        if not config.get("base_url"):
+            return dict(
+                models=[],
+                default="",
+                note="Add an API endpoint in Settings, or choose an installed CLI.",
+                warning=True,
+            )
+        try:
+            headers = (
+                {"Authorization": "Bearer " + config["api_key"]} if config.get("api_key") else {}
+            )
+            with httpx.stream(
+                "GET", config["base_url"].rstrip("/") + "/models", headers=headers, timeout=10
+            ) as response:
+                response.raise_for_status()
+                body = b""
+                for chunk in response.iter_bytes():
+                    body += chunk
+                    if len(body) > 2 * 1024**2:
+                        raise ValueError("Model catalogue is too large")
+            items = json.loads(body).get("data", [])
+            models = [
+                dict(id=m["id"], name=m.get("name") or m["id"])
+                for m in items
+                if isinstance(m.get("id"), str)
+            ][:200]
+            return dict(
+                models=models,
+                default=config.get("model") or (models[0]["id"] if models else ""),
+                note="Models reported by your API endpoint.",
+            )
+        except Exception as error:
+            return dict(
+                models=[],
+                default=config.get("model", ""),
+                note="Could not list models. Enter your provider's model ID. "
+                + ws_public_error(error, config),
+                warning=True,
+            )
+
+    def select_agent(self, identifier: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        backend = text(payload, "backend", 30)
+        model = text(payload, "model", 200)
+        effort = text(payload, "reasoning_effort", 20)
+        update_all = payload.get("update_all_models", False)
+        only_if_missing = payload.get("only_if_model_missing", False)
+        if not isinstance(only_if_missing, bool) or (
+            only_if_missing and (identifier is None or update_all or not model)
+        ):
+            raise ValueError("A model fallback applies to a single conversation")
+        if not isinstance(update_all, bool) or (update_all and (identifier is None or not model)):
+            raise ValueError("Bulk agent updates require a conversation and a model")
+        if backend not in {"builtin", "codex", "codex-glm", "grok", "agy"}:
+            raise ValueError("Choose an API agent or an installed CLI")
+        if backend != "builtin" and not ws_shutil().which(backend):
+            raise ValueError(f"{backend} is not installed on this machine")
+        if any(c.isspace() for c in model):
+            raise ValueError("Use the exact model ID; choose reasoning effort separately")
+        if not self.model_matches_backend(backend, model):
+            raise ValueError(
+                "That model belongs to a different agent. Choose a model for this CLI."
+            )
+        if effort not in {"", "low", "medium", "high", "xhigh", "max", "ultra"}:
+            raise ValueError("Unknown reasoning effort")
+        if backend == "agy" and effort:
+            raise ValueError("AGY uses its own reasoning settings; choose Default")
+        raw_swarm = payload.get("swarm_mode")
+        swarm_mode = None
+        if raw_swarm is not None:
+            swarm_mode = str(raw_swarm).strip().lower() or "off"
+            if swarm_mode not in SWARM_MODES:
+                raise ValueError("Unknown swarm mode")
+        agent = dict(backend=backend, model=model, reasoning_effort=effort)
+        with self.lock():
+            if identifier is not None:
+                path = self.directory(identifier) / "project.json"
+                record = ws_load(path)
+                if only_if_missing:
+                    current = self.normalize_agent(record.get("agent") or self.default_agent())
+                    if current.get("model"):
+                        return current
+                record.update(agent=agent, updated_at=ws_time().time())
+                if swarm_mode is not None:
+                    record["swarm_mode"] = swarm_mode
+                ws_put(path, record)
+                if update_all:
+                    for other in self.projects_root.glob("*/project.json"):
+                        if other == path or other.is_symlink() or other.parent.is_symlink():
+                            continue
+                        project = ws_load(other)
+                        changed = False
+                        if project.get("agent") != agent:
+                            project["agent"] = agent
+                            changed = True
+                        if swarm_mode is not None and project.get("swarm_mode") != swarm_mode:
+                            project["swarm_mode"] = swarm_mode
+                            changed = True
+                        if changed:
+                            ws_put(other, project)
+            if model:
+                ws_private_json(self.preferences_path, agent)
+        return agent
+
+    def project_connection(self, project: dict[str, Any]) -> dict[str, Any]:
+        agent = self.normalize_agent(project.get("agent") or self.default_agent())
+        if not agent.get("model"):
+            raise ValueError("Choose a model in the conversation's agent selector")
+        if agent["backend"] == "builtin":
+            config = self.api_config()
+            if not config.get("base_url"):
+                raise ValueError("Add an API endpoint in Settings, or choose an installed CLI")
+        else:
+            if not ws_shutil().which(agent["backend"]):
+                raise ValueError(f"{agent['backend']} is not installed on this machine")
+            config = dict(base_url="http://localhost", api_key="")
+        return config | agent | {"judge_model": agent["model"]}
+
+    def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        backend = text(payload, "backend", 30, "builtin")
+        if backend not in {"builtin", "codex", "codex-glm", "grok", "agy"}:
+            raise ValueError("Choose a supported connection")
+        model = text(payload, "model", 200)
+        if not model:
+            raise ValueError("Enter the model name used by your provider or CLI")
+        if not self.model_matches_backend(backend, model):
+            raise ValueError("Choose a model belonging to the selected agent")
+        base_url = text(payload, "base_url", 2000, "https://api.deepseek.com/v1").rstrip("/")
+        parsed = urlsplit(base_url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+        ):
+            raise ValueError("Use an HTTP(S) API endpoint without embedded credentials")
+        if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("Use HTTPS for remote API endpoints")
+        if parsed.query or parsed.fragment:
+            raise ValueError("API endpoint must not contain a query or fragment")
+        if backend != "builtin" and not ws_shutil().which(backend):
+            raise ValueError(f"{backend} is not installed on this machine")
+        with self.lock():
+            previous = ws_load(self.settings_path)
+            key = text(payload, "api_key", 8192)
+            if not key and base_url == previous.get("base_url"):
+                key = previous.get("api_key", "")
+            config = dict(
+                backend=backend,
+                model=model,
+                base_url=base_url,
+                api_key=key,
+                judge_model=text(payload, "judge_model", 200) or model,
+                tested=False,
+            )
+            ws_private_json(self.settings_path, config)
+        return self.settings()
+
+
+    def test_connection(self) -> dict[str, Any]:
+        config = ws_load(self.settings_path)
+        if not config:
+            raise ValueError("Save a model connection first")
+        try:
+            if config["backend"] == "builtin":
+                from smolagents import tool
+
+                @tool
+                def connection_check(value: str) -> str:
+                    """Check model tool calling.
+
+                    Args:
+                        value: The string connected.
+                    """
+                    return value
+
+                response = ws_model_for(config, timeout=25).generate(
+                    [{"role": "user", "content": "Call connection_check with value connected."}],
+                    tools_to_call_from=[connection_check],
+                )
+                if (
+                    not response.tool_calls
+                    or response.tool_calls[0].function.name != "connection_check"
+                ):
+                    raise ValueError(
+                        "Model responded but did not make the requested tool call. "
+                        "Choose a tool-capable model."
+                    )
+                message = "Connected. Model tool calling is working."
+            else:
+                result = ws_subprocess().run(
+                    [config["backend"], "--version"], capture_output=True, text=True, timeout=15
+                )
+                if result.returncode:
+                    raise ValueError("The CLI could not start. Check its installation.")
+                message = "CLI detected. Login is checked on your first message."
+        except Exception as error:
+            raise ValueError(ws_public_error(error, config)) from None
+        with self.lock():
+            current = ws_load(self.settings_path)
+            if current == config:
+                current.update(tested=True, test_message=message)
+                ws_private_json(self.settings_path, current)
+        return {"message": message, "settings": self.settings()}

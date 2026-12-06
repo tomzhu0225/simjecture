@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 
 def read_events(path, limit=512000):
@@ -56,7 +57,8 @@ def describe_tool(name, arguments):
         label = "Launching simulation" if normalized == "run_simulation" else "Checking simulation"
         detail = args.get("name") or args.get("identifier", "")
     elif normalized in {"run_subagents", "subagent_status"}:
-        tasks = args.get("tasks") if isinstance(args.get("tasks"), list) else []
+        raw_tasks = args.get("tasks")
+        tasks = raw_tasks if isinstance(raw_tasks, list) else []
         names = ", ".join(
             str(t.get("name", "")) for t in tasks if isinstance(t, dict) and t.get("name")
         )
@@ -118,9 +120,9 @@ def public_tool_output(content):
 
 
 def native_activity(path, turn, live):
-    activity = None
-    commands = {}
-    actions = {}
+    activity: dict[str, Any] | None = None
+    commands: dict[str, dict[str, Any]] = {}
+    actions: dict[str, dict[str, Any]] = {}
     preview = ""
     block_text = ""
     for event in read_events(path):

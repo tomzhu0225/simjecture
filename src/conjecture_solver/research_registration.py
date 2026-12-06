@@ -6,8 +6,17 @@ import json
 import sys
 import time
 import uuid
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from .research_storage import dispatch_put as put
+from .research_storage import fingerprint
+
+if TYPE_CHECKING:
+    from .research_protocols import ResearchServiceHost as _RegistrationServiceBase
+else:
+    _RegistrationServiceBase = object
 
 
 class RegistrationTuning(BaseModel):
@@ -17,7 +26,7 @@ class RegistrationTuning(BaseModel):
     reason: str = Field(min_length=16, max_length=2400)
 
 
-class RegistrationService:
+class RegistrationService(_RegistrationServiceBase):
     def registration_policy(self):
         path = self.root / "registration_policy.json"
         return json.loads(path.read_text()) if path.exists() else self.manifest.get(
@@ -26,8 +35,6 @@ class RegistrationService:
 
     def configure_registration_policy(self, *, director_can_tune, reason):
         """Operator delegation; absent from the worker RPC API."""
-        from .research_service import put
-
         if type(director_can_tune) is not bool or not isinstance(reason, str) or not reason.strip():
             raise ValueError("Require explicit registration authority and an operator reason")
         with self.lock():
@@ -42,8 +49,8 @@ class RegistrationService:
             put(path, policy)
             return policy
 
-    def registration_limits(self):
-        limits = dict(timeout_seconds=60.0, max_attempts=1)
+    def registration_limits(self) -> dict[str, Any]:
+        limits: dict[str, Any] = dict(timeout_seconds=60.0, max_attempts=1)
         for index, record in enumerate(
             sorted(self._all("registration_adjustments"), key=lambda r: r["sequence"]), start=1
         ):
@@ -57,8 +64,6 @@ class RegistrationService:
 
     def tune_registration(self, request, *, director_decision):
         """Host action following a director decision; no worker self-grants."""
-        from .research_service import fingerprint, put
-
         request = RegistrationTuning.model_validate(request).model_dump()
         if not isinstance(director_decision, str) or not director_decision.startswith("director_"):
             raise ValueError("Require the originating director decision")
@@ -99,12 +104,11 @@ class RegistrationService:
                                    key=lambda r: r["created_at"], reverse=True)[:5],
         )
 
-    def probe_registration(self, transport, *, name, machine, validate=None):
+    def probe_registration(self, transport, *, name, machine, validate=None) -> Any:
         from .execution_pool import WorkerUnavailable
-        from .research_service import put
 
         limits = self.registration_limits()
-        for attempt in range(1, limits["max_attempts"] + 1):
+        for attempt in range(1, int(limits["max_attempts"]) + 1):
             remaining = self.registration_deadline() - time.time()
             if remaining <= 0:
                 raise ValueError(
@@ -112,12 +116,13 @@ class RegistrationService:
                 )
             timeout = min(limits["timeout_seconds"], remaining)
             started, elapsed = time.time(), time.monotonic()
-            record = dict(
+            record: dict[str, Any] = dict(
                 id="probe_" + uuid.uuid4().hex, created_at=started,
                 machine=machine, capability=name, attempt=attempt,
                 max_attempts=limits["max_attempts"], timeout_seconds=timeout,
             )
             error = None
+            probe: Any = None
             try:
                 probe = transport.call("probe", timeout=timeout)
                 if validate is not None:

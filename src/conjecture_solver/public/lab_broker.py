@@ -31,84 +31,47 @@ from contextlib import suppress
 from pathlib import Path
 
 from .confinement import landlock_abi
+from .lab_archive import (
+    MAX_BYTES,
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    MAX_FRAME,
+    UNPACK_CHUNK_BYTES,
+    collect_outputs,
+    console_text,
+    safe_name,
+    unpack_archive,
+)
 
-MAX_FRAME = 256 * 1024**2
-MAX_FILES = 50000
-MAX_BYTES = 512 * 1024**2
-MAX_FILE_BYTES = 128 * 1024**2
-UNPACK_CHUNK_BYTES = 64 * 1024
-
-
-def safe_name(name):
-    if not isinstance(name, str):
-        raise ValueError("Use a filename string")
-    p = Path(name)
-    if (
-        not p.parts
-        or p.is_absolute()
-        or ".." in p.parts
-        or "\x00" in name
-        or len(name) > 512
-        or any(part.startswith(".executor-") for part in p.parts)
-    ):
-        raise ValueError("Files must remain in the experiment workspace")
-    return p
+__all__ = [
+    "MAX_BYTES",
+    "MAX_FILES",
+    "MAX_FILE_BYTES",
+    "MAX_FRAME",
+    "UNPACK_CHUNK_BYTES",
+    "Broker",
+    "Handler",
+    "collect",
+    "console_text",
+    "execute",
+    "main",
+    "processes",
+    "safe_name",
+    "stop_uid",
+    "unpack",
+]
 
 
 def unpack(data, directory, uid):
-    total = 0
-    created_files = []
-    try:
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                if len(archive.infolist()) > MAX_FILES:
-                    raise ValueError("Too many input files")
-                for entry in archive.infolist():
-                    name = safe_name(entry.filename)
-                    mode = entry.external_attr >> 16
-                    if (
-                        entry.is_dir()
-                        or stat.S_ISLNK(mode)
-                        or (stat.S_IFMT(mode) not in (0, stat.S_IFREG))
-                    ):
-                        raise ValueError("Only regular input files are allowed")
-                    if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                        raise ValueError("Only stored or deflated input files are allowed")
-                    if entry.file_size > MAX_FILE_BYTES or total + entry.file_size > MAX_BYTES:
-                        raise ValueError("Input size limit exceeded")
-                    path = directory / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    written = 0
-                    with archive.open(entry) as source, path.open("xb") as target:
-                        created_files.append(path)
-                        while True:
-                            chunk = source.read(UNPACK_CHUNK_BYTES)
-                            if not chunk:
-                                break
-                            written += len(chunk)
-                            total += len(chunk)
-                            if written > MAX_FILE_BYTES or total > MAX_BYTES:
-                                raise ValueError("Input size limit exceeded")
-                            target.write(chunk)
-                    path.chmod(0o700 if mode & 0o111 else 0o600)
-        except zipfile.BadZipFile as error:
-            raise ValueError("Invalid input archive") from error
-        for path in [directory, *directory.rglob("*")]:
-            os.chown(path, uid, uid, follow_symlinks=False)
-            if path.is_dir():
-                path.chmod(0o700)
-    except BaseException:
-        for created in reversed(created_files):
-            with suppress(OSError):
-                created.unlink(missing_ok=True)
-            parent = created.parent
-            while parent != directory and parent.is_relative_to(directory):
-                try:
-                    parent.rmdir()
-                except OSError:
-                    break
-                parent = parent.parent
-        raise
+    return unpack_archive(
+        data,
+        directory,
+        uid,
+        max_file_bytes=MAX_FILE_BYTES,
+        max_bytes=MAX_BYTES,
+        max_files=MAX_FILES,
+        chown=os.chown,
+    )
 
 
 def processes(uid):
@@ -145,58 +108,18 @@ def stop_uid(uid):
         raise RuntimeError("Unable to stop all executor processes")
 
 
+def _is_unlinked_regular(info):
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
 def collect(directory, outputs):
-    stream = io.BytesIO()
-    total, count = 0, 0
-    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(directory.rglob("*")):
-            rel_path = path.relative_to(directory)
-            if any(part.startswith(".executor-") for part in rel_path.parts):
-                continue
-            relative = rel_path.as_posix()
-            if not any(
-                fnmatch.fnmatchcase(relative, p) or relative.startswith(p.rstrip("/") + "/")
-                for p in outputs
-            ):
-                continue
-            # All job-UID processes are dead before collection, eliminating the
-            # attacker-controlled path/symlink race while the root collector reads.
-            if path.is_symlink() or not path.is_file():
-                continue
-            info = path.stat()
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError("Outputs must be regular, unlinked files")
-            total += info.st_size
-            count += 1
-            if total > MAX_BYTES or count > MAX_FILES:
-                raise ValueError("Output size limit exceeded")
-            archive.write(path, relative)
-    return stream.getvalue()
-
-
-def console_text(stream):
-    # Read the original root-owned descriptor. The job owns its working
-    # directory and can replace pathnames, including the console filename.
-    # Reopening that path as root would cross the filesystem boundary.
-    stream.seek(0, os.SEEK_END)
-    length = stream.tell()
-    stream.seek(max(0, length - 4000))
-    tail = stream.read()
-    try:
-        text = tail.decode("utf-8")
-    except UnicodeDecodeError:
-        text = tail.decode("utf-8", errors="replace")
-        if text.count("\ufffd") > 3:
-            return (
-                f"Binary console output omitted ({length} bytes). "
-                "Redirect it to a declared output file."
-            )
-    if b"\x00" in tail:
-        return (
-            f"Binary console output omitted ({length} bytes). "
-            "Redirect it to a declared output file."
-        )
-    return text
+    return collect_outputs(
+        directory,
+        outputs,
+        max_bytes=MAX_BYTES,
+        max_files=MAX_FILES,
+        validate_stat=_is_unlinked_regular,
+    )
 
 
 def execute(request, config, uid, connection=None):
@@ -412,7 +335,12 @@ def execute(request, config, uid, connection=None):
             "executor_revision": hashlib.sha256(
                 b"".join(
                     Path(__file__).with_name(name).read_bytes()
-                    for name in ("lab_broker.py", "lab_child.py", "confinement.py")
+                    for name in (
+                        "lab_broker.py",
+                        "lab_archive.py",
+                        "lab_child.py",
+                        "confinement.py",
+                    )
                 )
             ).hexdigest(),
             "stdout": stdout,

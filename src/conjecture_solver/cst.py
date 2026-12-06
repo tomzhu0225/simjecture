@@ -74,7 +74,11 @@ class CSTBridge(WindowsBridge):
     def check(self):
         return self.call("check")
 
-    def inspect(self, project, results=(), *, allow_open=False):
+    def inspect(self, project=None, results=(), *, allow_open=False, pid=None):
+        if pid is not None:
+            raise ValueError("--pid is supported only for SOLIDWORKS inspection")
+        if project is None:
+            raise ValueError("CST inspection requires --project")
         args = ["--project", windows_path(linux_path(project))]
         for path in results:
             args.extend(["--result", path])

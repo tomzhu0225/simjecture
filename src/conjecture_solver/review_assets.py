@@ -10,8 +10,10 @@ import shutil
 import stat
 import uuid
 from pathlib import Path
+from typing import Any
 
 from .path_safety import resolve_contained_file
+from .research_storage import sha
 
 INLINE_SOURCE_BYTES = 32 * 1024
 INLINE_PACKET_BYTES = 128 * 1024
@@ -68,9 +70,7 @@ def _resolve_freeze_source(root, source, *, source_root=None):
     return resolve_contained_file(source_path.parent, source_path.name)
 
 
-def freeze_file(root, source, *, expected_sha256=None, source_root=None):
-    from .research_service import sha
-
+def freeze_file(root, source, *, expected_sha256=None, source_root=None) -> dict[str, Any]:
     source = _resolve_freeze_source(root, source, source_root=source_root)
     digest = sha(source)
     if expected_sha256 is not None and digest != expected_sha256:
@@ -137,7 +137,7 @@ def packet_view(root, packet):
     if len(json.dumps(packet).encode()) <= INLINE_PACKET_BYTES:
         return packet
     reference = freeze_json(root, packet)
-    view = dict(
+    view: dict[str, Any] = dict(
         packet_reference=reference,
         authority="Indexed view only. The complete packet and its hash remain authoritative.",
         retrieval=(
@@ -166,7 +166,6 @@ def packet_view(root, packet):
 def read_asset(root, digest, *, json_path=None, offset=0, max_bytes=16384):
     from .evidence_paths import evidence_value
     from .research_audit import strict_json
-    from .research_service import sha
 
     if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("Choose a recorded review object SHA256")

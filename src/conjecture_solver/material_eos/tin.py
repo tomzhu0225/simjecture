@@ -352,7 +352,7 @@ class TinEOS:
             for right in grid[1:]:
                 fr = residual(right)
                 if fl * fr <= 0:
-                    t = brentq(residual, left, right, xtol=1e-6, rtol=1e-11)
+                    t = brentq(residual, left, right, xtol=1e-6, rtol=np.float64(1e-11))
                     if abs(residual(t)) < max(0.1, abs(self.evaluate(rho, t).energy) * 1e-7):
                         roots.append(t)
                 left, fl = right, fr

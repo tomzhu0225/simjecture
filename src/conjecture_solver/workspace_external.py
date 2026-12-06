@@ -1,0 +1,249 @@
+"""External native CLI supervision adapter for interactive workspace turns."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from .workspace_paths import emit_event
+
+
+def _external_workspace_bridge(workspace: Any, conv_id: str, scratch_dir: Path) -> str:
+    bridge = (
+        "\nWhen the user wants a study brief and the proposal is ready, write a JSON object "
+        f"to STUDY_BRIEF.json in {scratch_dir}, with question, success_criteria, constraints, "
+        "hours (0.01 to 168), completion_policy ('answer' or 'repair'). "
+        "question must be a text string; success_criteria and constraints may be "
+        "text strings or lists of text strings, joined with blank lines on import. "
+        "Each text field must fit within 20,000 characters after joining. This prepares "
+        "an editable brief; it does not launch a study. Existing project files are available. "
+        "New studies automatically receive all available installed tools; the agent chooses "
+        "the tools used for each experiment. Use instrument with its installed catalogue tool "
+        "or variant ID only when a solver is an explicit scientific requirement. "
+        "capability_directory='auto' exposes all available tools; a registered descriptor "
+        "file/directory restricts them, and an empty string selects Python only. "
+        "Omitted tool fields preserve the saved brief's access setting. "
+        "Include machine_ids when using prepared remote workers."
+    )
+    bridge += (
+        f"\nUse {sys.executable} for the workspace bridge and project file analysis. "
+        "Scientific runtimes may have separate interpreters. "
+        "For research software inventory, reuse the local Python bridge: "
+        "from conjecture_solver.web.workspace import Workspace; "
+        f"w = Workspace({str(workspace.root)!r}); "
+        "w.catalogue() lists tools. "
+        "w.start_install({'name':'warpx-cpu','action':'install'}) "
+        "starts a requested supported installation. For other user-requested software, "
+        "install it with your native tools, create a Simjecture capability descriptor, "
+        "then w.register_tool({'name':'Tool name','path':'/capability/directory'}). "
+        "Registered tools appear in the browser catalogue. "
+        "For registered SSH machines, w.machines() lists saved connections and hardware; "
+        "w.prepare_machine('id') installs the headless worker; w.check_machine('id') "
+        "checks readiness. w.machine_command('id','shell command',timeout_seconds=60) "
+        "runs an authorized setup command over its saved connection, "
+        "returning a recorded result; credentials stay on the coordinator. "
+        "w.configure_machine('id',{'config':{'capabilities':['/remote/descriptors']}}) "
+        "registers that worker's instrument directories. "
+        "Reprepare after changing configuration."
+    )
+    bridge += (
+        "\nDuring extended work share public progress with w.progress_update("
+        f"{conv_id!r}, 'Current stage, observed finding/blocker, and next action'). "
+        "Use this at meaningful milestones; do not expose private reasoning. "
+        "For interactive simulations use w.start_simulation("
+        f"{conv_id!r}, {{'name':'Run name','command':'python calculation.py',"
+        "'timeout_seconds':3600}). Run commands in foreground; this launches a background "
+        "job with permanent inputs/outputs and a live browser monitor. "
+        f"w.simulation({conv_id!r}, 'run-id') reads status, output and files. "
+        "For parallel multi-task delegation in isolated workspaces use w.start_subagents("
+        f"{conv_id!r}, {{'tasks':[{{'name':'Grid check','task':'Compare two grids.',"
+        "'completion_criteria':'Save the measured errors.','outputs':['result.json'],"
+        "'input_files':[]}],'wait':True}) and w.subagent_status("
+        f"{conv_id!r}, 'subagent-id', import_files=['result.json']). "
+        "For coordinated multi-agent swarms with roles, DAG stages (depends_on) and a shared "
+        f"message board use w.launch_swarm({conv_id!r}, {{'title':'Exploration swarm',"
+        "'strategy':'parallel_explore','members':[...],'wait':True}), "
+        f"w.swarm_detail({conv_id!r}, 'swarm-id'), "
+        f"w.swarm_message({conv_id!r}, {{'swarm':'swarm-id','recipient':'all',"
+        "'message':'...'}), w.swarm_control("
+        f"{conv_id!r}, {{'swarm':'swarm-id','action':'add_worker|stop_worker|"
+        "retry_worker|stop_swarm|set_max_concurrent'}), and w.swarm_import("
+        f"{conv_id!r}, {{'swarm':'swarm-id','worker':'member-name'}}). "
+    )
+    bridge += (
+        "For a self-contained autonomous study inside a turn use w.run_micro_study("
+        f"{conv_id!r}, {{'question':'Is mass conserved?',"
+        "'success_criteria':'Measure mass drift.','minutes':15,'wait':True}), "
+        f"or independently review files with w.review_work({conv_id!r}, "
+        "{'claim':'Mass is conserved.','evidence_files':['result.json']}). "
+        "If needed, set reviewer_model to a chat model ID at the review API endpoint. "
+        "Use this for numerical runs instead of untracked background shell processes. "
+        "Save run-specific analysis and figures in that run's returned work_directory; "
+        "keep cross-run reports and comparisons in the shared project files directory. "
+        "Copied project inputs are not outputs of the new run. "
+        "Use Markdown, LaTeX equations, language-labeled code fences, and image links "
+        "to saved relative file paths or simulation:<run-id>/figure.png. "
+        "All numerical attempts, including smoke tests, belong in project files and "
+        "must launch through start_simulation so their logs and outputs appear in the "
+        "monitor. Never use /tmp for simulation inputs or outputs. The interface above "
+        "is sufficient; inspect host implementation only after a concrete API error. "
+        "Interactive work has no default time limit. Save a brief PROGRESS.md during "
+        "long preparation or analysis and use progress_update to explain your current "
+        "stage, findings and next action periodically. Launch simulation jobs "
+        "so the user can follow them; return control once the requested work is ready. "
+        "Numerical runs must keep kind='simulation'. For large legacy projects use "
+        "input_files=['relative/input.par'] or input_files=[] in start_simulation; "
+        "this retains a named isolated run folder without copying the entire project. "
+        "Use kind='command' only for preparation/build/inspection commands. "
+        "Do not let plotting setup block launching a valid pilot. Use runtime interface "
+        "metadata: a native-input-file binary does not imply available Python bindings; "
+        "do not search for pywarpx when python_bindings is false. For cross-solver work, "
+        "reuse prior inputs/results and state model, forcing, unit and diagnostic "
+        "differences before calling it a replication. Do not silently remove driving "
+        "or change boundaries just to get a run."
+    )
+    return bridge
+
+
+def run_external(
+    prompt: str,
+    root: Path,
+    config: dict[str, Any],
+    turn: Path,
+    workspace: Any = None,
+    *,
+    wall_seconds: float | None = None,
+    project: str | None = None,
+) -> str:
+    """Reuse the native CLI supervision adapter for an interactive turn."""
+    from .agent_supervisor import AgentSupervisor
+
+    project_dir = workspace.directory(project) if (workspace and project) else root.parent
+    conv_id = project or root.parent.name
+    scratch_dir = (project_dir / "files").resolve() if (workspace and project) else root.resolve()
+    extra_dirs: list[str] = []
+    if workspace and project:
+        from .linked_folders import conversation_roots
+
+        seen_dirs = {str(root.resolve())}
+        for entry in conversation_roots(workspace, project):
+            if entry.exists:
+                p_str = str(entry.base_dir.resolve())
+                if p_str not in seen_dirs:
+                    seen_dirs.add(p_str)
+                    extra_dirs.append(p_str)
+    directory = turn / "cli"
+    args = argparse.Namespace(
+        campaign=root,
+        state_dir=directory,
+        workflow="frontier",
+        wall_seconds=wall_seconds or 0,
+        turn_seconds=wall_seconds or 0,
+        unbounded_interactive=wall_seconds is None,
+        backend=config["backend"],
+        model=config["model"],
+        judge_model=config.get("judge_model", config["model"]),
+        executable=config["backend"],
+        reasoning_effort=config.get("reasoning_effort") or None,
+        interactive_activity=True,
+        extra_dirs=extra_dirs,
+    )
+    supervisor: Any = AgentSupervisor(args)
+    # An isolated helper's controller also owns the native CLI's separate session.
+    if workspace is None:
+        supervisor.record_review_identity = True
+    from .workspace_sessions import load_session, save_session
+
+    session = load_session(project_dir, config) if workspace else {}
+    if session.get("cursor"):
+        supervisor.state["worker_cursor"] = session["cursor"]
+    emit_event("session", resumed=bool(session.get("cursor")), backend=config["backend"])
+    (directory / "research").symlink_to(root, target_is_directory=True)
+    output = directory / "turn"
+    output.mkdir()
+    emit_event("tool", name=config["backend"], arguments={"task": "Working in project files"})
+    emit_event("activity", state="connecting", label="Connecting to " + config["backend"])
+    # Native CLI agents can access the same durable brief and installation bridge.
+    bridge = _external_workspace_bridge(workspace, conv_id, scratch_dir) if workspace else ""
+    from .web.steering import (
+        consume_pending_steering,
+        format_steering_injection,
+        has_pending_steering,
+    )
+
+    steering_dir = turn
+    supervisor.steering_requested = lambda: has_pending_steering(steering_dir)
+    current_prompt = f"{bridge}\n\n{prompt}" if bridge else prompt
+    initial_pending = consume_pending_steering(steering_dir)
+    if initial_pending:
+        emit_event(
+            "activity",
+            state="steering",
+            label="Applying steering",
+            detail=initial_pending[-1].get("message", "")[:240],
+        )
+        current_prompt = f"{current_prompt}\n\n{format_steering_injection(initial_pending)}"
+    steer_round = 0
+    try:
+        while True:
+            rc = supervisor.launch(output, current_prompt)
+            if workspace and supervisor.state.get("worker_cursor"):
+                save_session(project_dir, config, cursor=supervisor.state["worker_cursor"])
+            pending = consume_pending_steering(steering_dir)
+            if not pending or steer_round >= 24:
+                break
+            steer_round += 1
+            prior = output / "response.json"
+            if prior.is_file():
+                prior.replace(output / f"response-steer-{steer_round}.json")
+            emit_event(
+                "activity",
+                state="steering",
+                label="Applying steering",
+                detail=pending[-1].get("message", "")[:240],
+            )
+            injected = format_steering_injection(pending)
+            if supervisor.state.get("worker_cursor"):
+                current_prompt = injected
+            else:
+                current_prompt = (
+                    f"{bridge}\n\n{prompt}\n\n{injected}" if bridge else f"{prompt}\n\n{injected}"
+                )
+    finally:
+        if workspace and supervisor.state.get("worker_cursor"):
+            save_session(project_dir, config, cursor=supervisor.state["worker_cursor"])
+    messages: list[str] = []
+    for line in (output / "response.json").read_text().splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("parent_tool_use_id"):
+            continue
+        item = event.get("item") or {}
+        if config["backend"] in {"codex", "codex-glm"}:
+            if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+                reply = item.get("text", "")
+                if isinstance(reply, str) and reply.strip():
+                    # Earlier messages are progress previews, not the completed turn reply.
+                    messages = [reply]
+            continue
+        if event.get("type") == "result" and isinstance(event.get("result"), str):
+            messages.append(event["result"])
+        if event.get("event") == "result":
+            messages.append(event.get("result", {}).get("response", ""))
+    if rc:
+        raise ValueError(
+            f"{config['backend']} exited with code {rc}. Check its login and model settings. "
+            + (output / "stderr.log").read_text()[-1000:]
+        )
+    return (
+        "\n\n".join(messages)
+        or (
+            "The agent finished without a text reply. "
+            "Check your conversation files for saved output."
+        )
+    )

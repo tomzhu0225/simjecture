@@ -7,7 +7,7 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
@@ -74,7 +74,7 @@ class QualifiedWarpXCampaignPackage(StrictModel):
         return self.package_hash == self.calculated_hash()
 
     @classmethod
-    def create(cls, **values: object) -> QualifiedWarpXCampaignPackage:
+    def create(cls, **values: Any) -> QualifiedWarpXCampaignPackage:
         unhashed = cls.model_construct(package_hash="0" * 64, **values)
         return cls.model_validate(
             {

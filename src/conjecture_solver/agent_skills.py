@@ -1,11 +1,13 @@
 """Expose shipped research skills consistently to API and native CLI agents."""
 
+from __future__ import annotations
+
 from pathlib import Path
 
 from .mvp_skills import MVPSkillCatalog
 
 
-def research_skills():
+def research_skills() -> MVPSkillCatalog:
     # Installation guidance must remain readable while a runtime is incomplete.
     # Loading documentation must not validate unrelated capability executables.
     package = Path(__file__).resolve().parent
@@ -13,7 +15,7 @@ def research_skills():
     return MVPSkillCatalog.discover(bundled if bundled.is_dir() else package.parents[1] / "skills")
 
 
-def skill_context():
+def skill_context() -> str:
     catalogue = research_skills()
     lines = [
         "AVAILABLE SIMJECTURE RESEARCH SKILLS",
@@ -26,7 +28,8 @@ def skill_context():
         "Check which capabilities are installed on this host before invoking examples, "
         "as build names may differ. Keep interactive demos fast and concise.",
     ]
-    for descriptor in catalogue.descriptors():
-        path = catalogue.root / descriptor["name"] / descriptor["entrypoint"]
-        lines.append(f"- {descriptor['name']}: {descriptor['description']}\n  {path}")
+    if catalogue.root is not None:
+        for descriptor in catalogue.descriptors():
+            path = catalogue.root / descriptor["name"] / descriptor["entrypoint"]
+            lines.append(f"- {descriptor['name']}: {descriptor['description']}\n  {path}")
     return "\n".join(lines)

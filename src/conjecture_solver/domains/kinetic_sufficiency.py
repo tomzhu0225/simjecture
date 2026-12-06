@@ -210,7 +210,7 @@ class KineticSufficiencyDiscoveryPackage(StrictModel):
         return self.package_hash == self.calculated_hash()
 
     @classmethod
-    def create(cls, **values: object) -> KineticSufficiencyDiscoveryPackage:
+    def create(cls, **values: Any) -> KineticSufficiencyDiscoveryPackage:
         provisional = cls.model_construct(package_hash="0" * 64, **values)
         return cls.model_validate(
             {

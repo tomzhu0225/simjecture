@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import sys
 import zipfile
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 from xml.etree import ElementTree as ET
 
 MAX_TEXT = 500_000
@@ -56,7 +58,7 @@ CODE_SUFFIXES = {
 }
 
 
-def chunks(text, location=""):
+def chunks(text: str, location: str = "") -> Iterator[dict[str, str]]:
     """Keep lines intact and preserve an addressable parent page/slide."""
     lines = text.splitlines()
     start, pending, size = 1, [], 0
@@ -85,7 +87,7 @@ def chunks(text, location=""):
         }
 
 
-def xml_text(archive, name):
+def xml_text(archive: zipfile.ZipFile, name: str) -> str:
     info = archive.getinfo(name)
     if info.file_size > 8 * 1024**2:
         raise ValueError("A document XML part exceeds the extraction limit")
@@ -106,7 +108,7 @@ def xml_text(archive, name):
     return "\n".join(paragraphs)
 
 
-def document_title(path, sections):
+def document_title(path: str | Path, sections: Sequence[Mapping[str, str]]) -> str:
     path = Path(path)
     title = path.stem.replace("_", " ")
     if path.suffix.lower() in {".md", ".rst", ".txt"}:
@@ -116,13 +118,14 @@ def document_title(path, sections):
     return title
 
 
-def extract(path):
+def extract(path: str | Path) -> dict[str, Any]:
     path = Path(path)
     suffix = path.suffix.lower()
-    sections, warnings = [], []
+    sections: list[dict[str, str]] = []
+    warnings: list[str] = []
     remaining = MAX_TEXT
 
-    def add(text, location=""):
+    def add(text: str, location: str = "") -> None:
         nonlocal remaining
         clean = text.encode("utf-8", errors="replace").decode("utf-8")
         if clean != text:

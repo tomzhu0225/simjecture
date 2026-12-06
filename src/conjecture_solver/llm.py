@@ -141,10 +141,15 @@ class OpenAICompatibleClient:
             escalation_model = DEEPSEEK_ESCALATION_MODEL
             provider_name = "deepseek"
             credential_source = "DEEPSEEK_API_KEY"
-            deepseek_thinking = os.getenv(
+            raw_thinking = os.getenv(
                 "ACS_DEEPSEEK_THINKING", "enabled"
             ).strip().casefold()
-            if deepseek_thinking not in {"enabled", "disabled"}:
+            deepseek_thinking: Literal["enabled", "disabled"] | None
+            if raw_thinking == "enabled":
+                deepseek_thinking = "enabled"
+            elif raw_thinking == "disabled":
+                deepseek_thinking = "disabled"
+            else:
                 raise ValueError(
                     "ACS_DEEPSEEK_THINKING must be 'enabled' or 'disabled'"
                 )

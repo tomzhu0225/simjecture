@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from .research_storage import sha
 
 
 class InventorySelection(BaseModel):
@@ -45,8 +48,6 @@ def inventory_reference(service, record):
 
 def receipt_projection(service, record):
     """Keep execution/source/failure identity; move only bulky transport metadata."""
-    from .research_service import sha
-
     projected = {k: v for k, v in record.items() if k != "remote_artifacts"}
     reference = inventory_reference(service, record)
     if reference:
@@ -83,7 +84,7 @@ def selected_inventory(service, record, selection):
     )
     if any(name not in entries for name in names):
         raise ValueError("Requested file is absent from the recorded inventory")
-    result = dict(index=reference, entries={name: entries[name] for name in names})
+    result: dict[str, Any] = dict(index=reference, entries={name: entries[name] for name in names})
     if not selection.names:
         result["next_offset"] = (
             selection.offset + len(names) if selection.offset + len(names) < len(entries) else None
