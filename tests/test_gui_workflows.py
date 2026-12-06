@@ -291,6 +291,7 @@ const agentWrite = new Promise(resolve => { finishAgentWrite = resolve; });
 let rendered = [];
 const renderProject = () => rendered.push(state.project.id);
 const view = () => {};
+const syncInspectorMode = () => {};
 const renderProjects = () => {};
 const renderAgent = async () => {};
 """

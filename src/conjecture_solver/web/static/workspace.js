@@ -156,8 +156,8 @@ function view(name) {
     state.studyRenderedSelection = null;
     state.studyRenderedStudies = "";
     window.SimjectureStudyLive?.destroy?.();
-    for (const id of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
-      $(id)?.replaceChildren();
+    for (const slotId of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
+      $(slotId)?.replaceChildren?.();
   }
   const changed = state.view !== name;
   if (changed && window.WorkspaceTour?.open) window.WorkspaceTour.stop();
@@ -628,8 +628,8 @@ async function openProject(id) {
   const sameProject = state.project?.id === id;
   if (!sameProject) {
     window.SimjectureStudyLive?.destroy?.();
-    for (const id of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
-      $(id)?.replaceChildren();
+    for (const slotId of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
+      $(slotId)?.replaceChildren?.();
     state.studyRevisions = {};
     state.studyCache = {};
     state.studyLiveActive = false;
@@ -679,8 +679,8 @@ function mode(name) {
     state.studyRenderedSelection = null;
     state.studyRenderedStudies = "";
     window.SimjectureStudyLive?.destroy?.();
-    for (const id of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
-      $(id)?.replaceChildren();
+    for (const slotId of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
+      $(slotId)?.replaceChildren?.();
   }
   syncSelectedStudy();
   syncInspectorMode();
@@ -2232,8 +2232,8 @@ async function renderStudies({ background = false } = {}) {
     state.studyRenderedStudies = "";
     if (typeof window !== "undefined") window.SimjectureStudyLive?.destroy?.();
     $("study-runs")?.replaceChildren();
-    for (const id of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
-      $(id)?.replaceChildren();
+    for (const slotId of ["study-tab-slot", "study-swarm-slot", "study-simulations-slot"])
+      $(slotId)?.replaceChildren?.();
     $("autonomous-panel")?.classList.remove("has-live-study");
     syncSelectedStudy();
     syncInspectorMode();
