@@ -9,24 +9,63 @@ import math
 import re
 from pathlib import Path
 
+DEMO = Path("demos/qin1_multiphysics")
+RECORD_JSONS = (
+    "checks",
+    "comparison-plan",
+    "em",
+    "model",
+    "plasma",
+    "provenance",
+    "raw-source-identities",
+    "study",
+)
+FIGURES = (
+    "paired_feed_fields",
+    "paired_feed_geometry",
+    "plasma_hardware_overlap",
+    "plasma_sensitivity",
+)
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
 
 def close(actual: float, expected: float) -> None:
-    if not math.isclose(actual, expected, rel_tol=1e-11, abs_tol=1e-14):
-        raise AssertionError((actual, expected))
+    require(
+        math.isclose(actual, expected, rel_tol=1e-11, abs_tol=1e-14),
+        f"Inconsistent values: {actual}, {expected}",
+    )
 
 
 def verify(repository: Path) -> dict:
-    demo = repository / "demos/qin1_multiphysics"
-    manifest = json.loads((demo / "manifest.json").read_text())
+    demo = repository / DEMO
+    manifest = json.loads((demo / "manifest.json").read_text(encoding="utf-8"))
+    expected_files = (
+        {f"{DEMO.as_posix()}/record/{name}.json" for name in RECORD_JSONS}
+        | {
+            f"docs/_static/demos/qin1/{name}.{suffix}"
+            for name in FIGURES
+            for suffix in ("pdf", "png")
+        }
+        | {"docs/_static/demos/qin1/viewer.html"}
+    )
+    require(set(manifest) == expected_files, "Incomplete retained-artifact inventory")
     for name, expected in manifest.items():
         path = repository / name
-        if not path.resolve().is_relative_to(repository.resolve()):
-            raise AssertionError(f"Out-of-repository path: {name}")
+        require(
+            path.resolve().is_relative_to(repository.resolve()),
+            f"Out-of-repository path: {name}",
+        )
         payload = path.read_bytes()
-        if hashlib.sha256(payload).hexdigest() != expected:
-            raise AssertionError(f"Changed retained artifact: {name}")
-        if path.suffix in {".json", ".html"} and b"/home/" in payload:
-            raise AssertionError(f"Private host path: {name}")
+        require(
+            hashlib.sha256(payload).hexdigest() == expected,
+            f"Changed retained artifact: {name}",
+        )
+        if path.suffix in {".json", ".html"}:
+            require(b"/home/" not in payload, f"Private host path: {name}")
 
     def read(name: str) -> dict:
         return json.loads((demo / "record" / name).read_text())
@@ -57,7 +96,7 @@ def verify(repository: Path) -> dict:
         for k, v in plan["quantitative_claim_gates"].items()
         if k.startswith("relative_forward_flux_")
     }
-    assert len(tolerances) == 1
+    require(len(tolerances) == 1, "Expected a single relative forward-flux tolerance")
     flux_tolerance = tolerances.pop()
     edge_tolerance = plan["secondary_density_edge"][
         "prospective_mesh_dt_ppc_floor_domain_displacement_tolerance_mm"
@@ -72,34 +111,69 @@ def verify(repository: Path) -> dict:
         edge_shift = 1e3 * (measured["density_edge"]["x_m"] - reference["density_edge"]["x_m"])
         close(flux_change, control["relative_flux_change"])
         close(edge_shift, control["density_edge_shift_mm"])
-        assert control["flux_within_10percent"] == (abs(flux_change) < flux_tolerance)
-        assert control["edge_within_1mm"] == (abs(edge_shift) < edge_tolerance)
+        require(
+            control["flux_within_10percent"] == (abs(flux_change) < flux_tolerance),
+            f"Inconsistent flux verdict for {control['case']}",
+        )
+        require(
+            control["edge_within_1mm"] == (abs(edge_shift) < edge_tolerance),
+            f"Inconsistent edge verdict for {control['case']}",
+        )
     checks = read("checks.json")
     for execution in checks["plasma_executions"]:
         case = cases[execution["case"]]
-        assert execution["full_220ns_request_completed"] == case["complete_requested_220ns"]
-        assert execution["finite_200ns_available"] == (
-            case["common_time_available"] and case["common_metrics"]["finite"]
+        require(
+            execution["full_220ns_request_completed"] == case["complete_requested_220ns"],
+            f"Inconsistent 220 ns completion status for {execution['case']}",
         )
-    assert not checks["physical_shot_validated"] and not checks["bow_shock_verified"]
-    assert not read("study.json")["formal_harness_adjudication"]
+        require(
+            execution["finite_200ns_available"]
+            == (case["common_time_available"] and case["common_metrics"]["finite"]),
+            f"Inconsistent 200 ns availability for {execution['case']}",
+        )
+    require(
+        not checks["physical_shot_validated"] and not checks["bow_shock_verified"],
+        "Unvalidated shot/bow-shock flags were modified",
+    )
+    require(
+        not read("study.json")["formal_harness_adjudication"],
+        "Exploratory adjudication flag was modified",
+    )
 
-    html = (repository / "docs/_static/demos/qin1/viewer.html").read_text()
+    html = (repository / "docs/_static/demos/qin1/viewer.html").read_text(encoding="utf-8")
     embedded = re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S)
-    assert embedded is not None
+    require(embedded is not None, "Missing embedded JSON data in viewer.html")
     viewer = json.loads(embedded.group(1))
     cells = math.prod(viewer["shape_yx"])
     sources = {item["case"]: item for item in read("raw-source-identities.json")["records"]}
     for case in viewer["cases"]:
         comparison = cases[case["name"]]
-        assert len(case["frames"]) == len(viewer["time_ns"])
+        require(
+            len(case["frames"]) == len(viewer["time_ns"]),
+            f"Frame count mismatch for viewer case {case['name']}",
+        )
         for frame in case["frames"]:
             for field in ("density", "velocity", "B"):
-                assert len(base64.b64decode(frame[field], validate=True)) == 4 * cells
-        assert case["frames"][-1]["readout"] == comparison["common_metrics"]["fixed_plane"]
-        assert case["frames"][-1]["edge"] == comparison["common_metrics"]["density_edge"]
-        assert case["frames"][-1]["source"] == sources[case["name"]]["source_file"]
-        assert case["input_sha256"] == sources[case["name"]]["input_sha256"]
+                require(
+                    len(base64.b64decode(frame[field], validate=True)) == 4 * cells,
+                    f"Decoded frame size mismatch for {case['name']}/{field}",
+                )
+        require(
+            case["frames"][-1]["readout"] == comparison["common_metrics"]["fixed_plane"],
+            f"Viewer readout mismatch for {case['name']}",
+        )
+        require(
+            case["frames"][-1]["edge"] == comparison["common_metrics"]["density_edge"],
+            f"Viewer edge mismatch for {case['name']}",
+        )
+        require(
+            case["frames"][-1]["source"] == sources[case["name"]]["source_file"],
+            f"Viewer source file mismatch for {case['name']}",
+        )
+        require(
+            case["input_sha256"] == sources[case["name"]]["input_sha256"],
+            f"Viewer input hash mismatch for {case['name']}",
+        )
     return {
         "retained_files_verified": len(manifest),
         "matched_EM_comparisons_recomputed": len(em["matched_comparisons"]),

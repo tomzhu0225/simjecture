@@ -75,7 +75,8 @@ def moments(sim, meta, bins, fraction):
         pc = particle_containers.ParticleContainerWrapper(name)
 
         def get(component, pc=pc):
-            return np.concatenate(getattr(pc, "get_particle_" + component)(copy_to_host=True))
+            chunks = getattr(pc, "get_particle_" + component)(copy_to_host=True)
+            return np.concatenate(chunks) if chunks else np.empty(0, dtype=float)
 
         x, z, w = get("x"), get("z"), get("weight")
         proper = np.column_stack([get("ux"), get("uy"), get("uz")])
@@ -83,8 +84,8 @@ def moments(sim, meta, bins, fraction):
             1 + (proper**2).sum(axis=1, keepdims=True) / picmi.constants.c**2
         )
         good = (x >= lower[0]) & (x < upper[0]) & (z >= lower[1]) & (z < upper[1])
-        ix = ((x[good] - lower[0]) / (upper[0] - lower[0]) * bins).astype(int)
-        iz = ((z[good] - lower[1]) / (upper[1] - lower[1]) * bins).astype(int)
+        ix = np.clip(((x[good] - lower[0]) / (upper[0] - lower[0]) * bins).astype(int), 0, bins - 1)
+        iz = np.clip(((z[good] - lower[1]) / (upper[1] - lower[1]) * bins).astype(int), 0, bins - 1)
         index = iz * bins + ix
         w = w[good]
         v = velocity[good]
@@ -126,6 +127,12 @@ def main(a):
         raise ValueError("CFL and interior ROI fraction must be between zero and one")
     if a.moment_bins < 1 or a.diagnostics < 1 or a.minimum_bin_particles < 1:
         raise ValueError("Require positive diagnostic counts")
+    if a.steps is not None and a.steps < 0:
+        raise ValueError("Step count must be non-negative")
+    if a.steps is None and a.duration_omegaci <= 0:
+        raise ValueError("Duration must be positive when --steps is not set")
+    if a.max_grid_size < 8:
+        raise ValueError("Require max_grid_size >= 8")
     meta = json.loads(a.patch.with_suffix(".json").read_text())
     if hashlib.sha256(a.patch.read_bytes()).hexdigest() != meta["patch_sha256"]:
         raise ValueError("Prepared patch hash does not match its manifest")

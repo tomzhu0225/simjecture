@@ -1,14 +1,25 @@
 import json
 import socket
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from simjecture_monitor.attention_transport import relay
 
 
-def test_lost_reply_is_replayed_identically_without_logging_credentials(tmp_path):
-    path = tmp_path / "upstream.sock"
+@pytest.fixture
+def socket_dir():
+    if not hasattr(socket, "AF_UNIX"):
+        pytest.skip("AF_UNIX sockets are not supported on this platform")
+    base = "/tmp" if Path("/tmp").is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="sj-", dir=base) as directory:
+        yield Path(directory)
+
+
+def test_lost_reply_is_replayed_identically_without_logging_credentials(socket_dir):
+    path = socket_dir / "upstream.sock"
     requests = []
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         server.bind(str(path))
@@ -37,8 +48,8 @@ def test_lost_reply_is_replayed_identically_without_logging_credentials(tmp_path
     assert "private-secret" not in json.dumps(receipt)
 
 
-def test_application_error_is_returned_once(tmp_path):
-    path = tmp_path / "upstream.sock"
+def test_application_error_is_returned_once(socket_dir):
+    path = socket_dir / "upstream.sock"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         server.bind(str(path))
         server.listen(1)
@@ -58,11 +69,11 @@ def test_application_error_is_returned_once(tmp_path):
     assert receipt["send_attempts"] == 1
 
 
-def test_absent_link_expires_without_an_inference(tmp_path):
+def test_absent_link_expires_without_an_inference(socket_dir):
     started = time.monotonic()
     response, receipt = relay(
         b'{"operation":"health"}\n',
-        tmp_path / "absent.sock",
+        socket_dir / "absent.sock",
         deadline=started + 0.05,
         retry_delay=0.01,
     )
@@ -78,8 +89,8 @@ def test_non_inference_or_unframed_requests_are_rejected(tmp_path, payload):
         relay(payload, tmp_path / "absent.sock", deadline=time.monotonic() + 1)
 
 
-def test_link_can_appear_after_client_request(tmp_path):
-    path = tmp_path / "recovering.sock"
+def test_link_can_appear_after_client_request(socket_dir):
+    path = socket_dir / "recovering.sock"
 
     def restore_link():
         time.sleep(0.05)
@@ -104,8 +115,8 @@ def test_link_can_appear_after_client_request(tmp_path):
     assert receipt["send_attempts"] == 1
 
 
-def test_lost_reply_uses_connected_standby_without_a_new_primary_handshake(tmp_path):
-    paths = [tmp_path / "primary.sock", tmp_path / "standby.sock"]
+def test_lost_reply_uses_connected_standby_without_a_new_primary_handshake(socket_dir):
+    paths = [socket_dir / "primary.sock", socket_dir / "standby.sock"]
     requests = []
     servers = []
     for path in paths:

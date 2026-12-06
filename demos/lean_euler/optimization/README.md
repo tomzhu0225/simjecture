@@ -25,8 +25,7 @@ Use a new directory. The driver runs the experiment through the real Simjecture
 lab sandbox with frozen source inputs. The committed
 [record](record/optimization.json) contains all 11 timing samples per kernel and
 grid, source hashes, trajectory checks, and claim statuses.
-The [PDF](report.pdf) covers the measured stage-1 result and the checked stage-2 cache optimum. It
-does not claim an optimal Euler method or verified floating-point execution.
+This record does not claim an optimal Euler method or verified floating-point execution.
 
 ## Observed evidence
 

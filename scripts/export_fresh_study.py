@@ -26,7 +26,7 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def export(source, target, *, version, commit):
+def export(source, target, *, version, commit, review_session=None):
     source, target = source.resolve(), target.resolve()
     state = read(source / "supervisor/state.json")
     if state["status"] not in {"completed", "budget_exhausted"}:
@@ -79,7 +79,7 @@ def export(source, target, *, version, commit):
         relative = path.relative_to(source)
         if not (unrestricted or (path.suffix.lower() in allowed and path.stat().st_size <= limit)):
             ledger = omitted if declared else other_omissions
-            ledger[str(relative)] = dict(
+            ledger[relative.as_posix()] = dict(
                 sha256=digest(path),
                 bytes=path.stat().st_size,
                 reason="Bulk artifact omitted; complete numerical replay requires original data.",
@@ -154,8 +154,11 @@ def export(source, target, *, version, commit):
             copy(path.relative_to(source), declared=True)
 
     usage_states = [("numerical_study", state)]
+    post_metadata = None
     if post:
-        session = Path(post["session"])
+        session = Path(review_session) if review_session is not None else Path(post["session"])
+        post_metadata = dict(post)
+        post_metadata["session"] = "post_run_session"
         review_state = read(session / "state.json")
         usage_states.append(("post_run_review", review_state))
         review_dir = target / "post_run_session"
@@ -173,7 +176,7 @@ def export(source, target, *, version, commit):
             path = session / name
             if path.is_file():
                 shutil.copyfile(path, review_dir / name)
-        for path in session.glob("*/validated_response.json"):
+        for path in sorted(session.glob("*/validated_response.json")):
             if path.parent.name.startswith("judge-"):
                 destination = review_dir / path.parent.name / path.name
                 destination.parent.mkdir(exist_ok=True)
@@ -211,7 +214,7 @@ def export(source, target, *, version, commit):
         usage_note="Provider-reported token counters (incomplete turns tracked separately).",
         timing_note="Wall-clock duration on shared hardware.",
         original_supervisor_state_sha256=digest(source / "supervisor/state.json"),
-        post_run_review=post,
+        post_run_review=post_metadata,
         scope=(
             "Receipts, sources, methods, claim/report reviews, and compact artifacts "
             "(bulk solver states, licensed solver binaries, and provider streams excluded)."
@@ -219,7 +222,9 @@ def export(source, target, *, version, commit):
         omitted_declared_files=omitted,
         omitted_other_files=other_omissions,
         files={
-            str(p.relative_to(target)): digest(p) for p in sorted(target.rglob("*")) if p.is_file()
+            p.relative_to(target).as_posix(): digest(p)
+            for p in sorted(target.rglob("*"))
+            if p.is_file()
         },
     )
     (target / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
@@ -243,5 +248,12 @@ if __name__ == "__main__":
     parser.add_argument("target", type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--review-session", type=Path)
     args = parser.parse_args()
-    export(args.source, args.target, version=args.version, commit=args.commit)
+    export(
+        args.source,
+        args.target,
+        version=args.version,
+        commit=args.commit,
+        review_session=args.review_session,
+    )

@@ -9,7 +9,7 @@ does not turn an older campaign into a new run.
 
 | Study | What you can inspect |
 |---|---|
-| [Kepler orbital accuracy](kepler_energy/) | Completed counterexample-and-repair loop: original code/arrays, fresh validation and accepted reviews; no-key verification and numerical reproduction |
+| [Kepler orbital accuracy](kepler_energy/) | Completed counterexample-and-repair loop: original code and numerical summaries, fresh validation and accepted reviews; no-key verification and numerical reproduction |
 | [FLASH island coalescence](resistive_mhd_island_coalescence/) | Fresh v0.7.0 minimal study with an independently accepted counterexample to the proposed reconnection-rate slope band, plus preserved earlier minimal audits and the coordinate-diagnostic check |
 | [FLASH → WarpX kinetic patch](flash_warpx_kinetic_patch/) | Fresh v0.7.0 minimal study linking a FLASH current sheet to local kinetic pressure measurements with accepted claim/report reviews, plus preserved earlier minimal audits |
 

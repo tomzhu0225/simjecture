@@ -42,6 +42,16 @@ simjecture_port=$((10#$simjecture_port))
 if [[ "$(uname -s)" != Linux ]]; then
   echo 'Run this installer inside Linux or WSL.' >&2; exit 1
 fi
+simjecture_restricted_root=0
+if [[ "$EUID" == 0 ]] && ! { command -v bwrap >/dev/null 2>&1 && bwrap --unshare-all --ro-bind / / /bin/true >/dev/null 2>&1; }; then
+  simjecture_restricted_root=1
+  if [[ -z "${SIMJECTURE_INSTALL_DIR:-}" ]]; then
+    simjecture_install_dir=/srv/simjecture
+  fi
+fi
+while [[ "$simjecture_install_dir" == */ && "$simjecture_install_dir" != "/" ]]; do
+  simjecture_install_dir="${simjecture_install_dir%/}"
+done
 if [[ -L "$simjecture_install_dir" || ( -e "$simjecture_install_dir" && ! -f "$simjecture_install_dir/.simjecture-bootstrap" ) ]]; then
   echo "Destination already exists and is not installer-managed: $simjecture_install_dir" >&2
   echo 'Choose an unused folder with SIMJECTURE_INSTALL_DIR; existing work will not be overwritten.' >&2
@@ -64,7 +74,7 @@ simjecture_fetch() {
 simjecture_source="${SIMJECTURE_SOURCE_DIR:-}"
 if [[ -z "$simjecture_source" && -n "${BASH_SOURCE[0]:-}" ]]; then
   simjecture_candidate="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-  if [[ -f "$simjecture_candidate/pyproject.toml" && -f "$simjecture_candidate/uv.lock" ]]; then
+  if [[ -f "$simjecture_candidate/pyproject.toml" && -f "$simjecture_candidate/uv.lock" && -d "$simjecture_candidate/src/conjecture_solver" ]]; then
     simjecture_source="$simjecture_candidate"
   fi
 fi
@@ -83,12 +93,18 @@ if [[ -z "$simjecture_source" ]]; then
 else
   echo "[1/4] Using supplied Simjecture source: $simjecture_source"
 fi
-for simjecture_item in pyproject.toml uv.lock src skills capabilities environments; do
+simjecture_source_items=(pyproject.toml uv.lock README.md LICENSE src skills capabilities environments scripts)
+for simjecture_item in "${simjecture_source_items[@]}"; do
   [[ -e "$simjecture_source/$simjecture_item" ]] || { echo "Incomplete source: $simjecture_item is missing" >&2; exit 1; }
+done
+for simjecture_notice in NOTICE THIRD_PARTY_NOTICES.md; do
+  if [[ -f "$simjecture_source/$simjecture_notice" ]]; then
+    simjecture_source_items+=("$simjecture_notice")
+  fi
 done
 # Namespace-restricted root logins need a non-root execution account. Handle
 # this before installing Python, so nothing depends on traversing /root.
-if [[ "$EUID" == 0 ]] && ! { command -v bwrap >/dev/null 2>&1 && bwrap --unshare-all --ro-bind / / /bin/true >/dev/null 2>&1; }; then
+if ((simjecture_restricted_root)); then
   if ! command -v proot >/dev/null 2>&1 && ((simjecture_system)) && command -v apt-get >/dev/null 2>&1; then
     apt-get update && apt-get install -y bubblewrap proot
   fi
@@ -103,6 +119,11 @@ if [[ "$EUID" == 0 ]] && ! { command -v bwrap >/dev/null 2>&1 && bwrap --unshare
     }
     if [[ -z "${SIMJECTURE_INSTALL_DIR:-}" ]]; then
       simjecture_install_dir=/srv/simjecture
+    fi
+    if [[ -L "$simjecture_install_dir" ]]; then
+      echo "Destination already exists and is not installer-managed: $simjecture_install_dir" >&2
+      echo 'Choose an unused folder with SIMJECTURE_INSTALL_DIR; existing work will not be overwritten.' >&2
+      exit 1
     fi
     simjecture_install_dir="$(realpath -m "$simjecture_install_dir")"
     case "$simjecture_install_dir" in /root|/root/*)
@@ -136,7 +157,7 @@ if [[ "$EUID" == 0 ]] && ! { command -v bwrap >/dev/null 2>&1 && bwrap --unshare
     simjecture_stage="$(mktemp -d "$simjecture_service_home/installer-source.XXXXXX")"
     tar -C "$simjecture_source" --exclude='.git' --exclude='.venv' --exclude='artifacts' \
       --exclude='.private' --exclude='.runtime' --exclude='__pycache__' --exclude='node_modules' \
-      -cf - pyproject.toml uv.lock README.md LICENSE src skills capabilities environments scripts \
+      -cf - "${simjecture_source_items[@]}" \
       | tar -xf - -C "$simjecture_stage"
     chown -R "$simjecture_service_user:$simjecture_service_user" "$simjecture_stage"
     simjecture_child_env=("HOME=$simjecture_service_home" "USER=$simjecture_service_user" "LOGNAME=$simjecture_service_user" "PATH=$simjecture_service_home/.local/bin:/usr/local/bin:/usr/bin:/bin" "LANG=C.UTF-8" "SIMJECTURE_SOURCE_DIR=$simjecture_stage" "SIMJECTURE_INSTALL_DIR=$simjecture_install_dir" "SIMJECTURE_PYTHON=$simjecture_python" "SIMJECTURE_SSH_LOGIN=${SIMJECTURE_SSH_LOGIN:-${SUDO_USER:-root}}")
@@ -176,7 +197,7 @@ if [[ ! -f "$simjecture_app/.source-complete" ]]; then
   tar -C "$simjecture_source" --exclude='.git' --exclude='.venv' --exclude='artifacts' \
     --exclude='.private' --exclude='.runtime' --exclude='__pycache__' --exclude='node_modules' \
     -cf "$simjecture_scratch/source-copy.tar" \
-    pyproject.toml uv.lock README.md LICENSE src skills capabilities environments scripts
+    "${simjecture_source_items[@]}"
   tar -xf "$simjecture_scratch/source-copy.tar" -C "$simjecture_app"
   touch "$simjecture_app/.source-complete"
 fi

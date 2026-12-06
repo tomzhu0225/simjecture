@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._runtime_guards import has_bubblewrap
+
 ROOT = Path(__file__).resolve().parents[1]
 EULER = ROOT / "demos/lean_euler"
 FORMAL = EULER / "optimization/formal"
@@ -66,7 +68,7 @@ def test_executable_call_counts_and_stale_cache_negative_control(tmp_path, monke
 
 @pytest.mark.skipif(
     not (ROOT / ".runtime/lean-4.24.0/share/build-record.json").is_file()
-    or not shutil.which("bwrap"),
+    or not has_bubblewrap(),
     reason="installed Lean and sandbox required",
 )
 def test_real_formal_suite_and_broken_flux_are_distinguished(tmp_path):

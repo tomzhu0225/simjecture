@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from conjecture_solver.deployment import DeploymentManager, DeploymentProfile
 from conjecture_solver.mvp_agent import BubblewrapSandbox, MVPAgentConfig
 from conjecture_solver.mvp_skills import MVPCapabilityConfig, MVPSkillCatalog
 from conjecture_solver.web.workspace import CATALOGUE
+from tests._runtime_guards import has_bubblewrap
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,7 +55,7 @@ def test_native_elmer_accepts_non_em_sif_and_passes_arguments_unchanged(tmp_path
     sif.write_text('Solver 1\n Procedure = "HeatSolve" "HeatSolver"\nEnd\n')
     native = tmp_path / "native"
     native.write_text(
-        "#!/usr/bin/env python3\nimport json,sys,os\n"
+        f"#!{sys.executable}\nimport json,sys,os\n"
         'open("received.json","w").write(json.dumps([sys.argv[1:],os.getcwd()]))\n'
         'print("ELMER SOLVER FINISHED")\n'
     )
@@ -72,7 +74,7 @@ def test_native_elmer_accepts_non_em_sif_and_passes_arguments_unchanged(tmp_path
     assert not (tmp_path / "case.json").exists()
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap unavailable")
 def test_standard_python_can_read_sample_and_slice_vtu(tmp_path):
     sandbox = BubblewrapSandbox(
         tmp_path / "workspace",
@@ -108,8 +110,6 @@ def test_setup_declares_pyvista_and_installed_dependency_is_importable():
 
 
 def test_elmer_option_echo_does_not_report_false_nonconvergence(tmp_path):
-    import sys
-
     result = elmer.run_process(
         [
             sys.executable,
@@ -126,7 +126,7 @@ def test_elmer_option_echo_does_not_report_false_nonconvergence(tmp_path):
     assert result["execution_pass"]
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap unavailable")
+@pytest.mark.skipif(not has_bubblewrap(), reason="bubblewrap unavailable")
 def test_standard_python_renders_pyvista_offscreen_with_labels(tmp_path):
     import ctypes.util
 

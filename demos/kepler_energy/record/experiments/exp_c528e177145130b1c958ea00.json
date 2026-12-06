@@ -28,11 +28,11 @@
     "pid": 157541,
     "starttime": "1109163",
     "argv": [
-      "/home/tomzhu0225/src/simjecture/.venv/bin/python3",
+      ".venv/bin/python3",
       "-m",
       "conjecture_solver.research_service",
       "--root",
-      "/home/tomzhu0225/src/simjecture/artifacts/docs-refresh-20261008/kepler-study-fixed",
+      "artifacts/docs-refresh-20261008/kepler-study-fixed",
       "--execute",
       "exp_c528e177145130b1c958ea00"
     ],

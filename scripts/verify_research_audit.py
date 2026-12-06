@@ -43,7 +43,7 @@ def verify(root: Path) -> dict:
 
     experiments = []
     for path in sorted((root / "experiments").glob("*.json")):
-        if str(path.relative_to(root)) not in files:
+        if path.relative_to(root).as_posix() not in files:
             raise ValueError(f"Unlisted receipt: {path.name}")
         record = json.loads(path.read_text())
         experiments.append(record)

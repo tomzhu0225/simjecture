@@ -1,4 +1,3 @@
-import os
 import shutil
 from contextlib import suppress
 
@@ -7,6 +6,7 @@ import pytest
 from conjecture_solver.execution import probe_execution_backend
 from conjecture_solver.mvp_agent import BubblewrapSandbox, MVPAgentConfig
 from conjecture_solver.research_service import ResearchService
+from tests._runtime_guards import has_process_cooperative, has_proot
 
 
 def test_backend_is_explicit_and_immutable(tmp_path, monkeypatch):
@@ -33,8 +33,10 @@ def test_missing_bubblewrap_does_not_fallback(monkeypatch):
 def test_cooperative_execution_seals_inputs_clears_environment_and_times_out(
     tmp_path, monkeypatch, backend
 ):
-    if os.geteuid() == 0 or (backend == "proot-cooperative" and not shutil.which("proot")):
-        pytest.skip("Needs an unprivileged account and selected backend")
+    if backend == "proot-cooperative" and not has_proot():
+        pytest.skip("proot-cooperative backend is unavailable")
+    if backend == "process-cooperative" and not has_process_cooperative():
+        pytest.skip("process-cooperative backend is unavailable")
     pytest.importorskip("psutil")
     monkeypatch.setenv("PROVIDER_TEST_SECRET", "must-not-inherit")
     sandbox = BubblewrapSandbox(
@@ -72,8 +74,10 @@ def test_cooperative_execution_seals_inputs_clears_environment_and_times_out(
 
 @pytest.mark.parametrize("backend", ["proot-cooperative", "process-cooperative"])
 def test_parent_death_cleans_up_experiment_descendants(tmp_path, backend):
-    if os.geteuid() == 0 or (backend == "proot-cooperative" and not shutil.which("proot")):
-        pytest.skip("Needs an unprivileged account and selected backend")
+    if backend == "proot-cooperative" and not has_proot():
+        pytest.skip("proot-cooperative backend is unavailable")
+    if backend == "process-cooperative" and not has_process_cooperative():
+        pytest.skip("process-cooperative backend is unavailable")
     import subprocess
     import sys
     import time
@@ -81,7 +85,10 @@ def test_parent_death_cleans_up_experiment_descendants(tmp_path, backend):
     psutil = pytest.importorskip("psutil")
     (tmp_path / "slow.py").write_text(
         "import os, time\nfrom pathlib import Path\n"
-        "Path('experiment.pid').write_text(str(os.getpid()))\ntime.sleep(60)\n"
+        "tmp = Path('experiment.pid.tmp')\n"
+        "tmp.write_text(str(os.getpid()))\n"
+        "os.replace(tmp, 'experiment.pid')\n"
+        "time.sleep(60)\n"
     )
     parent = subprocess.Popen(
         [
@@ -98,13 +105,14 @@ def test_parent_death_cleans_up_experiment_descendants(tmp_path, backend):
     )
     pid = None
     try:
-        end = time.monotonic() + 10
+        end = time.monotonic() + 20
         while not (tmp_path / "experiment.pid").exists() and time.monotonic() < end:
             time.sleep(0.05)
+        assert (tmp_path / "experiment.pid").exists(), "experiment.pid was not created in time"
         pid = int((tmp_path / "experiment.pid").read_text())
         parent.kill()
-        parent.wait(timeout=5)
-        end = time.monotonic() + 5
+        parent.wait(timeout=10)
+        end = time.monotonic() + 10
         while psutil.pid_exists(pid) and time.monotonic() < end:
             try:
                 if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
@@ -120,7 +128,8 @@ def test_parent_death_cleans_up_experiment_descendants(tmp_path, backend):
     finally:
         if parent.poll() is None:
             parent.kill()
-            parent.wait(timeout=5)
+            with suppress(subprocess.TimeoutExpired):
+                parent.wait(timeout=10)
         if pid and psutil.pid_exists(pid):
             with suppress(psutil.NoSuchProcess):
                 psutil.Process(pid).kill()

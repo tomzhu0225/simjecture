@@ -3,8 +3,6 @@
 # Preserve autonomous run artifacts byte-for-byte, including model-authored
 # formatting. Generated figures likewise need not satisfy source whitespace
 # checks.
-demos/gray_scott_counterexample/record/** -text -whitespace
-demos/collisionless_gem_reconnection/record/** -text -whitespace
 demos/kepler_energy/record/** -text -whitespace
 demos/resistive_mhd_island_coalescence/minimal_record/** -text -whitespace
 demos/resistive_mhd_island_coalescence/sol_medium_record/** -text -whitespace
@@ -27,3 +25,9 @@ demos/qe_fe_reference/record/** -text -whitespace
 # Fresh v0.7.0 receipts, sources and native logs are immutable audit bytes.
 demos/resistive_mhd_island_coalescence/fresh_v070_record/** -text -whitespace
 demos/flash_warpx_kinetic_patch/fresh_v070_record/** -text -whitespace
+
+# Preserve hash-pinned demo manifests, Lean proofs, and records byte-for-byte.
+demos/qin1_multiphysics/** -text -whitespace
+demos/fuze_mesh_solver_diagnostics/** -text -whitespace
+demos/lean_euler/** -text -whitespace
+demos/lean_poisson/** -text -whitespace

@@ -1,5 +1,6 @@
 """Replot the published, sanitized 2026-10-04 campaign audit (requires matplotlib)."""
 
+import argparse
 import json
 from pathlib import Path
 
@@ -10,8 +11,17 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--include-cost-pdf",
+        action="store_true",
+        help="Also write adaptive-campaign-cost-20261004.pdf (unlinked in docs).",
+    )
+    args = parser.parse_args()
     assets = Path(__file__).resolve().parents[1] / "docs/research/assets"
-    data = json.loads((assets / "adaptive-campaign-audit-20261004.json").read_text())
+    data = json.loads(
+        (assets / "adaptive-campaign-audit-20261004.json").read_text(encoding="utf-8")
+    )
     parent, seed = data["native_data"][:2]
     comparison = data["radiation_window_comparison"]
     reference = data["seeded_kinetic_reference"]["line_kinetic_J"]
@@ -61,6 +71,7 @@ def main():
     ax.set(ylim=(0, 2050), ylabel="Escaped radiation (J)")
     ax.set_title("C. Common window: +0.71%; own windows: +3.34%", loc="left")
     ax = axes[1, 1]
+    # Historical audit JSON stores diffusion heat in Joules under the legacy "internal_erg" key.
     values = [excess, excess * 0.1, heat[window_key]["internal_erg"], heat["0:40"]["internal_erg"]]
     bars = ax.bar(
         [
@@ -146,7 +157,8 @@ def main():
         "Campaign cost audit · time categories overlap; token counters are not billing", fontsize=15
     )
     fig.savefig(assets / "adaptive-campaign-cost-20261004.png", dpi=170)
-    fig.savefig(assets / "adaptive-campaign-cost-20261004.pdf")
+    if args.include_cost_pdf:
+        fig.savefig(assets / "adaptive-campaign-cost-20261004.pdf")
     plt.close(fig)
 
 

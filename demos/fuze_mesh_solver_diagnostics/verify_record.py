@@ -25,7 +25,8 @@ def verify(repository: Path) -> dict:
     demo = repository / DEMO
     manifest = json.loads((demo / "manifest.json").read_text())
     expected = {
-        f"{DEMO}/record/{name}.json" for name in ("flash", "restart", "axis", "study", "provenance")
+        f"{DEMO.as_posix()}/record/{name}.json"
+        for name in ("flash", "restart", "axis", "study", "provenance")
     } | {f"docs/_static/demos/fuze/{name}.png" for name in ("flash-paused", "same-rng-axis")}
     require(set(manifest) == expected, "Incomplete retained-artifact inventory")
     for name, digest in manifest.items():

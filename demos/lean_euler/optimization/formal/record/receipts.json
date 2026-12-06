@@ -41,11 +41,11 @@
       "pid": 568977,
       "starttime": "4587035",
       "argv": [
-        "/home/tomzhu0225/src/simjecture/.venv/bin/python",
+        ".venv/bin/python",
         "-m",
         "conjecture_solver.research_service",
         "--root",
-        "/home/tomzhu0225/src/simjecture/artifacts/lean-euler/20261101/formal/simjecture-stage2-bounded/study",
+        "artifacts/lean-euler/20261101/formal/simjecture-stage2-bounded/study",
         "--execute",
         "exp_f5f4cd7d68fd034a88485f04"
       ],
@@ -177,11 +177,11 @@
       "pid": 568978,
       "starttime": "4587036",
       "argv": [
-        "/home/tomzhu0225/src/simjecture/.venv/bin/python",
+        ".venv/bin/python",
         "-m",
         "conjecture_solver.research_service",
         "--root",
-        "/home/tomzhu0225/src/simjecture/artifacts/lean-euler/20261101/formal/simjecture-stage2-bounded/study",
+        "artifacts/lean-euler/20261101/formal/simjecture-stage2-bounded/study",
         "--execute",
         "exp_2d25c143734d5d6db02d6092"
       ],

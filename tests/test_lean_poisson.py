@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._runtime_guards import has_bubblewrap
+
 ROOT = Path(__file__).resolve().parents[1]
 DEMO = ROOT / "demos/lean_poisson"
 spec = importlib.util.spec_from_file_location("poisson_demo", DEMO / "poisson.py")
@@ -47,7 +49,7 @@ def test_record_matches_proofs_and_executed_sources():
 
 @pytest.mark.skipif(
     not (ROOT / ".runtime/lean-4.24.0/share/build-record.json").is_file()
-    or not shutil.which("bwrap"),
+    or not has_bubblewrap(),
     reason="installed Lean and sandbox required",
 )
 def test_poisson_optimality_checks_in_real_capability(tmp_path):

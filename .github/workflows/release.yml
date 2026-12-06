@@ -11,6 +11,7 @@ jobs:
   publish-pypi:
     name: Publish Python distribution to PyPI
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment:
       name: pypi
       url: https://pypi.org/p/simjecture
@@ -27,7 +28,7 @@ jobs:
       - name: Install sandbox runtime
         run: |
           sudo apt-get update
-          sudo apt-get install --yes bubblewrap
+          sudo apt-get install --yes bubblewrap libegl1 libegl-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core
           if sysctl kernel.unprivileged_userns_clone > /dev/null 2>&1; then
             sudo sysctl -w kernel.unprivileged_userns_clone=1
           fi
@@ -48,6 +49,8 @@ jobs:
           node-version: "22.23.1"
       - name: Lint release source
         run: uv run ruff check .
+      - name: Verify committed schemas
+        run: uv run simjecture schemas --output schemas --check
       - name: Test release source
         run: uv run pytest --cov=conjecture_solver --cov-report=term-missing
       - name: Require the release tag to match the package version
@@ -64,7 +67,7 @@ jobs:
               raise SystemExit(f"release tag {tag!r} does not match {expected!r}")
           PY
       - name: Build source and wheel distributions
-        run: uv build
+        run: uv build --out-dir /tmp/simjecture-python-distributions
       - name: Package and verify the one-command workspace installer
         run: |
           uv run python scripts/package_workspace.py --output dist
@@ -75,9 +78,9 @@ jobs:
         run: gh release upload "$GITHUB_REF_NAME" dist/install.sh dist/SHA256SUMS dist/*-workspace.tar.gz --clobber
       - name: Collect Python distributions
         run: |
-          mkdir pypi-dist
-          cp dist/*.whl pypi-dist/
-          find dist -maxdepth 1 -name '*.tar.gz' ! -name '*-workspace.tar.gz' -exec cp {} pypi-dist/ \;
+          rm -rf pypi-dist
+          mkdir -p pypi-dist
+          cp /tmp/simjecture-python-distributions/*.whl /tmp/simjecture-python-distributions/*.tar.gz pypi-dist/
       - name: Publish with PyPI Trusted Publishing
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

@@ -5,6 +5,8 @@ import time
 
 import pytest
 
+pytest.importorskip("fastapi")
+
 from conjecture_solver.public.knowledge import agent_tools
 from conjecture_solver.public.server import COOKIE, create_app
 
@@ -214,6 +216,7 @@ def test_source_selection_references_and_worker_tools_preserve_scoping(app):
     job = app.state.store.job(response.json()["id"])
     assert "boundary flux" in job["reference_context"]["project"]["instructions"]
     assert "Amber resonance" in job["reference_context"]["knowledge"][0]["text"]
+    pytest.importorskip("smolagents")
     tools = {tool.name: tool for tool in agent_tools(app.state.store, job)}
     found = json.loads(tools["knowledge_search"](query="Amber"))["results"]
     assert found[0]["id"] == reference["id"]

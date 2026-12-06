@@ -23,8 +23,7 @@ FLASH source. The middle panel enlarges the fixed pressure-measurement region;
 the grid shows its 16 spatial bins. The right panel shows the out-of-plane field
 at the end of the fresh WarpX control. Boundary responses are visible near the
 patch edges; the pressure observable applies to the yellow central region.
-[Download PDF](../_static/demos/coupled-field-handoff.pdf) ·
-[Open SVG](../_static/demos/coupled-field-handoff.svg).
+[Download PDF](../_static/demos/coupled-field-handoff.pdf).
 
 FLASH evolves resistive fluid MHD. The local WarpX problem instead evolves
 collisionless particles and electromagnetic fields. The handoff preserves a

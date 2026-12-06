@@ -32,8 +32,13 @@ def isolated(tmp_path):
         shutil.copyfile(SCRIPTS / name, scripts / name)
     tools = tmp_path / "tools with spaces"
     tools.mkdir()
-    for name in ("uname", "findmnt", "readlink", "mkdir", "ln", "basename"):
+    for name in ("readlink", "mkdir", "ln", "basename"):
         (tools / name).symlink_to(shutil.which(name))
+    executable(
+        tools / "uname",
+        'if [[ "${1:-}" = -s ]]; then echo Linux; else echo x86_64; fi',
+    )
+    executable(tools / "findmnt", "echo ext4")
     executable(tools / "bwrap", "exit 0")
     log = tmp_path / "calls.log"
     python = executable(

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conjecture_solver import execution
 from conjecture_solver.research_service import ResearchService, put
 from conjecture_solver.study import configure_parser, run
 from conjecture_solver.study_launch import NativeStudyRequest, materialize_native, resume_native
@@ -138,6 +139,11 @@ def test_cli_launch_and_resume_preserve_permission(tmp_path, monkeypatch, allowe
         ]
     )
     monkeypatch.setattr(
+        execution,
+        "require_execution_backend",
+        lambda backend: {"backend": backend, "available": True},
+    )
+    monkeypatch.setattr(
         "conjecture_solver.research_supervisor.ResearchSupervisor.run", lambda self: 0
     )
     assert run(args) == 0
@@ -151,7 +157,12 @@ def test_cli_launch_and_resume_preserve_permission(tmp_path, monkeypatch, allowe
     assert ("ALLOWED" if allowed else "DISABLED") in (s.work / "RESEARCH_GUIDE.md").read_text()
 
 
-def test_legacy_resume_does_not_infer_new_permissions(tmp_path):
+def test_legacy_resume_does_not_infer_new_permissions(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        execution,
+        "require_execution_backend",
+        lambda backend: {"backend": backend, "available": True},
+    )
     request = NativeStudyRequest(
         hypothesis="Fixed hypothesis",
         campaign_id="study",

@@ -218,7 +218,7 @@ contracts, using repeated randomized continuations and task-level uncertainty.
 
 ## Current conformance and token measurements
 
-Twelve conformance tests cover quiet expiry, persistent silence, replayed
+Fourteen conformance tests cover quiet expiry, persistent silence, replayed
 snapshots, recovery during inference, missing state, ungrounded choices,
 incident deduplication, packing and omissions, numeric validity, lossless
 serialization, out-of-order responses, and agreement with the published schemas
@@ -243,19 +243,15 @@ budget the history example retained 12 of 15 records with named JSON and 14 of
 Generate or check the language-neutral examples and schemas:
 
 ```bash
-.venv/bin/python packages/simjecture-monitor/scripts/export_attention_contract.py \
+PYTHONPATH=packages/simjecture-monitor/src .venv/bin/python \
+  packages/simjecture-monitor/scripts/export_attention_contract.py \
   --output packages/simjecture-monitor/specs/scientific-attention-0.1-draft --check
 .venv/bin/pytest packages/simjecture-monitor/tests/test_attention_contract.py -q
 ```
 
-To repeat token measurements using a separate tokenizer environment:
-
-```bash
-.venv/bin/python packages/simjecture-monitor/scripts/export_attention_contract.py \
-  --output /tmp/new-attention-contract-measurement \
-  --tokenizer artifacts/models/Decision-verified \
-  --tokenizer-python artifacts/model-fast-env/bin/python
-```
+`token-counts.json` is a frozen historical measurement recorded with the pinned
+`internlm/Intern-Decision-4B@38c9dafbbef52dd04bae943c0c6ac918419adfd5` tokenizer;
+`--check` verifies its rendered-view digests without modifying files.
 
 ## Relationship to existing standards and adoption
 

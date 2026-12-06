@@ -82,7 +82,8 @@ study's worker backend/model. `CONTEXT.json` carries the request, criteria,
 original task, operator instructions, recent notes, and evidence IDs, and
 attached files are snapshotted with hashes under `inputs/`. Two helpers run
 concurrently by default; the director can tune `operating_limits.helper_workers`
-between 1 and 16 (`null` restores 2). Helpers share the study deadline, finish
+(`0` pauses helper dispatch, any `N >= 1` sets an explicit cap with no built-in
+upper bound, and `null` restores 2). Helpers share the study deadline, finish
 before the report reserve, and are tracked in supervisor token accounting.
 
 ### Completion and return

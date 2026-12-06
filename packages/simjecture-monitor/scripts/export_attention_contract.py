@@ -1,4 +1,4 @@
-"""Export the draft contract and synthetic examples; optionally count actual tokens.
+"""Export or verify the draft contract schemas and synthetic examples.
 
 No model inference, training, native worker, simulation or GPU allocation occurs.
 The examples exercise the interface; they are not a learned-policy evaluation.
@@ -9,9 +9,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
-import subprocess
-import sys
 from pathlib import Path
 
 from simjecture_monitor.attention_contract import (
@@ -21,7 +18,6 @@ from simjecture_monitor.attention_contract import (
     Measurement,
     Observation,
     Timing,
-    pack,
     render,
     schemas,
     semantic_view,
@@ -144,32 +140,42 @@ def examples():
     return {"progress": normal, "quiet-expiry": quiet, "long-history": history}
 
 
+def verify_token_counts(path: Path, example_packets: dict[str, Observation]) -> None:
+    recorded = json.loads(path.read_text(encoding="utf-8"))
+    for row in recorded.get("rows", []):
+        packet = example_packets[row["example"]]
+        included = set(row["included_ids"])
+        selected = [item for item in packet.evidence if item.id in included]
+        compact = row["format"] == "column-json"
+        rendered = render(semantic_view(packet, selected, len(row["omitted_ids"])), compact=compact)
+        digest = hashlib.sha256(rendered.encode()).hexdigest()
+        if digest != row["sha256"]:
+            raise ValueError(
+                f"Token count view digest differs for {row['example']} "
+                f"({row['format']}, budget={row['budget_tokens']})"
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--tokenizer", type=Path)
-    parser.add_argument("--tokenizer-python", type=Path, default=Path(sys.executable))
     parser.add_argument(
         "--check", action="store_true", help="Check committed schemas/examples without rewriting"
     )
     args = parser.parse_args()
+    example_packets = examples()
     outputs = {f"schemas/{name}.schema.json": value for name, value in schemas().items()}
     outputs.update(
-        {f"examples/{name}.json": packet.model_dump() for name, packet in examples().items()}
+        {f"examples/{name}.json": packet.model_dump() for name, packet in example_packets.items()}
     )
-    progress = examples()["progress"]
+    progress = example_packets["progress"]
     outputs["examples/model-input.txt"] = render(
         semantic_view(progress, progress.evidence, 0), compact=False
     )
     outputs["examples/decision.json"] = Decision(
         schema_version=VERSION,
         packet_id="packet-0001",
-        model_view_sha256=hashlib.sha256(
-            render(
-                semantic_view(examples()["progress"], examples()["progress"].evidence, 0),
-                compact=False,
-            ).encode()
-        ).hexdigest(),
+        model_view_sha256=hashlib.sha256(outputs["examples/model-input.txt"].encode()).hexdigest(),
         policy_id="example-only-not-a-real-prediction",
         status="ok",
         action="recheck",
@@ -180,84 +186,25 @@ def main():
     for name, value in outputs.items():
         path = args.output / name
         if args.check:
-            stored = path.read_text() if isinstance(value, str) else json.loads(path.read_text())
+            stored = (
+                path.read_text(encoding="utf-8")
+                if isinstance(value, str)
+                else json.loads(path.read_text(encoding="utf-8"))
+            )
             if stored != value:
                 raise ValueError("Contract export differs: " + name)
         elif isinstance(value, str):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(value)
+            path.write_text(value, encoding="utf-8")
         else:
             put(path, value)
-    if args.tokenizer:
-        process = subprocess.Popen(
-            [
-                str(args.tokenizer_python.absolute()),
-                str(Path(__file__).with_name("count_attention_tokens.py")),
-                "--tokenizer",
-                str(args.tokenizer.resolve()),
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-            env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")),
-        )
-        profile = "intern-decision-4b:route-only-chat:0.1-draft"
-        rows = []
-        try:
-            first = process.stdout.readline()
-            if not first:
-                raise RuntimeError("Tokenizer failed before returning identity; inspect its stderr")
-            identity = json.loads(first)
-
-            def count(text):
-                process.stdin.write(json.dumps(text) + "\n")
-                process.stdin.flush()
-                return json.loads(process.stdout.readline())
-
-            for name, packet in examples().items():
-                for compact in [False, True]:
-                    for budget in [512, 1024, 2048, 4096, 16384]:
-                        view = pack(
-                            packet,
-                            count,
-                            token_counter_id=profile,
-                            budget_tokens=budget,
-                            compact=compact,
-                        )
-                        rows.append(
-                            dict(example=name, **view.model_dump(exclude={"text", "aliases"}))
-                        )
-        finally:
-            process.stdin.close()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-        if process.returncode:
-            raise RuntimeError("Tokenizer subprocess failed")
-        put(
-            args.output / "token-counts.json",
-            dict(
-                scope=(
-                    "Synthetic development examples; actual tokenizer counts only. "
-                    "No policy accuracy, latency or false-alert improvement measured."
-                ),
-                framing=(
-                    "Existing pinned checkpoint chat template and route-only decision slot. "
-                    "Grounded output prompting needs separate validation."
-                ),
-                identity=identity,
-                rows=rows,
-            ),
-        )
-        print(json.dumps([r for r in rows if r["budget_tokens"] in [512, 2048, 16384]], indent=2))
+    if args.check:
+        token_counts = args.output / "token-counts.json"
+        if token_counts.is_file():
+            verify_token_counts(token_counts, example_packets)
+        print(f"{len(outputs)} contract exports verified")
     else:
-        print(
-            f"{len(outputs)} contract exports verified"
-            if args.check
-            else f"{len(outputs)} contract exports written"
-        )
+        print(f"{len(outputs)} contract exports written")
 
 
 if __name__ == "__main__":

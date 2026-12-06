@@ -33,11 +33,11 @@ summary = json.loads((root / "summary.json").read_text())
 structure = json.loads((root / "final_structure.json").read_text())
 cfg = summary["configuration"]
 projections = root / "verified_projections.npz"
-energy = (
-    np.load(projections)["energies_ev"]
-    if projections.is_file()
-    else workflow["read_pw_xml"](workflow["xml_at"](root / "bands"), "bands")["energies_ev"]
-)
+if projections.is_file():
+    with np.load(projections) as projection_data:
+        energy = projection_data["energies_ev"].copy()
+else:
+    energy = workflow["read_pw_xml"](workflow["xml_at"](root / "bands"), "bands")["energies_ev"]
 nocc = summary["occupied_bands"]
 cell = np.asarray(structure["cell_angstrom"])
 a = float((4 * np.linalg.det(cell)) ** (1 / 3))
@@ -109,8 +109,8 @@ report = {
         ),
     ],
 }
-output.write_text(json.dumps(report, indent=2) + "\n")
-print(json.dumps(report, indent=2))
+output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+print(json.dumps(report, indent=2, allow_nan=False))
 
 # A printed report is not a qualification pass when a required control is absent or fails.
 raise SystemExit(0 if all(value is True for value in report["checks"].values()) else 1)

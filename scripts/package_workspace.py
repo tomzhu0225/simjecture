@@ -15,8 +15,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIXES = {"src", "skills", "capabilities", "environments", "scripts"}
-FILES = {"pyproject.toml", "uv.lock", "README.md", "LICENSE"}
+FILES = {
+    "pyproject.toml",
+    "uv.lock",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.md",
+}
 FORBIDDEN = {".private", ".runtime", ".venv", "__pycache__", "node_modules", ".env"}
+EXCLUDED_SCRIPT_DIRS = {"benchmarks", "fresh_plasma_figures"}
+EXCLUDED_SCRIPT_PREFIXES = ("setup_public_", "qualify_public_", "plot_", "render_")
+EXCLUDED_SCRIPTS = {"build_launch_package.py", "export_fresh_study.py"}
+
+
+def _is_excluded_script(relative: Path) -> bool:
+    if relative.parts[0] != "scripts" or len(relative.parts) < 2:
+        return False
+    if relative.parts[1] in EXCLUDED_SCRIPT_DIRS:
+        return True
+    name = relative.name
+    return name in EXCLUDED_SCRIPTS or name.startswith(EXCLUDED_SCRIPT_PREFIXES)
 
 
 def build(output):
@@ -41,6 +60,8 @@ def build(output):
             relative = Path(name)
             if relative.parts[0] not in PREFIXES and name not in FILES:
                 continue
+            if _is_excluded_script(relative):
+                continue
             if FORBIDDEN.intersection(relative.parts):
                 raise ValueError(f"Unexpected private/generated source: {name}")
             path = ROOT / relative
@@ -53,11 +74,12 @@ def build(output):
             info.mode = 0o755 if os.access(path, os.X_OK) else 0o644
             tar.addfile(info, io.BytesIO(body))
             count += 1
-    shutil.copyfile(ROOT / "scripts/install-workspace.sh", output / "install.sh")
-    checksums = []
-    for path in sorted(output.iterdir()):
-        if path.is_file() and (path.name == "install.sh" or path.suffix in {".gz", ".whl"}):
-            checksums.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")
+    installer = output / "install.sh"
+    shutil.copyfile(ROOT / "scripts/install-workspace.sh", installer)
+    checksums = [
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}"
+        for path in sorted((installer, archive), key=lambda item: item.name)
+    ]
     (output / "SHA256SUMS").write_text("\n".join(checksums) + "\n")
     print(f"Bundled {count} tracked source files: {archive} ({archive.stat().st_size:,} bytes)")
     return archive

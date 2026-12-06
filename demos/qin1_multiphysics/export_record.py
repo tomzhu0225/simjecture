@@ -174,7 +174,7 @@ def export(campaign: Path, repository: Path) -> None:
     for name in FIGURES:
         for suffix in ("png", "pdf"):
             path = campaign / "plots" / f"{name}.{suffix}"
-            source_files[str(path.relative_to(campaign))] = sha(path)
+            source_files[path.relative_to(campaign).as_posix()] = sha(path)
             shutil.copyfile(path, assets / path.name)
     viewer_path = campaign / "Qin1_Results_Viewer.html"
     source_files[viewer_path.name] = sha(viewer_path)
@@ -207,7 +207,7 @@ def export(campaign: Path, repository: Path) -> None:
         },
     )
     files = sorted(record.glob("*.json")) + sorted(assets.glob("*"))
-    manifest = {str(path.relative_to(repository)): sha(path) for path in files}
+    manifest = {path.relative_to(repository).as_posix(): sha(path) for path in files}
     (demo / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"Exported {len(files)} files; no solver execution.")
 

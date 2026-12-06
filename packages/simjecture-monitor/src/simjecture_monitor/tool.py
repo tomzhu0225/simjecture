@@ -14,10 +14,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import attention_support as protocol
-from .action_distribution import CONTRACT, INDEPENDENT
+from .action_distribution import INDEPENDENT
 from .attention_admission import AdmissionProfile
+from .attention_server import request
 from .events import put
-from .server import request
 
 RELEASE = "tomzhu0225/Conjecture-1-4B@v0.1"
 ADAPTER_SHA256 = "76bf1bdf4c6d6a261211057d3cab4c8609131788827569f9c33f802d3491dab5"
@@ -33,7 +33,7 @@ class AttentionConfig(BaseModel):
     policy: str = Field(default="conjecture1", min_length=1, max_length=80)
     adapter_sha256: str = Field(default=ADAPTER_SHA256, pattern=r"^[0-9a-f]{64}$")
     base_config_sha256: str = Field(default=BASE_CONFIG_SHA256, pattern=r"^[0-9a-f]{64}$")
-    decision_distribution: Literal[INDEPENDENT, CONTRACT] = INDEPENDENT
+    decision_distribution: Literal["independent/v1", "scientific-route-question/v1"] = INDEPENDENT
     temperature: float = Field(default=1.0, gt=0, le=10)
     poll_seconds: float = Field(default=5.0, ge=1, le=300)
     timeout_seconds: float = Field(default=10.0, gt=0, le=25)

@@ -1,6 +1,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from conjecture_solver.provider_usage import context_metadata, reported_usage, request_accounting
 
 
@@ -184,6 +186,7 @@ def test_status_reports_uncached_input_by_role_without_inventing_missing_cache(t
 
 
 def test_each_completion_retry_is_recorded_before_step_aggregation(monkeypatch):
+    pytest.importorskip("smolagents")
     from smolagents import OpenAIServerModel
     from smolagents.models import ChatMessage, TokenUsage
 
@@ -206,7 +209,6 @@ def test_each_completion_retry_is_recorded_before_step_aggregation(monkeypatch):
 
     monkeypatch.setattr(OpenAIServerModel, "generate", generate)
     model = workspace_agent.model_for({"model": "deepseek-flash", "base_url": "http://127.0.0.1:1"})
-    import pytest
 
     with pytest.raises(RuntimeError, match="did not complete"):
         model.generate(

@@ -10,6 +10,7 @@ from conjecture_solver import lean_check
 from conjecture_solver.deployment import DeploymentManager, DeploymentProfile
 from conjecture_solver.mvp_agent import BubblewrapSandbox, MVPAgentConfig
 from conjecture_solver.mvp_skills import MVPCapabilityRegistry, MVPSkillCatalog
+from tests._runtime_guards import has_bubblewrap
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED = (ROOT / ".runtime/lean-4.24.0/share/build-record.json").is_file()
@@ -42,7 +43,9 @@ def test_rejected_source_has_frozen_receipt(tmp_path):
         lean_check.check(source, ["invalid"], output=tmp_path / "receipt")
 
 
-@pytest.mark.skipif(not INSTALLED or not shutil.which("bwrap"), reason="installed Lean required")
+@pytest.mark.skipif(
+    not INSTALLED or not has_bubblewrap(), reason="installed Lean and bubblewrap required"
+)
 def test_real_sandbox_checks_valid_false_placeholder_and_non_theorem(tmp_path):
     shutil.copy2(ROOT / "skills/lean/examples/health_check.py", tmp_path / "health.py")
     registry = MVPCapabilityRegistry.discover(ROOT / "capabilities", names=("lean-4.24.0",))
