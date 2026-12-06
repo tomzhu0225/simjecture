@@ -46,6 +46,7 @@ function discoverEntries(onlySet) {
 
 async function compileTarget(target) {
   const baseOptions = {
+    absWorkingDir: frontendRoot,
     entryPoints: [target.entryFile],
     outfile: target.outFile,
     bundle: true,

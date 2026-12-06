@@ -1,3 +1,4 @@
+import { icon } from "../shared/icons.ts";
 import { $, action, api, el, h as hooks, isHosted, workspaceHooks, ws } from "./state.ts";
 
 export function closeAccount(): void {
@@ -199,9 +200,11 @@ export function updateThemeToggle(): void {
   const toggle = $("theme-toggle");
   if (!toggle) return;
   const dark = document.documentElement.dataset.theme === "dark";
-  SimjectureI18n.bindText(toggle, () =>
+  const label = document.createElement("span");
+  SimjectureI18n.bindText(label, () =>
     dark ? SimjectureI18n.t("ui.light-mode") : SimjectureI18n.t("ui.dark-mode"),
   );
+  toggle.replaceChildren(icon(dark ? "sun" : "moon", { size: 14 }), document.createTextNode(" "), label);
   SimjectureI18n.attribute(toggle, "aria-label", () =>
     dark ? SimjectureI18n.t("ui.switch-to-light-mode") : SimjectureI18n.t("ui.switch-to-dark-mode"),
   );

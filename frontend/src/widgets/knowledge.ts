@@ -834,12 +834,14 @@ export function createWorkspaceKnowledge(): WorkspaceKnowledgeApi {
       ).length;
       const picker = $<HTMLButtonElement>(`${scope}-knowledge-picker`);
       if (picker) {
-        SimjectureI18n.bindText(picker, () =>
+        const label = document.createElement("span");
+        SimjectureI18n.bindText(label, () =>
           SimjectureI18n.t("ui.knowledge", {
             p0: count,
             p1: SimjectureI18n.t(count === 1 ? "ui.knowledge-source" : "ui.knowledge-sources-count"),
           }),
         );
+        picker.replaceChildren(icon("library", { size: 14 }), document.createTextNode(" "), label);
         picker.disabled = ro || (scope === "conversation" && Boolean(proj?.running));
       }
       const target = $(`${scope}-knowledge-refs`);

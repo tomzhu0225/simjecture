@@ -623,6 +623,8 @@ function initNavigation(): void {
           WorkspaceProjects?: { setSelected?: (id: null) => void };
         }).WorkspaceProjects?.setSelected?.(null);
       }
+      // User navigation supersedes an unfinished route, including its pending fetches.
+      location.hash = targetView;
       view(targetView);
     };
   }

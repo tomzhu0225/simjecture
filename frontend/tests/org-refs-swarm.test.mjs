@@ -82,9 +82,17 @@ function createMockElement(tag, id = "") {
     append(...items) {
       for (const item of items) {
         if (!item) continue;
+        if (typeof item === "string") {
+          this.children.push({ textContent: item });
+          continue;
+        }
         item.parentElement = this;
         this.children.push(item);
       }
+    },
+    appendChild(item) {
+      this.append(item);
+      return item;
     },
     replaceChildren(...items) {
       this.children = [];
@@ -160,6 +168,7 @@ function installMockDom(idList = []) {
     getElementById: (id) => byId.get(id) || null,
     createElement: (tag) => createMockElement(tag),
     createElementNS: (_ns, tag) => createMockElement(tag),
+    createTextNode: (text) => ({ textContent: String(text) }),
     querySelector: (sel) => {
       if (sel === "#knowledge-preview .knowledge-preview-actions") {
         const prevEl = byId.get("knowledge-preview");
