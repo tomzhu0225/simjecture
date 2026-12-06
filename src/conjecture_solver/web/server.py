@@ -93,6 +93,8 @@ STATIC_ASSETS = frozenset(
         "workspace-refs.css",
         "workspace-writing.js",
         "workspace-writing.css",
+        "workspace-study-live.js",
+        "workspace-study-live.css",
         "workspace-refresh.css",
         "vendor/highlight-11.11.1.min.js",
         "vendor/highlight-github-dark.css",
@@ -347,6 +349,107 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         self._begin(HTTPStatus.OK, content_type, len(body), cache="no-cache")
         self.wfile.write(body)
 
+    def _handle_study_writing_get(self, workspace, endpoint: str, query: dict) -> bool:
+        """Enforce study visibility & out-of-tree PDF state for ``study:`` writing GET requests."""
+        if len(query.get("root", [])) > 1:
+            raise ValueError("Duplicate query parameter: root")
+        root_param = (query.get("root", [""])[0] or "").strip()
+        from ..linked_folders import STUDY_ROOT_PREFIX, resolve_conversation_root
+
+        if not root_param.startswith(STUDY_ROOT_PREFIX):
+            return False
+        from .file_viewer import (
+            _normalize_study_rel_path,
+            is_visible_study_file,
+            resolve_safe_file,
+        )
+
+        pid = (query.get("project_id", [""])[0] or query.get("id", [""])[0] or "").strip()
+        resolved_root = resolve_conversation_root(workspace, pid, root_param)
+        if endpoint == "writing/pdf-page":
+            from ..writing_engine import (
+                DEFAULT_RENDER_DPI,
+                get_render_artifact_path,
+                get_rendered_pdf_page,
+            )
+
+            raw_page = (query.get("page", ["1"])[0] or "1").strip()
+            try:
+                page = int(raw_page)
+            except ValueError as error:
+                raise ValueError("page must be a positive integer") from error
+            render_key = (query.get("render_key", [""])[0] or "").strip()
+            if render_key:
+                png_path = get_render_artifact_path(
+                    resolved_root.base_dir,
+                    render_key,
+                    page,
+                    state_root=resolved_root.state_root,
+                )
+            else:
+                rel_path = (query.get("path", [""])[0] or "").strip()
+                if not rel_path:
+                    raise ValueError("Specify path or render_key for PDF page preview")
+                if not is_visible_study_file(_normalize_study_rel_path(rel_path)):
+                    raise ValueError("File is not accessible in study files")
+                _, clean_path = resolve_safe_file(resolved_root.base_dir, rel_path)
+                if not is_visible_study_file(clean_path):
+                    raise ValueError("File is not accessible in study files")
+                raw_dpi = (query.get("dpi", [""])[0] or "").strip()
+                dpi = (
+                    max(72, min(300, int(raw_dpi))) if raw_dpi else DEFAULT_RENDER_DPI
+                )
+                with workspace.lock():
+                    png_path = get_rendered_pdf_page(
+                        resolved_root.base_dir,
+                        clean_path,
+                        page,
+                        dpi=dpi,
+                        state_root=resolved_root.state_root,
+                        prefer_compiled=False,
+                    )
+            filename = f"page_{page:03d}.png"
+            size = png_path.stat().st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header(
+                "Content-Disposition", f"inline; filename*=UTF-8''{quote(filename)}"
+            )
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "private, max-age=60")
+            for key, value in ARTIFACT_SECURITY_HEADERS.items():
+                self.send_header(key, value)
+            self.end_headers()
+            with png_path.open("rb") as stream:
+                while chunk := stream.read(64 * 1024):
+                    self.wfile.write(chunk)
+            return True
+        if endpoint == "writing/snapshots":
+            from .writing_api import get_writing_plugin_enabled
+
+            self._json(
+                {
+                    "project_id": pid,
+                    "scope": "conversation",
+                    "root": resolved_root.root_id,
+                    "mode": "ro",
+                    "read_only": True,
+                    "enabled": get_writing_plugin_enabled(workspace),
+                    "can_latexdiff": False,
+                    "snapshots": [],
+                }
+            )
+            return True
+        if endpoint == "writing/file":
+            rel_path = (query.get("path", [""])[0] or "").strip()
+            if not is_visible_study_file(_normalize_study_rel_path(rel_path)):
+                raise ValueError("File is not accessible in study files")
+            _, clean_path = resolve_safe_file(resolved_root.base_dir, rel_path)
+            if not is_visible_study_file(clean_path):
+                raise ValueError("File is not accessible in study files")
+            return False
+        raise ValueError("Study files are read-only")
+
     def _workspace_get(self, parsed):
         query = parse_qs(parsed.query)
         endpoint = parsed.path.removeprefix("/api/workspace/")
@@ -356,8 +459,11 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             if endpoint.startswith("writing/"):
                 from .writing_api import handle_writing_get
 
-                handle_writing_get(self, workspace, space, endpoint, query)
+                if not self._handle_study_writing_get(workspace, endpoint, query):
+                    handle_writing_get(self, workspace, space, endpoint, query)
             elif endpoint == "bootstrap":
+                if self.server.application.allow_mutations and space == "personal":
+                    self.server.application.sync_cli_studies(workspace)
                 self._json(
                     dict(
                         settings=workspace.settings(),
@@ -519,15 +625,21 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
 
                 app = self.server.application
                 token = self._one_value(query, "id")
+                since = query.get("since", [None])[0]
                 root = app.resolve_campaign(token)
                 snapshot = app.campaign_snapshot(token)
                 status = study_status(root)
+                revision = app._revision(snapshot, root=root, live=status)
+                if since and since == revision:
+                    self._json({"unchanged": True, "revision": revision})
+                    return
                 result = working_report(root, status.get("finalization"))
                 self._json(
                     dict(
+                        revision=revision,
                         snapshot=snapshot,
                         live={
-                            k: status[k]
+                            k: status.get(k)
                             for k in (
                                 "status",
                                 "activity",
@@ -545,6 +657,26 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                                 "background_review",
                                 "swarm",
                                 "swarm_policy",
+                                "now",
+                                "timeline",
+                                "experiments",
+                                "swarm_imports",
+                                "director_decisions",
+                                "director_policy",
+                                "director_route",
+                                "finalization",
+                                "report_assessments",
+                                "worker_wait",
+                                "live_experiments",
+                                "receipt_progress",
+                                "execution_costs",
+                                "diagnostic_errors",
+                                "recorded_error",
+                                "stopped_with_remaining_seconds",
+                                "heartbeat",
+                                "last_activity",
+                                "round",
+                                "execution_backend",
                             )
                         },
                         steering=steering(root),
@@ -554,11 +686,22 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                         results_path=result.relative_to(root).as_posix() if result else None,
                     )
                 )
+            elif endpoint == "study-experiment":
+                token = self._one_value(query, "id")
+                exp_id = self._one_value(query, "experiment")
+                try:
+                    self._json(self.server.application.study_experiment(token, exp_id))
+                except (FileNotFoundError, LookupError) as error:
+                    raise WebApplicationError(str(error), status=404) from error
             elif endpoint in {"file", "preview", "simulation-file", "collection-download"}:
-                from ..linked_folders import resolve_conversation_root
+                from ..linked_folders import STUDY_ROOT_PREFIX, resolve_conversation_root
                 from ..workspace_agent import contained
                 from ..writing_engine import get_compiled_pdf_path
-                from .file_viewer import resolve_safe_file
+                from .file_viewer import (
+                    _normalize_study_rel_path,
+                    is_visible_study_file,
+                    resolve_safe_file,
+                )
 
                 target_id = self._one_value(query, "id")
                 project = (
@@ -567,6 +710,8 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                     else workspace.directory(target_id)
                 )
                 requested_path = self._one_value(query, "path")
+                if len(query.get("root", [])) > 1:
+                    raise ValueError("Duplicate query parameter: root")
                 root_param = query.get("root", [None])[0] or None
                 want_compiled = query.get("compiled", [""])[0] in {"1", "true"}
                 if endpoint == "simulation-file":
@@ -595,19 +740,28 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                     path = contained(root, requested_path)
                 else:
                     resolved_root = resolve_conversation_root(workspace, target_id, root_param)
-                    compiled_path = (
-                        get_compiled_pdf_path(
-                            resolved_root.base_dir,
-                            requested_path,
-                            state_root=resolved_root.state_root,
+                    if resolved_root.root_id.startswith(STUDY_ROOT_PREFIX):
+                        if not is_visible_study_file(_normalize_study_rel_path(requested_path)):
+                            raise ValueError("File is not accessible in study files")
+                        path, clean_path = resolve_safe_file(
+                            resolved_root.base_dir, requested_path
                         )
-                        if want_compiled and requested_path.lower().endswith(".pdf")
-                        else None
-                    )
-                    if compiled_path is not None:
-                        path = compiled_path
+                        if not is_visible_study_file(clean_path):
+                            raise ValueError("File is not accessible in study files")
                     else:
-                        path, _ = resolve_safe_file(resolved_root.base_dir, requested_path)
+                        compiled_path = (
+                            get_compiled_pdf_path(
+                                resolved_root.base_dir,
+                                requested_path,
+                                state_root=resolved_root.state_root,
+                            )
+                            if want_compiled and requested_path.lower().endswith(".pdf")
+                            else None
+                        )
+                        if compiled_path is not None:
+                            path = compiled_path
+                        else:
+                            path, _ = resolve_safe_file(resolved_root.base_dir, requested_path)
                 if not path.is_file():
                     raise ValueError("File is missing")
                 size = path.stat().st_size
@@ -656,8 +810,18 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             space = self._one_value(query, "workspace") if "workspace" in query else "personal"
             workspace = self.server.application.workspaces.open(space)
             if endpoint.startswith("writing/"):
+                from ..linked_folders import STUDY_ROOT_PREFIX, resolve_conversation_root
                 from .writing_api import handle_writing_post
 
+                raw_root = (
+                    str(payload.get("root") or "").strip() if isinstance(payload, dict) else ""
+                )
+                if raw_root.startswith(STUDY_ROOT_PREFIX):
+                    pid = str(payload.get("project_id") or payload.get("id") or "").strip()
+                    resolved_root = resolve_conversation_root(workspace, pid, raw_root)
+                    raise WebApplicationError(
+                        f"Folder '{resolved_root.label}' is attached read-only", status=403
+                    )
                 result = handle_writing_post(workspace, space, endpoint, payload)
             elif endpoint == "workspaces":
                 result = self.server.application.workspaces.create(payload)
@@ -709,11 +873,12 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                 )
             elif endpoint == "prepare-continuation":
                 result = workspace.prepare_continuation(payload, self.server.application)
-            elif endpoint == "steer-study":
-                from ..research_continuation import submit
+            elif endpoint in {"steer-study", "study-guidance"}:
+                from ..research_continuation import steering, submit
 
                 root = self.server.application.resolve_campaign(payload.get("campaign"))
-                result = submit(root, payload.get("message"), key=payload.get("request_key"))
+                submitted = submit(root, payload.get("message"), key=payload.get("request_key"))
+                result = dict(submitted, steering=steering(root))
             elif endpoint == "extend-study":
                 result = self.server.application.extend_study(payload.get("campaign"), payload)
             elif endpoint == "study-limits":
@@ -775,7 +940,7 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             elif endpoint == "refs/promote":
                 result = workspace.promote_ref(payload)
             elif endpoint == "btw/create":
-                result = workspace.btw_create(payload)
+                result = workspace.btw_create(payload, application=self.server.application)
             elif endpoint == "btw/close":
                 result = workspace.btw_close(payload)
             elif endpoint == "steering-settings":

@@ -16,8 +16,11 @@ window.WorkspaceFiles = (() => {
   // True when opening a file widened the pane for us; closing restores the layout.
   let autoWidened = false;
   const fileKey = (root, path) => `${root || "conversation"}::${path || ""}`;
-  // i18n-technical-start: backend diff baseline protocol identifier
+  // i18n-technical-start: backend protocol identifiers for diff baselines and study roots
   const GIT_HEAD = "git:HEAD";
+  const STUDY_ROOT_PREFIX = "study:";
+  const STUDY_DEFAULT_LABEL = "Study files";
+  const STUDY_NAMED_PREFIX = "Study · ";
   // i18n-technical-end
 
   const $ = (id) => document.getElementById(id);
@@ -46,6 +49,32 @@ window.WorkspaceFiles = (() => {
     if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} KB`;
     return `${(value / 1024 ** 2).toFixed(1)} MB`;
   };
+  const isStudyRootId = (rootId) => String(rootId || "").startsWith(STUDY_ROOT_PREFIX);
+  const extractStudyShortId = (rootId, rawLabel) => {
+    const label = String(rawLabel || "").trim();
+    if (label.startsWith(STUDY_NAMED_PREFIX)) {
+      const stripped = label.slice(STUDY_NAMED_PREFIX.length).trim();
+      if (stripped) return stripped;
+    }
+    if (label && label !== STUDY_DEFAULT_LABEL && label !== rootId) {
+      return label;
+    }
+    return String(rootId || "").slice(STUDY_ROOT_PREFIX.length, STUDY_ROOT_PREFIX.length + 8);
+  };
+  const studyRootLabelMessage = (rootId, rawLabel, multipleStudies) => (
+    multipleStudies
+      ? SimjectureI18n.message("workspace.files.studyFilesNamed", {
+        id: extractStudyShortId(rootId, rawLabel),
+      })
+      : SimjectureI18n.message("workspace.files.studyFilesRoot")
+  );
+  const studyRootLabelText = (rootId, rawLabel, multipleStudies) => (
+    multipleStudies
+      ? SimjectureI18n.t("workspace.files.studyFilesNamed", {
+        id: extractStudyShortId(rootId, rawLabel),
+      })
+      : SimjectureI18n.t("workspace.files.studyFilesRoot")
+  );
 
   function init(options) {
     ctx = options;
@@ -227,9 +256,17 @@ window.WorkspaceFiles = (() => {
     for (const f of files) {
       if (f.root && f.root !== "conversation" && !knownRoots.has(f.root)) {
         knownRoots.add(f.root);
-        extraRoots.push({ folder_id: f.root, label: f.root_label || f.root, mode: f.mode || f.root_mode || "rw", primary: false, exists: true, is_git: Boolean(f.is_git) });
+        extraRoots.push({
+          folder_id: f.root,
+          label: f.root_label || f.root,
+          mode: f.mode || f.root_mode || (isStudyRootId(f.root) ? "ro" : "rw"),
+          primary: false,
+          exists: true,
+          is_git: Boolean(f.is_git),
+        });
       }
     }
+    const studyRootCount = extraRoots.filter((r) => isStudyRootId(r.folder_id)).length;
     const rootGroups = [...attachments, ...extraRoots];
     const hasMultiRoot = rootGroups.length > 0;
 
@@ -293,9 +330,21 @@ window.WorkspaceFiles = (() => {
         return row;
       };
       if (hasMultiRoot) {
+        const toGroup = (g) => ({
+          id: g.folder_id,
+          label: g.label,
+          mode: g.mode,
+          primary: g.primary,
+          exists: g.exists,
+          is_git: g.is_git,
+          isConv: false,
+        });
+        const nonStudyRoots = rootGroups.filter((g) => !isStudyRootId(g.folder_id));
+        const studyRoots = rootGroups.filter((g) => isStudyRootId(g.folder_id));
         const ordered = [
-          ...rootGroups.map((g) => ({ id: g.folder_id, label: g.label, mode: g.mode, primary: g.primary, exists: g.exists, is_git: g.is_git, isConv: false })),
+          ...nonStudyRoots.map(toGroup),
           { id: "conversation", label: null, mode: "rw", primary: false, exists: true, is_git: false, isConv: true },
+          ...studyRoots.map(toGroup),
         ];
         for (const group of ordered) {
           const items = filtered.filter((f) => (f.root || "conversation") === group.id);
@@ -307,11 +356,17 @@ window.WorkspaceFiles = (() => {
             else collapsedRoots.add(group.id);
           });
           const sum = el("summary", undefined, "file-root-summary");
+          const isStudyGroup = !group.isConv && isStudyRootId(group.id);
           const iconNode = window.WorkspaceFolders?.icon?.(group.isConv ? "file" : "folder");
+          const labelContent = group.isConv
+            ? SimjectureI18n.message("workspace.folders.conversationFiles")
+            : isStudyGroup
+              ? studyRootLabelMessage(group.id, group.label, studyRootCount > 1)
+              : group.label;
           sum.append(
             el("span", "▾", "file-root-caret"),
             ...(iconNode ? [iconNode] : []),
-            el("span", group.isConv ? SimjectureI18n.message("workspace.folders.conversationFiles") : group.label, "file-root-label"),
+            el("span", labelContent, "file-root-label"),
           );
           if (group.mode === "ro") {
             const lockNode = window.WorkspaceFolders?.icon?.("lock");
@@ -364,7 +419,11 @@ window.WorkspaceFiles = (() => {
     const p = ctx?.project();
     if (!p || !path) return;
     window.WorkspacePanels?.set("right", false);
-    $("inspector-tabs")?.setAttribute("active", "files");
+    const tabs = $("inspector-tabs");
+    if (tabs) {
+      tabs.active = "files";
+      tabs.setAttribute("active", "files");
+    }
     const cleanRoot = source === "files" ? (root || "conversation") : "conversation";
     const viewerWasOpen = Boolean(activeFile && activeFile.projectId === p.id);
     if (!viewerWasOpen) clearSessionAgainst();
@@ -541,11 +600,27 @@ window.WorkspaceFiles = (() => {
     pane.replaceChildren();
 
     const rootId = activeFile.source === "files" ? (activeFile.root || "conversation") : "conversation";
+    const effectiveRootId = data.root_id || data.root || rootId;
+    const isStudyRoot = isStudyRootId(effectiveRootId);
     const att = rootId !== "conversation"
       ? window.WorkspaceFolders?.getAttachment?.(activeFile.projectId, rootId)
       : null;
-    const rootLabel = rootId !== "conversation" ? (att?.label || data.root_label || rootId) : "";
-    const rootReadOnly = Boolean(att?.mode === "ro" || data.mode === "ro" || data.root_mode === "ro" || data.read_only);
+    const rawRootLabel = rootId !== "conversation"
+      ? (att?.label || data.root_label || data.source_label || effectiveRootId)
+      : "";
+    const studyRootIds = isStudyRoot
+      ? new Set((ctx.project()?.files || []).map((f) => f.root).filter((r) => isStudyRootId(r)))
+      : null;
+    const isMultiStudyLabel = isStudyRoot && (
+      rawRootLabel.startsWith(STUDY_NAMED_PREFIX) ||
+      (rawRootLabel !== STUDY_DEFAULT_LABEL && (studyRootIds?.size || 0) > 1)
+    );
+    const rootLabel = isStudyRoot
+      ? studyRootLabelText(effectiveRootId, rawRootLabel, isMultiStudyLabel)
+      : rawRootLabel;
+    const rootReadOnly = Boolean(
+      isStudyRoot || att?.mode === "ro" || data.mode === "ro" || data.root_mode === "ro" || data.read_only,
+    );
     const rootIsGit = Boolean(att?.is_git || data.is_git);
     const alsoEditing = !rootReadOnly
       ? (Array.isArray(att?.also_editing) && att.also_editing.length
@@ -575,7 +650,7 @@ window.WorkspaceFiles = (() => {
         }
       },
       getRoot: () => rootId,
-      getRootLabel: () => rootLabel,
+      getRootLabel: () => (isStudyRoot ? studyRootLabelText(effectiveRootId, rawRootLabel, isMultiStudyLabel) : rootLabel),
       isRootReadOnly: () => rootReadOnly,
       isRootGit: () => rootIsGit,
       getBaseSha256: () => activeFile?.sha256 || activeData?.sha256 || activeData?.content_sha256 || null,
@@ -620,7 +695,15 @@ window.WorkspaceFiles = (() => {
     head.lastChild.classList.add("file-viewer-back");
 
     const titleBox = el("div", undefined, "file-viewer-title");
-    if (rootLabel) {
+    if (isStudyRoot) {
+      titleBox.append(
+        el(
+          "span",
+          SimjectureI18n.live(() => `${studyRootLabelText(effectiveRootId, rawRootLabel, isMultiStudyLabel)} /`),
+          "file-viewer-root-prefix",
+        ),
+      );
+    } else if (rootLabel) {
       titleBox.append(el("span", `${rootLabel} /`, "file-viewer-root-prefix"));
     }
     const siblings = activeFile.source === "files"
@@ -664,7 +747,10 @@ window.WorkspaceFiles = (() => {
     }
     titleBox.append(dirtyDot);
     if (data.source === "simulation" && data.source_label) {
-      titleBox.append(el("span", data.source_label, "file-viewer-source"));
+      const sourceContent = isStudyRoot
+        ? SimjectureI18n.live(() => studyRootLabelText(effectiveRootId, data.source_label, isMultiStudyLabel))
+        : data.source_label;
+      titleBox.append(el("span", sourceContent, "file-viewer-source"));
     }
 
     const modes = [];
@@ -1172,7 +1258,11 @@ window.WorkspaceFiles = (() => {
   function focusRoot(rootId) {
     const clean = rootId || "conversation";
     window.WorkspacePanels?.set("right", false);
-    $("inspector-tabs")?.setAttribute("active", "files");
+    const tabs = $("inspector-tabs");
+    if (tabs) {
+      tabs.active = "files";
+      tabs.setAttribute("active", "files");
+    }
     if (activeFile) closeViewer();
     collapsedRoots.delete(clean);
     listSignature = "";
