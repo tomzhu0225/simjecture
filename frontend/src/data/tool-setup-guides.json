@@ -1,0 +1,105 @@
+{
+  "lean": {
+    "skill": "lean",
+    "read": [],
+    "focus": "Install the pinned Lean/Mathlib capability (`simjecture install lean`) and run its proof audit checks (`simjecture doctor --profile lean`)."
+  },
+  "freecad": {
+    "skill": "freecad",
+    "read": ["references/geometry-handoff.md"],
+    "focus": "Use its managed installer (`simjecture install freecad`) and check its headless FreeCAD/Part Python environment (`simjecture doctor --profile freecad`)."
+  },
+  "gmsh": {
+    "skill": "gmsh",
+    "read": ["references/local-experience.md"],
+    "focus": "Use its managed installer (`simjecture install gmsh`) and check its OpenCASCADE and meshio runtime (`simjecture doctor --profile gmsh`)."
+  },
+  "elmer": {
+    "skill": "elmer",
+    "read": ["references/installation.md", "references/local-experience.md"],
+    "focus": "Follow the documented Elmer setup route (`simjecture install elmer --source PATH` or build/register a local Elmer installation) and verify with the heat-conduction smoke check (`simjecture doctor --profile elmer`).",
+    "ask": "where my prebuilt Elmer installation or source is if none is already on this machine"
+  },
+  "warp-lbm": {
+    "skill": "warp-lbm",
+    "read": [],
+    "focus": "Use its managed installer (`simjecture install warp-lbm`) and check the NVIDIA Warp runtime it needs."
+  },
+  "iter-pack": {
+    "skill": "iter-pack",
+    "read": ["references/diagnostics.md"],
+    "focus": "Use its isolated managed runtime and pinned package versions. It needs Git, a C compiler and a compatible Python. The pack provides CHERAB/Raysect diagnostics and IMAS data tools."
+  },
+  "solps": {
+    "skill": "iter-pack",
+    "read": ["references/solps.md"],
+    "focus": "Follow the upstream installation route described there, pin the source revision and submodules, and start from a supplied example case."
+  },
+  "jorek": {
+    "skill": "iter-pack",
+    "read": ["references/jorek.md"],
+    "focus": "Follow the upstream build route described there and pin the source revision and build configuration."
+  },
+  "dina": {
+    "skill": "iter-pack",
+    "read": ["references/dina.md"],
+    "focus": "Follow the upstream build route described there and pin the source revision and build configuration."
+  },
+  "warpx-cpu": {
+    "skill": "warpx",
+    "read": [],
+    "focus": "Use the CPU profile installer (`simjecture install warpx-cpu`) and its pinned Conda environment."
+  },
+  "warpx-cuda": {
+    "skill": "warpx",
+    "read": ["references/local-cuda-deployment.md"],
+    "focus": "Check the GPU, driver, CUDA compatibility and build resources. The bundled recipe builds a 2D runtime and can download its pinned source.",
+    "ask": "which dimensions I need"
+  },
+  "flash": {
+    "skill": "flash-mhd",
+    "read": ["references/local-deployment.md", "references/private-install.md"],
+    "focus": "FLASH is licensed, so I supply the source.",
+    "ask": "where my licensed FLASH source (folder, archive or private Git remote) is, and which application, physics and dimensions I want"
+  },
+  "atomec": {
+    "skill": "eos",
+    "read": ["references/local-deployment.md"],
+    "focus": "Use the documented atoMEC installer and keep its pinned source revision."
+  },
+  "singularity-eos": {
+    "skill": "eos",
+    "read": ["references/local-deployment.md"],
+    "focus": "Use the documented Singularity-EOS installer and keep its pinned source revision."
+  },
+  "m-aneos": {
+    "skill": "eos",
+    "read": ["references/local-deployment.md"],
+    "focus": "Use the documented M-ANEOS installer and keep its pinned source revision."
+  },
+  "feos": {
+    "skill": "eos",
+    "read": ["references/local-deployment.md", "references/feos.md"],
+    "focus": "Use the documented FEOS installer, which builds a checksummed source."
+  },
+  "material-eos": {
+    "skill": "eos",
+    "read": ["references/local-deployment.md", "references/material-models.md"],
+    "focus": "Use the documented material EOS builder installer."
+  },
+  "optab": {
+    "skill": "opacity",
+    "read": ["references/local-deployment.md"],
+    "focus": "Use the documented Optab installer; it needs a Fortran compiler, HDF5 tools and data downloads."
+  },
+  "fac": {
+    "skill": "atomic-physics",
+    "read": ["references/local-deployment.md"],
+    "focus": "Use the documented FAC installer and its pinned source revision, then run the hydrogen readiness check."
+  },
+  "cst": {
+    "skill": "cst",
+    "read": [],
+    "focus": "Check the Windows CST installation and compatible Windows Python from WSL (`simjecture cst check`)."
+  }
+}

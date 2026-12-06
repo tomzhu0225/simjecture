@@ -1,34 +1,67 @@
-/* Guided tour: a highlight ring around the current element and a small card. */
+/* Guided tour: highlight ring and popover card, plus one-time study explainer. */
+
 .tour-ring {
   position: fixed;
-  z-index: 60;
-  border-radius: 14px;
-  box-shadow: 0 0 0 3px var(--accent), 0 0 0 9999px #0b0e1a59;
+  top: 0;
+  left: 0;
+  z-index: var(--z-tour, 60);
+  border-radius: var(--radius-lg, 14px);
+  box-shadow:
+    0 0 0 3px var(--accent, #6658d9),
+    0 0 0 9999px var(--tour-backdrop, rgb(11 14 26 / 35%));
   pointer-events: none;
-  transition: top 0.2s ease, left 0.2s ease, width 0.2s ease, height 0.2s ease;
+  transform: translate3d(var(--x, 0px), var(--y, 0px), 0);
+  transition: transform var(--dur-slow, 220ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+  will-change: transform;
 }
+
+.tour-ring.is-scrolling,
+.tour-ring[data-scrolling="true"] {
+  transition: none;
+}
+
 .tour-card {
   position: fixed;
-  z-index: 61;
+  z-index: calc(var(--z-tour, 60) + 1);
   padding: 18px 18px 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--white, #fff);
-  color: var(--ink);
-  box-shadow: 0 18px 50px #0b0e1a40;
+  border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius-lg, 14px);
+  background: var(--surface, var(--white, #fff));
+  color: var(--text, var(--ink));
+  box-shadow: var(--shadow-dialog, 0 24px 72px rgb(11 14 26 / 28%));
   outline: none;
+  animation: sim-enter var(--dur-base, 160ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
 }
-.tour-card:focus-visible { box-shadow: 0 0 0 3px var(--accent), 0 18px 50px #0b0e1a40; }
+
+.tour-card:focus-visible {
+  box-shadow:
+    0 0 0 3px var(--focus-ring, var(--accent, #6658d9)),
+    var(--shadow-dialog, 0 24px 72px rgb(11 14 26 / 28%));
+}
+
 .tour-step {
   margin: 0 0 6px;
-  font-size: 11px;
+  font-size: var(--text-2xs, 11px);
   font-weight: 700;
   letter-spacing: 1.2px;
   text-transform: uppercase;
   color: var(--accent);
 }
-.tour-card h2 { margin: 0 0 8px; font-size: 17px; font-weight: 650; color: var(--ink); }
-.tour-card #tour-body { margin: 0; font-size: 14px; line-height: 1.6; color: var(--muted); }
+
+.tour-card h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text, var(--ink));
+}
+
+.tour-card #tour-body {
+  margin: 0;
+  font-size: var(--text-base, 14px);
+  line-height: 1.6;
+  color: var(--text-muted, var(--muted));
+}
+
 .tour-actions {
   display: flex;
   align-items: center;
@@ -36,22 +69,50 @@
   gap: 10px;
   margin-top: 16px;
 }
-.tour-nav { display: flex; gap: 8px; }
-.tour-actions button { padding: 7px 13px; font-size: 13px; }
-.tour-skip { padding-left: 0 !important; }
-@media (prefers-reduced-motion: reduce) { .tour-ring { transition: none; } }
+
+.tour-nav {
+  display: flex;
+  gap: 8px;
+}
+
+.tour-actions button {
+  padding: 7px 13px;
+  font-size: var(--text-sm, 13px);
+}
+
+.tour-skip {
+  padding-left: 0 !important;
+}
 
 /* One-time explainer the first time a reader opens Autonomous study. */
 .study-explainer {
   margin: 0 0 18px;
   padding: 16px 18px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--soft);
+  border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius-lg, 14px);
+  background: var(--surface-soft, var(--soft));
 }
-.study-explainer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.study-explainer h2 { margin: 0 0 4px; font-size: 15px; font-weight: 650; color: var(--ink); }
-.study-explainer > .study-explainer-head p { margin: 0; font-size: 13px; color: var(--muted); }
+
+.study-explainer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.study-explainer h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text, var(--ink));
+}
+
+.study-explainer > .study-explainer-head p {
+  margin: 0;
+  font-size: var(--text-sm, 13px);
+  color: var(--text-muted, var(--muted));
+}
+
 .study-explainer ol {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -61,16 +122,37 @@
   list-style: none;
   counter-reset: study-step;
 }
+
 .study-explainer li {
   counter-increment: study-step;
   padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--white, #fff);
-  font-size: 12px;
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface, var(--white, #fff));
+  font-size: var(--text-xs, 12px);
   line-height: 1.5;
-  color: var(--muted);
+  color: var(--text-muted, var(--muted));
 }
-.study-explainer li strong { display: block; margin-bottom: 2px; font-size: 13px; color: var(--ink); }
-.study-explainer li strong::before { content: counter(study-step) ". "; color: var(--accent); }
-@media (max-width: 820px) { .study-explainer ol { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 480px) { .study-explainer ol { grid-template-columns: minmax(0, 1fr); } }
+
+.study-explainer li strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: var(--text-sm, 13px);
+  color: var(--text, var(--ink));
+}
+
+.study-explainer li strong::before {
+  content: counter(study-step) ". ";
+  color: var(--accent);
+}
+
+@media (max-width: 820px) {
+  .study-explainer ol {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .study-explainer ol {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

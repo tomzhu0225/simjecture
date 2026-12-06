@@ -1,4 +1,4 @@
-"""Audit owned HTML/JS copy without dependencies or touching runtime content.
+"""Audit owned HTML/JS/TS copy without dependencies or touching runtime content.
 
 This is a conservative source-literal check, not a translation percentage. It
 cannot infer whether arbitrary API data or a variable is UI copy. Browser tests
@@ -16,7 +16,20 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-STATIC = ROOT / "src/conjecture_solver/web/static"
+_DEFAULT_STATIC = ROOT / "src/conjecture_solver/web/static"
+STATIC = _DEFAULT_STATIC
+_DEFAULT_FRONTEND_SRC = ROOT / "frontend/src"
+FRONTEND_SRC = _DEFAULT_FRONTEND_SRC
+GENERATED_BANNER_RE = re.compile(r"^\s*/\*\s*@generated\b")
+SKIP_I18N_FILES = {"i18n.js", "i18n-messages.js", "i18n.ts", "i18n-messages.ts"}
+MARKDOWN_FILES = {"markdown.js", "markdown.ts"}
+WORKSPACE_TOOL_FILES = {
+    "workspace.js",
+    "tools-guides.ts",
+    "tools-core.ts",
+    "tools-catalog.ts",
+}
+WORKSPACE_MACHINE_FILES = {"workspace.js", "machines.ts"}
 # These are names/units/identifiers, not English UI sentences. Keep this list
 # narrow: a new human-facing sentence must not be hidden by an exclusion.
 FIXED = {
@@ -73,6 +86,12 @@ FIXED = {
     "X-CSRF-Token",
     "POST",
     "GET",
+    "HEAD",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+    "AbortError",
     "use strict",
     "DOMContentLoaded",
     "Enter",
@@ -96,6 +115,8 @@ FIXED = {
     "strokeWidth",
     "clipPath",
     "userSpaceOnUse",
+    "currentColor",
+    "preserveAspectRatio",
     "KB",
     "MB",
     "GB",
@@ -274,7 +295,7 @@ def technical(value: str) -> str | None:
         return "model name normalization prefix"
     if value in {"RESULTS_INDEX.md", "STUDY_LEDGER.md", "research/RESULTS.md"}:
         return "durable research record filename"
-    if value == "(prefers-color-scheme: dark)":
+    if re.fullmatch(r"\((?:prefers-[a-z-]+|min-width|max-width):\s*[^)]+\)", value):
         return "CSS media query"
     if re.fullmatch(r"\{value\} (?:KB|MB|GB|min)", value):
         return "numeric telemetry with fixed units"
@@ -373,6 +394,40 @@ def technical_ranges(source):
     return ranges
 
 
+def _iter_audit_files():
+    seen: set[Path] = set()
+    for path in sorted(STATIC.rglob("*")):
+        if (
+            "vendor" in path.parts
+            or "node_modules" in path.parts
+            or path.suffix not in {".html", ".js", ".ts"}
+            or path.name.endswith(".d.ts")
+        ):
+            continue
+        seen.add(path.resolve())
+        yield path, path.name
+
+    scan_frontend = STATIC == _DEFAULT_STATIC or FRONTEND_SRC != _DEFAULT_FRONTEND_SRC
+    if not (scan_frontend and FRONTEND_SRC.is_dir()):
+        return
+    for path in sorted(FRONTEND_SRC.rglob("*.ts")):
+        if (
+            path.name.endswith(".d.ts")
+            or "vendor" in path.parts
+            or "node_modules" in path.parts
+        ):
+            continue
+        rel = path.relative_to(FRONTEND_SRC)
+        if "public" in rel.parts or path.name == "public-app.ts":
+            continue
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        label = str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else path.name
+        yield path, label
+
+
 def audit():
     records = []
     css_classes = set()
@@ -386,7 +441,16 @@ def audit():
             return
         exclusion = technical(value)
         tokens = value.replace("{value}", "").split()
-        if tokens and all(token in css_classes or token == "quiet" for token in tokens):
+        if (
+            tokens
+            and all(
+                token in css_classes
+                or token == "quiet"
+                or re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)+", token)
+                for token in tokens
+            )
+            and any(token in css_classes or "-" in token for token in tokens)
+        ):
             exclusion = "CSS class names"
         if re.fullmatch(r"[\w./?:=&${}\-*]+", value) and "{value}" in value:
             exclusion = "templated identifier, route, storage key or path"
@@ -397,7 +461,12 @@ def audit():
             and re.fullmatch(r"[a-z][a-z_-]*", value)
         ):
             category, reason = "unresolved", "HTML display copy"
-        if file == "app.js" and value == "Searching for a counterexample.":
+        if (
+            file == "app.js"
+            or file.endswith(
+                ("/monitor/main.ts", "/monitor/research-trace.ts", "/monitor/state.ts")
+            )
+        ) and value == "Searching for a counterexample.":
             category = "localized"
             reason = "raw loop fallback localized by explicit known() boundary"
         if value.startswith("panels."):
@@ -413,21 +482,26 @@ def audit():
             )
         )
 
-    for path in sorted(STATIC.rglob("*")):
-        if "vendor" in path.parts or path.suffix not in {".html", ".js"}:
-            continue
+    for path, file_label in _iter_audit_files():
         source = path.read_text(encoding="utf-8")
-        if path.name in {"i18n.js", "i18n-messages.js"}:
+        if path.name in SKIP_I18N_FILES:
             # Catalog completeness and all referenced keys are tested separately.
             continue
+        if path.suffix == ".js" and GENERATED_BANNER_RE.match(source):
+            # Generated bundles are audited directly from their TypeScript sources.
+            continue
         if path.suffix == ".html":
-            HTMLCopy(path.name, emit).feed(source)
+            HTMLCopy(file_label, emit).feed(source)
             continue
         line_starts = [0] + [m.end() for m in re.finditer("\n", source)]
         excluded_ranges = technical_ranges(source)
         functions = [
             (m.start(), m.group(1))
-            for m in re.finditer(r"^(?:async )?function (\w+)\(", source, re.M)
+            for m in re.finditer(
+                r"^(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+(\w+)\s*(?:<[^>{}()]*>)?\s*\(",
+                source,
+                re.M,
+            )
         ]
         for start, end, value in literals(source):
             value = value.replace(r"\n", "\n").replace(r"\"", '"').replace(r"\'", "'")
@@ -435,9 +509,9 @@ def audit():
             line = bisect.bisect_right(line_starts, start)
             active = [name for offset, name in functions if offset < start]
             function = active[-1] if active else ""
-            if path.name == "markdown.js":
+            if path.name in MARKDOWN_FILES:
                 emit(
-                    path.name,
+                    file_label,
                     line,
                     value,
                     "technical",
@@ -447,68 +521,77 @@ def audit():
                 r"(?:ui|workspace|monitor|panels|status|time|benchmarks|tools|activity)\.[\w.\-]+",
                 value,
             ):
-                emit(path.name, line, value, "localized", "message key")
+                emit(file_label, line, value, "localized", "message key")
             elif any(left <= start < right for left, right, _ in excluded_ranges):
                 reason = next(
                     reason for left, right, reason in excluded_ranges if left <= start < right
                 )
-                emit(path.name, line, value, "technical", reason)
-            elif path.name == "workspace.js" and source.rfind(
+                emit(file_label, line, value, "technical", reason)
+            elif re.search(
+                r"(?:^|[;\n}])\s*(?:import|export)\b[^\n;]*\bfrom\s*$", before
+            ) or re.search(r"\bimport\s*\(?\s*$", before):
+                emit(file_label, line, value, "technical", "module import/export specifier")
+            elif path.name in WORKSPACE_TOOL_FILES and source.rfind(
                 "const toolSetupGuides =", 0, start
             ) > source.rfind("function ", 0, start):
                 emit(
-                    path.name,
+                    file_label,
                     line,
                     value,
                     "technical",
                     "agent setup instructions, not interface copy",
                 )
-            elif path.name == "workspace.js" and function in {
+            elif path.name in WORKSPACE_TOOL_FILES and function in {
                 "setupGuideText",
                 "prepareToolStudy",
             }:
                 emit(
-                    path.name,
+                    file_label,
                     line,
                     value,
                     "technical",
                     "agent request/instructions; preserve research input",
                 )
             elif re.search(r"\bprompt\s*:\s*$", before) or re.search(r"\.value\s*=\s*$", before):
-                emit(path.name, line, value, "technical", "form/request data, not a display label")
+                emit(file_label, line, value, "technical", "form/request data, not a display label")
             elif (
-                path.name == "workspace.js"
+                path.name in WORKSPACE_MACHINE_FILES
                 and value == "This computer"
                 and re.search(r'label\s*:\s*\$\("machine-label-input"\)\.value\s*\|\|\s*$', before)
             ):
-                emit(path.name, line, value, "technical", "default machine name in request")
-            elif path.name == "workspace.js" and re.search(r"stage_detail:\s*$", before):
-                emit(path.name, line, value, "technical", "raw installer stage; display localized")
+                emit(file_label, line, value, "technical", "default machine name in request")
+            elif path.name in WORKSPACE_TOOL_FILES and re.search(r"stage_detail:\s*$", before):
+                emit(file_label, line, value, "technical", "raw installer stage; display localized")
             elif re.match(r"\s*:", after) and re.search(r"(?:\{|,)\s*$", before):
-                emit(path.name, line, value, "technical", "object key")
+                emit(file_label, line, value, "technical", "object key")
             elif re.search(
-                r"(?:querySelector(?:All)?|getElementById|closest|matches|addEventListener|removeEventListener|classList\.\w+|getAttribute|removeAttribute|setAttribute|localStorage\.\w+|createElement(?:NS)?)\(\s*$",
+                r"(?:querySelector(?:All)?|getElementById|closest|matches|"
+                r"addEventListener|removeEventListener|classList\.\w+|"
+                r"getAttribute|removeAttribute|setAttribute|localStorage\.\w+|"
+                r"createElement(?:NS)?|execCommand)(?:<[^>\n]+>)?\(\s*$",
                 before,
             ):
                 emit(
-                    path.name,
+                    file_label,
                     line,
                     value,
                     "technical",
                     "DOM, event, storage or attribute identifier",
                 )
-            elif re.search(r"(?:className|\.style\.\w+|dataset\.\w+)\s*=\s*$", before):
-                emit(path.name, line, value, "technical", "class, CSS or data identifier")
+            elif re.search(
+                r"(?:className|\.style\.\w+|dataset\.\w+)\s*=\s*$", before
+            ) or re.search(r"\b(?:class|className)\s*:\s*$", before):
+                emit(file_label, line, value, "technical", "class, CSS or data identifier")
             elif value.lstrip().startswith("<"):
-                HTMLCopy(path.name, emit, line_offset=line - 1).feed(value)
+                HTMLCopy(file_label, emit, line_offset=line - 1).feed(value)
             elif "{value}" in value and not re.search(r"[A-Za-z]{2}", value.replace("{value}", "")):
-                emit(path.name, line, value, "technical", "composed entirely of runtime data")
+                emit(file_label, line, value, "technical", "composed entirely of runtime data")
             else:
                 direct_copy = re.search(
                     r"(?:\.(?:textContent|placeholder|title|ariaLabel)\s*=\s*|"
-                    r"\b(?:button|field|toast|showToast)\(\s*|"
-                    r"\b(?:el|node|paragraph)\(\s*[\"'][\w-]+[\"']\s*,\s*|"
-                    r"\belement\(\s*[\"'][\w-]+[\"']\s*,\s*"
+                    r"\b(?:button|field|toast|showToast)(?:<[^>\n]+>)?\(\s*|"
+                    r"\b(?:el|node|paragraph)(?:<[^>\n]+>)?\(\s*[\"'][\w-]+[\"']\s*,\s*|"
+                    r"\belement(?:<[^>\n]+>)?\(\s*[\"'][\w-]+[\"']\s*,\s*"
                     r"(?:null|[\"'][\w -]+[\"'])\s*,\s*|"
                     r"\.setAttribute\(\s*[\"'](?:aria-label|aria-valuetext|title|placeholder|alt)"
                     r"[\"']\s*,\s*|new Option\(\s*)$",
@@ -518,16 +601,18 @@ def audit():
                 # copy. Do not apply this heuristic to routes or other tokens.
                 translated_fallback = re.fullmatch(r"[A-Za-z][A-Za-z _-]+", value) and re.search(
                     r"(?:SimjectureI18n\.label\([^;\n]*\)\s*\|\||"
-                    r"SimjectureI18n\.t\([^;\n]*\)\s*:)\s*$", before
+                    r"SimjectureI18n\.t\([^;\n]*\)\s*:)\s*$",
+                    before,
                 )
                 # Attributes, element tag names and CSS class arguments are
                 # handled above; a lowercase word in a text sink is still UI.
                 category = (
-                    "unresolved" if (direct_copy or translated_fallback) and value not in FIXED
+                    "unresolved"
+                    if (direct_copy or translated_fallback) and value not in FIXED
                     else None
                 )
                 emit(
-                    path.name,
+                    file_label,
                     line,
                     value,
                     category,
