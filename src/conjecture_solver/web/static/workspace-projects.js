@@ -56,7 +56,7 @@ window.WorkspaceProjects = (() => {
   };
   const isInteracting = () => Boolean(
     dragging || moving ||
-    document.querySelector(".conversation-context-menu, #organization-confirm-dialog, #rename-conversation-dialog")
+    document.querySelector(".conversation-context-menu, #organization-confirm-dialog, #rename-conversation-dialog, .folder-dialog, .refs-autocomplete")
   );
   function confirmAction({title, message, confirmLabel, danger = false, opener = null}) {
     if (document.getElementById("organization-confirm-dialog")) return Promise.resolve(false);
@@ -102,10 +102,11 @@ window.WorkspaceProjects = (() => {
       menu.setAttribute("aria-label", conversation.name);
       const renameItem = el("button", SimjectureI18n.t(collection ? "ui.rename-project" : "ui.rename-conversation"));
       const deleteItem = el("button", SimjectureI18n.t(collection ? "ui.delete-project-menu" : "ui.conversation-menu-delete"), "conversation-menu-delete");
-      for (const item of [renameItem, deleteItem]) {
+      const items = [renameItem, deleteItem];
+      for (const item of items) {
         item.type = "button"; item.setAttribute("role", "menuitem"); item.tabIndex = -1;
       }
-      menu.append(renameItem, deleteItem); document.body.append(menu);
+      menu.append(...items); document.body.append(menu);
       const rect = node.getBoundingClientRect();
       const anchored = event.type === "keydown" || (event.clientX === 0 && event.clientY === 0);
       const x = anchored ? rect.left : event.clientX;
@@ -136,10 +137,13 @@ window.WorkspaceProjects = (() => {
         if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
         else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
           e.preventDefault();
-          const items = [renameItem, deleteItem];
+          const count = items.length;
           let index = items.indexOf(document.activeElement);
-          index = e.key === "Home" ? 0 : e.key === "End" ? 1 : (index + (e.key === "ArrowUp" ? -1 : 1) + 2) % 2;
-          items[index].focus();
+          index = e.key === "Home" ? 0
+            : e.key === "End" ? count - 1
+            : index < 0 ? (e.key === "ArrowUp" ? count - 1 : 0)
+            : (index + (e.key === "ArrowUp" ? -1 : 1) + count) % count;
+          items[index]?.focus();
         } else if (e.key === "Tab") close(true);
       }, {capture:true, signal:events.signal});
       window.addEventListener("resize", () => close(), {signal:events.signal});
@@ -355,7 +359,7 @@ window.WorkspaceProjects = (() => {
     $("conversation-collection").onchange = () => action($("conversation-collection"), async () => {
       const id = state.project.id;
       const result = await api("assign-collection", {project:id, collection:$("conversation-collection").value || null});
-      await reloadProjects(); if (state.project?.id === id) {state.project = result; selected = result.collection || null; render();}
+      await reloadProjects(); if (state.project?.id === id) {state.project = result; selected = result.collection || null; render(); window.WorkspaceFolders?.renderConversation?.(result, {forceFetch: true});}
     });
     for (const link of document.querySelectorAll('.rail-brand,.rail-monitor,.sidebar .brand')) link.href = workspaceURL(link.getAttribute("href"));
     dropTarget($("conversation-drop-target"));
@@ -420,7 +424,481 @@ window.WorkspaceProjects = (() => {
     document.querySelector('label[for="collection-upload"]').hidden = hosted && !state.hosting?.permissions?.project_files;
     if (hosted && !state.hosting?.permissions?.project_files) SimjectureI18n.attribute($("collection-upload"), "title", () => SimjectureI18n.t("ui.add-scientific-files-within-a-conversation"));
     $("collection-new-chat").disabled = state.readonly;
+    window.WorkspaceFolders?.selectCollection?.(id);
     render(); return true;
   }
-  return {init, update, render, select, draggable, rename, isInteracting, selected:() => selected, setSelected:id => {selected=id || null; render();}};
+  return {init, update, render, select, draggable, rename, confirmAction, isInteracting, selected:() => selected, setSelected:id => {selected=id || null; render();}};
+})();
+
+window.WorkspaceFolders = (() => {
+  const collectionData = new Map();
+  const collectionErrors = new Map();
+  const convAttachments = new Map();
+  const convMeta = new Map();
+  let activeCollectionId = null;
+  let lastConvId = null;
+  let closePopoverFn = null;
+
+  const t = (key, params) => SimjectureI18n.t(key, params);
+  const msg = (key, params) => SimjectureI18n.message(key, params);
+  const folderErrorMessage = (err) => (
+    err?.status === 404
+      ? msg("workspace.folders.serverRestartNeeded")
+      : (err?.message || msg("workspace.folders.loadFailed", { error: String(err || "") }))
+  );
+  // i18n-technical-start: inline SVG icon geometry and attributes for cross-platform rendering
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const ICON_PATHS = {
+    folder: ["M1.5 3.5a1 1 0 0 1 1-1h3l1.2 1.4h6.8a1 1 0 0 1 1 1v7.6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"],
+    lock: ["M3.5 7.5h9a1 1 0 0 1 1 1v4.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V8.5a1 1 0 0 1 1-1z", "M5.2 7.5V5.3a2.8 2.8 0 0 1 5.6 0v2.2"],
+    file: ["M4.5 1.8h4.7l3.3 3.3v8.1a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z", "M9.2 1.8v3.3h3.3"],
+  };
+
+  function svgIcon(name, cls = "folder-svg-icon") {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "12");
+    svg.setAttribute("height", "12");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.5");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    if (cls) svg.setAttribute("class", cls);
+    for (const d of ICON_PATHS[name] || []) {
+      const p = document.createElementNS(SVG_NS, "path");
+      p.setAttribute("d", d);
+      svg.append(p);
+    }
+    return svg;
+  }
+  // i18n-technical-end
+
+  function dismissPopover() {
+    if (!closePopoverFn) return;
+    const fn = closePopoverFn;
+    closePopoverFn = null;
+    fn();
+  }
+
+  function getAttachments(projectId) {
+    return [...(convAttachments.get(projectId) || [])];
+  }
+
+  function getAttachment(projectId, rootId) {
+    if (!projectId || !rootId || rootId === "conversation") return null;
+    return (convAttachments.get(projectId) || []).find((a) => a.folder_id === rootId) || null;
+  }
+
+  function buildPathNode(raw) {
+    const str = String(raw || "");
+    const code = el("code", undefined, "folder-path");
+    SimjectureI18n.attribute(code, "title", () => str);
+    const idx = str.lastIndexOf("/");
+    if (idx > 1 && idx < str.length - 1) {
+      code.append(
+        el("span", str.slice(0, idx), "folder-path-head"),
+        el("span", str.slice(idx), "folder-path-tail"),
+      );
+    } else {
+      code.append(el("span", str, "folder-path-head"));
+    }
+    return code;
+  }
+
+  function mountMenu(menu, anchor) {
+    document.body.append(menu);
+    const rect = anchor.getBoundingClientRect();
+    const w = menu.offsetWidth || 176;
+    const h = menu.offsetHeight || 88;
+    const left = Math.max(8, Math.min(rect.right - w, window.innerWidth - w - 8));
+    const top = rect.bottom + 4 + h <= window.innerHeight
+      ? rect.bottom + 4
+      : Math.max(8, rect.top - h - 4);
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    const onDoc = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) dismissPopover(); };
+    const onKey = (e) => { if (e.key === "Escape") dismissPopover(); };
+    closePopoverFn = () => {
+      menu.remove();
+      document.removeEventListener("click", onDoc, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+    setTimeout(() => {
+      document.addEventListener("click", onDoc, true);
+      document.addEventListener("keydown", onKey, true);
+    }, 0);
+  }
+
+  async function loadCollectionFolders(collectionId) {
+    if (!collectionId) return null;
+    try {
+      const data = await api(`folders?collection_id=${encodeURIComponent(collectionId)}`);
+      collectionErrors.delete(collectionId);
+      collectionData.set(collectionId, {
+        folders: Array.isArray(data.folders) ? data.folders : [],
+      });
+      if (activeCollectionId === collectionId) renderCollectionFolders(collectionId);
+      return collectionData.get(collectionId);
+    } catch (err) {
+      collectionErrors.set(collectionId, folderErrorMessage(err));
+      if (activeCollectionId === collectionId) renderCollectionFolders(collectionId);
+      return null;
+    }
+  }
+
+  function openFolderMenu(anchor, collectionId, folder) {
+    const existing = document.querySelector(".conversation-context-menu")?.dataset?.folderMenu === folder.id;
+    dismissPopover();
+    if (existing || state.readonly) return;
+    const menu = el("div", undefined, "conversation-context-menu");
+    menu.dataset.folderMenu = folder.id;
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", folder.label);
+    const renameItem = el("button", msg("workspace.folders.renameMenu"));
+    renameItem.type = "button";
+    renameItem.setAttribute("role", "menuitem");
+    renameItem.onclick = () => { dismissPopover(); openRenameFolderDialog(collectionId, folder); };
+    const removeItem = el("button", msg("workspace.folders.removeMenu"), "conversation-menu-delete");
+    removeItem.type = "button";
+    removeItem.setAttribute("role", "menuitem");
+    removeItem.onclick = async () => {
+      dismissPopover();
+      const ok = await window.WorkspaceProjects.confirmAction({
+        title: t("workspace.folders.removeMenu"),
+        message: t("workspace.folders.confirmRemove", { label: folder.label }),
+        confirmLabel: t("workspace.folders.removeMenu"),
+        danger: true,
+        opener: anchor,
+      });
+      if (!ok) return;
+      try {
+        await api("folders/remove", { collection_id: collectionId, folder_id: folder.id });
+        toast(msg("workspace.folders.removed", { label: folder.label }));
+        await loadCollectionFolders(collectionId);
+        if (state.project?.collection === collectionId) {
+          renderConversation(state.project, { forceFetch: true });
+          await refreshProject(state.project.id);
+        }
+      } catch (err) {
+        toast(folderErrorMessage(err), true);
+      }
+    };
+    menu.append(renameItem, removeItem);
+    mountMenu(menu, anchor);
+  }
+
+  function renderCollectionFolders(collectionId) {
+    const list = $("collection-folders-list");
+    const addBtn = $("collection-add-folder");
+    if (!list) return;
+    if (addBtn) {
+      addBtn.disabled = state.readonly;
+      addBtn.onclick = () => openAddFolderDialog(collectionId);
+    }
+    const rec = collectionData.get(collectionId) || { folders: [] };
+    const loadErr = collectionErrors.get(collectionId);
+    list.replaceChildren();
+    if (loadErr) {
+      const errNode = el("p", loadErr, "error-text");
+      errNode.setAttribute("role", "alert");
+      list.append(errNode);
+      if (!rec.folders.length) return;
+    }
+    if (!rec.folders.length) {
+      list.append(el("p", msg("workspace.folders.empty"), "folder-empty"));
+      return;
+    }
+    for (const folder of rec.folders) {
+      const row = el("div", undefined, "folder-row");
+      row.dataset.folderId = folder.id;
+      row.tabIndex = 0;
+      const info = el("div", undefined, "folder-row-info");
+      const titleRow = el("div", undefined, "folder-row-title");
+      titleRow.append(el("span", folder.label, "folder-row-name"));
+      if (folder.is_git) titleRow.append(el("span", msg("workspace.folders.gitBadge"), "folder-badge"));
+      if (folder.mode === "ro") titleRow.append(el("span", msg("workspace.folders.modeRo"), "folder-badge"));
+      if (folder.exists === false) titleRow.append(el("span", msg("workspace.folders.missingBadge"), "folder-badge is-missing"));
+      info.append(titleRow, buildPathNode(folder.path));
+
+      const menuBtn = el("button", "⋯", "folder-row-menu-btn");
+      menuBtn.type = "button";
+      menuBtn.disabled = state.readonly;
+      SimjectureI18n.attribute(menuBtn, "aria-label", () => t("workspace.files.moreActions"));
+      SimjectureI18n.attribute(menuBtn, "title", () => t("workspace.files.moreActions"));
+      menuBtn.onclick = (e) => { e.stopPropagation(); openFolderMenu(menuBtn, collectionId, folder); };
+      row.onclick = () => { if (!state.readonly) openFolderMenu(menuBtn, collectionId, folder); };
+      row.onkeydown = (e) => {
+        if ((e.key === "Enter" || e.key === " ") && !state.readonly) {
+          e.preventDefault();
+          openFolderMenu(menuBtn, collectionId, folder);
+        }
+      };
+      row.append(svgIcon("folder", "folder-row-icon"), info, menuBtn);
+      list.append(row);
+    }
+  }
+
+  function createFolderDialog(titleKey) {
+    const dialog = el("dialog", undefined, "organization-dialog folder-dialog");
+    const heading = el("div", undefined, "dialog-heading");
+    heading.append(el("h2", msg(titleKey)));
+    const dismiss = el("button", "×");
+    dismiss.type = "button";
+    SimjectureI18n.attribute(dismiss, "aria-label", () => t("ui.close"));
+    dismiss.onclick = () => dialog.close();
+    heading.append(dismiss);
+    const form = el("form");
+    const errEl = el("p", "", "form-error error-text");
+    errEl.setAttribute("role", "alert");
+    errEl.hidden = true;
+    dialog.append(heading, form);
+    dialog.addEventListener("close", () => dialog.remove());
+    return { dialog, form, errEl };
+  }
+
+  function openAddFolderDialog(collectionId) {
+    if (state.readonly || document.querySelector(".folder-dialog")) return;
+    const { dialog, form, errEl } = createFolderDialog("workspace.folders.addTitle");
+    const pathL = el("label", msg("workspace.folders.pathField"));
+    const pathInput = el("input", undefined, "folder-path-input");
+    pathInput.id = "folder-add-path";
+    pathInput.required = true;
+    pathL.htmlFor = pathInput.id;
+    SimjectureI18n.attribute(pathInput, "placeholder", () => t("workspace.folders.pathPlaceholder"));
+    const hint = el("p", msg("workspace.folders.pathHint"), "field-help");
+    const actions = el("div", undefined, "form-actions");
+    const cancel = el("button", msg("ui.cancel"), "secondary");
+    cancel.type = "button";
+    cancel.onclick = () => dialog.close();
+    const save = el("button", msg("workspace.folders.addTitle"), "primary");
+    save.type = "submit";
+    actions.append(cancel, save);
+    form.append(pathL, pathInput, hint, errEl, actions);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      errEl.hidden = true;
+      save.disabled = true;
+      try {
+        const rawPath = pathInput.value.trim();
+        const res = await api("folders", { collection_id: collectionId, path: rawPath });
+        dialog.close();
+        toast(msg("workspace.folders.added", { label: res.label || rawPath.split("/").filter(Boolean).pop() || rawPath }));
+        await loadCollectionFolders(collectionId);
+        if (state.project?.collection === collectionId) {
+          renderConversation(state.project, { forceFetch: true });
+          await refreshProject(state.project.id);
+        }
+      } catch (err) {
+        SimjectureI18n.content(errEl, folderErrorMessage(err));
+        errEl.hidden = false;
+        save.disabled = false;
+      }
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+    pathInput.focus();
+  }
+
+  function openRenameFolderDialog(collectionId, folder) {
+    if (state.readonly || document.querySelector(".folder-dialog")) return;
+    const { dialog, form, errEl } = createFolderDialog("workspace.folders.renameTitle");
+    const lblL = el("label", msg("workspace.folders.labelField"));
+    const input = el("input");
+    input.id = "folder-rename-label";
+    input.required = true;
+    input.maxLength = 64;
+    input.value = folder.label || "";
+    lblL.htmlFor = input.id;
+    const actions = el("div", undefined, "form-actions");
+    const cancel = el("button", msg("ui.cancel"), "secondary");
+    cancel.type = "button";
+    cancel.onclick = () => dialog.close();
+    const save = el("button", msg("ui.save"), "primary");
+    save.type = "submit";
+    actions.append(cancel, save);
+    form.append(lblL, input, errEl, actions);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      errEl.hidden = true;
+      save.disabled = true;
+      try {
+        const nextLabel = input.value.trim();
+        await api("folders/update", {
+          collection_id: collectionId,
+          folder_id: folder.id,
+          label: nextLabel,
+        });
+        dialog.close();
+        toast(msg("workspace.folders.renamed", { label: nextLabel }));
+        await loadCollectionFolders(collectionId);
+        if (state.project?.collection === collectionId) renderConversation(state.project, { forceFetch: true });
+      } catch (err) {
+        SimjectureI18n.content(errEl, folderErrorMessage(err));
+        errEl.hidden = false;
+        save.disabled = false;
+      }
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+    input.focus();
+    input.select();
+  }
+
+  function toAttachmentPayload(list, hasCollection) {
+    return (list || []).map((a) => {
+      const entry = { mode: a.mode || "rw", primary: Boolean(a.primary) };
+      if (a.folder_id) entry.folder_id = a.folder_id;
+      if ((a.adhoc || !hasCollection || !a.folder_id) && a.path) {
+        entry.path = a.path;
+        if (a.label) entry.label = a.label;
+      }
+      return entry;
+    });
+  }
+
+  async function fetchConversationFolders(projectId, { force = false } = {}) {
+    if (!projectId) return;
+    const meta = convMeta.get(projectId) || { fetched: false, loading: false, sig: "" };
+    if (!force && (meta.fetched || meta.loading)) return;
+    meta.loading = true;
+    convMeta.set(projectId, meta);
+    try {
+      const res = await api(`conversation-folders?project_id=${encodeURIComponent(projectId)}`);
+      convAttachments.set(projectId, Array.isArray(res.attachments) ? res.attachments : []);
+      meta.fetched = true;
+      meta.sig = "";
+      if (state.project?.id === projectId) {
+        renderConversationChips(state.project);
+        window.WorkspaceFiles?.render?.(state.project);
+        window.WorkspaceFiles?.refreshPluginUI?.();
+      }
+    } catch {
+      // Optional when backend lacks linked-folder state or offline.
+    } finally {
+      meta.loading = false;
+    }
+  }
+
+  async function saveConversationAttachments(project, nextList) {
+    const payload = toAttachmentPayload(nextList, Boolean(project?.collection));
+    const res = await api("conversation-folders", {
+      project_id: project.id,
+      attachments: payload,
+    });
+    convAttachments.set(project.id, Array.isArray(res.attachments) ? res.attachments : []);
+    for (const [pid, m] of convMeta.entries()) {
+      if (pid !== project.id) m.fetched = false;
+    }
+    const meta = convMeta.get(project.id) || { fetched: true, loading: false, sig: "" };
+    meta.fetched = true;
+    meta.sig = "";
+    convMeta.set(project.id, meta);
+    renderConversationChips(project);
+    await refreshProject(project.id);
+    window.WorkspaceFiles?.refreshPluginUI?.();
+  }
+
+  function renderConversationChips(project) {
+    const host = $("conversation-folders");
+    if (!host || !project) return;
+    const attachments = getAttachments(project.id);
+    const sig = JSON.stringify([
+      project.id,
+      project.collection || "",
+      state.readonly,
+      attachments.map((a) => [a.folder_id, a.label, a.mode, a.exists]),
+    ]);
+    const meta = convMeta.get(project.id) || { fetched: false, loading: false, sig: "" };
+    if (meta.sig === sig && (host.childElementCount > 0 || (project.collection && !attachments.length))) return;
+    meta.sig = sig;
+    convMeta.set(project.id, meta);
+    host.replaceChildren();
+    for (const att of attachments) {
+      const chip = el("button", undefined, "folder-chip");
+      chip.type = "button";
+      chip.dataset.folderChip = att.folder_id;
+      chip.classList.toggle("is-missing", att.exists === false);
+      chip.append(svgIcon("folder"), el("span", att.label, "folder-chip-label"));
+      if (att.mode === "ro") chip.append(svgIcon("lock"));
+      SimjectureI18n.attribute(chip, "title", () => `${att.path} · ${t("workspace.folders.jumpToFolder", { label: att.label })}`);
+      chip.onclick = () => window.WorkspaceFiles?.focusRoot?.(att.folder_id);
+      host.append(chip);
+    }
+    if (!project.collection && !state.readonly) {
+      const attachBtn = el("button", attachments.length ? "＋" : msg("workspace.folders.quietAttach"), "folder-attach-btn");
+      attachBtn.type = "button";
+      SimjectureI18n.attribute(attachBtn, "title", () => t("workspace.folders.attachAction"));
+      SimjectureI18n.attribute(attachBtn, "aria-label", () => t("workspace.folders.attachAction"));
+      attachBtn.onclick = () => openAdhocAttachDialog(project);
+      host.append(attachBtn);
+    }
+  }
+
+  function renderConversation(project, { forceFetch = false } = {}) {
+    if (!project) return;
+    const switched = project.id !== lastConvId;
+    lastConvId = project.id;
+    if (Array.isArray(project.attachments)) {
+      convAttachments.set(project.id, project.attachments);
+    }
+    renderConversationChips(project);
+    fetchConversationFolders(project.id, { force: forceFetch || switched });
+  }
+
+  function openAdhocAttachDialog(project) {
+    if (state.readonly || document.querySelector(".folder-dialog")) return;
+    const { dialog, form, errEl } = createFolderDialog("workspace.folders.attachTitle");
+    const pathL = el("label", msg("workspace.folders.pathField"));
+    const pathInput = el("input", undefined, "folder-path-input");
+    pathInput.id = "folder-adhoc-path";
+    pathInput.required = true;
+    pathL.htmlFor = pathInput.id;
+    SimjectureI18n.attribute(pathInput, "placeholder", () => t("workspace.folders.pathPlaceholder"));
+    const hint = el("p", msg("workspace.folders.pathHint"), "field-help");
+    const actions = el("div", undefined, "form-actions");
+    const cancel = el("button", msg("ui.cancel"), "secondary");
+    cancel.type = "button";
+    cancel.onclick = () => dialog.close();
+    const save = el("button", msg("workspace.folders.attachSubmit"), "primary");
+    save.type = "submit";
+    actions.append(cancel, save);
+    form.append(pathL, pathInput, hint, errEl, actions);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      errEl.hidden = true;
+      save.disabled = true;
+      try {
+        const cur = getAttachments(project.id);
+        cur.push({ path: pathInput.value.trim() });
+        await saveConversationAttachments(project, cur);
+        dialog.close();
+      } catch (err) {
+        SimjectureI18n.content(errEl, folderErrorMessage(err));
+        errEl.hidden = false;
+        save.disabled = false;
+      }
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+    pathInput.focus();
+  }
+
+  function selectCollection(collectionId) {
+    activeCollectionId = collectionId || null;
+    if (!activeCollectionId) return;
+    collectionErrors.delete(activeCollectionId);
+    renderCollectionFolders(activeCollectionId);
+    loadCollectionFolders(activeCollectionId);
+  }
+
+  return {
+    selectCollection,
+    renderConversation,
+    getAttachments,
+    getAttachment,
+    icon: svgIcon,
+    refresh: (projectId) => fetchConversationFolders(projectId, { force: true }),
+  };
 })();

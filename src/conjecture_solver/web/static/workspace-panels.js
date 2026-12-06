@@ -2,7 +2,7 @@
 window.WorkspacePanels = (() => {
   const $ = (id) => document.getElementById(id);
   const collapsed = { left: false, right: false };
-  const sizes = { left: 224, right: 320 };
+  const sizes = { left: 224, right: 380 };
   const mobileNavigation = matchMedia("(max-width: 600px)");
   const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
   const store = (key, value) => {
@@ -61,8 +61,24 @@ window.WorkspacePanels = (() => {
     }
     requestAnimationFrame(positionTab);
   }
-  let wideMode = false;
-  let savedNormalRight = 320;
+  let widthMode = "normal"; // normal | wide | focus
+  let savedNormalRight = 380;
+  function syncWideButton() {
+    document.documentElement.dataset.inspectorWidth = widthMode;
+    const btn = $("inspector-wide-toggle");
+    if (!btn) return;
+    btn.setAttribute("aria-pressed", String(widthMode !== "normal"));
+    btn.dataset.widthMode = widthMode;
+    btn.textContent = widthMode === "focus" ? "⇥" : widthMode === "wide" ? "⤢" : "⇔";
+    const key =
+      widthMode === "focus"
+        ? "workspace.panels.widthFocus"
+        : widthMode === "wide"
+          ? "workspace.panels.widthWide"
+          : "workspace.files.toggleWide";
+    SimjectureI18n.attribute(btn, "title", () => SimjectureI18n.t(key));
+    SimjectureI18n.attribute(btn, "aria-label", () => SimjectureI18n.t(key));
+  }
   function resize() {
     const split = $("research-layout");
     if (
@@ -72,27 +88,40 @@ window.WorkspacePanels = (() => {
     )
       return;
     const total = split.getBoundingClientRect().width;
+    const target =
+      widthMode === "focus"
+        ? Math.max(sizes.right, total * 0.72)
+        : widthMode === "wide"
+          ? Math.max(sizes.right, total * 0.6)
+          : sizes.right;
     if (!collapsed.right)
       split.positionInPixels = clamp(
-        wideMode ? Math.max(sizes.right, total * 0.56) : sizes.right,
+        target,
         220,
-        total * 0.72,
+        Math.min(Math.max(220, total - 330), total * 0.74),
       );
+    syncWideButton();
     requestAnimationFrame(positionTab);
   }
-  function toggleWide() {
+  function setWideMode(next) {
     const split = $("research-layout");
-    if (!split || split.orientation === "vertical") return false;
-    set("right", false);
-    if (!wideMode) {
-      savedNormalRight = sizes.right;
-      wideMode = true;
-    } else {
-      wideMode = false;
-      sizes.right = savedNormalRight;
-    }
+    if (!split || split.orientation === "vertical") return widthMode;
+    const valid = next === "wide" || next === "focus" ? next : "normal";
+    if (valid !== "normal") set("right", false);
+    if (widthMode === "normal" && valid !== "normal") savedNormalRight = sizes.right;
+    widthMode = valid;
+    if (valid === "normal") sizes.right = savedNormalRight;
     resize();
-    return wideMode;
+    return widthMode;
+  }
+  function toggleWide() {
+    const next =
+      widthMode === "normal" ? "wide" : widthMode === "wide" ? "focus" : "normal";
+    const result = setWideMode(next);
+    return result === "normal" ? false : result;
+  }
+  function getWideMode() {
+    return widthMode;
   }
   function set(side, value) {
     const changed = collapsed[side] !== value;
@@ -220,5 +249,5 @@ window.WorkspacePanels = (() => {
     window.addEventListener("resize", positionTab);
     apply();
   });
-  return { set, resize, toggleWide };
+  return { set, resize, toggleWide, cycleWide: toggleWide, setWideMode, getWideMode };
 })();

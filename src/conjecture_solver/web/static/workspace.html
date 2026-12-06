@@ -26,6 +26,8 @@
     <link rel="stylesheet" href="/assets/workspace-steering.css" />
     <link rel="stylesheet" href="/assets/workspace-swarm.css" />
     <link rel="stylesheet" href="/assets/workspace-refresh.css" />
+    <link rel="stylesheet" href="/assets/workspace-writing.css" />
+    <link rel="stylesheet" href="/assets/workspace-refs.css" />
     <link rel="stylesheet" href="/assets/interface.css" />
     <script type="module" src="/assets/workspace-components.js"></script>
     <script src="/assets/vendor/marked-18.0.10.umd.js" defer></script>
@@ -46,6 +48,9 @@
     <script src="/assets/study-budget.js" defer></script>
     <script src="/assets/workspace-composer.js" defer></script>
     <script src="/assets/workspace-tour.js" defer></script>
+    <script src="/assets/workspace-plugins.js" defer></script>
+    <script src="/assets/workspace-writing.js" defer></script>
+    <script src="/assets/workspace-refs.js" defer></script>
     <script src="/assets/workspace.js" defer></script>
   </head>
   <body class="has-account-rail">
@@ -230,6 +235,7 @@
           <div class="collection-heading"><div><p class="eyebrow" data-i18n="ui.project">PROJECT</p><h1 id="collection-title"></h1><p id="collection-description" class="lead"></p></div><button id="edit-collection" class="quiet" type="button" data-i18n="ui.project-settings">Project settings</button></div>
           <button id="collection-new-chat" class="primary" type="button" data-i18n="ui.new-conversation-2">＋ New conversation</button>
           <div id="collection-conversations" class="collection-conversations"></div>
+          <section id="collection-folders-section" class="collection-folders"><div class="section-line"><h2 data-i18n="workspace.folders.heading">Folders</h2><button id="collection-add-folder" class="secondary" type="button" data-i18n="workspace.folders.addButton">＋ Add folder</button></div><p class="field-help" data-i18n="workspace.folders.help">Local folders shared across this project. Removing a link keeps files on disk.</p><div id="collection-folders-list" class="collection-folders-list"></div></section>
           <section class="collection-context"><div class="section-line"><h2 data-i18n="ui.shared-context">Shared context</h2><label class="secondary" for="collection-upload" data-i18n="ui.add-files">Add files</label><input id="collection-upload" type="file" multiple hidden /></div><p class="field-help" data-i18n="workspace.sharedContextHelp">Shared across all conversations in this project.</p><div id="collection-files"></div><p id="collection-instructions"></p></section>
         </section>
         <div id="readonly" class="banner" hidden data-i18n="workspace.readonlyHelp">
@@ -541,9 +547,13 @@
         </section>
         <section id="view-project" class="view project-view" hidden>
           <div class="project-heading">
-            <div>
+            <div class="project-heading-main">
               <h1 id="project-title"></h1>
-              <label id="conversation-collection-label" class="conversation-collection" hidden><span data-i18n="ui.project-2">Project</span> <select id="conversation-collection" aria-label="Conversation project" data-i18n-aria-label="ui.conversation-project"></select></label>
+              <div class="project-heading-meta">
+                <label id="conversation-collection-label" class="conversation-collection" hidden><span data-i18n="ui.project-2">Project</span> <select id="conversation-collection" aria-label="Conversation project" data-i18n-aria-label="ui.conversation-project"></select></label>
+                <div id="conversation-folders" class="conversation-folders"></div>
+                <div id="conversation-lineage" class="conversation-lineage" hidden></div>
+              </div>
             </div>
             <div class="project-heading-controls">
               <div class="mode-switch" role="group" aria-label="Research mode" data-i18n-aria-label="ui.research-mode">
@@ -575,6 +585,7 @@
               <div id="interactive-panel">
                 <div id="messages" class="messages" aria-live="polite"></div>
                 <div id="conversation-knowledge" class="knowledge-composer-context" hidden><button id="conversation-knowledge-picker" class="knowledge-context-button" type="button" data-i18n="ui.knowledge-sources">▤ Knowledge sources</button><div id="conversation-knowledge-refs" class="knowledge-reference-chips"></div></div>
+                <div id="conversation-refs-bar" class="refs-composer-bar" hidden><div id="conversation-refs-chips" class="refs-composer-chips"></div></div>
                 <div id="steering-panel" class="steering-panel" hidden>
                   <div id="steering-queue" class="steering-queue" hidden></div>
                 </div>
@@ -605,6 +616,7 @@
                   <label class="attach-button composer-attach" for="file-input" title="Add project files" data-i18n-title="ui.add-project-files"><span aria-hidden="true">＋</span><span class="sr-only" data-i18n="ui.attach-files">Attach files</span></label>
                   <input id="file-input" type="file" multiple hidden />
                   <div class="composer-bottom">
+                    <button id="composer-ref-trigger" class="refs-trigger-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Reference conversation, artifact, or version (@)" aria-label="Reference conversation, artifact, or version (@)" data-i18n-title="workspace.refs.triggerHint" data-i18n-aria-label="workspace.refs.triggerHint">@</button>
                     <button id="conversation-agent-picker" class="agent-picker-button" type="button" aria-label="Choose agent and model" aria-haspopup="dialog" aria-expanded="false" disabled data-i18n-aria-label="ui.choose-agent-and-model"><span class="agent-picker-summary" data-i18n="ui.loading-agent">Loading agent…</span><span class="agent-swarm-badge" hidden aria-hidden="true">⟁</span><span aria-hidden="true">⌄</span></button>
                     <div class="agent-controls" aria-label="Conversation agent" data-i18n-aria-label="ui.conversation-agent">
                       <div>
@@ -875,24 +887,25 @@
               </div>
             </div>
             <aside class="project-context" slot="end" id="research-inspector">
-              <div class="inspector-heading">
-                <strong data-i18n="ui.workspace">Workspace</strong>
-                <div class="inspector-heading-actions">
-                  <button id="inspector-edited-pill" class="inspector-edited-pill" type="button" hidden></button>
-                  <button
-                    id="inspector-wide-toggle"
-                    class="inspector-wide-toggle"
-                    type="button"
-                    aria-pressed="false"
-                    title="Expand workspace pane"
-                    aria-label="Expand workspace pane"
-                    data-i18n-title="workspace.files.toggleWide"
-                    data-i18n-aria-label="workspace.files.toggleWide"
-                  >⇔</button>
-                </div>
+              <div class="inspector-heading-actions">
+                <button id="inspector-edited-pill" class="inspector-edited-pill" type="button" hidden></button>
+                <button
+                  id="inspector-wide-toggle"
+                  class="inspector-wide-toggle"
+                  type="button"
+                  aria-pressed="false"
+                  title="Expand workspace pane"
+                  aria-label="Expand workspace pane"
+                  data-i18n-title="workspace.files.toggleWide"
+                  data-i18n-aria-label="workspace.files.toggleWide"
+                >⇔</button>
               </div>
               <wa-tab-group id="inspector-tabs" active="files" without-scroll-controls>
                 <wa-tab panel="files" data-i18n="ui.files">Files</wa-tab>
+                <wa-tab id="side-chat-tab" panel="side-chat" hidden disabled
+                  ><span data-i18n="workspace.btw.tab">Side chat</span>
+                  <span id="side-chat-count" class="count-badge" data-count="0">0</span></wa-tab
+                >
                 <wa-tab panel="swarm"
                   ><span data-i18n="workspace.swarm.tab">Swarm</span>
                   <span id="swarm-count" class="count-badge" data-count="0">0</span></wa-tab
@@ -933,6 +946,9 @@
                     </details>
                     <section id="file-viewer-pane" class="file-viewer-pane" hidden aria-label="File viewer" data-i18n-aria-label="workspace.files.viewerLabel"></section>
                   </div>
+                </wa-tab-panel>
+                <wa-tab-panel name="side-chat" id="side-chat-panel">
+                  <div id="side-chat-host" class="btw-panel"></div>
                 </wa-tab-panel>
                 <wa-tab-panel name="swarm">
                   <div class="swarm-toolbar">

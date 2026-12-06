@@ -78,10 +78,14 @@ async function api(path, payload) {
     response = await fetch("/api/workspace/bootstrap");
   }
   const data = await response.json();
-  if (!response.ok)
-    throw Error(
+  if (!response.ok) {
+    const err = Error(
       data.error || data.message || (typeof data.detail === "string" ? data.detail : "") || SimjectureI18n.t("ui.request-failed", {p0: response.status}),
     );
+    err.status = response.status;
+    err.data = data;
+    throw err;
+  }
   if (hosted && data.hosting) {state.hosting=data.hosting;renderHosting();}
   return data;
 }
@@ -485,7 +489,8 @@ function renderProjects() {
   if (!state.projects.length)
     $("project-list").append(window.SimjectureI18n.text(el("p", undefined, "muted"), "workspace.projectEmpty"));
   for (const project of state.projects) {
-    const button = el("button", project.name, "project-link");
+    const button = el("button", undefined, "project-link");
+    SimjectureI18n.content(button, project.name);
     SimjectureI18n.attribute(button, "title", () => project.name);
     button.classList.toggle("selected", project.id === state.project?.id);
     if (project.id === state.project?.id) button.setAttribute("aria-current", "page");
@@ -634,8 +639,11 @@ function renderProject(force = false) {
     }
   }
   monitor.render(p);
+  window.WorkspaceFolders?.renderConversation?.(p);
+  window.WorkspaceRefs?.render?.(p);
   window.WorkspaceSteering?.render(p);
   window.WorkspaceSwarm?.render(p);
+  window.WorkspaceWriting?.onProjectRender?.(p);
   const revision = JSON.stringify([
     p.messages,
     p.files,
@@ -705,6 +713,7 @@ function renderProject(force = false) {
       }
       article.append(content);
       globalThis.WorkspaceKnowledge?.renderCitations(article, message.knowledge_citations);
+      window.WorkspaceRefs?.renderMessageRefs?.(article, message.conversation_refs, p);
       window.WorkspaceSteering?.renderTimelineMarkers(article, message.events);
       const tools = (message.events || []).filter(
         (e) => e.type === "tool" || e.type === "observation",
@@ -882,16 +891,21 @@ function renderProject(force = false) {
 async function send() {
   const input = $("chat-input");
   const draft = input.value;
-  const message = draft.trim();
   const project = state.project?.id;
-  if (!message || !project) return;
+  if (!project) return;
   const references = [...(globalThis.WorkspaceKnowledge?.references(project) || [])];
+  const convRefs = [...(globalThis.WorkspaceRefs?.references(project) || [])];
+  const hasBtwRef = convRefs.some((r) => r.kind === "btw");
+  const message = draft.trim() || (hasBtwRef ? SimjectureI18n.t("workspace.btw.emptySendFallback") : "");
+  if (!message) return;
   // Navigation and new typing may happen while either request is pending.
   await saveConversationAgent("conversation", {onlyIfChanged: true});
   const payload = { project, message };
   if (references.length) payload.knowledge_refs = references;
+  if (convRefs.length) payload.conversation_refs = convRefs;
   await api("message", payload);
   if (references.length) globalThis.WorkspaceKnowledge?.clear(project, references);
+  if (convRefs.length) globalThis.WorkspaceRefs?.clear(project, convRefs);
   if (state.project?.id === project && input.value === draft) {
     input.value = "";
     globalThis.WorkspaceComposer?.update("chat-input");
@@ -1220,6 +1234,7 @@ async function refreshBenchmarks() {
 
 const toolLabels = {
   "lean": ["Lean", SimjectureI18n.message("ui.formal-theorem-checking"), "LN", "Analysis & data"],
+  "writing": [SimjectureI18n.message("workspace.writing.pluginCardTitle"), SimjectureI18n.message("workspace.plugins.heading"), "✎", "Workflow assistance"],
   "conjecture-1": ["Conjecture 1", SimjectureI18n.message("ui.scientific-attention"), "C1", "Workflow assistance"],
   "elmer": ["Elmer", SimjectureI18n.message("ui.finite-element-simulation"), "FE", "CAD & simulation"],
   "freecad": ["FreeCAD", SimjectureI18n.message("ui.parametric-cad"), "CAD", "CAD & simulation"],
@@ -1309,11 +1324,20 @@ function toolSection(tool) {
   return tool.installed ? "installed" : "available";
 }
 function toolDescription(tool) {
+  if (tool.kind === "plugin" && tool.plugin_id === "writing") return SimjectureI18n.message("workspace.writing.pluginCardDesc");
   return SimjectureI18n.live(() => SimjectureI18n.known(`ui.tool-description.${tool.id}`, tool.description));
 }
 function toolPresentation(tool) {
   const [name,category,glyph] = toolLabels[tool.id] || [tool.name,SimjectureI18n.message("ui.connected-tool"),"RS"];
   const base = {name, category, glyph};
+  if(tool.kind === "plugin"){
+    const enabled = Boolean(tool.enabled);
+    const tc = tool.toolchain || {};
+    const note = tc.can_compile && tc.preferred_engine
+      ? SimjectureI18n.message("workspace.writing.toolchainReady", { engine: tc.preferred_engine })
+      : SimjectureI18n.message("workspace.writing.toolchainMissing");
+    return {...base, status: SimjectureI18n.message(enabled ? "workspace.writing.pluginEnabled" : "workspace.writing.pluginDisabled"), kind: enabled ? "installed" : "not-installed", note};
+  }
   if(tool.kind === "attention")return {...base,status:tool.installed ? SimjectureI18n.message("ui.client-installed") : SimjectureI18n.message("ui.optional"),kind:tool.installed ? "installed" : "available",note:SimjectureI18n.message("ui.model-service-connected-per-study-disabled-by-default")};
   if(tool.included)return {...base,status:SimjectureI18n.message("ui.included"),kind:"installed",note:SimjectureI18n.message("ui.included-with-simjecture")};
   if(hosted)return {...base,status:SimjectureI18n.message("ui.available"),kind:"installed",note:SimjectureI18n.message("ui.provided-by-your-administrator")};
@@ -1335,6 +1359,7 @@ function toolPresentation(tool) {
     note:["agent","source"].includes(tool.action) ? SimjectureI18n.message("ui.guided-setup-with-your-agent") : SimjectureI18n.message("ui.one-click-install-when-you-need-it")};
 }
 function toolActionLabel(tool) {
+  if(tool.kind === "plugin")return SimjectureI18n.t(tool.enabled ? "workspace.writing.pluginDisable" : "workspace.writing.pluginEnable");
   if(tool.kind === "attention")return SimjectureI18n.t("ui.setup-guide");
   if(toolRunning(tool))return (tool.operation?.action === "check" ? SimjectureI18n.t("ui.checking") : SimjectureI18n.t("ui.installing"));
   if(toolNeedsDiagnosis(tool))return SimjectureI18n.t("ui.diagnose-with-agent");
@@ -1484,6 +1509,18 @@ function updateToolConsole(details, tool) {
   if (following) pre.scrollTop = pre.scrollHeight;
 }
 async function runToolAction(tool, button) {
+  if(tool.kind === "plugin" && tool.plugin_id === "writing"){
+    if(hosted || state.readonly)return;
+    await action(button,async()=>{
+      const res = await api("writing/plugin", {enabled: !tool.enabled});
+      window.WorkspacePlugins?.setEnabled("writing", Boolean(res.enabled));
+      await refreshTools();
+      toast(SimjectureI18n.message("workspace.writing.pluginStateSaved", {
+        state: SimjectureI18n.t(res.enabled ? "workspace.writing.pluginEnabled" : "workspace.writing.pluginDisabled"),
+      }));
+    });
+    return;
+  }
   if(tool.kind === "attention"){
     window.open(tool.documentation_url,"_blank","noopener,noreferrer");return;
   }
@@ -1646,6 +1683,14 @@ function researchToolCard(tool) {
   card.append(top,description);
   if(toolRunning(tool))card.append(toolRunView(tool));
   else card.append(el("div",p.note,`research-tool-note${p.kind === "attention" ? " attention" : ""}`));
+  if(tool.kind === "plugin" && !hosted){
+    const toggleBtn = el("button", SimjectureI18n.message(tool.enabled ? "workspace.writing.pluginDisable" : "workspace.writing.pluginEnable"), `${tool.enabled ? "secondary" : "primary"} plugin-toggle-btn`);
+    toggleBtn.type = "button";
+    toggleBtn.disabled = state.readonly;
+    toggleBtn.dataset.pluginToggle = tool.plugin_id || tool.id;
+    toggleBtn.onclick = (event) => { event.stopPropagation(); runToolAction(tool, toggleBtn); };
+    card.append(toggleBtn);
+  }
   card.dataset.category=toolCategory(tool);
   const details=el("button",SimjectureI18n.live(() => toolRunning(tool) ? SimjectureI18n.t("ui.view-progress") : (toolNeedsDiagnosis(tool) && !hosted ? SimjectureI18n.t("ui.diagnose-setup") : SimjectureI18n.t("ui.explore-tool"))),"tool-card-open");
   details.type="button";SimjectureI18n.attribute(details, "aria-label", () => SimjectureI18n.t("ui.view-details", {p0: p.name}));
@@ -1660,7 +1705,7 @@ function renderToolOptions(tool) {
   const previousChoice=actions.querySelector("select")?.value;
   const previousTool=actions.dataset.selectedTool;
   actions.replaceChildren();actions.dataset.revision=revision;actions.dataset.selectedTool=tool.id;
-  if(tool.included || tool.kind === "attention")return;
+  if(tool.included || tool.kind === "attention" || tool.kind === "plugin")return;
   if(!hosted && toolRunning(tool)){
     const stop=el("button",SimjectureI18n.live(() => tool.operation?.stopping ? SimjectureI18n.t("ui.stopping") : SimjectureI18n.t("ui.stop-setup")),"quiet danger-text");stop.type="button";
     stop.disabled=state.readonly || !!tool.operation?.stopping;
@@ -1785,7 +1830,7 @@ function renderToolsView() {
   for(const button of $("custom-tool-form").querySelectorAll("button[type='submit']"))button.disabled=state.readonly || hosted;
   if(state.selectedTool && $("tool-details-dialog").open){const selected=tools.find(t=>t.id===state.selectedTool);if(selected)renderToolDetails(selected);else closeToolDetails();}
   // Raw logs and timers update in place; cards are rebuilt only when their state changes.
-  const revision=JSON.stringify(tools.map(t=>({id:t.id,presentation:toolPresentation(t),section:toolSection(t),stages:toolRunning(t) ? toolStages(t) : null,category:toolCategory(t),description:t.description,installed:t.installed,variants:t.variants})));
+  const revision=JSON.stringify(tools.map(t=>({id:t.id,enabled:t.enabled,presentation:toolPresentation(t),section:toolSection(t),stages:toolRunning(t) ? toolStages(t) : null,category:toolCategory(t),description:t.description,installed:t.installed,variants:t.variants})));
   if(revision===state.toolsRevision){
     for(const region of document.querySelectorAll(".research-tool-card [data-tool-run]")){const tool=tools.find(t=>t.id===region.dataset.toolRun);if(tool)updateToolRun(region,tool);}
     return;
@@ -2450,6 +2495,7 @@ $("dismiss-study-explainer").onclick = () => {
 };
 $("chat-form").onsubmit = (e) => {
   e.preventDefault();
+  if (window.WorkspaceRefs?.tryHandleSlashCommand?.()) return;
   if (window.WorkspaceSteering?.isActive()) {
     window.WorkspaceSteering.submitFromKeyboard(false);
     return;
@@ -2468,6 +2514,9 @@ for (const [input, form] of [
       e.keyCode !== 229
     ) {
       e.preventDefault();
+      if (input === "chat-input" && window.WorkspaceRefs?.tryHandleSlashCommand?.()) {
+        return;
+      }
       if (input === "chat-input" && window.WorkspaceSteering?.isActive()) {
         window.WorkspaceSteering.submitFromKeyboard(e.ctrlKey || e.metaKey);
         return;
@@ -2624,6 +2673,8 @@ const workspaceExtensionContext = {
   action,
   workspaceURL,
   refreshProject,
+  openProject,
+  reloadProjects,
   openSimulation: (id) => monitor.open(id),
   setSwarmMode: async (mode) => {
     const select = $("conversation-swarm");
@@ -2634,9 +2685,12 @@ const workspaceExtensionContext = {
     $("chat-input")?.focus();
   },
 };
+window.WorkspacePlugins?.init(workspaceExtensionContext);
 window.WorkspaceFiles?.init(workspaceExtensionContext);
 window.WorkspaceSteering?.init(workspaceExtensionContext);
 window.WorkspaceSwarm?.init(workspaceExtensionContext);
+window.WorkspaceWriting?.init(workspaceExtensionContext);
+window.WorkspaceRefs?.init(workspaceExtensionContext);
 const settingSteeringSelect = $("setting-steering-mode");
 if (settingSteeringSelect) {
   settingSteeringSelect.onchange = () => {
