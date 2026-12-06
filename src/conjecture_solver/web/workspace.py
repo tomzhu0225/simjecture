@@ -1634,6 +1634,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
                     "hours": hours,
                     "capability_directory": info.get("capabilities") or "",
                     "allow_solver_development": info.get("allow_solver_development"),
+                    "swarm_enabled": info.get("swarm_enabled"),
+                    "max_swarm_workers": info.get("max_swarm_workers"),
                     **({"machine_ids": machine_ids} if machine_ids else {}),
                 },
                 brief={
@@ -1647,6 +1649,13 @@ class Workspace(MachineWorkspace, ProjectCollections):
                     "completion_policy": "answer",
                     "allow_solver_development": info.get("allow_solver_development")
                     if info.get("allow_solver_development") is not None else True,
+                    "swarm_enabled": info.get("swarm_enabled")
+                    if info.get("swarm_enabled") is not None else True,
+                    **(
+                        {"max_swarm_workers": info["max_swarm_workers"]}
+                        if info.get("max_swarm_workers") is not None
+                        else {}
+                    ),
                     "capability_directory": info.get("capabilities") or "",
                     **({"machine_ids": machine_ids} if machine_ids else {}),
                 },
@@ -1834,6 +1843,16 @@ class Workspace(MachineWorkspace, ProjectCollections):
         requested_development = payload.get("allow_solver_development")
         if requested_development is not None and type(requested_development) is not bool:
             raise ValueError("Solver development permission must be a boolean")
+        requested_swarm = payload.get("swarm_enabled")
+        if requested_swarm is not None and type(requested_swarm) is not bool:
+            raise ValueError("Swarm enabled setting must be a boolean")
+        requested_max_swarm = payload.get("max_swarm_workers")
+        if requested_max_swarm == "":
+            requested_max_swarm = None
+        if requested_max_swarm is not None and (
+            type(requested_max_swarm) is not int or requested_max_swarm < 1
+        ):
+            raise ValueError("Maximum swarm workers must be a positive integer")
         if requested_machines is not None:
             if (
                 not isinstance(requested_machines, list)
@@ -1863,6 +1882,32 @@ class Workspace(MachineWorkspace, ProjectCollections):
                 requested_development if requested_development is not None
                 else inherited_development if inherited_development is not None else True
             )
+            inherited_swarm = (project.get("brief") or {}).get(
+                "swarm_enabled",
+                (project.get("continuation_draft") or {}).get("swarm_enabled"),
+            )
+            brief["swarm_enabled"] = (
+                requested_swarm
+                if requested_swarm is not None
+                else inherited_swarm
+                if inherited_swarm is not None
+                else True
+            )
+            if "max_swarm_workers" in payload:
+                max_swarm_workers = requested_max_swarm
+            else:
+                max_swarm_workers = (project.get("brief") or {}).get(
+                    "max_swarm_workers",
+                    (project.get("continuation_draft") or {}).get("max_swarm_workers"),
+                )
+            if not brief["swarm_enabled"]:
+                if requested_max_swarm is not None:
+                    raise ValueError(
+                        "max_swarm_workers cannot be set when swarm_enabled is false"
+                    )
+                max_swarm_workers = None
+            if max_swarm_workers is not None:
+                brief["max_swarm_workers"] = max_swarm_workers
             if requested_machines is None and "machine_ids" in (project.get("brief") or {}):
                 brief["machine_ids"] = project["brief"]["machine_ids"]
             elif requested_machines is None and "machine_ids" in (
@@ -2515,6 +2560,19 @@ class Workspace(MachineWorkspace, ProjectCollections):
                         "project_context/knowledge/references.json. Read them as context; "
                         "retain their source versions and evidence limitations."
                     )
+                swarm_enabled = (
+                    payload["swarm_enabled"]
+                    if payload.get("swarm_enabled") is not None
+                    else brief.get("swarm_enabled", True)
+                )
+                if "max_swarm_workers" in payload:
+                    max_swarm_workers = payload["max_swarm_workers"]
+                    if max_swarm_workers == "":
+                        max_swarm_workers = None
+                else:
+                    max_swarm_workers = brief.get("max_swarm_workers")
+                if not swarm_enabled and payload.get("max_swarm_workers") in (None, ""):
+                    max_swarm_workers = None
                 request = NativeStudyRequest(
                     hypothesis=brief["question"],
                     instruction=instruction,
@@ -2530,6 +2588,8 @@ class Workspace(MachineWorkspace, ProjectCollections):
                     reasoning_effort=config.get("reasoning_effort") or None,
                     judge_reasoning_effort=payload.get("judge_reasoning_effort") or None,
                     director_enabled=payload.get("director_enabled", True),
+                    swarm_enabled=swarm_enabled,
+                    max_swarm_workers=max_swarm_workers,
                     allow_solver_development=payload.get(
                         "allow_solver_development", brief.get("allow_solver_development", True)
                     ),
@@ -2835,15 +2895,22 @@ class Workspace(MachineWorkspace, ProjectCollections):
         raw_spec = payload.get("worker") if isinstance(payload.get("worker"), dict) else None
         if raw_spec is None and isinstance(payload.get("member"), dict):
             raw_spec = payload.get("member")
-        return control_swarm(
-            self,
-            identifier,
-            payload.get("swarm"),
-            payload.get("action") or "",
+        action = payload.get("action") or ""
+        kwargs = dict(
             worker_id=payload.get("worker_id") or payload.get("worker")
             if isinstance(payload.get("worker_id") or payload.get("worker"), str)
             else None,
             worker_spec=raw_spec,
+        )
+        if action == "set_max_concurrent" or "max_concurrent" in payload:
+            raw_max = payload.get("max_concurrent")
+            kwargs["max_concurrent"] = None if raw_max == "" else raw_max
+        return control_swarm(
+            self,
+            identifier,
+            payload.get("swarm"),
+            action,
+            **kwargs,
         )
 
     def swarm_import(self, identifier, payload):

@@ -140,6 +140,23 @@ class ControlService:
                     status=current["status"],
                     cancellation_confirmed=current.get("cancellation_confirmed", False),
                 )
+            for action in r.get("swarm_control_actions", []):
+                worker_id = action.get("worker_id")
+                if isinstance(worker_id, str):
+                    with suppress(FileNotFoundError, ValueError, KeyError, OSError):
+                        current = self._read("swarm_workers", worker_id)
+                        action.update(
+                            worker_status=current.get("status"),
+                            cancel_requested=current.get("cancel_requested", False),
+                        )
+                        if action.get("status") == "stop_pending" and current.get("status"):
+                            action["status"] = current["status"]
+                elif isinstance(action.get("swarm_id"), str):
+                    swarm_path = self.root / "swarms" / action["swarm_id"] / "swarm.json"
+                    with suppress(FileNotFoundError, ValueError, KeyError, OSError):
+                        if swarm_path.is_file():
+                            swarm_data = json.loads(swarm_path.read_text())
+                            action["swarm_status"] = swarm_data.get("status")
         return decisions
 
     def director_ack(self, decision, *, response, reason, plan=None):
@@ -187,4 +204,13 @@ class ControlService:
         raise ValueError(
             "Director requested a replan. Read lab.director_status(); record a "
             "next_test note and call lab.director_ack, or give a reasoned challenge."
+        )
+
+    def check_director_swarm(self):
+        if not self.pending_director_replan():
+            return
+        raise ValueError(
+            "Director requested a replan. Read lab.director_status(); record a "
+            "next_test note and call lab.director_ack, or give a reasoned challenge "
+            "before spawning new swarm workers."
         )

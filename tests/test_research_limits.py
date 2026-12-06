@@ -11,8 +11,14 @@ from pathlib import Path
 import pytest
 
 from conjecture_solver.console_log import ConsoleLog
-from conjecture_solver.research_limits import configure_limits, operating_limits
-from conjecture_solver.research_service import ResearchService, sha
+from conjecture_solver.research_limits import (
+    DEFAULT_SWARM_WORKER_TIMEOUT_SECONDS,
+    OperatingLimits,
+    configure_limits,
+    effective_swarm_limits,
+    operating_limits,
+)
+from conjecture_solver.research_service import ResearchService, put, sha
 from conjecture_solver.review_assets import packet_view, read_asset
 
 
@@ -246,3 +252,90 @@ def test_run_settings_are_editable_in_monitor(tmp_path):
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_uncapped_swarm_and_helper_operating_limits_and_effective_resolution(tmp_path):
+    s = ResearchService.create(
+        tmp_path / "study_uncapped",
+        "Test uncapped swarm operating limits",
+        wall_seconds=600,
+        swarm_enabled=True,
+        max_swarm_workers=None,
+    )
+    assert all(value is None for value in operating_limits(s.root).values())
+    eff = effective_swarm_limits(s.root)
+    assert eff == dict(
+        enabled=True,
+        max_workers=None,
+        policy_cap=None,
+        override=None,
+        default_timeout_seconds=DEFAULT_SWARM_WORKER_TIMEOUT_SECONDS,
+    )
+    configure_limits(
+        s.root,
+        {"swarm_workers": 35, "helper_workers": 25, "swarm_worker_timeout_seconds": 1800.0},
+        reason="Run a 35-worker parallel burst",
+    )
+    limits = operating_limits(s.root)
+    assert limits["swarm_workers"] == 35
+    assert limits["helper_workers"] == 25
+    assert limits["swarm_worker_timeout_seconds"] == 1800.0
+    eff = effective_swarm_limits(s.root)
+    assert eff["max_workers"] == 35 and eff["default_timeout_seconds"] == 1800.0
+    # Zero pauses new spawns; never treat 0 as falsy fallback to uncapped or default.
+    configure_limits(
+        s.root, {"swarm_workers": 0, "helper_workers": 0}, reason="Pause worker spawns"
+    )
+    assert operating_limits(s.root)["swarm_workers"] == 0
+    assert operating_limits(s.root)["helper_workers"] == 0
+    assert effective_swarm_limits(s.root)["max_workers"] == 0
+    configure_limits(s.root, {"swarm_workers": None}, reason="Restore uncapped parallelism")
+    assert effective_swarm_limits(s.root)["max_workers"] is None
+    for invalid in (
+        {"swarm_workers": -1},
+        {"helper_workers": -1},
+        {"swarm_worker_timeout_seconds": 0.0},
+        {"swarm_worker_timeout_seconds": 7201.0},
+        {"swarm_worker_timeout_seconds": float("nan")},
+    ):
+        with pytest.raises(ValueError):
+            OperatingLimits.model_validate(invalid)
+
+
+def test_swarm_limits_respect_launch_cap_disabled_and_legacy_manifests(tmp_path):
+    capped = ResearchService.create(
+        tmp_path / "study_capped",
+        "Test capped swarm policy",
+        wall_seconds=600,
+        swarm_enabled=True,
+        max_swarm_workers=10,
+    )
+    assert effective_swarm_limits(capped.root)["max_workers"] == 10
+    configure_limits(capped.root, {"swarm_workers": 4}, reason="Lower concurrency to 4")
+    assert effective_swarm_limits(capped.root)["max_workers"] == 4
+    configure_limits(capped.root, {"swarm_workers": 0}, reason="Pause swarm spawns")
+    assert effective_swarm_limits(capped.root)["max_workers"] == 0
+    with pytest.raises(ValueError, match="launch cap"):
+        configure_limits(capped.root, {"swarm_workers": 12}, reason="Exceed launch cap")
+    assert operating_limits(capped.root)["swarm_workers"] == 0
+
+    disabled = ResearchService.create(
+        tmp_path / "study_disabled",
+        "Test disabled swarm policy",
+        wall_seconds=600,
+        swarm_enabled=False,
+    )
+    eff_disabled = effective_swarm_limits(disabled.root)
+    assert eff_disabled["enabled"] is False
+    assert eff_disabled["max_workers"] == 0 and eff_disabled["policy_cap"] == 0
+    with pytest.raises(ValueError, match="disabled"):
+        configure_limits(disabled.root, {"swarm_workers": 2}, reason="Cannot enable")
+
+    # Pre-PR legacy manifest without swarm_policy resolves as disabled.
+    manifest = json.loads((disabled.root / "research.json").read_text())
+    manifest.pop("swarm_policy", None)
+    put(disabled.root / "research.json", manifest)
+    legacy = effective_swarm_limits(disabled.root)
+    assert legacy["enabled"] is False and legacy["max_workers"] == 0 and legacy["policy_cap"] == 0
+    with pytest.raises(ValueError, match="disabled"):
+        configure_limits(disabled.root, {"swarm_workers": 1}, reason="Legacy disabled")

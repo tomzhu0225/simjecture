@@ -46,6 +46,8 @@ class NativeStudyRequest(MVPLaunchRequest):
         None
     )
     director_enabled: bool = Field(default=True, strict=True)
+    swarm_enabled: bool = Field(default=True, strict=True)
+    max_swarm_workers: int | None = Field(default=None, strict=True, ge=1)
     attention_config: str | None = None
     allow_solver_development: bool | None = Field(default=True, strict=True)
     agent_executable: str | None = None
@@ -73,6 +75,8 @@ class NativeStudyRequest(MVPLaunchRequest):
             and self.report_reserve_seconds >= self.max_wall_seconds
         ):
             raise ValueError("Report reserve must be smaller than the wall budget")
+        if self.max_swarm_workers is not None and not self.swarm_enabled:
+            raise ValueError("max_swarm_workers cannot be set when swarm_enabled is false")
         return self
 
 
@@ -158,6 +162,7 @@ def materialize_native(request, *, resume=False):
                         "max_total_bytes",
                         "report_reserve_seconds",
                         "artifact_policy",
+                        "max_swarm_workers",
                     )
                     if name not in request.model_fields_set
                 }
@@ -166,6 +171,8 @@ def materialize_native(request, *, resume=False):
             saved_request = saved_request | {"director_enabled": False}
         if "allow_solver_development" not in saved_request:
             saved_request = saved_request | {"allow_solver_development": None}
+        if "swarm_enabled" not in saved_request:
+            saved_request = saved_request | {"swarm_enabled": False}
         saved_request = NativeStudyRequest.model_validate(saved_request).model_dump(mode="json")
     if existing and saved_request != request.model_dump(mode="json"):
         raise ValueError("Existing study launch contract differs")
@@ -210,6 +217,8 @@ def materialize_native(request, *, resume=False):
             max_total_bytes=request.max_total_bytes,
             report_reserve_seconds=request.report_reserve_seconds,
             artifact_policy=request.artifact_policy,
+            swarm_enabled=request.swarm_enabled,
+            max_swarm_workers=request.max_swarm_workers,
         )
         service.freeze_protocol(protocol)
     directory = Path(existing.get("state_dir") or root / "supervisor")
@@ -289,6 +298,9 @@ def materialize_native(request, *, resume=False):
         if value:
             argv += ["--" + name.replace("_", "-"), value]
     argv += ["--director" if request.director_enabled else "--no-director"]
+    argv += ["--swarm" if request.swarm_enabled else "--no-swarm"]
+    if request.max_swarm_workers is not None:
+        argv += ["--max-swarm-workers", str(request.max_swarm_workers)]
     if request.attention_config:
         argv += ["--attention-config", str(Path(request.attention_config).expanduser().resolve())]
     if request.mode == "minimal" and request.allow_solver_development is not None:
@@ -335,6 +347,8 @@ def resume_native(root):
         saved = saved | {"director_enabled": False}
     if "allow_solver_development" not in saved:
         saved = saved | {"allow_solver_development": None}
+    if "swarm_enabled" not in saved:
+        saved = saved | {"swarm_enabled": False}
     return materialize_native(NativeStudyRequest.model_validate(saved), resume=True)
 
 

@@ -61,57 +61,60 @@ def result_excerpt(workspace, record):
 
 def sync_journal(service):
     """Project all attempts, without asking the worker to label them or write notes."""
-    records = sorted(service._all("experiments"), key=lambda r: (r["created_at"], r["id"]))
-    directory = service.root / "journal" / "attempts"
-    directory.mkdir(parents=True, exist_ok=True)
-    previous = {}
-    for record in records:
-        b = record["binding"]
-        execution = record.get("execution") or {}
-        family = (b.get("source"), b.get("capability"))
-        preceding = previous.get(family)
-        implementation = fingerprint(
-            {k: b.get(k) for k in ("source", "inputs", "capability", "runtime_sha256")}
-        )
-        entry = dict(
-            id=record["id"],
-            created_at=record["created_at"],
-            authority="host_receipt_projection",
-            execution=record["status"],
-            stage=record.get("stage", "evidence"),
-            source=b.get("source"),
-            inputs=b.get("inputs", {}),
-            runtime_sha256=b.get("runtime_sha256"),
-            args=b.get("args", []),
-            implementation=implementation,
-            explicit_parent=record.get("parent_experiment"),
-            preceding_attempt_same_entrypoint=preceding["id"] if preceding else None,
-            implementation_changed=preceding["implementation"] != implementation
-            if preceding
-            else False,
-            relationship_scope="Chronology/source comparison; not inferred scientific causality",
-            purpose=record.get("purpose"),
-            plan=record.get("plan"),
-            measured_wall_seconds=execution.get("wall_seconds"),
-            error=record.get("error")
-            or (execution.get("stderr", "")[-1500:] if record["status"] == "failed" else None),
-            execution_details={
-                k: execution.get(k) for k in ("returncode", "timed_out", "workspace_exceeded")
-            },
-            input_mutations=record.get("input_mutations", []),
-            output_findings=record.get("output_findings", []),
-            results=result_excerpt(
-                service.root / "experiments" / record["id"] / "workspace", record
+    with service.lock():
+        records = sorted(service._all("experiments"), key=lambda r: (r["created_at"], r["id"]))
+        directory = service.root / "journal" / "attempts"
+        directory.mkdir(parents=True, exist_ok=True)
+        previous = {}
+        for record in records:
+            b = record["binding"]
+            execution = record.get("execution") or {}
+            family = (b.get("source"), b.get("capability"))
+            preceding = previous.get(family)
+            implementation = fingerprint(
+                {k: b.get(k) for k in ("source", "inputs", "capability", "runtime_sha256")}
             )
-            if record["status"] in TERMINAL
-            else {},
-            receipt_sha256=fingerprint(record),
-        )
-        previous[family] = entry
-        path = directory / (record["id"] + ".json")
-        if not path.exists() or json.loads(path.read_text()) != entry:
-            put(path, entry)
-    return records
+            entry = dict(
+                id=record["id"],
+                created_at=record["created_at"],
+                authority="host_receipt_projection",
+                execution=record["status"],
+                stage=record.get("stage", "evidence"),
+                source=b.get("source"),
+                inputs=b.get("inputs", {}),
+                runtime_sha256=b.get("runtime_sha256"),
+                args=b.get("args", []),
+                implementation=implementation,
+                explicit_parent=record.get("parent_experiment"),
+                preceding_attempt_same_entrypoint=preceding["id"] if preceding else None,
+                implementation_changed=preceding["implementation"] != implementation
+                if preceding
+                else False,
+                relationship_scope=(
+                    "Chronology/source comparison; not inferred scientific causality"
+                ),
+                purpose=record.get("purpose"),
+                plan=record.get("plan"),
+                measured_wall_seconds=execution.get("wall_seconds"),
+                error=record.get("error")
+                or (execution.get("stderr", "")[-1500:] if record["status"] == "failed" else None),
+                execution_details={
+                    k: execution.get(k) for k in ("returncode", "timed_out", "workspace_exceeded")
+                },
+                input_mutations=record.get("input_mutations", []),
+                output_findings=record.get("output_findings", []),
+                results=result_excerpt(
+                    service.root / "experiments" / record["id"] / "workspace", record
+                )
+                if record["status"] in TERMINAL
+                else {},
+                receipt_sha256=fingerprint(record),
+            )
+            previous[family] = entry
+            path = directory / (record["id"] + ".json")
+            if not path.exists() or json.loads(path.read_text()) != entry:
+                put(path, entry)
+        return records
 
 
 def journal_entries(service):

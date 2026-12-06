@@ -16,13 +16,25 @@ window.StudyBudget = (() => {
     const form = node("form");
     form.append(node("h2", SimjectureI18n.message("ui.run-settings")), node("p", SimjectureI18n.message("ui.these-operating-settings-do-not-extend-the-campaign-deadline-or-gran"), "field-help"));
     const fields = {};
-    for (const [key, title, help] of [
-      ["worker_action_limit", SimjectureI18n.message("ui.actions-per-worker-turn"), SimjectureI18n.message("ui.blank-allows-the-worker-to-continue-within-the-campaign-budget")],
-      ["worker_checkpoint_seconds", SimjectureI18n.message("ui.worker-checkpoint-after-seconds"), SimjectureI18n.message("ui.blank-avoids-a-forced-interruption-the-director-reviews-progress-alo")],
-      ["review_seconds", SimjectureI18n.message("ui.review-allowance-seconds"), SimjectureI18n.message("ui.blank-uses-the-study-s-recorded-review-or-turn-allowance-every-revie")],
-    ]) {
+    const fieldSpecs = [
+      ["worker_action_limit", SimjectureI18n.message("ui.actions-per-worker-turn"), SimjectureI18n.message("ui.blank-allows-the-worker-to-continue-within-the-campaign-budget"), "1", "1", null],
+      ["worker_checkpoint_seconds", SimjectureI18n.message("ui.worker-checkpoint-after-seconds"), SimjectureI18n.message("ui.blank-avoids-a-forced-interruption-the-director-reviews-progress-alo"), "1", "any", null],
+      ["review_seconds", SimjectureI18n.message("ui.review-allowance-seconds"), SimjectureI18n.message("ui.blank-uses-the-study-s-recorded-review-or-turn-allowance-every-revie"), "1", "any", null],
+    ];
+    if (options.budget?.swarm_enabled !== false) {
+      fieldSpecs.push([
+        "swarm_workers",
+        SimjectureI18n.message("ui.swarm-workers-limit"),
+        SimjectureI18n.message("ui.swarm-workers-limit-help"),
+        "0",
+        "1",
+        "workspace.studySwarmCapPlaceholder",
+      ]);
+    }
+    for (const [key, title, help, min, step, placeholderKey] of fieldSpecs) {
       const label = node("label", title), input = node("input");
-      input.type = "number"; input.min = "1"; input.step = key === "worker_action_limit" ? "1" : "any";
+      input.type = "number"; input.name = key; input.min = min; input.step = step;
+      if (placeholderKey) SimjectureI18n.attribute(input, "placeholder", () => SimjectureI18n.t(placeholderKey));
       input.value = options.budget.operating_limits?.[key] ?? "";
       label.append(input); form.append(label, node("p", help, "field-help")); fields[key] = input;
     }
@@ -38,7 +50,11 @@ window.StudyBudget = (() => {
     form.onsubmit = async event => {
       event.preventDefault(); if (busy) return;
       busy = true; save.disabled = true; cancel.disabled = true;
-      const limits = Object.fromEntries(Object.entries(fields).map(([k, input]) => [k, input.value === "" ? null : Number(input.value)]));
+      const limits = Object.fromEntries(
+        Object.entries(fields)
+          .filter(([k, input]) => k !== "swarm_workers" || input.value !== "" || options.budget.operating_limits?.swarm_workers != null || options.budget?.swarm_enabled === true)
+          .map(([k, input]) => [k, input.value === "" ? null : Number(input.value)]),
+      );
       try {
         await options.submitLimits({campaign:options.campaign, limits, reason:reason.value});
         dialog.close(); await (options.onLimitsSaved || options.onSaved)();

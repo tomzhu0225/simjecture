@@ -35,7 +35,23 @@ from .research_notebook import NotebookService
 from .research_progress import ProgressService
 from .research_reports import ReportService
 from .research_resources import ResourceService
+from .research_swarm import SwarmService
 from .research_waiting import WaitingService
+
+SWARM_CALL_OPS = (
+    "status",
+    "machines",
+    "brief",
+    "notes",
+    "note",
+    "compare",
+    "read_instrument",
+    "fetch_remote",
+    "run",
+    "analyze",
+    "swarm_read_board",
+    "swarm_post",
+)
 
 
 class ResearchVerdict(BaseModel):
@@ -102,6 +118,7 @@ class ResearchService(
     ReportService,
     WaitingService,
     HelpService,
+    SwarmService,
 ):
     def __init__(self, root):
         self.root = Path(root).resolve(strict=True)
@@ -151,6 +168,8 @@ class ResearchService(
         allow_solver_development=None,
         method_review_scope=None,
         artifact_policy=None,
+        swarm_enabled: bool | None = None,
+        max_swarm_workers: int | None = None,
     ):
         root = Path(root).resolve()
         for value in (max_experiment_bytes, max_total_bytes):
@@ -168,6 +187,14 @@ class ResearchService(
             raise ValueError("artifact_policy must be remote or eager")
         if allow_solver_development is not None and type(allow_solver_development) is not bool:
             raise ValueError("Solver development permission must be a boolean")
+        if swarm_enabled is not None and type(swarm_enabled) is not bool:
+            raise ValueError("Swarm permission must be a boolean")
+        if max_swarm_workers is not None and (
+            type(max_swarm_workers) is not int or max_swarm_workers < 1
+        ):
+            raise ValueError("max_swarm_workers must be a positive integer")
+        if max_swarm_workers is not None and swarm_enabled is False:
+            raise ValueError("Cannot set max_swarm_workers when swarm_enabled is False")
         root.mkdir(parents=True, exist_ok=True)
         if (root / "research.json").exists():
             existing = cls(root)
@@ -211,6 +238,19 @@ class ResearchService(
                 != existing.manifest.get("finalization_policy", {}).get("reserve_seconds")
             ):
                 raise ValueError("Report reserve is immutable within a study")
+            existing_swarm = existing.manifest.get("swarm_policy")
+            existing_swarm_enabled = (
+                bool(existing_swarm.get("enabled", False))
+                if isinstance(existing_swarm, dict)
+                else False
+            )
+            existing_swarm_cap = (
+                existing_swarm.get("max_workers") if isinstance(existing_swarm, dict) else None
+            )
+            if swarm_enabled is not None and swarm_enabled != existing_swarm_enabled:
+                raise ValueError("Swarm policy is immutable within a study")
+            if max_swarm_workers is not None and max_swarm_workers != existing_swarm_cap:
+                raise ValueError("Swarm worker cap is immutable within a study")
             return existing
         execution_backend = execution_backend or "bubblewrap"
         completion_policy = completion_policy or "repair"
@@ -279,6 +319,10 @@ class ResearchService(
                     preserve_reference=True,
                     qualification="source_bound_methods_review",
                 ),
+                swarm_policy=dict(
+                    enabled=True if swarm_enabled is None else bool(swarm_enabled),
+                    max_workers=max_swarm_workers,
+                ),
                 hypothesis=hypothesis,
                 created_at=now,
                 deadline=now + wall_seconds,
@@ -334,21 +378,26 @@ class ResearchService(
                 put(self.root / "research.json", manifest)
             self.manifest = manifest
 
-    def _source(self, path):
-        p = self.work / path
+    def _source(self, path, *, source_root=None):
+        base = Path(source_root).resolve() if source_root is not None else self.work.resolve()
+        p = base / path
         if ".." in Path(path).parts:
             raise ValueError("Source paths cannot contain parent traversal")
-        if Path(path).is_absolute() or not p.resolve().is_relative_to(self.work.resolve()):
+        if Path(path).is_absolute() or not p.resolve().is_relative_to(base):
+            if source_root is not None:
+                raise ValueError(
+                    "Use a relative source path; paths must stay inside the worker workspace"
+                )
             raise ValueError("Use a source path inside the research directory")
         if not p.is_file() or p.is_symlink():
             raise ValueError("Source/input must be a regular local file")
         return p
 
-    def _binding(self, source, args, inputs, capability, remote_inputs=None):
+    def _binding(self, source, args, inputs, capability, remote_inputs=None, *, source_root=None):
         from .worker_protocol import distinct_files
 
         paths = list(dict.fromkeys([source, *inputs]))
-        hashes = {p: sha(self._source(p)) for p in paths}
+        hashes = {p: sha(self._source(p, source_root=source_root)) for p in paths}
         resident = self.resolve_remote_inputs(remote_inputs)
         if {Path(p).as_posix() for p in hashes} & set(resident):
             raise ValueError("Remote input destinations cannot replace local source or inputs")
@@ -470,18 +519,39 @@ class ResearchService(
         resources=None,
         monitor=None,
         remote_inputs=None,
+        _source_root=None,
+        _swarm_id=None,
+        _swarm_member=None,
     ):
         """Snapshot inputs, launch a bounded experiment, return an immediate receipt."""
         if self.campaign_closeout():
             raise ValueError("Investigation finished; use a continuation for new experiments")
+        if _source_root is not None:
+            resolved_root = Path(_source_root).resolve()
+            swarms_root = (self.root / "swarms").resolve()
+            if (
+                not resolved_root.is_relative_to(swarms_root)
+                and resolved_root != self.work.resolve()
+            ):
+                raise ValueError("Worker source_root must stay inside the study swarms directory")
+        if _swarm_id is not None:
+            stage = "exploration"
+            if commitment is not None:
+                raise ValueError("Swarm workers cannot submit committed claim experiments")
+            if method is not None:
+                raise ValueError("Swarm workers cannot run approved-method claim experiments")
         if not outputs or not _positive_finite_seconds(timeout):
             raise ValueError("Declare result paths and a positive finite timeout")
         for p in outputs:
             if Path(p).is_absolute() or ".." in Path(p).parts:
                 raise ValueError("Result paths must stay inside the experiment workspace")
-        binding = self._binding(source, args, inputs, capability, remote_inputs)
+        binding = self._binding(
+            source, args, inputs, capability, remote_inputs, source_root=_source_root
+        )
         resident = binding.get("remote_inputs", {})
-        sizes = [self._source(p).stat().st_size for p in binding["inputs"]]
+        sizes = [
+            self._source(p, source_root=_source_root).stat().st_size for p in binding["inputs"]
+        ]
         sizes.extend(r["bytes"] for r in resident.values())
         if sum(sizes) > self.storage_limits()["max_experiment_bytes"]:
             raise ValueError("Declared inputs exceed experiment storage limits")
@@ -530,6 +600,8 @@ class ResearchService(
             identity.update(stage=stage, method=method, review_documents=review_documents)
         if parent_experiment is not None or purpose is not None or plan is not None:
             identity.update(parent_experiment=parent_experiment, purpose=purpose, plan=plan)
+        if _swarm_id is not None or _swarm_member is not None:
+            identity.update(swarm_id=_swarm_id, swarm_member=_swarm_member)
         identifier = "exp_" + fingerprint(identity)[:24]
         with self.lock():
             path = self.root / "experiments" / (identifier + ".json")
@@ -571,30 +643,39 @@ class ResearchService(
                     deadline=cutoff,
                     require_monitor=monitor is not None,
                 )
-            workspace = self.root / "experiments" / identifier / "workspace"
-            workspace.mkdir(parents=True)
-            for relative, expected in binding["inputs"].items():
-                target = workspace / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(self._source(relative), target)
-                if sha(target) != expected:
-                    raise ValueError("Input changed while snapshotting")
-            from .research_continuation import steering
+            exp_dir = self.root / "experiments" / identifier
+            workspace = exp_dir / "workspace"
+            spawned = False
+            try:
+                workspace.mkdir(parents=True)
+                for relative, expected in binding["inputs"].items():
+                    target = workspace / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self._source(relative, source_root=_source_root), target)
+                    if sha(target) != expected:
+                        raise ValueError("Input changed while snapshotting")
+                from .research_continuation import steering
 
-            record = dict(
-                id=identifier,
-                status="queued",
-                operator_guidance_ids=[r["id"] for r in steering(self.root)],
-                created_at=time.time(),
-                timeout=min(timeout, cutoff - time.time()),
-                execution_deadline=cutoff,
-                workspace_limit_bytes=workspace_limit,
-                **identity,
-                **({"machine": selected_machine} if selected_machine else {}),
-            )
-            put(path, record)
-            self._spawn_experiment(record)
-            put(path, record)
+                record = dict(
+                    id=identifier,
+                    status="queued",
+                    operator_guidance_ids=[r["id"] for r in steering(self.root)],
+                    created_at=time.time(),
+                    timeout=min(timeout, cutoff - time.time()),
+                    execution_deadline=cutoff,
+                    workspace_limit_bytes=workspace_limit,
+                    **identity,
+                    **({"machine": selected_machine} if selected_machine else {}),
+                )
+                put(path, record)
+                self._spawn_experiment(record)
+                spawned = True
+                put(path, record)
+            except BaseException:
+                if not spawned:
+                    path.unlink(missing_ok=True)
+                    shutil.rmtree(exp_dir, ignore_errors=True)
+                raise
         return record
 
     def _spawn_experiment(self, record):
@@ -622,6 +703,21 @@ class ResearchService(
         record["pid"] = child.pid
         identity = read_process_identity(child.pid, argv=getattr(child, "args", ()))
         record["worker_identity"] = identity.model_dump(mode="json") if identity else None
+
+    def _local_job_needs_gpu(self, record, slots):
+        if slots["gpu_count"] <= 0:
+            return False
+        if (record.get("resources") or {}).get("gpus", 0) > 0:
+            return True
+        capability = (record.get("binding") or {}).get("capability")
+        if capability and self.manifest.get("capabilities"):
+            with suppress(Exception):
+                registry = MVPCapabilityRegistry.discover(
+                    self.manifest["capabilities"], names=(capability,)
+                )
+                if registry.get(capability).device_paths:
+                    return True
+        return record.get("purpose") != "diagnostic"
 
     def execute(self, identifier):
         from .mvp_launch import read_process_identity
@@ -664,34 +760,68 @@ class ResearchService(
                 interrupted[0] = True
 
             previous_handler = signal.signal(signal.SIGTERM, retain_partial_outputs)
+        def is_cancelled():
+            return interrupted[0] or self._read("experiments", identifier).get(
+                "cancel_requested", False
+            )
+
         try:
+            from .execution import detect_local_compute_slots, local_compute_slot
             from .experiment_executor import execute_frozen
 
-            timeout = min(
-                record["timeout"],
-                record.get("execution_deadline", self.manifest["deadline"]) - time.time(),
+            slot_deadline = min(
+                time.time() + record["timeout"],
+                record.get("execution_deadline", self.manifest["deadline"]),
             )
-            if timeout <= 0:
+            if slot_deadline <= time.time():
                 raise ValueError("Study deadline exhausted before launch")
-            record.update(
-                execute_frozen(
-                    workspace,
-                    record["binding"],
-                    record["outputs"],
-                    timeout=timeout,
-                    execution_backend=self.manifest.get("execution_backend", "bubblewrap"),
-                    capabilities=self.manifest.get("capabilities"),
-                    max_workspace_bytes=record.get(
-                        "workspace_limit_bytes", self.manifest["max_experiment_bytes"]
-                    ),
-                    cancel_check=lambda: (
-                        interrupted[0]
-                        or self._read("experiments", identifier).get("cancel_requested", False)
-                    ),
-                    progress_callback=lambda event: self._execution_progress(identifier, event),
-                    monitor=record.get("monitor"),
+            slots = detect_local_compute_slots()
+            needs_gpu = self._local_job_needs_gpu(record, slots)
+            with local_compute_slot(
+                self.root,
+                job_id=identifier,
+                needs_gpu=needs_gpu,
+                deadline=slot_deadline,
+                cancel_check=is_cancelled,
+            ) as slot:
+                timeout = min(
+                    record["timeout"],
+                    record.get("execution_deadline", self.manifest["deadline"]) - time.time(),
                 )
-            )
+                if timeout <= 0:
+                    raise ValueError("Study deadline exhausted before launch")
+                if slot.get("gpu_id") is not None:
+                    gpu_ids = [slot["gpu_id"]]
+                elif slots["gpu_count"] > 0:
+                    gpu_ids = []
+                else:
+                    gpu_ids = None
+                cpus = slot.get("cpus_per_slot")
+                if gpu_ids:
+                    record["assigned_gpu_ids"] = gpu_ids
+                    self._execution_progress(identifier, {"assigned_gpu_ids": gpu_ids})
+                record.update(
+                    execute_frozen(
+                        workspace,
+                        record["binding"],
+                        record["outputs"],
+                        timeout=timeout,
+                        execution_backend=self.manifest.get("execution_backend", "bubblewrap"),
+                        capabilities=self.manifest.get("capabilities"),
+                        max_workspace_bytes=record.get(
+                            "workspace_limit_bytes", self.manifest["max_experiment_bytes"]
+                        ),
+                        gpu_ids=gpu_ids,
+                        cpus=cpus,
+                        cancel_check=is_cancelled,
+                        progress_callback=lambda event: self._execution_progress(
+                            identifier, event
+                        ),
+                        monitor=record.get("monitor"),
+                    )
+                )
+        except InterruptedError:
+            interrupted[0] = True
         except Exception as error:
             record.update(status="failed", error=str(error))
         finally:
@@ -999,6 +1129,7 @@ class ResearchService(
     def status(self, *, compact=False):
         self.reconcile_workers()
         self.reconcile_helpers()
+        self.reconcile_swarms()
         self.reconcile_report_assessments()
         reviews = self._all("reviews")
         for request in reviews:
@@ -1027,6 +1158,8 @@ class ResearchService(
             worker_wait=self.waiting_status(),
             help_requests=self._all("help_requests"),
             helper_tasks=self._all("helper_tasks"),
+            swarm_workers=self._all("swarm_workers"),
+            swarm_policy=self.manifest.get("swarm_policy"),
             workflow="minimal",
             hypothesis=self.manifest["hypothesis"],
             remaining_seconds=max(0, self.manifest["deadline"] - time.time()),
@@ -1124,6 +1257,11 @@ class ResearchService(
                     output_findings=e.get("output_findings", []),
                     workspace=str(self.root / "experiments" / e["id"] / "workspace"),
                     receipt=str(self.root / "experiments" / (e["id"] + ".json")),
+                    **(
+                        {"swarm_id": e["swarm_id"], "swarm_member": e.get("swarm_member")}
+                        if e.get("swarm_id")
+                        else {}
+                    ),
                 )
                 for e in snapshot["experiments"]
             ]
@@ -1148,12 +1286,34 @@ class ResearchService(
                 }
                 for r in snapshot["reviews"]
             ]
+            snapshot["swarm_workers"] = [
+                {
+                    k: w.get(k)
+                    for k in (
+                        "id",
+                        "swarm_id",
+                        "name",
+                        "slug",
+                        "role",
+                        "stage",
+                        "status",
+                        "created_at",
+                        "finished_at",
+                        "summary",
+                        "error",
+                        "deliverables",
+                    )
+                    if k in w
+                }
+                for w in snapshot["swarm_workers"]
+            ]
         return snapshot
 
     def cancel_active(self, *, preserve_diagnostics=False):
         from .execution_pool import cancel_remote
 
         self.cancel_helpers("Study numerical execution is stopping")
+        self.cancel_swarms("Study numerical execution is stopping", actor="supervisor")
 
         def cancellable(record):
             return record["status"] in {"queued", "running"} and not (
@@ -1257,6 +1417,78 @@ class ResearchService(
         )
         return transport.call("read_instrument", capability=entry["worker_capability"], **kwargs)
 
+    def dispatch_swarm_call(self, operation, *, swarm_id, member_id, arguments):
+        """Restricted IPC surface for isolated swarm workers (depth=0, exploration-only)."""
+        if operation not in SWARM_CALL_OPS:
+            raise PermissionError(f"Operation {operation!r} is not permitted for swarm workers")
+        if not isinstance(arguments, dict) or any(
+            not isinstance(k, str) or k.startswith("_") for k in arguments
+        ):
+            raise ValueError(
+                "Swarm call arguments must be a JSON object with public parameter names"
+            )
+        if not isinstance(swarm_id, str) or not isinstance(member_id, str):
+            raise ValueError("--swarm-call requires --swarm-id and --member")
+        worker = self._read("swarm_workers", member_id)
+        if worker.get("swarm_id") != swarm_id:
+            raise PermissionError("Swarm worker identity mismatch")
+        member_name = worker.get("name") or member_id
+        member_role = worker.get("role") or "worker"
+        worker_workspace = (
+            self.root / "swarms" / swarm_id / "workers" / member_id / "workspace"
+        ).resolve()
+        swarms_root = (self.root / "swarms").resolve()
+        if not worker_workspace.is_relative_to(swarms_root):
+            raise PermissionError("Invalid swarm worker workspace path")
+        args = dict(arguments)
+        if operation == "status":
+            args["compact"] = True
+            return self.status(**args)
+        if operation == "note":
+            args["author"] = f"swarm:{swarm_id}:{member_name}"
+            return self.note(**args)
+        if operation == "run":
+            if not worker_workspace.is_dir():
+                raise ValueError("Swarm worker workspace does not exist")
+            if args.get("commitment") is not None:
+                raise PermissionError("Swarm workers cannot submit committed claim experiments")
+            if args.get("method") is not None:
+                raise PermissionError("Swarm workers cannot run approved-method claim experiments")
+            args["stage"] = "exploration"
+            return self.run(
+                **args,
+                _source_root=worker_workspace,
+                _swarm_id=swarm_id,
+                _swarm_member=member_id,
+            )
+        if operation == "analyze":
+            if not worker_workspace.is_dir():
+                raise ValueError("Swarm worker workspace does not exist")
+            if args.get("method") is not None:
+                raise PermissionError("Swarm workers cannot run approved-method claim experiments")
+            return self.analyze(
+                **args,
+                _source_root=worker_workspace,
+                _swarm_id=swarm_id,
+                _swarm_member=member_id,
+            )
+        if operation == "swarm_read_board":
+            requested = args.get("swarm_id")
+            if requested is not None and requested != swarm_id:
+                raise PermissionError("Swarm workers can only read their own swarm board")
+            args["swarm_id"] = swarm_id
+            return self.swarm_read_board(**args)
+        if operation == "swarm_post":
+            requested = args.get("swarm_id")
+            if requested is not None and requested != swarm_id:
+                raise PermissionError("Swarm workers can only post to their own swarm board")
+            args["swarm_id"] = swarm_id
+            args["sender"] = member_name
+            args["sender_role"] = member_role
+            args.setdefault("kind", "message")
+            return self.swarm_post(**args)
+        return getattr(self, operation)(**args)
+
 
 class Lab:
     """Worker API. Authority to accept reviews stays with the supervisor."""
@@ -1309,6 +1541,32 @@ class Lab:
     def import_helper_artifact(self, task, artifact, destination):
         return self._service.import_helper_artifact(task, artifact, destination)
 
+    def swarm_spawn(self, members, **kwargs):
+        return self._service.swarm_spawn(members, **kwargs)
+
+    def swarm_add(self, swarm_id, member=None, **kwargs):
+        return self._service.swarm_add(swarm_id, member, **kwargs)
+
+    def swarm_status(self, swarm_id=None, **kwargs):
+        return self._service.swarm_status(swarm_id, **kwargs)
+
+    def swarm_post(self, swarm_id, message, **kwargs):
+        return self._service.swarm_post(swarm_id, message, **kwargs)
+
+    def swarm_read_board(self, swarm_id, **kwargs):
+        return self._service.swarm_read_board(swarm_id, **kwargs)
+
+    def swarm_stop(self, *, swarm_id=None, worker_id=None, reason):
+        return self._service.swarm_stop(
+            swarm_id=swarm_id, worker_id=worker_id, reason=reason, actor="leader"
+        )
+
+    def swarm_retry(self, swarm_id, worker_id, **kwargs):
+        return self._service.swarm_retry(swarm_id, worker_id, **kwargs)
+
+    def swarm_import(self, swarm_id, worker_id, artifact, destination, **kwargs):
+        return self._service.swarm_import(swarm_id, worker_id, artifact, destination, **kwargs)
+
     def commit(self, statement, **kwargs):
         return self._service.commit(statement, **kwargs)
 
@@ -1352,6 +1610,8 @@ class Lab:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--swarm-id")
+    parser.add_argument("--member")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--execute")
     group.add_argument(
@@ -1365,6 +1625,14 @@ def main():
             "request_help",
             "help_status",
             "import_helper_artifact",
+            "swarm_spawn",
+            "swarm_add",
+            "swarm_status",
+            "swarm_post",
+            "swarm_read_board",
+            "swarm_stop",
+            "swarm_retry",
+            "swarm_import",
             "analyze",
             "progress",
             "reproduce_anchor",
@@ -1387,13 +1655,33 @@ def main():
             "read_instrument",
         ],
     )
+    group.add_argument("--swarm-call")
     a = parser.parse_args()
     service = ResearchService(a.root)
     if a.execute:
         service.execute(a.execute)
+    elif a.swarm_call is not None:
+        try:
+            arguments = json.load(sys.stdin)
+            result = service.dispatch_swarm_call(
+                a.swarm_call,
+                swarm_id=a.swarm_id,
+                member_id=a.member,
+                arguments=arguments,
+            )
+            print(json.dumps(dict(ok=True, result=result)))
+        except Exception as error:
+            print(json.dumps(dict(ok=False, error=str(error))))
+            raise SystemExit(1) from error
     else:
         try:
             arguments = json.load(sys.stdin)
+            if not isinstance(arguments, dict) or any(
+                not isinstance(k, str) or k.startswith("_") for k in arguments
+            ):
+                raise ValueError("Call arguments must be a JSON object with public parameter names")
+            if a.call == "swarm_stop":
+                arguments = dict(arguments, actor="leader")
             result = getattr(service, a.call)(**arguments)
             print(json.dumps(dict(ok=True, result=result)))
         except Exception as error:

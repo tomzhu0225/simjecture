@@ -408,3 +408,437 @@ def test_swarm_retry_worker_add_worker_and_http_routes(tmp_path: Path, monkeypat
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_swarm_core_board_seq_mentions_status_and_thread_safety(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from conjecture_solver import swarm_core
+    from conjecture_solver.web import swarm as web_swarm
+
+    assert swarm_core.DEFAULT_MAX_CONCURRENT is None
+    assert web_swarm.SwarmSpec is swarm_core.SwarmSpec
+    assert web_swarm.SwarmMemberSpec is swarm_core.SwarmMemberSpec
+    assert web_swarm.read_board is swarm_core.read_board
+    assert web_swarm.append_board is swarm_core.append_board
+    assert web_swarm._validate_swarm_spec is swarm_core.validate_swarm_spec
+
+    assert swarm_core.extract_mentions("Ask @all, @worker-1., and @Worker-1; skip a@b.com") == [
+        "all",
+        "worker-1",
+    ]
+    assert swarm_core.slugify("Worker #35 / Alpha!") == "worker-35-alpha"
+
+    counts = swarm_core.summarize_member_counts(
+        [
+            "queued",
+            "waiting_deps",
+            "running",
+            "succeeded",
+            "completed",
+            "failed",
+            "blocked",
+            "cancelled",
+            "skipped",
+        ]
+    )
+    assert counts == {
+        "total": 9,
+        "active": 3,
+        "queued": 1,
+        "waiting": 1,
+        "running": 1,
+        "succeeded": 2,
+        "failed": 2,
+        "cancelled": 1,
+        "skipped": 1,
+    }
+    assert swarm_core.aggregate_swarm_status(["succeeded", "waiting_deps"]) == "running"
+    assert swarm_core.aggregate_swarm_status(["succeeded", "completed"]) == "completed"
+    assert swarm_core.aggregate_swarm_status(["succeeded", "skipped"]) == "partial"
+    assert swarm_core.aggregate_swarm_status(["blocked", "skipped"]) == "failed"
+    assert swarm_core.aggregate_swarm_status(["cancelled", "skipped"]) == "cancelled"
+
+    with pytest.raises(ValueError):
+        swarm_core.validate_swarm_spec(
+            {
+                "title": "Bool cap rejected",
+                "max_concurrent": True,
+                "members": [
+                    {
+                        "name": "Worker 1",
+                        "task": "Run a valid check.",
+                        "completion_criteria": "Write out.json.",
+                        "outputs": ["out.json"],
+                    }
+                ],
+            }
+        )
+
+    swarm_dir = tmp_path / "swarm-board"
+    assert swarm_core.board_head_seq(swarm_dir) == 0
+
+    def post(idx: int) -> int:
+        entry = swarm_core.append_board(
+            swarm_dir,
+            sender=f"worker-{idx}",
+            sender_role="analyst",
+            content=f"Finding #{idx}",
+        )
+        return entry["seq"]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        seqs = list(pool.map(post, range(20)))
+    assert sorted(seqs) == list(range(1, 21))
+    assert swarm_core.board_head_seq(swarm_dir) == 20
+    assert [e["seq"] for e in swarm_core.read_board(swarm_dir, since_seq=15, limit=3)] == [
+        16,
+        17,
+        18,
+    ]
+    assert [e["seq"] for e in swarm_core.read_board(swarm_dir, since_seq=0, limit=3)] == [
+        18,
+        19,
+        20,
+    ]
+    with swarm_core.swarm_lock(swarm_dir):
+        locked_entry = swarm_core.append_board(
+            swarm_dir, sender="coord", content="Under held lock", lock_held=True
+        )
+    assert locked_entry["seq"] == 21
+
+
+def test_uncapped_35_member_two_stage_dag_validation_and_execution(tmp_path: Path, monkeypatch):
+    binary = tmp_path / "codex"
+    _write_swarm_codex_stub(binary)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+
+    analysts = [
+        {
+            "name": f"Analyst {i:02d}",
+            "role": "analyst",
+            "task": f"Analyze parameter slice {i:02d}.",
+            "completion_criteria": f"Write slice_{i:02d}.json.",
+            "outputs": [f"slice_{i:02d}.json"],
+            "timeout_seconds": 30,
+        }
+        for i in range(1, 35)
+    ]
+    synthesizer = {
+        "name": "Synthesizer",
+        "role": "synthesizer",
+        "task": "Aggregate all 34 upstream analyst slices.",
+        "completion_criteria": "Write combined.json.",
+        "outputs": ["combined.json"],
+        "depends_on": [m["name"] for m in analysts],
+        "timeout_seconds": 30,
+    }
+    payload = {
+        "title": "35-worker uncapped burst",
+        "objective": "Verify zero upper caps on members, depends_on, and concurrency.",
+        "strategy": "divide_and_conquer",
+        "max_concurrent": None,
+        "wait": True,
+        "members": [*analysts, synthesizer],
+    }
+
+    spec, stages = _validate_swarm_spec(payload)
+    assert len(spec.members) == 35
+    assert spec.max_concurrent is None
+    assert stages["Synthesizer"] == 1
+    assert all(stages[m["name"]] == 0 for m in analysts)
+
+    ws = Workspace(tmp_path / ".workspace")
+    project = ws.create({"name": "Uncapped 35", "agent": {"backend": "codex", "model": "test"}})
+    pid = project["id"]
+    pdir = ws.directory(pid)
+
+    finished = ws.launch_swarm(pid, payload)
+    assert finished["status"] == "completed"
+    assert finished["max_concurrent"] is None
+    assert finished["counts"]["total"] == 35
+    assert finished["counts"]["succeeded"] == 35
+    assert finished["head_seq"] >= 36
+
+    synth = next(m for m in finished["members"] if m["name"] == "Synthesizer")
+    assert synth["stage"] == 1
+    synth_file = pdir / "simulations" / synth["job_id"] / "workspace" / "combined.json"
+    synth_data = json.loads(synth_file.read_text(encoding="utf-8"))
+    assert len(synth_data["upstream"]) == 34
+    assert "analyst-01/slice_01.json" in synth_data["upstream"]
+    assert "analyst-34/slice_34.json" in synth_data["upstream"]
+
+
+def test_add_worker_past_eight_members_and_set_max_concurrent(tmp_path: Path, monkeypatch):
+    from conjecture_solver.web.swarm import control_swarm
+
+    binary = tmp_path / "codex"
+    _write_swarm_codex_stub(binary)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+
+    ws = Workspace(tmp_path / ".workspace")
+    project = ws.create({"name": "Dynamic Scale", "agent": {"backend": "codex", "model": "test"}})
+    pid = project["id"]
+
+    initial_members = [
+        {
+            "name": f"Worker {i:02d}",
+            "role": "worker",
+            "task": f"Execute baseline task {i:02d}.",
+            "completion_criteria": f"Write w{i:02d}.json.",
+            "outputs": [f"w{i:02d}.json"],
+            "timeout_seconds": 30,
+        }
+        for i in range(1, 9)
+    ]
+    launched = ws.launch_swarm(
+        pid,
+        {
+            "title": "Grow past 8",
+            "strategy": "parallel_explore",
+            "max_concurrent": 4,
+            "wait": True,
+            "members": initial_members,
+        },
+    )
+    swarm_id = launched["id"]
+    assert launched["counts"]["succeeded"] == 8
+    assert launched["max_concurrent"] == 4
+
+    # Toggle max_concurrent between None (uncapped) and 4, rejecting invalid caps.
+    uncapped = control_swarm(ws, pid, swarm_id, "set_max_concurrent", max_concurrent=None)
+    assert uncapped["max_concurrent"] is None
+    recapped = control_swarm(ws, pid, swarm_id, "set_max_concurrent", max_concurrent=4)
+    assert recapped["max_concurrent"] == 4
+    uncapped_again = control_swarm(ws, pid, swarm_id, "set_max_concurrent", max_concurrent=None)
+    assert uncapped_again["max_concurrent"] is None
+    for bad in (0, -2, True):
+        with pytest.raises(ValueError, match="max_concurrent"):
+            control_swarm(ws, pid, swarm_id, "set_max_concurrent", max_concurrent=bad)
+
+    # Dynamically add 9th and 10th workers past the former MAX_SWARM_MEMBERS=8 limit.
+    for extra_idx in (9, 10):
+        added = control_swarm(
+            ws,
+            pid,
+            swarm_id,
+            "add_worker",
+            worker_spec={
+                "name": f"Worker {extra_idx:02d}",
+                "role": "verifier",
+                "task": f"Verify earlier batch in extra slot {extra_idx:02d}.",
+                "completion_criteria": f"Write w{extra_idx:02d}.json.",
+                "outputs": [f"w{extra_idx:02d}.json"],
+                "depends_on": ["Worker 01", "Worker 08"],
+                "timeout_seconds": 30,
+            },
+        )
+        assert len(added["members"]) == extra_idx
+
+    wait_for(lambda: ws.swarm_detail(pid, swarm_id)["status"] == "completed", seconds=25)
+    final = ws.swarm_detail(pid, swarm_id)
+    assert final["counts"]["total"] == 10
+    assert final["counts"]["succeeded"] == 10
+    assert any("Updated max concurrent workers to uncapped" in m["content"] for m in final["board"])
+    assert any("Updated max concurrent workers to 4" in m["content"] for m in final["board"])
+
+
+def test_subagent_sigusr1_forwarded_safely_without_killing_controller(tmp_path: Path):
+    import signal
+    import subprocess
+    import time
+
+    from conjecture_solver.research_helper_runtime import file_sha
+    from conjecture_solver.research_service import put
+    from conjecture_solver.web.steering import submit_worker_steering
+
+    root = tmp_path / "subagent-run"
+    work = root / "workspace"
+    (work / "inputs").mkdir(parents=True)
+    conn = tmp_path / "conn.json"
+    conn.write_text("{}", encoding="utf-8")
+    put(
+        work / "CONTEXT.json",
+        {
+            "name": "Steered Worker",
+            "task": "Wait for SIGUSR1 steering signal.",
+            "completion_criteria": "Write result.json after SIGUSR1.",
+            "outputs": ["result.json"],
+            "inputs": {},
+        },
+    )
+    put(
+        root / "request.json",
+        {
+            "id": "001-subagent-steered",
+            "name": "Steered Worker",
+            "command": "subagent: steered",
+            "kind": "simulation",
+            "subagent": True,
+            "task": "Wait for SIGUSR1 steering signal.",
+            "completion_criteria": "Write result.json after SIGUSR1.",
+            "expected_outputs": ["result.json"],
+            "timeout_seconds": 30.0,
+            "work_directory": str(work),
+            "inputs": [],
+            "input_manifest": {},
+            "context_sha256": file_sha(work / "CONTEXT.json"),
+            "connection_file": str(conn),
+            "created_at": time.time(),
+        },
+    )
+    child_script = tmp_path / "child_worker.py"
+    child_script.write_text(
+        """
+import json, signal, time
+from pathlib import Path
+
+got_usr1 = False
+
+def on_usr1(*_):
+    global got_usr1
+    got_usr1 = True
+
+signal.signal(signal.SIGUSR1, on_usr1)
+Path("child_ready").touch()
+deadline = time.time() + 10
+while not got_usr1 and time.time() < deadline:
+    time.sleep(0.02)
+if not got_usr1:
+    raise SystemExit(2)
+Path("sigusr1_received.txt").write_text("ok", encoding="utf-8")
+Path("result.json").write_text('{"steered": true}\\n', encoding="utf-8")
+Path("HELPER_RESULT.json").write_text(
+    json.dumps({
+        "status": "completed",
+        "summary": "Received forwarded SIGUSR1 steering signal cleanly.",
+        "artifacts": ["result.json"],
+        "checks": ["SIGUSR1 forwarded"],
+        "unresolved": [],
+    }),
+    encoding="utf-8",
+)
+""",
+        encoding="utf-8",
+    )
+    runner = tmp_path / "run_controller.py"
+    runner.write_text(
+        f"""
+import subprocess, sys
+from pathlib import Path
+from conjecture_solver.web import subagents
+
+real_popen = subprocess.Popen
+def fake_popen(cmd, **kw):
+    return real_popen([sys.executable, {str(child_script)!r}], **kw)
+
+subagents.subprocess.Popen = fake_popen
+raise SystemExit(subagents.run_subagent(Path({str(root)!r})))
+""",
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    proc = subprocess.Popen([sys.executable, str(runner)], env=env)
+    try:
+        wait_for(
+            lambda: (work / "child_ready").exists() and (root / "process.json").exists(),
+            seconds=10,
+        )
+        submit_worker_steering(root, "Pivot immediately", sender="Operator", mode="interrupt")
+        rc = proc.wait(timeout=10)
+    finally:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGKILL)
+            proc.wait()
+    assert rc == 0
+    assert (work / "sigusr1_received.txt").read_text(encoding="utf-8") == "ok"
+    state = json.loads((root / "state.json").read_text(encoding="utf-8"))
+    assert state["status"] == "succeeded"
+
+
+def test_workspace_agent_swarm_tools_readable_path_and_external_bridge(tmp_path: Path, monkeypatch):
+    from conjecture_solver.workspace_agent import agent_tools, readable_study_path, run_external
+
+    # 1. readable_study_path allowlists study_root / "swarm_results"
+    study = tmp_path / "study"
+    research = study / "research"
+    research.mkdir(parents=True)
+    (study / "research.json").write_text("{}", encoding="utf-8")
+    swarm_out = study / "swarm_results" / "swarm_1" / "sw_1" / "out.json"
+    swarm_out.parent.mkdir(parents=True)
+    swarm_out.write_text('{"ok": true}\n', encoding="utf-8")
+    assert readable_study_path(research, "../swarm_results/swarm_1/sw_1/out.json") == swarm_out
+    with pytest.raises(ValueError, match="project's files directory"):
+        readable_study_path(research, "../secret.txt")
+
+    # 2. agent_tools uncapped launch_swarm & swarm_core board tools with since_seq
+    ws = Workspace(tmp_path / ".workspace")
+    ws.save_api({"base_url": "http://127.0.0.1:9999/v1"})
+    project = ws.create({"name": "Tool Check", "agent": {"backend": "builtin", "model": "test"}})
+    pid = project["id"]
+    pdir = ws.directory(pid)
+    board_dir = tmp_path / "board-test"
+    tools = {
+        t.name: t
+        for t in agent_tools(
+            pdir / "files",
+            deadline=1e12,
+            project=pid,
+            workspace=ws,
+            swarm_dir=board_dir,
+            swarm_member="Analyst 1",
+            swarm_role="analyst",
+        )
+    }
+    launch_tool = tools["launch_swarm"]
+    assert "1 to 8" not in launch_tool.description
+    assert "1..8" not in json.dumps(launch_tool.inputs)
+    assert "1..4" not in json.dumps(launch_tool.inputs)
+    assert launch_tool.inputs["max_concurrent"]["nullable"] is True
+    assert "set_max_concurrent" in tools["swarm_control"].description
+
+    first = json.loads(tools["swarm_board_post"](message="Alpha result", kind="finding"))
+    second = json.loads(tools["swarm_board_post"](message="Beta result", kind="finding"))
+    assert first["seq"] == 1
+    assert second["seq"] == 2
+    after_first = json.loads(tools["swarm_board_read"](limit=10, since_seq=1))
+    assert [m["seq"] for m in after_first] == [2]
+
+    # 3. run_external omits STUDY_BRIEF.json bridge when workspace is None,
+    #    and includes w.swarm_control inside interactive workspace bridge.
+    captured_prompts: list[str] = []
+
+    class FakeSupervisor:
+        def __init__(self, args):
+            args.state_dir.mkdir(parents=True, exist_ok=True)
+            self.state = {}
+            self.steering_requested = None
+            self.record_review_identity = False
+
+        def launch(self, output_dir, prompt_text):
+            captured_prompts.append(prompt_text)
+            (output_dir / "response.json").write_text(
+                json.dumps({"type": "result", "result": "ok"}) + "\n", encoding="utf-8"
+            )
+            (output_dir / "stderr.log").write_text("", encoding="utf-8")
+            return 0
+
+    import conjecture_solver.agent_supervisor as agent_sup
+
+    monkeypatch.setattr(agent_sup, "AgentSupervisor", FakeSupervisor)
+    cfg = {"backend": "codex", "model": "test"}
+
+    isolated_work = tmp_path / "isolated" / "workspace"
+    isolated_work.mkdir(parents=True)
+    isolated_turn = tmp_path / "isolated" / "turn1"
+    isolated_turn.mkdir(parents=True)
+    run_external("Worker prompt only", isolated_work, cfg, isolated_turn, workspace=None)
+    assert captured_prompts[-1] == "Worker prompt only"
+    assert "STUDY_BRIEF.json" not in captured_prompts[-1]
+
+    ws_turn = tmp_path / "ws_turn"
+    ws_turn.mkdir(parents=True)
+    run_external("Interactive request", pdir / "files", cfg, ws_turn, workspace=ws)
+    assert "STUDY_BRIEF.json" in captured_prompts[-1]
+    assert "w.swarm_control" in captured_prompts[-1]
