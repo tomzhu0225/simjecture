@@ -50,6 +50,74 @@ window.WorkspaceProjects = (() => {
   const dragType = "application/x-simjecture-conversation";
   let dragging = null, moving = false, collectionListKey = null, collectionPickerKey = null;
   let closeConversationMenu = () => {};
+  const expandedCollections = new Set();
+  let lastAutoExpandedProject = null, lastAutoExpandedCollection = null;
+  const expandedStorageKey = () => `simjecture-expanded-collections-${activeSpace()}`;
+  function loadExpanded() {
+    expandedCollections.clear();
+    try {
+      const raw = JSON.parse(localStorage.getItem(expandedStorageKey()) || "[]");
+      if (Array.isArray(raw)) {
+        for (const id of raw) if (typeof id === "string" && id) expandedCollections.add(id);
+      }
+    } catch {}
+  }
+  function saveExpanded() {
+    try { localStorage.setItem(expandedStorageKey(), JSON.stringify([...expandedCollections])); } catch {}
+  }
+  function setExpanded(id, open) {
+    if (!id) return;
+    if (open) expandedCollections.add(id);
+    else expandedCollections.delete(id);
+    saveExpanded();
+    collectionListKey = null;
+    render();
+  }
+  // i18n-technical-start: inline SVG icon geometry for sidebar project folders
+  const TREE_SVG_NS = "http://www.w3.org/2000/svg";
+  const TREE_ICON_PATHS = {
+    chevron: ["M6 3.5L10.5 8L6 12.5"],
+    folder: ["M1.5 3.5a1 1 0 0 1 1-1h3l1.2 1.4h6.8a1 1 0 0 1 1 1v7.6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"],
+    "folder-open": [
+      "M1.5 4a1 1 0 0 1 1-1h2.8l1.2 1.3h5.8a1 1 0 0 1 1 1V6.8H3.4a1 1 0 0 0-.96.73L1.5 11.4z",
+      "M2.44 7.53A1 1 0 0 1 3.4 6.8h10.7a.75.75 0 0 1 .72.96l-1.18 4.2a1 1 0 0 1-.96.74H2.5a1 1 0 0 1-.97-1.26z",
+    ],
+  };
+  function treeIcon(kind, cls, size = 13) {
+    const svg = document.createElementNS(TREE_SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.6");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    if (cls) svg.setAttribute("class", cls);
+    for (const d of TREE_ICON_PATHS[kind] || []) {
+      const p = document.createElementNS(TREE_SVG_NS, "path");
+      p.setAttribute("d", d);
+      svg.append(p);
+    }
+    return svg;
+  }
+  // i18n-technical-end
+  const isGrouped = project => Boolean(enabled && project?.collection && collections.some(c => c.id === project.collection));
+  function conversationRow(project, extraClass = "") {
+    const button = el("button", undefined, "project-link");
+    button.type = "button";
+    SimjectureI18n.content(button, project.name);
+    SimjectureI18n.attribute(button, "title", () => project.name);
+    const active = project.id === state.project?.id;
+    button.classList.toggle("selected", active);
+    if (active) button.setAttribute("aria-current", "page");
+    button.onclick = () => openProject(project.id).catch(e => toast(e.message, true));
+    const row = el("div", undefined, extraClass ? `conversation-row ${extraClass}` : "conversation-row");
+    draggable(row, project);
+    row.append(button);
+    return row;
+  }
   const isRunning = item => !!(item?.running || (state.project?.id === item?.id && state.project.running));
   const restoreFocus = node => {
     if (node?.isConnected) (node.matches("button") ? node : node.querySelector("button"))?.focus();
@@ -184,6 +252,9 @@ window.WorkspaceProjects = (() => {
       if (!allowed(event)) return;
       event.preventDefault(); event.stopPropagation();
       event.dataTransfer.dropEffect = "move";
+      for (const other of document.querySelectorAll(".conversation-drop-active")) {
+        if (other !== node) other.classList.remove("conversation-drop-active");
+      }
       node.classList.add("conversation-drop-active");
     };
     node.ondragleave = event => {
@@ -212,6 +283,10 @@ window.WorkspaceProjects = (() => {
         });
         if (!confirmed) return;
         const result = await api("assign-collection", {project:id, collection});
+        if (collection) {
+          expandedCollections.add(collection);
+          saveExpanded();
+        }
         if (state.project?.id === id) {
           state.project = result;
           if (state.view === "project") selected = result.collection || null;
@@ -365,25 +440,97 @@ window.WorkspaceProjects = (() => {
     dropTarget($("conversation-drop-target"));
     SimjectureI18n.attribute($("conversation-drop-target"), "title", () => SimjectureI18n.t("ui.drop-conversation-here"));
     dropTarget($("project-list"));
+    loadExpanded();
     render();
   }
   function update(data) { if (!enabled) return; collections = data.collections || []; spaces = data.workspaces || spaces; render(); }
   function render() {
     if (!enabled) return;
+    const activeProjectId = state.project?.id || null;
+    const activeCollectionId = state.project?.collection || null;
+    if (activeProjectId && activeCollectionId && collections.some(c => c.id === activeCollectionId)) {
+      if (activeProjectId !== lastAutoExpandedProject || activeCollectionId !== lastAutoExpandedCollection) {
+        lastAutoExpandedProject = activeProjectId;
+        lastAutoExpandedCollection = activeCollectionId;
+        if (!expandedCollections.has(activeCollectionId)) {
+          expandedCollections.add(activeCollectionId);
+          saveExpanded();
+        }
+      }
+    } else if (!activeProjectId) {
+      lastAutoExpandedProject = null;
+      lastAutoExpandedCollection = null;
+    }
+    const byCollection = new Map();
+    for (const project of state.projects || []) {
+      if (!project.collection) continue;
+      let group = byCollection.get(project.collection);
+      if (!group) {
+        group = [];
+        byCollection.set(project.collection, group);
+      }
+      group.push(project);
+    }
     const nextListKey = JSON.stringify([
       selected,
+      state.view,
+      activeProjectId,
       state.readonly,
+      [...expandedCollections].sort(),
       collections.map(c => [c.id, c.name, c.description || "", c.instructions || ""]),
+      collections.map(c => (byCollection.get(c.id) || []).map(p => [p.id, p.name, Boolean(p.running)])),
     ]);
     if (nextListKey !== collectionListKey) {
       collectionListKey = nextListKey;
       $("collection-list").replaceChildren();
       for (const collection of collections) {
-        const button = el("button", undefined, "collection-link"); button.append(el("span", "▱"), el("span", collection.name));
-        button.classList.toggle("selected", selected === collection.id); button.onclick = () => select(collection.id);
+        const children = byCollection.get(collection.id) || [];
+        const isExpanded = expandedCollections.has(collection.id);
+        const hasActiveChild = Boolean(activeProjectId && children.some(p => p.id === activeProjectId));
+        const folder = el("div", undefined, "collection-folder");
+        folder.dataset.collectionId = collection.id;
+        folder.classList.toggle("is-expanded", isExpanded);
+        folder.classList.toggle("has-active-child", hasActiveChild);
+
+        const row = el("div", undefined, "collection-folder-row");
+        const toggle = el("button", undefined, "collection-toggle");
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", String(isExpanded));
+        const toggleKey = isExpanded ? "workspace.projects.collapseFolder" : "workspace.projects.expandFolder";
+        SimjectureI18n.attribute(toggle, "aria-label", () => SimjectureI18n.t(toggleKey));
+        SimjectureI18n.attribute(toggle, "title", () => SimjectureI18n.t(toggleKey));
+        toggle.append(treeIcon("chevron", "collection-chevron", 12));
+        toggle.onclick = e => { e.stopPropagation(); setExpanded(collection.id, !isExpanded); };
+
+        const button = el("button", undefined, "collection-link");
+        button.type = "button";
+        button.append(
+          treeIcon(isExpanded ? "folder-open" : "folder", "collection-folder-icon", 13),
+          el("span", collection.name, "collection-link-name"),
+        );
+        SimjectureI18n.attribute(button, "title", () => collection.name);
+        button.classList.toggle("selected", selected === collection.id && state.view === "collection");
+        button.onclick = () => select(collection.id);
         conversationMenu(button, collection, true);
         dropTarget(button, collection.id);
-        $("collection-list").append(button);
+
+        const count = el("span", String(children.length), "collection-count");
+        count.setAttribute("aria-hidden", "true");
+        row.append(toggle, button, count);
+        conversationMenu(row, collection, true);
+
+        const childList = el("div", undefined, "collection-children");
+        childList.setAttribute("role", "group");
+        childList.setAttribute("aria-label", collection.name);
+        childList.hidden = !isExpanded;
+        if (children.length) {
+          for (const child of children) childList.append(conversationRow(child, "collection-child-row"));
+        } else {
+          childList.append(SimjectureI18n.text(el("p", undefined, "collection-children-empty"), "workspace.projects.folderEmpty"));
+        }
+        dropTarget(folder, collection.id);
+        folder.append(row, childList);
+        $("collection-list").append(folder);
       }
     }
     const current = collections.find(c => c.id === selected);
@@ -427,7 +574,7 @@ window.WorkspaceProjects = (() => {
     window.WorkspaceFolders?.selectCollection?.(id);
     render(); return true;
   }
-  return {init, update, render, select, draggable, rename, confirmAction, isInteracting, selected:() => selected, setSelected:id => {selected=id || null; render();}};
+  return {init, update, render, select, draggable, rename, confirmAction, isInteracting, isGrouped, conversationRow, selected:() => selected, setSelected:id => {selected=id || null; render();}};
 })();
 
 window.WorkspaceFolders = (() => {

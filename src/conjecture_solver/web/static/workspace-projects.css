@@ -5,13 +5,30 @@
 .workspace-resources summary { display:flex; justify-content:space-between; cursor:pointer; padding:9px 12px; font-size:13px; color:#adb8c9; list-style:none; }
 .workspace-resources summary::-webkit-details-marker { display:none; }
 .workspace-resources[open] { border-radius:10px; background:#ffffff06; }
-.collection-sidebar { border-top:1px solid #ffffff12; padding-top:10px; margin-top:4px; display:flex; flex-direction:column; max-height:30vh; min-height:0; }
-#collection-list { overflow:auto; min-height:0; }
+.collection-sidebar { border-top:1px solid #ffffff12; padding-top:8px; margin-top:4px; display:flex; flex-direction:column; max-height:44vh; min-height:0; }
+#collection-list { overflow-y:auto; overflow-x:hidden; min-height:0; scrollbar-width:thin; }
 .collection-sidebar .sidebar-label { display:flex; align-items:center; justify-content:space-between; margin-top:0; }
 .collection-sidebar .sidebar-label button { color:#b7c2d3; background:none; border:0; padding:0 5px; font-size:20px; }
-.collection-link { display:flex; align-items:center; gap:9px; width:100%; text-align:left; color:#b7c2d3; font-size:13px; border:0; background:none; padding:8px 10px; border-radius:8px; }
-.collection-link:hover,.collection-link.selected { background:#ffffff10; color:#fff; }
-.collection-link span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.collection-folder { display:flex; flex-direction:column; margin-bottom:1px; border-radius:8px; }
+.collection-folder-row { display:flex; align-items:center; gap:2px; min-width:0; padding-right:6px; border-radius:8px; }
+.collection-folder-row:hover { background:#ffffff0c; }
+.collection-folder-row:has(.collection-link.selected) { background:#2b2c43; }
+.collection-toggle { flex:none; display:inline-grid; place-items:center; width:22px; height:28px; padding:0; border:0; border-radius:6px; background:transparent; color:#7e88a4; cursor:pointer; }
+.collection-toggle:hover { color:#e4e9f5; background:#ffffff10; }
+.collection-chevron { width:12px; height:12px; transition:transform 140ms ease; }
+.collection-folder.is-expanded > .collection-folder-row .collection-chevron { transform:rotate(90deg); }
+.collection-link { flex:1 1 auto; min-width:0; display:flex; align-items:center; gap:7px; text-align:left; color:#c4cde0; font-size:13px; font-weight:500; border:0; background:none; padding:6px 4px; border-radius:6px; }
+.collection-link:hover,.collection-link.selected { color:#fff; }
+.collection-folder-icon { flex:none; width:13px; height:13px; color:#8c96b2; }
+.collection-folder.has-active-child > .collection-folder-row .collection-folder-icon { color:#a9b8ff; }
+.collection-link:hover .collection-folder-icon,.collection-link.selected .collection-folder-icon { color:#e4ebff; }
+.collection-link span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.collection-count { flex:none; font-size:11px; font-variant-numeric:tabular-nums; color:#6e7794; padding:0 2px; user-select:none; }
+.collection-children { display:flex; flex-direction:column; gap:1px; margin:1px 0 4px 11px; padding-left:9px; border-left:1px solid #ffffff16; }
+.collection-children[hidden] { display:none; }
+.collection-child-row .project-link { padding:6px 9px; font-size:13px; }
+.collection-children-empty { margin:0; padding:5px 9px; font-size:12px; color:#6e7794; }
+.project-list .standalone-empty { margin:0; padding:6px 10px; font-size:12.5px; color:#6e7794; }
 .organization-dialog { width:min(530px,calc(100vw - 32px)); max-height:85vh; overflow:auto; border:1px solid var(--line); background:var(--paper); color:var(--ink); border-radius:18px; padding:26px; }
 .organization-dialog::backdrop { background:#080c1477; backdrop-filter:blur(3px); }
 .organization-dialog .dialog-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; }
@@ -85,12 +102,17 @@
     background: var(--accent);
   }
   .sidebar .sidebar-label { margin: 14px 10px 6px; font-size: 11px; }
-  .collection-sidebar { margin-top: 2px; padding-top: 4px; flex: none; }
+  .collection-sidebar { margin-top: 2px; padding-top: 4px; flex: 0 1 auto; }
+  .sidebar:has(#project-list:not(:has(.conversation-row))) .collection-sidebar { max-height: 58vh; }
   .collection-sidebar .sidebar-label { margin-bottom: 4px; }
   .sidebar .project-list {
     flex: 1 1 auto;
     /* Never squeeze conversations to nothing; the sidebar scrolls instead. */
     min-height: min(180px, 30vh);
+  }
+  .sidebar .project-list:not(:has(.conversation-row)) {
+    flex: 0 1 auto;
+    min-height: 52px;
   }
   .sidebar .project-link { padding: 7px 10px; }
   .sidebar .sidebar-runs { flex: none; }

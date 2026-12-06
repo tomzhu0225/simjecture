@@ -353,43 +353,155 @@
   min-height: 0;
   overflow: hidden;
 }
-.btw-header {
+.btw-tabstrip {
   display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 7px 2px 8px;
-  border-bottom: 1px solid var(--line);
+  align-items: flex-end;
   flex-shrink: 0;
   min-width: 0;
+  background: color-mix(in srgb, var(--soft) 82%, var(--paper));
+  box-shadow: inset 0 -1px 0 var(--line);
+  border-radius: 8px 8px 0 0;
 }
-.btw-title {
+.btw-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 5px 2px 0 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.btw-tabs::-webkit-scrollbar {
+  display: none;
+}
+.btw-tab {
+  flex: 0 1 152px;
+  display: inline-flex;
+  align-items: center;
+  min-width: 82px;
+  max-width: 164px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-bottom-color: transparent;
+  border-radius: 7px 7px 0 0;
+  background: transparent;
+  color: var(--muted);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.btw-tab:hover {
+  background: color-mix(in srgb, var(--paper) 62%, transparent);
+  color: var(--ink);
+}
+.btw-tab.is-active {
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--line);
+  border-bottom-color: var(--paper);
+  font-weight: 550;
+  position: relative;
+  z-index: 1;
+}
+.btw-tab-btn {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 4px 0 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.btw-tab-btn:only-child {
+  padding-right: 9px;
+}
+.btw-tab-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 6px 6px 0 0;
+}
+.btw-tab-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: btw-pulse 1.1s ease-in-out infinite;
+}
+.btw-tab-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.btw-switcher {
-  flex: 1 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  padding: 3px 6px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--white);
+.btw-tab-close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.btw-tab:hover .btw-tab-close,
+.btw-tab.is-active .btw-tab-close,
+.btw-tab-close:focus-visible {
+  opacity: 1;
+}
+.btw-tab-close:hover {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
   color: var(--ink);
-  font-size: 12px;
-  font-weight: 550;
+}
+.btw-tab-add {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0 4px 2px 2px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.btw-tab-add:hover {
+  background: var(--paper);
+  border-color: var(--line);
+  color: var(--ink);
+}
+.btw-subbar {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 5px 2px 2px;
+  min-width: 0;
 }
 .btw-fork-badge {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--soft);
@@ -402,26 +514,6 @@
 .btw-fork-badge:hover,
 .btw-fork-badge[aria-expanded="true"] {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
-  color: var(--ink);
-}
-.btw-hdr-btn {
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-}
-.btw-hdr-btn:hover {
-  background: var(--soft);
-  border-color: var(--line);
   color: var(--ink);
 }
 .btw-fork-preview {

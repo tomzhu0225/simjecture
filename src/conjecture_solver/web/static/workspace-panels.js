@@ -62,7 +62,12 @@ window.WorkspacePanels = (() => {
     requestAnimationFrame(positionTab);
   }
   let widthMode = "normal"; // normal | wide | focus
-  let savedNormalRight = 380;
+  let savedNormalRight = sizes.right;
+  let programmaticResize = false;
+  try {
+    const savedMode = localStorage.getItem("simjecture-right-width-mode");
+    if (savedMode === "wide" || savedMode === "focus") widthMode = "wide";
+  } catch {}
   function canFocus() {
     return Boolean(
       window.WorkspacePlugins?.isEnabled?.("writing") &&
@@ -100,16 +105,23 @@ window.WorkspacePanels = (() => {
         : widthMode === "wide"
           ? Math.max(sizes.right, total * 0.6)
           : sizes.right;
-    if (!collapsed.right)
-      split.positionInPixels = clamp(
+    if (!collapsed.right) {
+      const clamped = clamp(
         target,
         220,
         Math.min(Math.max(220, total - 330), total * 0.74),
       );
+      programmaticResize = true;
+      split.setAttribute("position-in-pixels", String(Math.round(clamped)));
+      split.positionInPixels = clamped;
+      Promise.resolve().then(() => {
+        programmaticResize = false;
+      });
+    }
     syncWideButton();
     requestAnimationFrame(positionTab);
   }
-  function setWideMode(next) {
+  function setWideMode(next, { persist = true } = {}) {
     const split = $("research-layout");
     if (!split || split.orientation === "vertical") return widthMode;
     const valid = next === "wide" || next === "focus" ? next : "normal";
@@ -117,6 +129,9 @@ window.WorkspacePanels = (() => {
     if (widthMode === "normal" && valid !== "normal") savedNormalRight = sizes.right;
     widthMode = valid;
     if (valid === "normal") sizes.right = savedNormalRight;
+    if (persist) {
+      store("simjecture-right-width-mode", valid === "focus" ? "wide" : valid);
+    }
     resize();
     return widthMode;
   }
@@ -134,11 +149,24 @@ window.WorkspacePanels = (() => {
     return widthMode;
   }
   function set(side, value) {
-    const changed = collapsed[side] !== value;
     collapsed[side] = value;
     store(`simjecture-${side}-collapsed`, value);
     apply();
-    if (side === "right" && !value && changed) resize();
+    if (side === "right" && !value) {
+      resize();
+      requestAnimationFrame(() => {
+        if (!collapsed.right) resize();
+      });
+    }
+  }
+  function restore() {
+    apply();
+    if (!collapsed.right) {
+      resize();
+      requestAnimationFrame(() => {
+        if (!collapsed.right) resize();
+      });
+    }
   }
   function dragSize(side, x) {
     const rail = document.querySelector(".account-rail")?.getBoundingClientRect().width || 0;
@@ -156,6 +184,13 @@ window.WorkspacePanels = (() => {
       side === "left" ? 176 : 220,
       side === "left" ? 380 : 800,
     );
+    if (side === "right") {
+      savedNormalRight = sizes.right;
+      if (widthMode !== "normal") {
+        widthMode = "normal";
+        store("simjecture-right-width-mode", "normal");
+      }
+    }
     store(`simjecture-${side}-width`, sizes[side]);
     apply();
     if (side === "right") resize();
@@ -216,33 +251,93 @@ window.WorkspacePanels = (() => {
     };
     customElements.whenDefined("wa-split-panel").then(() => {
       const split = $("research-layout");
-      let initialized = false;
+      let wasVisible = false;
+      let userResizingRight = false;
+      let userResizeTimer = null;
+      const isDividerEvent = (event) =>
+        Boolean(
+          event.composedPath?.().some(
+            (n) =>
+              n instanceof Element &&
+              (n.getAttribute("part") === "divider" ||
+                n.classList.contains("resize-grip")),
+          ),
+        );
+      const endUserResizeSoon = () => {
+        clearTimeout(userResizeTimer);
+        userResizeTimer = setTimeout(() => {
+          userResizingRight = false;
+        }, 120);
+      };
+      const startUserDrag = (event) => {
+        if (!isDividerEvent(event)) return;
+        clearTimeout(userResizeTimer);
+        userResizingRight = true;
+        const release = () => {
+          window.removeEventListener("mouseup", release);
+          window.removeEventListener("touchend", release);
+          window.removeEventListener("pointercancel", release);
+          window.removeEventListener("blur", release);
+          endUserResizeSoon();
+        };
+        window.addEventListener("mouseup", release);
+        window.addEventListener("touchend", release);
+        window.addEventListener("pointercancel", release);
+        window.addEventListener("blur", release);
+      };
+      split.addEventListener("mousedown", startUserDrag);
+      split.addEventListener("touchstart", startUserDrag, { passive: true });
+      split.addEventListener("keydown", (event) => {
+        if (!isDividerEvent(event)) return;
+        if (["ArrowLeft", "ArrowRight", "Home", "End", "Enter"].includes(event.key)) {
+          clearTimeout(userResizeTimer);
+          userResizingRight = true;
+          endUserResizeSoon();
+        }
+      });
       new ResizeObserver(() => {
-        if (
-          !initialized &&
-          split.getBoundingClientRect().width &&
-          split.orientation !== "vertical"
-        ) {
-          initialized = true;
-          requestAnimationFrame(resize);
+        const w = split.getBoundingClientRect().width;
+        if (!w) {
+          wasVisible = false;
+          return;
+        }
+        if (!wasVisible && split.orientation !== "vertical") {
+          wasVisible = true;
+          if (!collapsed.right) {
+            resize();
+            requestAnimationFrame(() => {
+              if (!collapsed.right) resize();
+            });
+          }
         }
         positionTab();
       }).observe(split);
       new ResizeObserver(positionTab).observe($("research-inspector"));
       split.addEventListener("wa-reposition", () => {
-        if (
-          !initialized ||
-          collapsed.right ||
-          split.orientation === "vertical" ||
-          !split.getBoundingClientRect().width
-        )
+        const total = split.getBoundingClientRect().width;
+        if (collapsed.right || split.orientation === "vertical" || !total)
           return;
-        const width =
-          (split.position / 100) * split.getBoundingClientRect().width;
+        const width = (split.position / 100) * total;
+        if (!userResizingRight || programmaticResize) {
+          if (!Number.isFinite(width) || width < 56) {
+            requestAnimationFrame(() => {
+              if (!collapsed.right) resize();
+            });
+          }
+          requestAnimationFrame(positionTab);
+          return;
+        }
         if (width < 56) set("right", true);
         else if (width >= 220 && width <= 800) {
           sizes.right = width;
+          savedNormalRight = width;
+          if (widthMode !== "normal") {
+            widthMode = "normal";
+            store("simjecture-right-width-mode", "normal");
+            syncWideButton();
+          }
           store("simjecture-right-width", width);
+          split.setAttribute("position-in-pixels", String(Math.round(width)));
         }
         requestAnimationFrame(positionTab);
       });
@@ -259,5 +354,5 @@ window.WorkspacePanels = (() => {
     window.addEventListener("resize", positionTab);
     apply();
   });
-  return { set, resize, toggleWide, cycleWide: toggleWide, setWideMode, getWideMode };
+  return { set, resize, restore, toggleWide, cycleWide: toggleWide, setWideMode, getWideMode };
 })();

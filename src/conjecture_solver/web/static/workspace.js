@@ -163,6 +163,8 @@ function view(name) {
       name === "project"
         ? projectHash(state.project.id, { view: state.mode })
         : name;
+  if (name === "project") globalThis.WorkspacePanels?.restore?.();
+  if (name !== "collection") globalThis.WorkspaceProjects?.render?.();
   if (name === "tools") refreshTools().catch((e) => toast(e.message, true));
   if (name === "benchmarks") refreshBenchmarks().catch((e) => toast(e.message, true));
   if (name === "machines") refreshMachines().catch((e) => toast(e.message, true));
@@ -485,10 +487,19 @@ async function saveConversationAgent(scope = "conversation", {updateAll = false,
   return write;
 }
 function renderProjects() {
-  $("project-list").replaceChildren();
-  if (!state.projects.length)
-    $("project-list").append(window.SimjectureI18n.text(el("p", undefined, "muted"), "workspace.projectEmpty"));
-  for (const project of state.projects) {
+  const list = $("project-list");
+  list.replaceChildren();
+  const standalone = state.projects.filter((p) => !globalThis.WorkspaceProjects?.isGrouped?.(p));
+  if (!state.projects.length) {
+    list.append(window.SimjectureI18n.text(el("p", undefined, "muted"), "workspace.projectEmpty"));
+  } else if (!standalone.length) {
+    list.append(window.SimjectureI18n.text(el("p", undefined, "muted standalone-empty"), "workspace.standaloneEmpty"));
+  }
+  for (const project of standalone) {
+    if (globalThis.WorkspaceProjects?.conversationRow) {
+      list.append(globalThis.WorkspaceProjects.conversationRow(project));
+      continue;
+    }
     const button = el("button", undefined, "project-link");
     SimjectureI18n.content(button, project.name);
     SimjectureI18n.attribute(button, "title", () => project.name);
@@ -499,7 +510,7 @@ function renderProjects() {
     const row = el("div", undefined, "conversation-row");
     globalThis.WorkspaceProjects?.draggable(row, project);
     row.append(button);
-    $("project-list").append(row);
+    list.append(row);
   }
   globalThis.WorkspaceProjects?.render();
 }

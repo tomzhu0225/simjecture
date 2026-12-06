@@ -35,10 +35,10 @@ def test_project_rename_and_confirmed_delete(tmp_path):
             page.locator("#rename-conversation-name").fill("Renamed")
             page.locator("#rename-conversation-dialog button[type=submit]").click()
             renamed = page.locator("#collection-list .collection-link").filter(has_text="Renamed")
-            playwright.expect(renamed).to_have_text("▱Renamed")
+            playwright.expect(renamed).to_have_text("Renamed")
             assert workspace.collection(group["id"])["instructions"] == "Keep guidance"
             page.reload(wait_until="networkidle")
-            playwright.expect(renamed).to_have_text("▱Renamed")
+            playwright.expect(renamed).to_have_text("Renamed")
             renamed.click()
             # Deleting a different project must keep the active project overview open.
             secondary.click(button="right")
