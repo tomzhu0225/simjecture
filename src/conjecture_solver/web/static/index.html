@@ -10,6 +10,9 @@
     <script src="/assets/i18n-messages.js"></script>
     <script src="/assets/i18n.js"></script>
     <script src="/assets/workspace-theme.js"></script>
+    <link rel="stylesheet" href="/assets/tokens.css">
+    <link rel="stylesheet" href="/assets/motion.css">
+    <link rel="stylesheet" href="/assets/primitives.css">
     <link rel="stylesheet" href="/assets/styles.css">
     <link rel="stylesheet" href="/assets/interface.css">
   </head>
@@ -32,7 +35,7 @@
           <label class="language-picker"><span class="sr-only" data-i18n="ui.interface-language">Interface language</span><select id="language-select" data-language-select aria-label="Interface language" data-i18n-aria-label="ui.interface-language" disabled><option value="en" lang="en">English</option></select></label>
           <a class="button quiet" id="conversation-return" href="/workspace" data-i18n="ui.workspace">Workspace</a>
           <span class="sync-state" id="sync-state"><i></i><span data-i18n="ui.connecting">Connecting</span></span>
-          <button class="icon-button theme-button" id="theme-button" type="button" aria-label="Switch color theme" title="Switch color theme" data-i18n-title="ui.switch-color-theme" data-i18n-aria-label="ui.switch-color-theme">◐</button>
+          <button class="icon-button theme-button" id="theme-button" type="button" aria-label="Switch color theme" title="Switch color theme" data-i18n-title="ui.switch-color-theme" data-i18n-aria-label="ui.switch-color-theme"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M12.5 10.2A5 5 0 0 1 5.8 3.5a5 5 0 1 0 6.7 6.7z"/></svg></button>
           <button class="button quiet" id="pause-button" type="button" disabled data-i18n="ui.pause">Pause</button>
           <button class="button quiet" id="resume-button" type="button" disabled data-i18n="ui.resume">Resume</button>
           <button class="button danger quiet" id="cancel-button" type="button" disabled data-i18n="ui.stop">Stop</button>
@@ -60,11 +63,11 @@
                 <span id="campaign-id">—</span>
                 <span class="status-badge" id="study-route">—</span>
               </div>
-              <h1 id="root-hypothesis" data-i18n="ui.loading-campaign">Loading study…</h1>
-              <details id="guidance-details"><summary data-i18n="ui.operational-guidance">Run instructions</summary><p id="campaign-instruction" hidden></p></details>
+              <h1 id="root-hypothesis" tabindex="0" role="button" aria-expanded="false" data-i18n="ui.loading-campaign">Loading study…</h1>
+              <details id="guidance-details" hidden><summary data-i18n="ui.operational-guidance">Run instructions</summary><div id="campaign-instruction" hidden></div></details>
             </div>
             <div class="current-action" id="current-action">
-              <span class="action-symbol" aria-hidden="true">◇</span>
+              <span class="action-symbol" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M5 3.5l7.5 4.5L5 12.5z"/></svg></span>
               <div>
                 <small data-i18n="ui.current-action-2">Current action</small>
                 <strong data-i18n="ui.reading-durable-state">Loading study state</strong>
@@ -104,9 +107,9 @@
                 </div>
                 <div class="graph-tools" aria-label="Graph controls" data-i18n-aria-label="ui.graph-controls">
                   <button class="kind-toggle" id="claim-kind-toggle" type="button" aria-pressed="true" data-i18n="ui.all-claim-kinds">All claim kinds</button>
-                  <button class="icon-button" id="zoom-out" type="button" aria-label="Zoom out" data-i18n-aria-label="ui.zoom-out">−</button>
+                  <button class="icon-button" id="zoom-out" type="button" aria-label="Zoom out" data-i18n-aria-label="ui.zoom-out"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3.5 8h9"/></svg></button>
                   <button class="icon-button" id="zoom-fit" type="button" aria-label="Fit every graph node" data-i18n-aria-label="ui.fit-every-graph-node" data-i18n="ui.fit-all">Fit all</button>
-                  <button class="icon-button" id="zoom-in" type="button" aria-label="Zoom in" data-i18n-aria-label="ui.zoom-in">+</button>
+                  <button class="icon-button" id="zoom-in" type="button" aria-label="Zoom in" data-i18n-aria-label="ui.zoom-in"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3v10"/><path d="M3 8h10"/></svg></button>
                   <button class="kind-toggle" id="reset-layout" type="button" data-i18n="ui.reset-layout">Reset layout</button>
                 </div>
               </header>
@@ -176,12 +179,12 @@
                 <h2 id="record-title" data-i18n="ui.evidence-and-conclusion">Evidence and conclusion</h2>
               </div>
               <div class="tabs" role="tablist" aria-label="Study sections" data-i18n-aria-label="ui.campaign-record-views">
-                <button role="tab" aria-selected="true" data-tab="artifacts" type="button" data-i18n="ui.artifacts">Artifacts</button>
-                <button role="tab" aria-selected="false" data-tab="conclusion" type="button" data-i18n="ui.conclusion">Conclusion</button>
+                <button id="tab-artifacts" role="tab" aria-selected="true" aria-controls="artifacts-panel" tabindex="0" data-tab="artifacts" type="button" data-i18n="ui.artifacts">Artifacts</button>
+                <button id="tab-conclusion" role="tab" aria-selected="false" aria-controls="conclusion-panel" tabindex="-1" data-tab="conclusion" type="button" data-i18n="ui.conclusion">Conclusion</button>
               </div>
             </header>
-            <div class="tab-panel" id="artifacts-panel" role="tabpanel"></div>
-            <div class="tab-panel" id="conclusion-panel" role="tabpanel" hidden></div>
+            <div class="tab-panel" id="artifacts-panel" role="tabpanel" aria-labelledby="tab-artifacts"></div>
+            <div class="tab-panel" id="conclusion-panel" role="tabpanel" aria-labelledby="tab-conclusion" hidden></div>
           </section>
         </section>
       </main>
@@ -194,7 +197,7 @@
             <p class="eyebrow" data-i18n="ui.new-campaign">New study</p>
             <h2 id="new-run-title" data-i18n="ui.give-simjecture-a-hypothesis">Give Simjecture a hypothesis</h2>
           </div>
-          <button class="icon-button" id="close-dialog" type="button" aria-label="Close" data-i18n-aria-label="ui.close">×</button>
+          <button class="icon-button" id="close-dialog" type="button" aria-label="Close" data-i18n-aria-label="ui.close"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button>
         </header>
         <input type="hidden" name="mode" id="launch-mode" value="minimal">
         <label><span data-i18n="ui.backend">Backend</span><select name="backend" id="launch-backend">
@@ -273,7 +276,7 @@
       </form>
     </dialog>
 
-    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+    <div class="toast" id="toast" role="status" aria-live="polite" popover="manual" hidden></div>
     <script src="/assets/vendor/marked-18.0.10.umd.js" defer></script>
     <script src="/assets/vendor/dompurify-3.4.14.min.js" defer></script>
     <script src="/assets/vendor/katex-0.18.4.min.js" defer></script>

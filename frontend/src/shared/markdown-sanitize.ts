@@ -33,18 +33,16 @@ export const MARKDOWN_FRAGMENT_SANITIZE_OPTIONS: DOMPurifyConfig & {
 };
 
 export function sanitizeMarkdownHtml(html: string): string {
-  const purifier = globalThis.DOMPurify;
-  if (!purifier) return html;
-  return purifier.sanitize(html, MARKDOWN_SANITIZE_OPTIONS);
+  if (!globalThis.DOMPurify) return html;
+  return globalThis.DOMPurify.sanitize(html, MARKDOWN_SANITIZE_OPTIONS);
 }
 
 export function sanitizeMarkdownFragment(html: string): DocumentFragment {
-  const purifier = globalThis.DOMPurify;
-  if (!purifier) {
+  if (!globalThis.DOMPurify) {
     const fragment = document.createDocumentFragment();
     fragment.append(document.createTextNode(html));
     return fragment;
   }
-  return purifier.sanitize(html, MARKDOWN_FRAGMENT_SANITIZE_OPTIONS);
+  return globalThis.DOMPurify.sanitize(html, MARKDOWN_FRAGMENT_SANITIZE_OPTIONS);
 }
 // i18n-technical-end

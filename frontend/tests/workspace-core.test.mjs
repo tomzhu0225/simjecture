@@ -1,0 +1,375 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { before, beforeEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, "../..");
+const workspaceBundlePath = resolve(repoRoot, "src/conjecture_solver/web/static/workspace.js");
+const enMessagesPath = resolve(repoRoot, "src/conjecture_solver/web/static/language/en.json");
+const messages = JSON.parse(readFileSync(enMessagesPath, "utf8"));
+
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+class StubElement {
+  constructor(tag) {
+    this.tagName = tag;
+    this.children = [];
+    this.attributes = {};
+    this.dataset = {};
+    this.classList = { toggle() {} };
+    this.listeners = {};
+    this.value = "";
+    this.checked = false;
+    this.hidden = false;
+    this.disabled = false;
+    this.open = false;
+  }
+  append(...nodes) {
+    this.children.push(...nodes);
+  }
+  replaceChildren(...nodes) {
+    this.children = nodes;
+  }
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+  }
+  getAttribute(name) {
+    return this.attributes[name] ?? null;
+  }
+  addEventListener(name, cb) {
+    this.listeners[name] = cb;
+  }
+  showModal() {
+    this.open = true;
+  }
+  close() {
+    this.open = false;
+    this.listeners.close?.({});
+  }
+  remove() {
+    this.removed = true;
+  }
+  focus() {}
+}
+
+function makeI18n() {
+  const api = {
+    t(key, params = {}) {
+      const template = messages[key] ?? key;
+      return template.replace(/\{(\w+)\}/g, (m, name) =>
+        Object.hasOwn(params, name) ? String(params[name] ?? "") : m,
+      );
+    },
+    live(render) {
+      const read = () => String(render() ?? "");
+      return { __uiMessage: true, toString: read, toJSON: read };
+    },
+    message(key, params = {}) {
+      return api.live(() => api.t(key, params));
+    },
+    content(node, value) {
+      node.textContent = String(value ?? "");
+      return node;
+    },
+    attribute(node, name, render) {
+      const val = render();
+      if (val != null) node.setAttribute?.(name, String(val));
+      return node;
+    },
+  };
+  return api;
+}
+
+let testBridge;
+
+before(() => {
+  globalThis.__SIMJECTURE_TEST_NO_BOOT__ = true;
+  globalThis.SimjectureI18n = makeI18n();
+  globalThis.document = {
+    createElement: (tag) => new StubElement(tag),
+    createTextNode: (text) => text,
+    body: new StubElement("body"),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementById: () => null,
+  };
+  globalThis.window = {
+    SimjectureI18n: globalThis.SimjectureI18n,
+    StudyNavigation: { selected: (_p, req) => req ?? null },
+  };
+  globalThis.location = { hash: "", search: "", pathname: "/workspace" };
+  vm.runInThisContext(readFileSync(workspaceBundlePath, "utf8"), {
+    filename: workspaceBundlePath,
+  });
+  testBridge = globalThis.__simjectureTest;
+});
+
+beforeEach(() => {
+  testBridge.reset();
+  globalThis.document.body.children = [];
+  globalThis.location = { hash: "", search: "", pathname: "/workspace" };
+});
+
+describe("P0-01 uploadProjectFiles", () => {
+  it("snapshots projectId and files up front and prevents cross-project clobber", async () => {
+    const state = {
+      readonly: false,
+      project: { id: "proj-a", name: "Project A" },
+      projectFetchSeq: 0,
+    };
+    const uploads = [];
+    const toasts = [];
+    let rendered = 0;
+    const input = {
+      value: "C:\\fakepath\\data.csv",
+      files: [{ name: "data.csv", size: 12 }],
+    };
+
+    testBridge.configure({
+      state,
+      toast: (msg, isErr) => toasts.push([String(msg), Boolean(isErr)]),
+      api: async (path, payload) => {
+        uploads.push([path, payload]);
+        if (path === "upload") {
+          // User navigates to another project while upload is in flight.
+          state.project = { id: "proj-b", name: "Project B" };
+          return { ok: true };
+        }
+        return { id: "proj-a", name: "Project A updated" };
+      },
+      hooks: {
+        renderProject: () => {
+          rendered += 1;
+        },
+      },
+    });
+
+    const readerFactory = () => {
+      const reader = { result: "data:text/csv;base64,YSxiCg==" };
+      reader.readAsDataURL = () => {
+        queueMicrotask(() => reader.onload?.());
+      };
+      return reader;
+    };
+
+    await testBridge.uploadProjectFiles(input, readerFactory);
+    assert.equal(input.value, "");
+    assert.deepEqual(uploads[0], [
+      "upload",
+      { project: "proj-a", name: "data.csv", data: "YSxiCg==" },
+    ]);
+    assert.equal(uploads[1][0], "project?id=proj-a");
+    assert.equal(state.project.id, "proj-b", "must not overwrite newly selected project");
+    assert.equal(rendered, 0, "must not repaint departed project");
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0][1], false);
+  });
+
+  it("bails cleanly in readonly mode, empty files, and handles FileReader/refresh errors", async () => {
+    const calls = [];
+    const toasts = [];
+    const state = { readonly: true, project: { id: "proj-a" }, projectFetchSeq: 0 };
+    testBridge.configure({
+      state,
+      toast: (msg, isErr) => toasts.push([String(msg), Boolean(isErr)]),
+      api: async (path, payload) => {
+        calls.push([path, payload]);
+        if (path.startsWith("project?")) throw new Error("Refresh failed");
+        return { ok: true };
+      },
+    });
+
+    const roInput = { value: "a.txt", files: [{ name: "a.txt", size: 4 }] };
+    await testBridge.uploadProjectFiles(roInput);
+    assert.equal(roInput.value, "");
+    assert.equal(calls.length, 0);
+
+    state.readonly = false;
+    const failReadInput = { value: "bad.bin", files: [{ name: "bad.bin", size: 4 }] };
+    await testBridge.uploadProjectFiles(failReadInput, () => ({
+      readAsDataURL() {
+        queueMicrotask(() => this.onerror?.({ type: "error" }));
+      },
+    }));
+    assert.equal(calls.length, 0);
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0][1], true);
+    assert.ok(toasts[0][0].includes("bad.bin"), "FileReader error must produce readable message");
+
+    // Post-upload refresh error is caught and toasted cleanly (no unhandled rejection).
+    const okInput = { value: "good.txt", files: [{ name: "good.txt", size: 4 }] };
+    await testBridge.uploadProjectFiles(okInput, () => ({
+      result: "data:text/plain;base64,b2s=",
+      readAsDataURL() {
+        queueMicrotask(() => this.onload?.());
+      },
+    }));
+    assert.equal(calls.length, 2);
+    assert.equal(toasts.at(-1)[1], true);
+    assert.match(toasts.at(-1)[0], /Refresh failed/);
+  });
+});
+
+describe("P0-02 LAN HTTP UUID fallback", () => {
+  it("generates RFC 4122 UUIDv4 request keys in launchStudy and openResearchAction without crypto.randomUUID", async () => {
+    const origCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    try {
+      Object.defineProperty(globalThis, "crypto", {
+        configurable: true,
+        value: {
+          getRandomValues(arr) {
+            for (let i = 0; i < arr.length; i += 1) arr[i] = (i * 29 + 7) & 0xff;
+            return arr;
+          },
+        },
+      });
+
+      const calls = [];
+      const state = {
+        readonly: false,
+        project: { id: "owner", brief: {}, studies: [{ campaign: "c1" }] },
+        projectRequest: 0,
+        projectFetchSeq: 0,
+        briefDirty: false,
+        launchKey: null,
+        researchAction: null,
+      };
+      globalThis.location = { hash: "#project=owner&view=autonomous", search: "" };
+
+      testBridge.configure({
+        state,
+        hosted: false,
+        $: () => ({ value: "fixture", checked: false }),
+        el: (tag, text, cls) => {
+          const node = new StubElement(tag);
+          if (text !== undefined) globalThis.SimjectureI18n.content(node, text);
+          node.className = cls || "";
+          return node;
+        },
+        bytes: (n) => `${n} B`,
+        toast: () => {},
+        api: async (path, payload) => {
+          calls.push([path, payload]);
+          if (path === "launch") return { campaign: "c2" };
+          if (path.startsWith("project?")) return { id: "owner", studies: [{ campaign: "c2" }] };
+          return { ok: true };
+        },
+        hooks: {
+          saveConversationAgent: async () => undefined,
+          saveBrief: async () => {},
+          mode: () => {},
+          renderProject: () => {},
+          renderStudies: async () => {},
+        },
+      });
+
+      await testBridge.launchStudy();
+      assert.equal(calls[0][0], "launch");
+      assert.match(calls[0][1].request_key, UUID_V4_RE);
+
+      await testBridge.openResearchAction("c1", "steer");
+      const dialog = state.researchAction.dialog;
+      const form = dialog.children[0];
+      const textarea = form.children
+        .flatMap((n) => [n, ...(n.children || [])])
+        .find((n) => n.tagName === "textarea");
+      textarea.value = "Focus on boundary stability";
+      await form.onsubmit({ preventDefault() {}, submitter: { value: "direct" } });
+      const steerCall = calls.find(([path]) => path === "steer-study");
+      assert.ok(steerCall, "steer-study must be posted");
+      assert.match(steerCall[1].request_key, UUID_V4_RE);
+    } finally {
+      if (origCrypto) Object.defineProperty(globalThis, "crypto", origCrypto);
+    }
+  });
+});
+
+describe("api() proxy HTML errors and ?workspace= propagation", () => {
+  it("throws structured ApiError on non-JSON reverse proxy 502 HTML responses", async () => {
+    const state = { token: "tok-1", hosting: null };
+    testBridge.configure({ state, hosted: false });
+    const fakeFetch = async () => ({
+      ok: false,
+      status: 502,
+      text: async () => "<html><body>502 Bad Gateway</body></html>",
+    });
+
+    await assert.rejects(
+      testBridge.api("bootstrap", undefined, { fetchImpl: fakeFetch }),
+      (err) => {
+        assert.equal(err.name, "ApiError");
+        assert.equal(err.status, 502);
+        assert.ok(String(err.message).includes("502"));
+        return true;
+      },
+    );
+  });
+
+  it("propagates ?workspace= on hosted 401 bootstrap session retry", async () => {
+    globalThis.location = { hash: "", search: "?workspace=lab", pathname: "/workspace" };
+    const state = { token: "expired", hosting: null };
+    testBridge.configure({ state, hosted: true });
+
+    const seen = [];
+    const fakeFetch = async (url, init = {}) => {
+      seen.push([url, init.method || "GET", init.headers?.["X-Simjecture-Token"]]);
+      if (url === "/api/session") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ csrf_token: "fresh-csrf" }),
+        };
+      }
+      if (seen.length === 1) {
+        return {
+          ok: false,
+          status: 401,
+          text: async () => JSON.stringify({ error: "Session expired" }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ projects: [], allow_mutations: true }),
+      };
+    };
+
+    const result = await testBridge.api("bootstrap", undefined, { fetchImpl: fakeFetch });
+    assert.deepEqual(result.projects, []);
+    assert.equal(state.token, "fresh-csrf");
+    await testBridge.api("projects", { name: "Test" }, { fetchImpl: fakeFetch });
+    assert.deepEqual(seen, [
+      ["/api/workspace/bootstrap?workspace=lab", "GET", undefined],
+      ["/api/session", "POST", undefined],
+      ["/api/workspace/bootstrap?workspace=lab", "GET", undefined],
+      ["/api/workspace/projects?workspace=lab", "POST", "fresh-csrf"],
+    ]);
+  });
+});
+
+describe("figureRevision scoping and setupGuideText", () => {
+  it("scopes figureRevision only to messages referencing images or simulations", () => {
+    const check = testBridge.messageReferencesFigures;
+    assert.equal(check({ content: "Check convergence for $O(h^2)$." }), false);
+    assert.equal(check({ content: "See `solver.py` and `results.json`." }), false);
+    assert.equal(check({ content: "Plot:\n![residual](plot.png)" }), true);
+    assert.equal(check({ content: "Saved figure to mesh.svg" }), true);
+    assert.equal(check({ content: "Open [run](simulation:sim_1)" }), true);
+    assert.equal(check({ content: "/api/workspace/preview?id=p1&path=fig.webp" }), true);
+    assert.equal(check({ content: "No inline image", links: [{ kind: "simulation" }] }), true);
+  });
+
+  it("resolves catalog and custom tool.skill via static toolSetupGuides", () => {
+    const customText = testBridge.setupGuideText({
+      id: "custom-elmer-runtime",
+      name: "Custom Elmer",
+      skill: "elmer",
+    });
+    assert.match(customText, /elmer skill \(SKILL\.md\)/);
+    const catalogText = testBridge.setupGuideText({ id: "elmer", name: "Elmer" });
+    assert.match(catalogText, /references\/installation\.md/);
+  });
+});
