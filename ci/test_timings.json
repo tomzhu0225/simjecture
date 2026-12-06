@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-06T14:12:36Z",
+  "generated_at": "2026-12-06T14:19:43Z",
   "source_run": "local-7shard-sysmon-post-wave2",
   "defaults": {
     "unit_seconds": 5.0,
@@ -222,7 +222,8 @@
     "tests/test_worker_artifact_inputs.py": 1.99,
     "tests/test_worker_resident_artifacts.py": 26.1,
     "tests/test_workspace.py": 13.88,
-    "tests/test_workspace_browser.py": 49.18,
+    "tests/test_workspace_browser.py": 28.61,
+    "tests/test_workspace_browser_lifecycle.py": 20.26,
     "tests/test_workspace_images.py": 0.52,
     "tests/test_workspace_installer.py": 0.23,
     "tests/test_workspace_naming.py": 0.57,
