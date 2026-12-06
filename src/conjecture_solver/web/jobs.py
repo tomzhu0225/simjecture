@@ -22,8 +22,8 @@ import threading
 import time
 from pathlib import Path
 
+from .._atomic_json import put
 from ..mvp_launch import ProcessIdentity, process_identity_matches, read_process_identity
-from ..research_service import put
 
 TERMINAL = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
 

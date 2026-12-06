@@ -119,6 +119,32 @@ def _install_fast_uvicorn() -> None:
     _UVICORN_PATCHED = True
 
 
+def _has_chromium_binary(runtime: Any) -> bool:
+    """Return True if Playwright Chromium or its matching headless-shell binary is installed."""
+    executable = Path(runtime.chromium.executable_path)
+    if executable.is_file():
+        return True
+    # `playwright install --only-shell chromium` installs chromium_headless_shell-<rev>
+    # alongside the chromium-<rev> directory; chromium.launch(headless=True) uses it directly.
+    if len(executable.parents) >= 3:
+        rev_dir = executable.parents[1]
+        cache_root = executable.parents[2]
+        if rev_dir.name.startswith("chromium-"):
+            rev = rev_dir.name.removeprefix("chromium-")
+            shell_dir = cache_root / f"chromium_headless_shell-{rev}"
+            if shell_dir.is_dir():
+                for candidate in (
+                    shell_dir / "chrome-headless-shell-linux64" / "chrome-headless-shell",
+                    shell_dir / "chrome-linux" / "headless_shell",
+                ):
+                    if candidate.is_file() and os.access(candidate, os.X_OK):
+                        return True
+                for candidate in shell_dir.rglob("*headless*shell*"):
+                    if candidate.is_file() and os.access(candidate, os.X_OK):
+                        return True
+    return False
+
+
 class _SessionChromiumPool:
     """Lazy process-scoped Chromium browser with CI fail-closed & crash self-healing."""
 
@@ -168,7 +194,7 @@ class _SessionChromiumPool:
             self._browser = None
             runtime = self.ensure_runtime()
             executable = Path(runtime.chromium.executable_path)
-            if not executable.is_file():
+            if not _has_chromium_binary(runtime):
                 if os.environ.get("CI"):
                     raise RuntimeError(f"Playwright Chromium missing in CI: {executable}")
                 pytest.skip(f"Playwright Chromium executable is not installed: {executable}")
@@ -374,7 +400,7 @@ def chromium_browser():
         pytest.importorskip("playwright.sync_api")
     runtime = _SESSION_POOL.ensure_runtime()
     executable = Path(runtime.chromium.executable_path)
-    if not executable.is_file():
+    if not _has_chromium_binary(runtime):
         if os.environ.get("CI"):
             raise RuntimeError(f"Playwright Chromium missing in CI: {executable}")
         pytest.skip(f"Playwright Chromium executable is not installed: {executable}")

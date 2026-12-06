@@ -7,7 +7,6 @@ import functools
 import json
 import os
 import shutil
-import signal
 import socket
 import subprocess
 import threading
@@ -249,8 +248,13 @@ def verify(release: Path, destination: Path, uv_cache_dir: Path | None = None) -
                     proc.kill()
                     proc.wait(timeout=5)
             if child.poll() is None:
-                child.send_signal(signal.SIGINT)
-            child.wait(timeout=15)
+                child.terminate()
+            try:
+                child.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+                raise
     result = dict(
         version=version,
         fresh_home=True,

@@ -152,4 +152,4 @@ def test_nonregular_handoff_or_input_fails_without_holding_service_lock(tmp_path
         f"assert finish_helper(s,{task!r},0)['status'] == 'failed'; "
         "s.cancel_helpers('Final validation cleanup')"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=5)
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=15)

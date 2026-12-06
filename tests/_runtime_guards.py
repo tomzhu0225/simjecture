@@ -34,10 +34,21 @@ def has_process_cooperative() -> bool:
 
 
 def require_chromium_executable(playwright: Any) -> None:
-    """Skip cleanly when Playwright's Chromium binary is not installed."""
+    """Skip cleanly when Playwright's Chromium (or headless-shell) binary is not installed."""
     executable = Path(playwright.chromium.executable_path)
-    if not executable.is_file():
-        pytest.skip("Chromium browser binary is not installed")
+    if executable.is_file():
+        return
+    if len(executable.parents) >= 3:
+        rev_dir = executable.parents[1]
+        cache_root = executable.parents[2]
+        if rev_dir.name.startswith("chromium-"):
+            rev = rev_dir.name.removeprefix("chromium-")
+            shell_dir = cache_root / f"chromium_headless_shell-{rev}"
+            if shell_dir.is_dir():
+                for candidate in shell_dir.rglob("*headless*shell*"):
+                    if candidate.is_file() and os.access(candidate, os.X_OK):
+                        return
+    pytest.skip("Chromium browser binary is not installed")
 
 
 def local_httpx_client(base_url: str, *, timeout: float = 30.0) -> httpx.Client:

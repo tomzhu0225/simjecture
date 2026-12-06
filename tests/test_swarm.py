@@ -534,10 +534,67 @@ def test_swarm_core_board_seq_mentions_status_and_thread_safety(tmp_path: Path):
     assert locked_entry["seq"] == 21
 
 
+def _write_fast_burst_codex_stub(binary: Path) -> None:
+    """Zero-fork POSIX sh codex stub for high-fanout 35-worker burst DAG tests."""
+    script = (
+        "#!/bin/sh\n"
+        "set -eu\n"
+        ": > worker_started\n"
+        'name=""\n'
+        'out=""\n'
+        "in_out=0\n"
+        "while IFS= read -r line; do\n"
+        '  case "$line" in\n'
+        '    *\'"name": "\'*)\n'
+        '      if [ -z "$name" ]; then\n'
+        '        tmp=${line#*\'"name": "\'}\n'
+        '        name=${tmp%%\\"*}\n'
+        "      fi ;;\n"
+        '    *\'"outputs": [\'*) in_out=1 ;;\n'
+        "    *\"]\"*) in_out=0 ;;\n"
+        "    *)\n"
+        '      if [ "$in_out" = 1 ] && [ -z "$out" ]; then\n'
+        '        tmp=${line#*\\"}\n'
+        '        out=${tmp%%\\"*}\n'
+        "      fi ;;\n"
+        "  esac\n"
+        "done < CONTEXT.json\n"
+        'upstream_json="{"\n'
+        "count=0\n"
+        'sep=""\n'
+        "if [ -d inputs/upstream ]; then\n"
+        "  for d in inputs/upstream/*; do\n"
+        '    [ -d "$d" ] || continue\n'
+        '    for f in "$d"/*; do\n'
+        '      [ -f "$f" ] || continue\n'
+        "      rel=${f#inputs/upstream/}\n"
+        '      upstream_json="${upstream_json}${sep}\\"${rel}\\":\\"ok\\""\n'
+        '      sep=","\n'
+        "      count=$((count + 1))\n"
+        "    done\n"
+        "  done\n"
+        "fi\n"
+        'upstream_json="${upstream_json}}"\n'
+        'printf \'{"member":"%s","upstream":%s}\\n\' "$name" "$upstream_json" > "$out"\n'
+        'printf \'{"status":"completed","summary":"%s completed with %s upstream files.",'
+        '"artifacts":["%s"],"checks":["outputs written"],"unresolved":[]}\\n\' '
+        '"$name" "$count" "$out" > HELPER_RESULT.json\n'
+        'printf \'{"type":"item.completed","item":{"type":"agent_message",'
+        '"text":"%s done."}}\\n\' "$name"\n'
+        'printf \'{"type":"turn.completed","usage":{"input_tokens":2}}\\n\'\n'
+    )
+    binary.write_text(script, encoding="utf-8")
+    binary.chmod(0o755)
+
+
 def test_uncapped_35_member_two_stage_dag_validation_and_execution(tmp_path: Path, monkeypatch):
     binary = tmp_path / "codex"
-    _write_swarm_codex_stub(binary)
+    _write_fast_burst_codex_stub(binary)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    # Avoid writing/merging 70 identical subprocess coverage SQLite DBs during the 35-worker
+    # fanout burst; the other tests in this module cover the same worker code paths under cov.
+    for key in ("COV_CORE_SOURCE", "COV_CORE_CONFIG", "COV_CORE_DATAFILE"):
+        monkeypatch.delenv(key, raising=False)
 
     analysts = [
         {
