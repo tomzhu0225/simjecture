@@ -186,6 +186,19 @@ def native_instructions(store: Any) -> str:
                 if any(row.get("family") == "lbm" for row in rows)
                 else ""
             )
+            + (
+                "Lean 4 and Mathlib (lean-4.24.0) are installed for formal theorem checking. "
+                "Read lean/SKILL.md and invoke lean_check via run_command using the lean-4.24.0 "
+                "binary and environment from list_native_tools. "
+                if any(row.get("family") == "lean" for row in rows)
+                else ""
+            )
+            + (
+                "LaTeX (pdflatex, xelatex, lualatex, bibtex, biber, latexdiff) is installed for "
+                "compiling manuscripts in files/ and verifying PDF builds. "
+                if settings.get("writing_enabled")
+                else ""
+            )
             + ready_reconnection
             + "For 2D reconnection use the resistive-MHD island-coalescence binary if present; "
             "otherwise compile the appropriate FLASH application. Do not substitute an "

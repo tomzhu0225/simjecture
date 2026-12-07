@@ -18,6 +18,7 @@ export interface WritingStore {
   toolchain: WritingStatusResponse | null;
   canLatexdiff: boolean;
   disabledByHost: boolean;
+  hostEnabled: boolean;
   snapshotsByRoot: Map<string, SnapshotBucket>;
   compileByPath: Map<string, CompileEntry>;
   draftByPath: Map<string, DraftRecord>;
@@ -34,6 +35,7 @@ export function createWritingStore(): WritingStore {
     toolchain: null,
     canLatexdiff: false,
     disabledByHost: false,
+    hostEnabled: false,
     snapshotsByRoot: new Map(),
     compileByPath: new Map(),
     draftByPath: new Map(),

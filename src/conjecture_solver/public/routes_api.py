@@ -304,6 +304,72 @@ def register_api_routes(
             headers=api_headers,
         )
 
+    def workspace_writing_get(request: Any, endpoint: str) -> Any:
+        row = visitor(request)
+        if not workspace.writing_enabled():
+            raise HTTPException(404, "Writing plugin is not enabled on this host")
+        try:
+            query = dict(request.query_params)
+            from urllib.parse import quote
+
+            from .organization import Organization
+            from .workspace_writing import hosted_writing_get
+
+            organization = Organization(store, row["id"], query.get("workspace", "personal"))
+            result = hosted_writing_get(
+                workspace,
+                query.get("workspace", "personal"),
+                endpoint,
+                query,
+                row["id"],
+                organization,
+            )
+            if endpoint == "pdf-page":
+                png_path, filename = result
+                return FileResponse(
+                    png_path,
+                    media_type="image/png",
+                    headers={
+                        "Content-Disposition": f"inline; filename*=UTF-8''{quote(filename)}",
+                        "Cache-Control": "private, max-age=60",
+                        "X-Content-Type-Options": "nosniff",
+                        "Content-Security-Policy": "default-src 'none'; sandbox",
+                    },
+                )
+            return result
+        except LimitReached:
+            raise
+        except Exception as error:
+            from ..web.application import WebApplicationError
+
+            if isinstance(error, WebApplicationError):
+                return JSONResponse(
+                    error.payload or {"detail": str(error)}, status_code=error.status
+                )
+            raise map_workspace_error(error) from None
+
+    def workspace_writing_post(request: Any, endpoint: str, payload: dict[str, Any]) -> Any:
+        row = visitor(request, mutation=True)
+        if not workspace.writing_enabled():
+            raise HTTPException(404, "Writing plugin is not enabled on this host")
+        try:
+            from .organization import Organization
+            from .workspace_writing import hosted_writing_post
+
+            space = request.query_params.get("workspace", "personal")
+            organization = Organization(store, row["id"], space)
+            return hosted_writing_post(workspace, space, endpoint, payload, row["id"], organization)
+        except LimitReached:
+            raise
+        except Exception as error:
+            from ..web.application import WebApplicationError
+
+            if isinstance(error, WebApplicationError):
+                return JSONResponse(
+                    error.payload or {"detail": str(error)}, status_code=error.status
+                )
+            raise map_workspace_error(error) from None
+
     def workspace_get(request: Any, name: str) -> Any:
         row = visitor(request)
         try:
@@ -576,6 +642,8 @@ def register_api_routes(
         heartbeat,
         leave,
         bootstrap,
+        workspace_writing_get,
+        workspace_writing_post,
         workspace_get,
         workspace_post,
         workspace_project_stream,
@@ -608,6 +676,10 @@ def register_api_routes(
     )
     app.add_api_route(
         "/api/workspace/project/stream", workspace_project_stream, methods=["GET"]
+    )
+    app.add_api_route("/api/workspace/writing/{endpoint}", workspace_writing_get, methods=["GET"])
+    app.add_api_route(
+        "/api/workspace/writing/{endpoint}", workspace_writing_post, methods=["POST"]
     )
     app.add_api_route("/api/workspace/{name}", workspace_get, methods=["GET"])
     app.add_api_route("/api/workspace/{name}", workspace_post, methods=["POST"])

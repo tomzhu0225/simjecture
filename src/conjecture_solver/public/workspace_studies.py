@@ -127,6 +127,9 @@ class WorkspaceStudiesMixin(_StudiesBase):
             "material-eos": (
                 "Build material EOS profiles and export thermodynamic tables for FLASH."
             ),
+            "lean": (
+                "Formal theorem checking and transitive axiom audits with Lean 4 and Mathlib."
+            ),
         }
         for family, identifier, name in (
             ("lbm", "warp-lbm", "Cylinder flow · Warp-LBM"),
@@ -138,6 +141,7 @@ class WorkspaceStudiesMixin(_StudiesBase):
             ("elmer", "elmer", "Elmer FEM"),
             ("feos", "feos", "Frankfurt FEOS"),
             ("material-eos", "material-eos", "Material EOS builder"),
+            ("lean", "lean", "Lean 4 · Mathlib"),
         ):
             rows = [entry for entry in entries if entry["family"] == family]
             if not rows:
@@ -187,6 +191,43 @@ class WorkspaceStudiesMixin(_StudiesBase):
                     author_url="https://github.com/ZifeiMengSPH",
                     benchmark=task(),
                 )
+        if self.writing_enabled():
+            from .. import writing_engine
+
+            tc = writing_engine.detect_writing_toolchain()
+            can_compile = bool(tc.get("can_compile"))
+            engine_names = [
+                ename for ename, info in (tc.get("engines") or {}).items() if info.get("available")
+            ]
+            detail = (
+                f"LaTeX toolchain ready ({', '.join(engine_names)})"
+                if engine_names
+                else "LaTeX engine not detected on host"
+            )
+            tools.append(
+                {
+                    "id": "writing",
+                    "name": "Writing (LaTeX & PDF)",
+                    "kind": "plugin",
+                    "plugin_id": "writing",
+                    "category": "Workflow assistance",
+                    "action": "hosted",
+                    "enabled": True,
+                    "installed": can_compile,
+                    "registered": can_compile,
+                    "state": "enabled" if can_compile else "unavailable",
+                    "readiness": "passed" if tc.get("ready") else "unchecked",
+                    "toolchain": tc,
+                    "path": "hosted-tools",
+                    "description": (
+                        "Edit and compile LaTeX files, preview rendered PDF pages, compare saved "
+                        "versions, and track reviewer comments in the Files tab."
+                    ),
+                    "report": {
+                        "checks": [{"status": "pass" if can_compile else "warn", "detail": detail}]
+                    },
+                }
+            )
         return tools
 
     def enqueue(

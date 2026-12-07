@@ -434,6 +434,17 @@ export function createWorkspaceWriting(): WorkspaceWritingApi {
     }
   }
 
+  function enableForHost(): void {
+    if (!store.ctx) return;
+    store.disabledByHost = false;
+    store.hostEnabled = true;
+    void fetchStatus(store).then((status) => {
+      if (status?.enabled && store.activeProjectId && !isWritingUnavailable(store)) {
+        void fetchSnapshots(store, store.activeProjectId, "conversation");
+      }
+    });
+  }
+
   function onProjectRender(project?: WritingProject | null): void {
     const pid = resetIfProjectChanged(store, project);
     if (pid && !isWritingUnavailable(store)) {
@@ -445,5 +456,5 @@ export function createWorkspaceWriting(): WorkspaceWritingApi {
     return storeSnapshotHasFile(store, root, snapName, relPath);
   }
 
-  return { init, onProjectRender, snapshotHasFile, isSnapshotFile: isSnapshotExt };
+  return { init, enableForHost, onProjectRender, snapshotHasFile, isSnapshotFile: isSnapshotExt };
 }

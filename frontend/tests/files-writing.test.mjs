@@ -735,6 +735,11 @@ describe("P0-11: Hosted mode and 403/404 disable Writing plugin and short-circui
     assert.equal(plugins.isEnabled("writing"), false, "writing disabled in hosted mode");
     writing.onProjectRender({ id: "hp1", files: [] });
     assert.equal(calls.length, 0, "zero writing/* API calls in hosted mode");
+
+    // When the host advertises permissions.writing=true, enableForHost() activates writing.
+    writing.enableForHost();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls[0], "writing/status");
   });
 
   it("silently disables writing when writing/status returns 404 and short-circuits snapshots", async () => {

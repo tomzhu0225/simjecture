@@ -3,6 +3,7 @@ export interface HostingPermissions {
   change_model?: boolean;
   install_tools?: boolean;
   knowledge?: boolean;
+  writing?: boolean;
   [key: string]: boolean | undefined;
 }
 
