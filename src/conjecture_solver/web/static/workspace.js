@@ -482,9 +482,30 @@
     return formatBytes(n);
   }
   __name(bytes, "bytes");
+  var CONNECTING_TO_ACTIVITY_RE = /^connecting to\s+(.+)$/i;
+  var WARMING_UP_ACTIVITY_RE = /^warming up\s+(.+)$/i;
+  var USING_TOOL_ACTIVITY_RE = /^using\s+(.+)$/i;
   function activityLabel(value) {
-    const key = `activity.${String(value ?? "").toLowerCase().replaceAll(" ", "-")}`;
-    return SimjectureI18n.known(key, String(value ?? ""));
+    const raw = String(value ?? "").trim();
+    if (!raw) return "";
+    const key = `activity.${raw.toLowerCase().replaceAll(" ", "-")}`;
+    const known = SimjectureI18n.known(key, raw);
+    if (known !== raw) return known;
+    const connectingMatch = CONNECTING_TO_ACTIVITY_RE.exec(raw);
+    if (connectingMatch) {
+      return SimjectureI18n.t("activity.connecting-to", { backend: connectingMatch[1] });
+    }
+    const warmingMatch = WARMING_UP_ACTIVITY_RE.exec(raw);
+    if (warmingMatch) {
+      return SimjectureI18n.t("activity.warming-up", { backend: warmingMatch[1] });
+    }
+    if (key !== "activity.using-a-tool") {
+      const usingMatch = USING_TOOL_ACTIVITY_RE.exec(raw);
+      if (usingMatch) {
+        return SimjectureI18n.t("activity.using-tool", { tool: usingMatch[1] });
+      }
+    }
+    return known;
   }
   __name(activityLabel, "activityLabel");
   function toast2(message, error = false) {
@@ -816,710 +837,6 @@
     updateThemeToggle();
   }
   __name(initAccountUi, "initAccountUi");
-
-  // src/workspace/agent-picker.ts
-  var agentWrite = Promise.resolve();
-  var bulkAgentPending = false;
-  var conversationAgentSelection = null;
-  var modelAbortControllers = {
-    home: null,
-    conversation: null
-  };
-  function getAgentWrite() {
-    return agentWrite;
-  }
-  __name(getAgentWrite, "getAgentWrite");
-  function getConversationAgentSelection() {
-    return conversationAgentSelection;
-  }
-  __name(getConversationAgentSelection, "getConversationAgentSelection");
-  function agentControls(scope = "conversation") {
-    const home = scope === "home";
-    return {
-      backend: $2(home ? "home-backend" : "conversation-backend"),
-      model: $2(home ? "home-model" : "conversation-model"),
-      effort: $2(home ? "home-effort" : "conversation-effort"),
-      swarm: $2(home ? "home-swarm" : "conversation-swarm"),
-      swarmBox: $2(home ? "home-swarm-mode-control" : "swarm-mode-control"),
-      custom: $2(home ? "home-custom-model" : "custom-model"),
-      customBox: $2(home ? "home-custom-model-control" : "custom-model-control"),
-      refresh: $2(home ? "home-refresh-models" : "refresh-models"),
-      note: $2(home ? "home-model-note" : "model-note")
-    };
-  }
-  __name(agentControls, "agentControls");
-  function mountHomeAgent() {
-    const source = document.querySelector(".agent-controls");
-    const host = $2("home-agent-host");
-    if (!source || !host) return;
-    const copy = source.cloneNode(true);
-    copy.querySelector("#bulk-model-controls")?.remove();
-    const ids = {
-      "conversation-backend": "home-backend",
-      "conversation-model": "home-model",
-      "conversation-effort": "home-effort",
-      "conversation-swarm": "home-swarm",
-      "swarm-mode-control": "home-swarm-mode-control",
-      "custom-model": "home-custom-model",
-      "custom-model-control": "home-custom-model-control",
-      "refresh-models": "home-refresh-models",
-      "model-note": "home-model-note"
-    };
-    for (const node of copy.querySelectorAll("[id]")) {
-      node.id = ids[node.id] || node.id;
-    }
-    for (const label of copy.querySelectorAll("label[for]")) {
-      label.htmlFor = ids[label.htmlFor] || label.htmlFor;
-    }
-    SimjectureI18n.attribute(
-      copy,
-      "aria-label",
-      () => SimjectureI18n.t("ui.agent-for-a-new-conversation")
-    );
-    SimjectureI18n.apply(copy);
-    host.append(copy);
-  }
-  __name(mountHomeAgent, "mountHomeAgent");
-  var MODEL_NOTE_KEYS = [
-    "workspace.modelNote.local",
-    "workspace.modelNote.agy",
-    "workspace.modelNote.agyError",
-    "workspace.modelNote.noApi",
-    "workspace.modelNote.api"
-  ];
-  function localizeModelNote(note) {
-    if (typeof note !== "string") return note;
-    return SimjectureI18n.live(() => {
-      for (const key of MODEL_NOTE_KEYS) {
-        const translated = SimjectureI18n.known(key, note);
-        if (translated !== note) return translated;
-      }
-      return SimjectureI18n.knownPrefix("workspace.modelNote.apiListError", note);
-    });
-  }
-  __name(localizeModelNote, "localizeModelNote");
-  async function renderAgent(backend, scope = "conversation") {
-    const currentState = ws();
-    const hostedMode = isHosted();
-    const home = scope === "home";
-    const p = home ? {
-      id: "overview",
-      agent: currentState.homeAgent || currentState.settings.default_agent,
-      swarm_mode: currentState.homeAgent?.swarm_mode
-    } : currentState.project;
-    if (!p) return void 0;
-    const controls = agentControls(scope);
-    if (!controls.backend || !controls.model || !controls.effort || !controls.custom || !controls.customBox || !controls.refresh || !controls.note) {
-      return void 0;
-    }
-    const id = p.id;
-    const request = ++currentState.modelRequests[scope];
-    modelAbortControllers[scope]?.abort();
-    const controller = new AbortController();
-    modelAbortControllers[scope] = controller;
-    const selected = backend || p.agent?.backend || currentState.settings.default_agent?.backend || "builtin";
-    controls.backend.replaceChildren();
-    for (const cli of currentState.settings.clis || []) {
-      if (cli.path) {
-        controls.backend.add(
-          SimjectureI18n.bindText(
-            new Option("", cli.id),
-            () => SimjectureI18n.t("ui.local-cli", { p0: cli.id })
-          )
-        );
-      }
-    }
-    controls.backend.add(
-      SimjectureI18n.bindText(
-        new Option("", "builtin"),
-        () => currentState.settings.api_configured ? SimjectureI18n.t("ui.compatible-api") : SimjectureI18n.t("ui.compatible-api-add-endpoint")
-      )
-    );
-    controls.backend.value = selected;
-    if (!controls.backend.value) {
-      controls.backend.add(
-        SimjectureI18n.bindText(
-          new Option("", selected),
-          () => SimjectureI18n.t("ui.unavailable", { p0: selected })
-        )
-      );
-      controls.backend.value = selected;
-    }
-    controls.model.replaceChildren(
-      SimjectureI18n.bindText(
-        new Option("", ""),
-        () => SimjectureI18n.t("ui.loading-model-choices")
-      )
-    );
-    controls.model.disabled = true;
-    const applyBulkBtn = $2("apply-bulk-model");
-    if (!home && applyBulkBtn) applyBulkBtn.disabled = true;
-    controls.customBox.hidden = true;
-    controls.custom.value = "";
-    SimjectureI18n.bindText(controls.note, () => SimjectureI18n.t("ui.reading-model-choices"));
-    controls.backend.disabled = currentState.readonly || hostedMode;
-    controls.custom.disabled = currentState.readonly;
-    controls.refresh.disabled = currentState.readonly;
-    let choices;
-    if (currentState.readonly || hostedMode) {
-      choices = {
-        models: p.agent?.model ? [{ id: p.agent.model, name: p.agent.model }] : [],
-        default: p.agent?.model || "",
-        note: SimjectureI18n.live(
-          () => hostedMode ? SimjectureI18n.t("ui.provided-by-simjecture-model-settings-managed-by-the-host") : SimjectureI18n.t("ui.recorded-conversation-agent-read-only-session")
-        )
-      };
-    } else {
-      try {
-        choices = await api(
-          "models",
-          { backend: selected },
-          { signal: controller.signal }
-        );
-      } catch (error) {
-        if (isAbortError(error) || request !== currentState.modelRequests[scope]) return false;
-        const errMsg = error instanceof Error ? error.message : String(error);
-        const fallbackModel = (p.agent?.backend === selected ? p.agent?.model : currentState.routeMemory[selected]?.model) || "";
-        controls.model.replaceChildren(
-          SimjectureI18n.bindText(
-            new Option("", "__custom__"),
-            () => SimjectureI18n.t("ui.other-model")
-          )
-        );
-        controls.model.value = "__custom__";
-        controls.model.disabled = currentState.readonly;
-        controls.customBox.hidden = false;
-        controls.custom.value = fallbackModel;
-        controls.refresh.disabled = currentState.readonly;
-        if (!home && applyBulkBtn) applyBulkBtn.disabled = controls.model.disabled || bulkAgentPending;
-        SimjectureI18n.content(controls.note, errMsg);
-        controls.note.hidden = false;
-        globalThis.WorkspaceComposer?.refresh(scope);
-        return false;
-      }
-    }
-    if (request !== currentState.modelRequests[scope] || !home && currentState.project?.id !== id) {
-      return false;
-    }
-    const current = p.agent?.backend === selected ? p.agent : currentState.routeMemory[selected];
-    const model = current?.model || choices.default || "";
-    controls.model.replaceChildren(
-      ...choices.models.map((m) => new Option(m.name, m.id)),
-      ...hostedMode ? [] : [
-        SimjectureI18n.bindText(
-          new Option("", "__custom__"),
-          () => SimjectureI18n.t("ui.other-model")
-        )
-      ]
-    );
-    const known = choices.models.some((m) => m.id === model);
-    controls.model.value = known ? model : "__custom__";
-    controls.customBox.hidden = known;
-    controls.custom.value = known ? "" : model;
-    controls.effort.value = current?.reasoning_effort || "";
-    controls.effort.disabled = selected === "agy" || currentState.readonly || hostedMode;
-    if (selected === "agy") controls.effort.value = "";
-    if (controls.swarm) {
-      controls.swarm.value = home ? currentState.homeAgent?.swarm_mode || controls.swarm.value || "off" : p.swarm_mode || "off";
-      controls.swarm.disabled = currentState.readonly || hostedMode;
-    }
-    if (controls.swarmBox) controls.swarmBox.hidden = hostedMode;
-    controls.model.disabled = currentState.readonly || hostedMode;
-    if (!home) {
-      if (!backend || backend === p.agent?.backend) {
-        conversationAgentSelection = agentPayload();
-      }
-      const bulkBox = $2("bulk-model-controls");
-      if (bulkBox) bulkBox.hidden = controls.model.disabled;
-      if (applyBulkBtn) applyBulkBtn.disabled = controls.model.disabled || bulkAgentPending;
-    }
-    if (hostedMode) {
-      controls.refresh.hidden = true;
-      controls.customBox.hidden = true;
-    }
-    SimjectureI18n.content(controls.note, localizeModelNote(choices.note));
-    controls.note.hidden = !choices.warning;
-    globalThis.WorkspaceComposer?.refresh(scope);
-    return true;
-  }
-  __name(renderAgent, "renderAgent");
-  function agentPayload(scope = "conversation") {
-    const c = agentControls(scope);
-    const hostedMode = isHosted();
-    const modelVal = c.model?.value ?? "";
-    return {
-      project: scope === "home" ? null : ws().project?.id ?? null,
-      backend: c.backend?.value ?? "",
-      model: modelVal === "__custom__" ? (c.custom?.value ?? "").trim() : modelVal,
-      reasoning_effort: c.effort?.value ?? "",
-      ...c.swarm && !hostedMode ? { swarm_mode: c.swarm.value || "off" } : {}
-    };
-  }
-  __name(agentPayload, "agentPayload");
-  function sameAgentSelection(left, right) {
-    return Boolean(
-      left && right && left.project === right.project && left.backend === right.backend && left.model === right.model && (left.reasoning_effort || "") === (right.reasoning_effort || "") && (left.swarm_mode || "off") === (right.swarm_mode || "off")
-    );
-  }
-  __name(sameAgentSelection, "sameAgentSelection");
-  async function saveConversationAgent(scope = "conversation", { updateAll = false, onlyIfChanged = false } = {}) {
-    const currentState = ws();
-    if (isHosted()) return currentState.settings.default_agent;
-    const c = agentControls(scope);
-    if (c.model?.disabled && !currentState.readonly) {
-      throw new Error(
-        SimjectureI18n.t("ui.model-choices-are-still-loading-please-try-again-in-a-moment")
-      );
-    }
-    const payload = agentPayload(scope);
-    if (updateAll) payload.update_all_models = true;
-    if (!payload.model) {
-      throw new Error(
-        SimjectureI18n.t("ui.choose-a-model-or-enter-its-exact-id-in-other-model")
-      );
-    }
-    const modelRequest = currentState.modelRequests[scope];
-    const write = agentWrite.then(async () => {
-      const activeState = ws();
-      const current = activeState.project?.id === payload.project ? activeState.project?.agent ?? null : null;
-      if (onlyIfChanged && sameAgentSelection(conversationAgentSelection, payload)) {
-        if (current?.model) return current;
-        payload.only_if_model_missing = true;
-      }
-      const result = await api("agent", payload);
-      activeState.routeMemory[result.backend] = result;
-      const savedAgent = payload.swarm_mode ? { ...result, swarm_mode: payload.swarm_mode } : result;
-      if (scope === "home") {
-        activeState.homeAgent = savedAgent;
-      } else if (activeState.project?.id === payload.project && activeState.project) {
-        if (modelRequest === activeState.modelRequests.conversation) {
-          conversationAgentSelection = payload;
-        }
-        if (current && (current.backend !== result.backend || current.model !== result.model)) {
-          activeState.dismissedSwitches.delete(payload.project);
-        }
-        activeState.project.agent = result;
-        if (payload.swarm_mode) activeState.project.swarm_mode = payload.swarm_mode;
-        activeState.homeAgent = savedAgent;
-        h.renderProject();
-      }
-      globalThis.WorkspaceComposer?.refresh(scope);
-      return result;
-    });
-    agentWrite = write.catch(() => {
-    });
-    return write;
-  }
-  __name(saveConversationAgent, "saveConversationAgent");
-  function renderAgentSwitchWarning() {
-    const currentState = ws();
-    const p = currentState.project;
-    const original = p?.messages?.slice().reverse().find((m) => m.agent)?.agent;
-    const changed = Boolean(
-      original && p?.agent && (original.backend !== p.agent.backend || original.model !== p.agent.model)
-    );
-    if (!changed && p) currentState.dismissedSwitches.delete(p.id);
-    const banner = $2("agent-switch-warning");
-    if (banner) {
-      banner.hidden = !changed || Boolean(p && currentState.dismissedSwitches.has(p.id));
-    }
-  }
-  __name(renderAgentSwitchWarning, "renderAgentSwitchWarning");
-  function initAgentPickerUi() {
-    workspaceHooks.renderAgent = renderAgent;
-    workspaceHooks.saveConversationAgent = saveConversationAgent;
-    workspaceHooks.getAgentWrite = getAgentWrite;
-    const dismissBtn = $2("dismiss-agent-switch-warning");
-    if (dismissBtn) {
-      dismissBtn.onclick = () => {
-        const currentState = ws();
-        if (currentState.project) currentState.dismissedSwitches.add(currentState.project.id);
-        const banner = $2("agent-switch-warning");
-        if (banner) banner.hidden = true;
-      };
-    }
-    mountHomeAgent();
-    const chatForm = $2("chat-form");
-    const chatInput = $2("chat-input");
-    const chatControls = document.querySelector("#chat-form .agent-controls");
-    if (chatForm && chatInput && chatControls) {
-      globalThis.WorkspaceComposer?.mount(chatForm, chatInput, chatControls, "conversation");
-    }
-    const quickStart = $2("quick-start");
-    const firstRequest = $2("first-request");
-    const homeControls = document.querySelector("#quick-start .agent-controls");
-    if (quickStart && firstRequest && homeControls) {
-      globalThis.WorkspaceComposer?.mount(quickStart, firstRequest, homeControls, "home");
-    }
-    const bulkBtn = $2("apply-bulk-model");
-    if (bulkBtn) {
-      bulkBtn.onclick = async () => {
-        if (bulkBtn.disabled) return;
-        bulkAgentPending = true;
-        bulkBtn.disabled = true;
-        try {
-          await saveConversationAgent("conversation", { updateAll: true });
-          toast2(SimjectureI18n.message("workspace.bulkModelSaved"));
-        } catch (error) {
-          toast2(error instanceof Error ? error.message : String(error), true);
-        } finally {
-          bulkAgentPending = false;
-          const convModel = $2("conversation-model");
-          bulkBtn.disabled = Boolean(convModel?.disabled);
-        }
-      };
-    }
-    for (const scope of ["home", "conversation"]) {
-      const c = agentControls(scope);
-      const saveSelection = /* @__PURE__ */ __name(() => {
-        globalThis.WorkspaceComposer?.refresh(scope);
-        return saveConversationAgent(scope).catch(
-          (e) => toast2(e instanceof Error ? e.message : String(e), true)
-        );
-      }, "saveSelection");
-      if (c.backend) {
-        c.backend.onchange = () => {
-          void renderAgent(c.backend.value, scope).then((ready) => {
-            if (ready && agentPayload(scope).model) return saveSelection();
-            return void 0;
-          }).catch((e) => toast2(e instanceof Error ? e.message : String(e), true));
-        };
-      }
-      if (c.model) {
-        c.model.onchange = () => {
-          globalThis.WorkspaceComposer?.refresh(scope);
-          if (c.customBox) c.customBox.hidden = c.model.value !== "__custom__";
-          if (c.customBox && !c.customBox.hidden) {
-            c.custom?.focus();
-            return;
-          }
-          void saveSelection();
-        };
-      }
-      if (c.custom) c.custom.onchange = () => void saveSelection();
-      if (c.effort) c.effort.onchange = () => void saveSelection();
-      if (c.swarm) c.swarm.onchange = () => void saveSelection();
-      if (c.refresh) {
-        c.refresh.onclick = () => action(c.refresh, async () => {
-          await renderAgent(c.backend?.value, scope);
-        });
-      }
-    }
-  }
-  __name(initAgentPickerUi, "initAgentPickerUi");
-
-  // src/workspace/benchmarks-host.ts
-  var benchmarkRevision = "";
-  async function refreshBenchmarks(signal) {
-    const pack = await api("benchmarks", void 0, { signal });
-    const currentState = ws();
-    const hostedMode = isHosted();
-    const revision = JSON.stringify([pack, currentState.readonly, hostedMode]);
-    if (revision === benchmarkRevision) return;
-    benchmarkRevision = revision;
-    const benchApi = window.WorkspaceBenchmarks;
-    benchApi?.render(pack, {
-      api,
-      refresh: /* @__PURE__ */ __name(() => refreshBenchmarks(), "refresh"),
-      toast: toast2,
-      readonly: currentState.readonly || hostedMode,
-      hosted: hostedMode
-    });
-    const versionEl = $2("benchmark-version");
-    if (versionEl) {
-      SimjectureI18n.bindText(
-        versionEl,
-        () => SimjectureI18n.t("ui.task-pack-finite-diagnostic-coding-contracts", { p0: pack.version })
-      );
-    }
-    const tasksContainer = $2("benchmark-tasks");
-    if (tasksContainer) {
-      tasksContainer.replaceChildren();
-      for (const task of pack.tasks) {
-        const card = el2("article", void 0, "tool-card");
-        const button = el2("button", SimjectureI18n.message("ui.prepare-conversation"));
-        button.type = "button";
-        const minutes = Number((task.seconds / 60).toFixed(1));
-        card.append(
-          el2(
-            "h2",
-            SimjectureI18n.live(
-              () => SimjectureI18n.known(`ui.benchmark-task.${task.id}.title`, task.title)
-            )
-          ),
-          el2(
-            "p",
-            SimjectureI18n.live(
-              () => SimjectureI18n.t("ui.minute-suggested-budget", {
-                p0: minutes,
-                p1: task.fields ? SimjectureI18n.t("ui.hdf5-fields-and-csv-diagnostics") : SimjectureI18n.t("ui.csv-diagnostics-note")
-              })
-            )
-          )
-        );
-        button.disabled = currentState.readonly || hostedMode;
-        if (hostedMode) {
-          SimjectureI18n.attribute(
-            button,
-            "title",
-            () => SimjectureI18n.t("ui.run-your-own-benchmarks-in-a-self-hosted-simjecture-workspace")
-          );
-        }
-        button.onclick = () => action(button, async () => {
-          const project = await api("prepare-benchmark", { task: task.id });
-          await h.reloadProjects();
-          if (!await h.openProject(project.id)) return;
-          h.mode("interactive");
-          const chatInput = $2("chat-input");
-          if (chatInput) {
-            chatInput.value = "Complete the benchmark in ./benchmark. Read benchmark/TASK.md, keep the input files unchanged, and deliver the requested outputs in benchmark/. Do not inspect external grading or verifier implementations.";
-            globalThis.WorkspaceComposer?.update("chat-input");
-            chatInput.focus();
-          }
-          toast2(SimjectureI18n.message("ui.task-prepared-choose-your-agent-and-send-the-request"));
-        });
-        card.append(button);
-        tasksContainer.append(card);
-      }
-    }
-    const projectsContainer = $2("benchmark-projects");
-    if (projectsContainer) {
-      if (!pack.projects.length) {
-        projectsContainer.replaceChildren(el2("p", SimjectureI18n.message("ui.prepare-a-task-to-begin")));
-        return;
-      }
-      const existingCards = /* @__PURE__ */ new Map();
-      for (const child of Array.from(projectsContainer.children)) {
-        if (child.dataset.benchmarkProject) {
-          existingCards.set(child.dataset.benchmarkProject, child);
-        }
-      }
-      const desiredCards = [];
-      for (const project of pack.projects) {
-        const grading = currentState.gradingProjects.has(project.id);
-        const cardSig = JSON.stringify([
-          project.id,
-          project.name,
-          project.grade?.passed ?? null,
-          currentState.readonly,
-          hostedMode
-        ]);
-        const existing = existingCards.get(project.id);
-        if (existing && (grading || existing.dataset.cardSig === cardSig)) {
-          desiredCards.push(existing);
-          continue;
-        }
-        const card = el2("article", void 0, "tool-card");
-        card.dataset.benchmarkProject = project.id;
-        card.dataset.cardSig = cardSig;
-        const link = el2("a", project.name);
-        link.href = h.projectLink(project.id);
-        card.append(
-          link,
-          el2(
-            "p",
-            SimjectureI18n.live(
-              () => project.grade?.passed === true ? SimjectureI18n.t("ui.passed-the-finite-numerical-contract") : project.grade?.passed === false ? SimjectureI18n.t("ui.incomplete-or-failed-numerical-contract") : SimjectureI18n.t("ui.not-graded")
-            )
-          )
-        );
-        const button = el2("button", SimjectureI18n.message("ui.grade-delivered-results"));
-        button.type = "button";
-        button.disabled = currentState.readonly || hostedMode || grading;
-        button.onclick = () => action(
-          button,
-          async () => {
-            currentState.gradingProjects.add(project.id);
-            SimjectureI18n.bindText(button, () => SimjectureI18n.t("ui.grading"));
-            try {
-              const report = await api("grade-benchmark", { project: project.id });
-              const reportEl = $2("benchmark-report");
-              if (reportEl) {
-                SimjectureI18n.content(reportEl, JSON.stringify(report, null, 2));
-                reportEl.hidden = false;
-                const details = reportEl.closest("details");
-                if (details) details.open = true;
-              }
-              benchmarkRevision = "";
-              await refreshBenchmarks();
-            } finally {
-              currentState.gradingProjects.delete(project.id);
-              SimjectureI18n.bindText(
-                button,
-                () => SimjectureI18n.t("ui.grade-delivered-results")
-              );
-            }
-          },
-          () => ws().readonly || isHosted()
-        );
-        card.append(button);
-        desiredCards.push(card);
-      }
-      let cursor = projectsContainer.firstChild;
-      for (const node of desiredCards) {
-        if (node !== cursor) projectsContainer.insertBefore(node, cursor);
-        cursor = node.nextSibling;
-      }
-      while (cursor) {
-        const next = cursor.nextSibling;
-        cursor.remove();
-        cursor = next;
-      }
-    }
-  }
-  __name(refreshBenchmarks, "refreshBenchmarks");
-  function initBenchmarksHostUi() {
-    workspaceHooks.refreshBenchmarks = refreshBenchmarks;
-  }
-  __name(initBenchmarksHostUi, "initBenchmarksHostUi");
-
-  // src/shared/poller.ts
-  var SmartPoller = class {
-    static {
-      __name(this, "SmartPoller");
-    }
-    baseIntervalMs;
-    maxBackoffMs;
-    shouldPollFn;
-    onTickFn;
-    onErrorFn;
-    timer = null;
-    controller = null;
-    seq = 0;
-    consecutiveErrors = 0;
-    running = false;
-    disposed = false;
-    onVisibilityChange;
-    constructor(options) {
-      this.baseIntervalMs = Math.max(50, options.intervalMs);
-      this.maxBackoffMs = Math.max(this.baseIntervalMs, options.maxBackoffMs ?? 15e3);
-      this.shouldPollFn = options.shouldPoll ?? (() => true);
-      this.onTickFn = options.onTick;
-      this.onErrorFn = options.onError;
-      this.onVisibilityChange = () => {
-        if (this.disposed || !this.running) return;
-        if (this.isDocumentHidden()) {
-          this.clearTimer();
-        } else {
-          void this.triggerNow();
-        }
-      };
-      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-        document.addEventListener("visibilitychange", this.onVisibilityChange);
-      }
-    }
-    get currentSeq() {
-      return this.seq;
-    }
-    get isRunning() {
-      return this.running;
-    }
-    get errorCount() {
-      return this.consecutiveErrors;
-    }
-    isDocumentHidden() {
-      return typeof document !== "undefined" && Boolean(document.hidden);
-    }
-    clearTimer() {
-      if (this.timer !== null) {
-        clearTimeout(this.timer);
-        this.timer = null;
-      }
-    }
-    nextDelayMs() {
-      if (this.consecutiveErrors <= 0) return this.baseIntervalMs;
-      const factor = 2 ** Math.min(this.consecutiveErrors, 6);
-      return Math.min(this.maxBackoffMs, this.baseIntervalMs * factor);
-    }
-    scheduleNext() {
-      this.clearTimer();
-      if (this.disposed || !this.running || this.isDocumentHidden()) return;
-      this.timer = setTimeout(() => {
-        this.timer = null;
-        void this.executeTick(false);
-      }, this.nextDelayMs());
-    }
-    async executeTick(forceImmediate) {
-      if (this.disposed) return;
-      if (!forceImmediate && (!this.running || this.isDocumentHidden())) return;
-      if (!this.shouldPollFn()) {
-        this.scheduleNext();
-        return;
-      }
-      if (this.controller) {
-        this.controller.abort();
-        this.controller = null;
-      }
-      const controller = new AbortController();
-      this.controller = controller;
-      const seq = ++this.seq;
-      try {
-        await this.onTickFn(controller.signal, seq);
-        if (seq === this.seq && !controller.signal.aborted) {
-          this.consecutiveErrors = 0;
-        }
-      } catch (error) {
-        const isAbort = controller.signal.aborted || error instanceof DOMException && error.name === "AbortError" || error instanceof Error && error.name === "AbortError";
-        if (!isAbort && seq === this.seq) {
-          this.consecutiveErrors += 1;
-          this.onErrorFn?.(error, this.consecutiveErrors);
-        }
-      } finally {
-        if (this.controller === controller) {
-          this.controller = null;
-        }
-        if (seq === this.seq && this.running && !this.disposed) {
-          this.scheduleNext();
-        }
-      }
-    }
-    start(immediate = false) {
-      if (this.disposed) return;
-      this.running = true;
-      if (immediate) {
-        void this.triggerNow();
-      } else {
-        this.scheduleNext();
-      }
-    }
-    async triggerNow() {
-      if (this.disposed) return;
-      this.clearTimer();
-      await this.executeTick(true);
-    }
-    stop() {
-      this.running = false;
-      this.clearTimer();
-      if (this.controller) {
-        this.controller.abort();
-        this.controller = null;
-      }
-    }
-    dispose() {
-      this.stop();
-      this.disposed = true;
-      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-        document.removeEventListener("visibilitychange", this.onVisibilityChange);
-      }
-    }
-  };
-
-  // src/shared/motion.ts
-  function prefersReducedMotion() {
-    try {
-      return Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
-    } catch {
-      return false;
-    }
-  }
-  __name(prefersReducedMotion, "prefersReducedMotion");
-  function scrollIntoViewSafe(element, options = {}) {
-    if (!element || typeof element.scrollIntoView !== "function") return;
-    const reduced = prefersReducedMotion();
-    const behavior = reduced ? "auto" : options.behavior ?? "smooth";
-    element.scrollIntoView({ ...options, behavior });
-  }
-  __name(scrollIntoViewSafe, "scrollIntoViewSafe");
 
   // src/data/tool-setup-guides.json
   var tool_setup_guides_default = {
@@ -3513,6 +2830,31 @@ ${steps}${diagnostics}`;
   // src/workspace/projects.ts
   var refreshProjectController = null;
   var openProjectController = null;
+  var prewarmTimer = null;
+  var PREWARM_DEBOUNCE_MS = 250;
+  function cancelScheduledPrewarm() {
+    if (prewarmTimer !== null) {
+      clearTimeout(prewarmTimer);
+      prewarmTimer = null;
+    }
+  }
+  __name(cancelScheduledPrewarm, "cancelScheduledPrewarm");
+  function schedulePrewarm(project, delayMs = PREWARM_DEBOUNCE_MS) {
+    cancelScheduledPrewarm();
+    if (!project || !project.id || project.side_chat || project.running || ws().readonly || isHosted()) {
+      return;
+    }
+    const projectId = project.id;
+    prewarmTimer = setTimeout(() => {
+      prewarmTimer = null;
+      if (ws().readonly || isHosted()) return;
+      const active = ws().project;
+      if (active && (active.id !== projectId || active.side_chat || active.running)) return;
+      void api("prewarm", { id: projectId }).catch(() => {
+      });
+    }, delayMs);
+  }
+  __name(schedulePrewarm, "schedulePrewarm");
   var FIGURE_REFERENCE_RE = /(?:!\[|\.(?:png|jpe?g|gif|webp|svg)\b|simulation:|\/api\/workspace\/(?:preview|simulation-file))/i;
   function messageReferencesFigures(message) {
     if (!message) return false;
@@ -3621,6 +2963,7 @@ ${steps}${diagnostics}`;
   async function openProject(id, signal) {
     const currentState = ws();
     const request = ++currentState.projectRequest;
+    cancelScheduledPrewarm();
     openProjectController?.abort();
     const controller = new AbortController();
     openProjectController = controller;
@@ -3672,7 +3015,11 @@ ${steps}${diagnostics}`;
     if (currentState.mode === "autonomous" && !openCliStudy) {
       await h.renderStudies();
     }
-    return request === currentState.projectRequest && currentState.project?.id === id;
+    const active = request === currentState.projectRequest && currentState.project?.id === id;
+    if (active) {
+      schedulePrewarm(currentState.project ?? project);
+    }
+    return active;
   }
   __name(openProject, "openProject");
   async function refreshProject(id = ws().project?.id, signal) {
@@ -4193,6 +3540,7 @@ ${steps}${diagnostics}`;
     const message = draft.trim() || (hasBtwRef ? SimjectureI18n.t("workspace.btw.emptySendFallback") : "");
     if (!message) return;
     await h.saveConversationAgent("conversation", { onlyIfChanged: true });
+    cancelScheduledPrewarm();
     const payload = { project, message };
     if (references.length) payload.knowledge_refs = references;
     if (convRefs.length) payload.conversation_refs = convRefs;
@@ -4404,6 +3752,713 @@ ${steps}${diagnostics}`;
     }
   }
   __name(initProjectsUi, "initProjectsUi");
+
+  // src/workspace/agent-picker.ts
+  var agentWrite = Promise.resolve();
+  var bulkAgentPending = false;
+  var conversationAgentSelection = null;
+  var modelAbortControllers = {
+    home: null,
+    conversation: null
+  };
+  function getAgentWrite() {
+    return agentWrite;
+  }
+  __name(getAgentWrite, "getAgentWrite");
+  function getConversationAgentSelection() {
+    return conversationAgentSelection;
+  }
+  __name(getConversationAgentSelection, "getConversationAgentSelection");
+  function agentControls(scope = "conversation") {
+    const home = scope === "home";
+    return {
+      backend: $2(home ? "home-backend" : "conversation-backend"),
+      model: $2(home ? "home-model" : "conversation-model"),
+      effort: $2(home ? "home-effort" : "conversation-effort"),
+      swarm: $2(home ? "home-swarm" : "conversation-swarm"),
+      swarmBox: $2(home ? "home-swarm-mode-control" : "swarm-mode-control"),
+      custom: $2(home ? "home-custom-model" : "custom-model"),
+      customBox: $2(home ? "home-custom-model-control" : "custom-model-control"),
+      refresh: $2(home ? "home-refresh-models" : "refresh-models"),
+      note: $2(home ? "home-model-note" : "model-note")
+    };
+  }
+  __name(agentControls, "agentControls");
+  function mountHomeAgent() {
+    const source = document.querySelector(".agent-controls");
+    const host = $2("home-agent-host");
+    if (!source || !host) return;
+    const copy = source.cloneNode(true);
+    copy.querySelector("#bulk-model-controls")?.remove();
+    const ids = {
+      "conversation-backend": "home-backend",
+      "conversation-model": "home-model",
+      "conversation-effort": "home-effort",
+      "conversation-swarm": "home-swarm",
+      "swarm-mode-control": "home-swarm-mode-control",
+      "custom-model": "home-custom-model",
+      "custom-model-control": "home-custom-model-control",
+      "refresh-models": "home-refresh-models",
+      "model-note": "home-model-note"
+    };
+    for (const node of copy.querySelectorAll("[id]")) {
+      node.id = ids[node.id] || node.id;
+    }
+    for (const label of copy.querySelectorAll("label[for]")) {
+      label.htmlFor = ids[label.htmlFor] || label.htmlFor;
+    }
+    SimjectureI18n.attribute(
+      copy,
+      "aria-label",
+      () => SimjectureI18n.t("ui.agent-for-a-new-conversation")
+    );
+    SimjectureI18n.apply(copy);
+    host.append(copy);
+  }
+  __name(mountHomeAgent, "mountHomeAgent");
+  var MODEL_NOTE_KEYS = [
+    "workspace.modelNote.local",
+    "workspace.modelNote.agy",
+    "workspace.modelNote.agyError",
+    "workspace.modelNote.noApi",
+    "workspace.modelNote.api"
+  ];
+  function localizeModelNote(note) {
+    if (typeof note !== "string") return note;
+    return SimjectureI18n.live(() => {
+      for (const key of MODEL_NOTE_KEYS) {
+        const translated = SimjectureI18n.known(key, note);
+        if (translated !== note) return translated;
+      }
+      return SimjectureI18n.knownPrefix("workspace.modelNote.apiListError", note);
+    });
+  }
+  __name(localizeModelNote, "localizeModelNote");
+  async function renderAgent(backend, scope = "conversation") {
+    const currentState = ws();
+    const hostedMode = isHosted();
+    const home = scope === "home";
+    const p = home ? {
+      id: "overview",
+      agent: currentState.homeAgent || currentState.settings.default_agent,
+      swarm_mode: currentState.homeAgent?.swarm_mode
+    } : currentState.project;
+    if (!p) return void 0;
+    const controls = agentControls(scope);
+    if (!controls.backend || !controls.model || !controls.effort || !controls.custom || !controls.customBox || !controls.refresh || !controls.note) {
+      return void 0;
+    }
+    const id = p.id;
+    const request = ++currentState.modelRequests[scope];
+    modelAbortControllers[scope]?.abort();
+    const controller = new AbortController();
+    modelAbortControllers[scope] = controller;
+    const selected = backend || p.agent?.backend || currentState.settings.default_agent?.backend || "builtin";
+    controls.backend.replaceChildren();
+    for (const cli of currentState.settings.clis || []) {
+      if (cli.path) {
+        controls.backend.add(
+          SimjectureI18n.bindText(
+            new Option("", cli.id),
+            () => SimjectureI18n.t("ui.local-cli", { p0: cli.id })
+          )
+        );
+      }
+    }
+    controls.backend.add(
+      SimjectureI18n.bindText(
+        new Option("", "builtin"),
+        () => currentState.settings.api_configured ? SimjectureI18n.t("ui.compatible-api") : SimjectureI18n.t("ui.compatible-api-add-endpoint")
+      )
+    );
+    controls.backend.value = selected;
+    if (!controls.backend.value) {
+      controls.backend.add(
+        SimjectureI18n.bindText(
+          new Option("", selected),
+          () => SimjectureI18n.t("ui.unavailable", { p0: selected })
+        )
+      );
+      controls.backend.value = selected;
+    }
+    controls.model.replaceChildren(
+      SimjectureI18n.bindText(
+        new Option("", ""),
+        () => SimjectureI18n.t("ui.loading-model-choices")
+      )
+    );
+    controls.model.disabled = true;
+    const applyBulkBtn = $2("apply-bulk-model");
+    if (!home && applyBulkBtn) applyBulkBtn.disabled = true;
+    controls.customBox.hidden = true;
+    controls.custom.value = "";
+    SimjectureI18n.bindText(controls.note, () => SimjectureI18n.t("ui.reading-model-choices"));
+    controls.backend.disabled = currentState.readonly || hostedMode;
+    controls.custom.disabled = currentState.readonly;
+    controls.refresh.disabled = currentState.readonly;
+    let choices;
+    if (currentState.readonly || hostedMode) {
+      choices = {
+        models: p.agent?.model ? [{ id: p.agent.model, name: p.agent.model }] : [],
+        default: p.agent?.model || "",
+        note: SimjectureI18n.live(
+          () => hostedMode ? SimjectureI18n.t("ui.provided-by-simjecture-model-settings-managed-by-the-host") : SimjectureI18n.t("ui.recorded-conversation-agent-read-only-session")
+        )
+      };
+    } else {
+      try {
+        choices = await api(
+          "models",
+          { backend: selected },
+          { signal: controller.signal }
+        );
+      } catch (error) {
+        if (isAbortError(error) || request !== currentState.modelRequests[scope]) return false;
+        const errMsg = error instanceof Error ? error.message : String(error);
+        const fallbackModel = (p.agent?.backend === selected ? p.agent?.model : currentState.routeMemory[selected]?.model) || "";
+        controls.model.replaceChildren(
+          SimjectureI18n.bindText(
+            new Option("", "__custom__"),
+            () => SimjectureI18n.t("ui.other-model")
+          )
+        );
+        controls.model.value = "__custom__";
+        controls.model.disabled = currentState.readonly;
+        controls.customBox.hidden = false;
+        controls.custom.value = fallbackModel;
+        controls.refresh.disabled = currentState.readonly;
+        if (!home && applyBulkBtn) applyBulkBtn.disabled = controls.model.disabled || bulkAgentPending;
+        SimjectureI18n.content(controls.note, errMsg);
+        controls.note.hidden = false;
+        globalThis.WorkspaceComposer?.refresh(scope);
+        return false;
+      }
+    }
+    if (request !== currentState.modelRequests[scope] || !home && currentState.project?.id !== id) {
+      return false;
+    }
+    const current = p.agent?.backend === selected ? p.agent : currentState.routeMemory[selected];
+    const model = current?.model || choices.default || "";
+    controls.model.replaceChildren(
+      ...choices.models.map((m) => new Option(m.name, m.id)),
+      ...hostedMode ? [] : [
+        SimjectureI18n.bindText(
+          new Option("", "__custom__"),
+          () => SimjectureI18n.t("ui.other-model")
+        )
+      ]
+    );
+    const known = choices.models.some((m) => m.id === model);
+    controls.model.value = known ? model : "__custom__";
+    controls.customBox.hidden = known;
+    controls.custom.value = known ? "" : model;
+    controls.effort.value = current?.reasoning_effort || "";
+    controls.effort.disabled = selected === "agy" || currentState.readonly || hostedMode;
+    if (selected === "agy") controls.effort.value = "";
+    if (controls.swarm) {
+      controls.swarm.value = home ? currentState.homeAgent?.swarm_mode || controls.swarm.value || "off" : p.swarm_mode || "off";
+      controls.swarm.disabled = currentState.readonly || hostedMode;
+    }
+    if (controls.swarmBox) controls.swarmBox.hidden = hostedMode;
+    controls.model.disabled = currentState.readonly || hostedMode;
+    if (!home) {
+      if (!backend || backend === p.agent?.backend) {
+        conversationAgentSelection = agentPayload();
+      }
+      const bulkBox = $2("bulk-model-controls");
+      if (bulkBox) bulkBox.hidden = controls.model.disabled;
+      if (applyBulkBtn) applyBulkBtn.disabled = controls.model.disabled || bulkAgentPending;
+    }
+    if (hostedMode) {
+      controls.refresh.hidden = true;
+      controls.customBox.hidden = true;
+    }
+    SimjectureI18n.content(controls.note, localizeModelNote(choices.note));
+    controls.note.hidden = !choices.warning;
+    globalThis.WorkspaceComposer?.refresh(scope);
+    return true;
+  }
+  __name(renderAgent, "renderAgent");
+  function agentPayload(scope = "conversation") {
+    const c = agentControls(scope);
+    const hostedMode = isHosted();
+    const modelVal = c.model?.value ?? "";
+    return {
+      project: scope === "home" ? null : ws().project?.id ?? null,
+      backend: c.backend?.value ?? "",
+      model: modelVal === "__custom__" ? (c.custom?.value ?? "").trim() : modelVal,
+      reasoning_effort: c.effort?.value ?? "",
+      ...c.swarm && !hostedMode ? { swarm_mode: c.swarm.value || "off" } : {}
+    };
+  }
+  __name(agentPayload, "agentPayload");
+  function sameAgentSelection(left, right) {
+    return Boolean(
+      left && right && left.project === right.project && left.backend === right.backend && left.model === right.model && (left.reasoning_effort || "") === (right.reasoning_effort || "") && (left.swarm_mode || "off") === (right.swarm_mode || "off")
+    );
+  }
+  __name(sameAgentSelection, "sameAgentSelection");
+  async function saveConversationAgent(scope = "conversation", { updateAll = false, onlyIfChanged = false } = {}) {
+    const currentState = ws();
+    if (isHosted()) return currentState.settings.default_agent;
+    const c = agentControls(scope);
+    if (c.model?.disabled && !currentState.readonly) {
+      throw new Error(
+        SimjectureI18n.t("ui.model-choices-are-still-loading-please-try-again-in-a-moment")
+      );
+    }
+    const payload = agentPayload(scope);
+    if (updateAll) payload.update_all_models = true;
+    if (!payload.model) {
+      throw new Error(
+        SimjectureI18n.t("ui.choose-a-model-or-enter-its-exact-id-in-other-model")
+      );
+    }
+    const modelRequest = currentState.modelRequests[scope];
+    const write = agentWrite.then(async () => {
+      const activeState = ws();
+      const current = activeState.project?.id === payload.project ? activeState.project?.agent ?? null : null;
+      if (onlyIfChanged && sameAgentSelection(conversationAgentSelection, payload)) {
+        if (current?.model) return current;
+        payload.only_if_model_missing = true;
+      }
+      const result = await api("agent", payload);
+      activeState.routeMemory[result.backend] = result;
+      const savedAgent = payload.swarm_mode ? { ...result, swarm_mode: payload.swarm_mode } : result;
+      if (scope === "home") {
+        activeState.homeAgent = savedAgent;
+      } else if (activeState.project?.id === payload.project && activeState.project) {
+        if (modelRequest === activeState.modelRequests.conversation) {
+          conversationAgentSelection = payload;
+        }
+        if (current && (current.backend !== result.backend || current.model !== result.model)) {
+          activeState.dismissedSwitches.delete(payload.project);
+        }
+        activeState.project.agent = result;
+        if (payload.swarm_mode) activeState.project.swarm_mode = payload.swarm_mode;
+        activeState.homeAgent = savedAgent;
+        h.renderProject();
+        if (!onlyIfChanged && !activeState.project.side_chat) {
+          schedulePrewarm(ws().project);
+        }
+      }
+      globalThis.WorkspaceComposer?.refresh(scope);
+      return result;
+    });
+    agentWrite = write.catch(() => {
+    });
+    return write;
+  }
+  __name(saveConversationAgent, "saveConversationAgent");
+  function renderAgentSwitchWarning() {
+    const currentState = ws();
+    const p = currentState.project;
+    const original = p?.messages?.slice().reverse().find((m) => m.agent)?.agent;
+    const changed = Boolean(
+      original && p?.agent && (original.backend !== p.agent.backend || original.model !== p.agent.model)
+    );
+    if (!changed && p) currentState.dismissedSwitches.delete(p.id);
+    const banner = $2("agent-switch-warning");
+    if (banner) {
+      banner.hidden = !changed || Boolean(p && currentState.dismissedSwitches.has(p.id));
+    }
+  }
+  __name(renderAgentSwitchWarning, "renderAgentSwitchWarning");
+  function initAgentPickerUi() {
+    workspaceHooks.renderAgent = renderAgent;
+    workspaceHooks.saveConversationAgent = saveConversationAgent;
+    workspaceHooks.getAgentWrite = getAgentWrite;
+    const dismissBtn = $2("dismiss-agent-switch-warning");
+    if (dismissBtn) {
+      dismissBtn.onclick = () => {
+        const currentState = ws();
+        if (currentState.project) currentState.dismissedSwitches.add(currentState.project.id);
+        const banner = $2("agent-switch-warning");
+        if (banner) banner.hidden = true;
+      };
+    }
+    mountHomeAgent();
+    const chatForm = $2("chat-form");
+    const chatInput = $2("chat-input");
+    const chatControls = document.querySelector("#chat-form .agent-controls");
+    if (chatForm && chatInput && chatControls) {
+      globalThis.WorkspaceComposer?.mount(chatForm, chatInput, chatControls, "conversation");
+    }
+    const quickStart = $2("quick-start");
+    const firstRequest = $2("first-request");
+    const homeControls = document.querySelector("#quick-start .agent-controls");
+    if (quickStart && firstRequest && homeControls) {
+      globalThis.WorkspaceComposer?.mount(quickStart, firstRequest, homeControls, "home");
+    }
+    const bulkBtn = $2("apply-bulk-model");
+    if (bulkBtn) {
+      bulkBtn.onclick = async () => {
+        if (bulkBtn.disabled) return;
+        bulkAgentPending = true;
+        bulkBtn.disabled = true;
+        try {
+          await saveConversationAgent("conversation", { updateAll: true });
+          toast2(SimjectureI18n.message("workspace.bulkModelSaved"));
+        } catch (error) {
+          toast2(error instanceof Error ? error.message : String(error), true);
+        } finally {
+          bulkAgentPending = false;
+          const convModel = $2("conversation-model");
+          bulkBtn.disabled = Boolean(convModel?.disabled);
+        }
+      };
+    }
+    for (const scope of ["home", "conversation"]) {
+      const c = agentControls(scope);
+      const saveSelection = /* @__PURE__ */ __name(() => {
+        globalThis.WorkspaceComposer?.refresh(scope);
+        return saveConversationAgent(scope).catch(
+          (e) => toast2(e instanceof Error ? e.message : String(e), true)
+        );
+      }, "saveSelection");
+      if (c.backend) {
+        c.backend.onchange = () => {
+          void renderAgent(c.backend.value, scope).then((ready) => {
+            if (ready && agentPayload(scope).model) return saveSelection();
+            return void 0;
+          }).catch((e) => toast2(e instanceof Error ? e.message : String(e), true));
+        };
+      }
+      if (c.model) {
+        c.model.onchange = () => {
+          globalThis.WorkspaceComposer?.refresh(scope);
+          if (c.customBox) c.customBox.hidden = c.model.value !== "__custom__";
+          if (c.customBox && !c.customBox.hidden) {
+            c.custom?.focus();
+            return;
+          }
+          void saveSelection();
+        };
+      }
+      if (c.custom) c.custom.onchange = () => void saveSelection();
+      if (c.effort) c.effort.onchange = () => void saveSelection();
+      if (c.swarm) c.swarm.onchange = () => void saveSelection();
+      if (c.refresh) {
+        c.refresh.onclick = () => action(c.refresh, async () => {
+          await renderAgent(c.backend?.value, scope);
+        });
+      }
+    }
+  }
+  __name(initAgentPickerUi, "initAgentPickerUi");
+
+  // src/workspace/benchmarks-host.ts
+  var benchmarkRevision = "";
+  async function refreshBenchmarks(signal) {
+    const pack = await api("benchmarks", void 0, { signal });
+    const currentState = ws();
+    const hostedMode = isHosted();
+    const revision = JSON.stringify([pack, currentState.readonly, hostedMode]);
+    if (revision === benchmarkRevision) return;
+    benchmarkRevision = revision;
+    const benchApi = window.WorkspaceBenchmarks;
+    benchApi?.render(pack, {
+      api,
+      refresh: /* @__PURE__ */ __name(() => refreshBenchmarks(), "refresh"),
+      toast: toast2,
+      readonly: currentState.readonly || hostedMode,
+      hosted: hostedMode
+    });
+    const versionEl = $2("benchmark-version");
+    if (versionEl) {
+      SimjectureI18n.bindText(
+        versionEl,
+        () => SimjectureI18n.t("ui.task-pack-finite-diagnostic-coding-contracts", { p0: pack.version })
+      );
+    }
+    const tasksContainer = $2("benchmark-tasks");
+    if (tasksContainer) {
+      tasksContainer.replaceChildren();
+      for (const task of pack.tasks) {
+        const card = el2("article", void 0, "tool-card");
+        const button = el2("button", SimjectureI18n.message("ui.prepare-conversation"));
+        button.type = "button";
+        const minutes = Number((task.seconds / 60).toFixed(1));
+        card.append(
+          el2(
+            "h2",
+            SimjectureI18n.live(
+              () => SimjectureI18n.known(`ui.benchmark-task.${task.id}.title`, task.title)
+            )
+          ),
+          el2(
+            "p",
+            SimjectureI18n.live(
+              () => SimjectureI18n.t("ui.minute-suggested-budget", {
+                p0: minutes,
+                p1: task.fields ? SimjectureI18n.t("ui.hdf5-fields-and-csv-diagnostics") : SimjectureI18n.t("ui.csv-diagnostics-note")
+              })
+            )
+          )
+        );
+        button.disabled = currentState.readonly || hostedMode;
+        if (hostedMode) {
+          SimjectureI18n.attribute(
+            button,
+            "title",
+            () => SimjectureI18n.t("ui.run-your-own-benchmarks-in-a-self-hosted-simjecture-workspace")
+          );
+        }
+        button.onclick = () => action(button, async () => {
+          const project = await api("prepare-benchmark", { task: task.id });
+          await h.reloadProjects();
+          if (!await h.openProject(project.id)) return;
+          h.mode("interactive");
+          const chatInput = $2("chat-input");
+          if (chatInput) {
+            chatInput.value = "Complete the benchmark in ./benchmark. Read benchmark/TASK.md, keep the input files unchanged, and deliver the requested outputs in benchmark/. Do not inspect external grading or verifier implementations.";
+            globalThis.WorkspaceComposer?.update("chat-input");
+            chatInput.focus();
+          }
+          toast2(SimjectureI18n.message("ui.task-prepared-choose-your-agent-and-send-the-request"));
+        });
+        card.append(button);
+        tasksContainer.append(card);
+      }
+    }
+    const projectsContainer = $2("benchmark-projects");
+    if (projectsContainer) {
+      if (!pack.projects.length) {
+        projectsContainer.replaceChildren(el2("p", SimjectureI18n.message("ui.prepare-a-task-to-begin")));
+        return;
+      }
+      const existingCards = /* @__PURE__ */ new Map();
+      for (const child of Array.from(projectsContainer.children)) {
+        if (child.dataset.benchmarkProject) {
+          existingCards.set(child.dataset.benchmarkProject, child);
+        }
+      }
+      const desiredCards = [];
+      for (const project of pack.projects) {
+        const grading = currentState.gradingProjects.has(project.id);
+        const cardSig = JSON.stringify([
+          project.id,
+          project.name,
+          project.grade?.passed ?? null,
+          currentState.readonly,
+          hostedMode
+        ]);
+        const existing = existingCards.get(project.id);
+        if (existing && (grading || existing.dataset.cardSig === cardSig)) {
+          desiredCards.push(existing);
+          continue;
+        }
+        const card = el2("article", void 0, "tool-card");
+        card.dataset.benchmarkProject = project.id;
+        card.dataset.cardSig = cardSig;
+        const link = el2("a", project.name);
+        link.href = h.projectLink(project.id);
+        card.append(
+          link,
+          el2(
+            "p",
+            SimjectureI18n.live(
+              () => project.grade?.passed === true ? SimjectureI18n.t("ui.passed-the-finite-numerical-contract") : project.grade?.passed === false ? SimjectureI18n.t("ui.incomplete-or-failed-numerical-contract") : SimjectureI18n.t("ui.not-graded")
+            )
+          )
+        );
+        const button = el2("button", SimjectureI18n.message("ui.grade-delivered-results"));
+        button.type = "button";
+        button.disabled = currentState.readonly || hostedMode || grading;
+        button.onclick = () => action(
+          button,
+          async () => {
+            currentState.gradingProjects.add(project.id);
+            SimjectureI18n.bindText(button, () => SimjectureI18n.t("ui.grading"));
+            try {
+              const report = await api("grade-benchmark", { project: project.id });
+              const reportEl = $2("benchmark-report");
+              if (reportEl) {
+                SimjectureI18n.content(reportEl, JSON.stringify(report, null, 2));
+                reportEl.hidden = false;
+                const details = reportEl.closest("details");
+                if (details) details.open = true;
+              }
+              benchmarkRevision = "";
+              await refreshBenchmarks();
+            } finally {
+              currentState.gradingProjects.delete(project.id);
+              SimjectureI18n.bindText(
+                button,
+                () => SimjectureI18n.t("ui.grade-delivered-results")
+              );
+            }
+          },
+          () => ws().readonly || isHosted()
+        );
+        card.append(button);
+        desiredCards.push(card);
+      }
+      let cursor = projectsContainer.firstChild;
+      for (const node of desiredCards) {
+        if (node !== cursor) projectsContainer.insertBefore(node, cursor);
+        cursor = node.nextSibling;
+      }
+      while (cursor) {
+        const next = cursor.nextSibling;
+        cursor.remove();
+        cursor = next;
+      }
+    }
+  }
+  __name(refreshBenchmarks, "refreshBenchmarks");
+  function initBenchmarksHostUi() {
+    workspaceHooks.refreshBenchmarks = refreshBenchmarks;
+  }
+  __name(initBenchmarksHostUi, "initBenchmarksHostUi");
+
+  // src/shared/poller.ts
+  var SmartPoller = class {
+    static {
+      __name(this, "SmartPoller");
+    }
+    baseIntervalMs;
+    maxBackoffMs;
+    shouldPollFn;
+    onTickFn;
+    onErrorFn;
+    timer = null;
+    controller = null;
+    seq = 0;
+    consecutiveErrors = 0;
+    running = false;
+    disposed = false;
+    onVisibilityChange;
+    constructor(options) {
+      this.baseIntervalMs = Math.max(50, options.intervalMs);
+      this.maxBackoffMs = Math.max(this.baseIntervalMs, options.maxBackoffMs ?? 15e3);
+      this.shouldPollFn = options.shouldPoll ?? (() => true);
+      this.onTickFn = options.onTick;
+      this.onErrorFn = options.onError;
+      this.onVisibilityChange = () => {
+        if (this.disposed || !this.running) return;
+        if (this.isDocumentHidden()) {
+          this.clearTimer();
+        } else {
+          void this.triggerNow();
+        }
+      };
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("visibilitychange", this.onVisibilityChange);
+      }
+    }
+    get currentSeq() {
+      return this.seq;
+    }
+    get isRunning() {
+      return this.running;
+    }
+    get errorCount() {
+      return this.consecutiveErrors;
+    }
+    isDocumentHidden() {
+      return typeof document !== "undefined" && Boolean(document.hidden);
+    }
+    clearTimer() {
+      if (this.timer !== null) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+    }
+    nextDelayMs() {
+      if (this.consecutiveErrors <= 0) return this.baseIntervalMs;
+      const factor = 2 ** Math.min(this.consecutiveErrors, 6);
+      return Math.min(this.maxBackoffMs, this.baseIntervalMs * factor);
+    }
+    scheduleNext() {
+      this.clearTimer();
+      if (this.disposed || !this.running || this.isDocumentHidden()) return;
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        void this.executeTick(false);
+      }, this.nextDelayMs());
+    }
+    async executeTick(forceImmediate) {
+      if (this.disposed) return;
+      if (!forceImmediate && (!this.running || this.isDocumentHidden())) return;
+      if (!this.shouldPollFn()) {
+        this.scheduleNext();
+        return;
+      }
+      if (this.controller) {
+        this.controller.abort();
+        this.controller = null;
+      }
+      const controller = new AbortController();
+      this.controller = controller;
+      const seq = ++this.seq;
+      try {
+        await this.onTickFn(controller.signal, seq);
+        if (seq === this.seq && !controller.signal.aborted) {
+          this.consecutiveErrors = 0;
+        }
+      } catch (error) {
+        const isAbort = controller.signal.aborted || error instanceof DOMException && error.name === "AbortError" || error instanceof Error && error.name === "AbortError";
+        if (!isAbort && seq === this.seq) {
+          this.consecutiveErrors += 1;
+          this.onErrorFn?.(error, this.consecutiveErrors);
+        }
+      } finally {
+        if (this.controller === controller) {
+          this.controller = null;
+        }
+        if (seq === this.seq && this.running && !this.disposed) {
+          this.scheduleNext();
+        }
+      }
+    }
+    start(immediate = false) {
+      if (this.disposed) return;
+      this.running = true;
+      if (immediate) {
+        void this.triggerNow();
+      } else {
+        this.scheduleNext();
+      }
+    }
+    async triggerNow() {
+      if (this.disposed) return;
+      this.clearTimer();
+      await this.executeTick(true);
+    }
+    stop() {
+      this.running = false;
+      this.clearTimer();
+      if (this.controller) {
+        this.controller.abort();
+        this.controller = null;
+      }
+    }
+    dispose() {
+      this.stop();
+      this.disposed = true;
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("visibilitychange", this.onVisibilityChange);
+      }
+    }
+  };
+
+  // src/shared/motion.ts
+  function prefersReducedMotion() {
+    try {
+      return Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    } catch {
+      return false;
+    }
+  }
+  __name(prefersReducedMotion, "prefersReducedMotion");
+  function scrollIntoViewSafe(element, options = {}) {
+    if (!element || typeof element.scrollIntoView !== "function") return;
+    const reduced = prefersReducedMotion();
+    const behavior = reduced ? "auto" : options.behavior ?? "smooth";
+    element.scrollIntoView({ ...options, behavior });
+  }
+  __name(scrollIntoViewSafe, "scrollIntoViewSafe");
 
   // src/workspace/machines.ts
   var machineJobsSeq = 0;

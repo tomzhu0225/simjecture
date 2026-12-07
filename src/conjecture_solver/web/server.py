@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import webbrowser
+from contextlib import suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -230,6 +231,11 @@ class SimjectureHTTPServer(ThreadingHTTPServer):
         self._knowledge_at: float = 0.0
         self._knowledge_thread: threading.Thread | None = None
         super().__init__(address, SimjectureRequestHandler)
+
+    def server_close(self) -> None:
+        with suppress(Exception):
+            self.application.close()
+        super().server_close()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         if isinstance(sys.exc_info()[1], _CLIENT_DISCONNECT_ERRORS):

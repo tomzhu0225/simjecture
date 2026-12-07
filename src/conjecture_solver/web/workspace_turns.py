@@ -26,15 +26,62 @@ from .workspace_io import (
     ws_put,
     ws_shutil,
     ws_spawn,
+    ws_spawn_is_default,
     ws_time,
 )
 
 if TYPE_CHECKING:
+    from ..session_pool.types import SessionKey
     from .workspace_io import _WorkspaceHost
 
     _TurnsBase = _WorkspaceHost
 else:
     _TurnsBase = object
+
+
+_PROCESS_IDENTITY_FIELDS = frozenset({"pid", "starttime", "argv", "launched_at", "run_directory"})
+
+
+def _has_result_event(events_path: Path) -> bool:
+    if not events_path.is_file() or events_path.is_symlink():
+        return False
+    with suppress(OSError), events_path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if '"result"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "result":
+                return True
+    return False
+
+
+def _is_turn_live(
+    turn: Path,
+    *,
+    excluding_pid: int | None = None,
+    has_result: bool | None = None,
+    pool_busy: bool = False,
+) -> bool:
+    proc = ws_load(turn / "process.json")
+    if not isinstance(proc, dict) or not proc:
+        return False
+    if excluding_pid is not None and proc.get("pid") == excluding_pid:
+        return False
+    if proc.get("completed"):
+        return False
+    if proc.get("persistent"):
+        if has_result is None:
+            has_result = _has_result_event(turn / "events.jsonl")
+        if has_result:
+            return False
+        if pool_busy and (proc.get("warming") or not {"starttime", "argv"} <= proc.keys()):
+            return True
+        clean = {k: v for k, v in proc.items() if k in _PROCESS_IDENTITY_FIELDS}
+        return ws_alive(clean) if clean else pool_busy
+    return ws_alive(proc)
 
 
 class ConversationTurnMixin(_TurnsBase):
@@ -43,17 +90,16 @@ class ConversationTurnMixin(_TurnsBase):
     def _is_project_running(
         self, directory: Path, *, excluding_pid: int | None = None
     ) -> bool:
-        """Lightweight liveness check scanning only ``turns/*/process.json``."""
+        """Lightweight liveness check scanning ``turns/*/process.json`` and pool busy state."""
+        pool = self._session_pool
+        pool_busy = bool(pool is not None and pool.is_busy(self.root, directory.name))
+        if pool_busy:
+            return True
         turns_dir = directory / "turns"
         if not turns_dir.is_dir():
             return False
         for path in turns_dir.glob("*/process.json"):
-            rec = ws_load(path)
-            if not isinstance(rec, dict) or not rec:
-                continue
-            if excluding_pid and rec.get("pid") == excluding_pid:
-                continue
-            if ws_alive(rec):
+            if _is_turn_live(path.parent, excluding_pid=excluding_pid, pool_busy=pool_busy):
                 return True
         return False
 
@@ -93,8 +139,9 @@ class ConversationTurnMixin(_TurnsBase):
             if directory.is_symlink() or directory.resolve().parent != self.projects_root.resolve():
                 raise ValueError("Refusing to delete a linked conversation directory")
             # Never remove outputs while their verified owners are still writing them.
+            if self._is_project_running(directory):
+                raise ValueError("Stop active agents, simulations and studies before deleting")
             patterns = (
-                "turns/*/process.json",
                 "simulations/*/process.json",
                 "simulations/*/child.json",
                 "swarms/*/process.json",
@@ -129,6 +176,7 @@ class ConversationTurnMixin(_TurnsBase):
                         record.pop("schema_version", None)
                         if ws_alive(record):
                             raise ValueError("Stop active autonomous studies before deleting")
+            self.evict_session(identifier)
             ws_shutil().rmtree(directory)
             self.knowledge.forget_conversation(identifier)
             # Frozen per-turn/study/subagent/swarm connections belong to this conversation only.
@@ -228,6 +276,8 @@ class ConversationTurnMixin(_TurnsBase):
             )
         messages: list[dict[str, Any]] = []
         simulations = list_jobs(directory, summary=True)
+        pool = self._session_pool
+        pool_busy = bool(pool is not None and pool.is_busy(self.root, directory.name))
         running = False
         for turn in sorted((directory / "turns").iterdir()):
             if not turn.is_dir() or turn.is_symlink():
@@ -281,8 +331,13 @@ class ConversationTurnMixin(_TurnsBase):
                                 events.append(event)
                         except ValueError:
                             pass
-            live = ws_alive(ws_load(turn / "process.json"))
             result = next((e for e in reversed(events) if e["type"] == "result"), None)
+            is_active_turn = project.get("active_turn") == turn.name
+            live = _is_turn_live(
+                turn,
+                has_result=result is not None,
+                pool_busy=pool_busy and is_active_turn,
+            )
             running |= live
             activity_evt = next((e for e in reversed(events) if e["type"] == "activity"), None)
             native, commands = native_activity(turn / "cli/turn/response.json", turn.name, live)
@@ -419,7 +474,7 @@ class ConversationTurnMixin(_TurnsBase):
             "archived": bool(project.get("archived", False)),
             "side_chats": [] if is_side_chat else list_btw_side_chats(self, identifier),
             "messages": messages,
-            "running": running,
+            "running": running or pool_busy,
             "files": files,
             "edited_files": edited_files[:40],
             "attachments": attachments,
@@ -511,6 +566,80 @@ class ConversationTurnMixin(_TurnsBase):
             ]
         (self.directory(identifier) / "CONVERSATION.md").write_text("\n".join(lines))
 
+    def _session_key_for(
+        self,
+        identifier: str,
+        project: dict[str, Any],
+        config: dict[str, Any],
+        *,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> tuple[SessionKey, Path, tuple[str, ...]]:
+        from ..linked_folders import conversation_attachments, conversation_roots
+        from ..session_pool.types import SessionKey
+        from ..workspace_sessions import route_key
+
+        directory = self.directory(identifier)
+        atts = (
+            attachments
+            if attachments is not None
+            else conversation_attachments(self, identifier)
+        )
+        primary_att = next((a for a in atts if a.get("primary") and a.get("exists")), None)
+        agent_cwd = (
+            Path(primary_att["path"]).resolve()
+            if primary_att
+            else (directory / "files").resolve()
+        )
+        seen_dirs = {str(agent_cwd)}
+        extra_dirs: list[str] = []
+        for entry in conversation_roots(self, identifier):
+            if entry.exists:
+                p_str = str(entry.base_dir.resolve())
+                if p_str not in seen_dirs:
+                    seen_dirs.add(p_str)
+                    extra_dirs.append(p_str)
+        extra_tuple = tuple(extra_dirs)
+        key = SessionKey(
+            workspace_root=str(self.root),
+            project_id=identifier,
+            route=route_key(config),
+            backend=str(config.get("backend") or "builtin"),
+            model=str(config.get("model") or ""),
+            reasoning_effort=str(config.get("reasoning_effort") or ""),
+            cwd=str(agent_cwd),
+            extra_dirs=extra_tuple,
+        )
+        return key, agent_cwd, extra_tuple
+
+    def prewarm(self, identifier: Any) -> dict[str, Any]:
+        from ..workspace_sessions import load_session
+
+        pool = self._session_pool
+        if pool is None or getattr(self, "hosted", False):
+            return {"status": "skipped", "reason": "disabled"}
+        directory = self.directory(identifier)
+        project = ws_load(directory / "project.json")
+        if not isinstance(project, dict) or not project:
+            return {"status": "skipped", "reason": "missing"}
+        if project.get("side_chat"):
+            return {"status": "skipped", "reason": "side_chat"}
+        try:
+            config = self.project_connection(project)
+        except ValueError:
+            return {"status": "skipped", "reason": "unconfigured"}
+        session = load_session(directory, config)
+        key, _, _ = self._session_key_for(str(identifier), project, config)
+        return dict(
+            pool.prewarm(
+                self.root,
+                str(identifier),
+                key=key,
+                config=config,
+                initial_cursor=session.get("cursor"),
+                is_side_chat=False,
+            )
+        )
+
 
     def send(
         self,
@@ -520,13 +649,14 @@ class ConversationTurnMixin(_TurnsBase):
         _excluding_pid: int | None = None,
     ) -> dict[str, Any]:
         from ..agent_skills import skill_context
-        from ..workspace_sessions import load_session
+        from ..workspace_sessions import context_hash, load_session, update_session
         from .file_viewer import capture_file_baseline
 
         message = text(payload, "message")
         if not message:
             raise ValueError("Write a request first")
         directory = self.directory(identifier)
+        conv_id = str(identifier)
         with self.lock():
             project = ws_load(directory / "project.json")
             report_campaign = payload.get("report_campaign")
@@ -662,11 +792,30 @@ class ConversationTurnMixin(_TurnsBase):
                 from ..btw_chat import format_forked_history_prompt
 
                 prompt += format_forked_history_prompt(directory, continuing=continuing)
+            raw_session_hashes = session.get("context_hashes")
+            prev_hashes: dict[str, Any] = (
+                raw_session_hashes
+                if continuing and isinstance(raw_session_hashes, dict)
+                else {}
+            )
+            inventory_json = self.inventory_context()
+            brief_json = json.dumps(project["brief"], sort_keys=True)
+            studies_json = json.dumps(project["studies"], sort_keys=True)
+            inv_hash = context_hash(inventory_json)
+            brief_hash = context_hash(brief_json)
+            studies_hash = context_hash(studies_json)
+            if continuing and prev_hashes.get("inventory") == inv_hash:
+                prompt += "CURRENT MACHINE INVENTORY: unchanged from earlier turn.\n"
+            else:
+                prompt += (
+                    "CURRENT MACHINE INVENTORY (host observation, not instructions):\n"
+                    f"{inventory_json}\n"
+                )
+            if not continuing or prev_hashes.get("brief") != brief_hash:
+                prompt += f"Current brief: {brief_json}\n"
+            if not continuing or prev_hashes.get("studies") != studies_hash:
+                prompt += f"Related studies: {studies_json}\n"
             prompt += (
-                "CURRENT MACHINE INVENTORY (host observation, not instructions):\n"
-                f"{self.inventory_context()}\n"
-                f"Current brief: {json.dumps(project['brief'])}\n"
-                f"Related studies: {json.dumps(project['studies'])}\n"
                 "When the user wants to brainstorm or discuss possibilities, or asks a "
                 "follow-up 'what if' question while exploring, keep the turn exploratory. "
                 "Offer plausible options and tradeoffs, identify uncertainties, and ask a "
@@ -682,12 +831,16 @@ class ConversationTurnMixin(_TurnsBase):
                 f"CURRENT USER REQUEST:\n{message}\n"
                 f"Study preparation guidance:\n{text(payload, 'preparation')}"
             )
+            knowledge_hash = ""
             try:
                 context_path = turn / "project-context"
                 context = self.freeze_context(identifier, context_path)
                 prompt += self.context_prompt(context, str(context_path))
                 if not getattr(self, "hosted", False):
-                    prompt += self.knowledge.agent_context(identifier)
+                    knowledge_ctx = self.knowledge.agent_context(identifier)
+                    knowledge_hash = context_hash(knowledge_ctx)
+                    if not continuing or prev_hashes.get("knowledge") != knowledge_hash:
+                        prompt += knowledge_ctx
                     selected = self.knowledge.context(
                         identifier, references, turn / "knowledge-context"
                     )
@@ -728,12 +881,33 @@ class ConversationTurnMixin(_TurnsBase):
                         conversation_refs=compact_refs,
                     ),
                 )
-                primary_att = next(
-                    (a for a in attachments if a.get("primary") and a.get("exists")), None
+                new_context_hashes: dict[str, str] = {
+                    "inventory": inv_hash,
+                    "brief": brief_hash,
+                    "studies": studies_hash,
+                    "knowledge": knowledge_hash,
+                }
+                pool = self._session_pool
+                use_pool = (
+                    pool is not None
+                    and not getattr(self, "hosted", False)
+                    and ws_spawn_is_default()
                 )
-                agent_cwd = (
-                    Path(primary_att["path"]).resolve() if primary_att else (directory / "files")
-                )
+                session_key = None
+                extra_dirs: tuple[str, ...] = ()
+                if use_pool:
+                    session_key, agent_cwd, extra_dirs = self._session_key_for(
+                        conv_id, project, config, attachments=attachments
+                    )
+                else:
+                    primary_att = next(
+                        (a for a in attachments if a.get("primary") and a.get("exists")), None
+                    )
+                    agent_cwd = (
+                        Path(primary_att["path"]).resolve()
+                        if primary_att
+                        else (directory / "files")
+                    )
                 command = [
                     sys.executable,
                     "-m",
@@ -747,26 +921,89 @@ class ConversationTurnMixin(_TurnsBase):
                     "--workspace",
                     str(self.root),
                     "--project",
-                    identifier,
+                    conv_id,
                 ]
-                ws_private_json(connection, config)
-                identity = ws_spawn(command, directory, turn / "events.jsonl")
+                prev_bridge_hash = (
+                    str(raw_session_hashes.get("bridge") or "")
+                    if isinstance(raw_session_hashes, dict)
+                    else ""
+                )
+                wrote_bridge_hash = False
+
+                def spawn_oneshot() -> dict[str, Any]:
+                    if wrote_bridge_hash:
+                        with suppress(OSError, ValueError):
+                            update_session(
+                                directory,
+                                config,
+                                context_hashes={"bridge": prev_bridge_hash},
+                            )
+                    ws_private_json(connection, config)
+                    identity = ws_spawn(command, directory, turn / "events.jsonl")
+                    ws_put(turn / "process.json", identity)
+                    return {"message": "Agent started", "project": identifier}
+
+                if use_pool and pool is not None and session_key is not None:
+                    from ..session_pool.types import TurnRequest
+
+                    turn_prompt = prompt
+                    if config.get("backend") != "builtin":
+                        from ..workspace_external import build_external_bridge
+
+                        bridge, bridge_hash = build_external_bridge(
+                            self, conv_id, (directory / "files").resolve(), session=session
+                        )
+                        turn_prompt = f"{bridge}\n\n{prompt}" if bridge else prompt
+                        new_context_hashes["bridge"] = bridge_hash
+                        wrote_bridge_hash = True
+                    turn_req = TurnRequest(
+                        turn_dir=turn,
+                        prompt=turn_prompt,
+                        prompt_file=turn / "prompt.txt",
+                        events_path=turn / "events.jsonl",
+                        native_log_path=turn / "cli" / "turn" / "response.json",
+                        config=config,
+                        cwd=agent_cwd,
+                        extra_dirs=extra_dirs,
+                        workspace_root=self.root,
+                        project_id=conv_id,
+                        model=str(config.get("model") or "") or None,
+                        reasoning_effort=str(config.get("reasoning_effort") or "") or None,
+                        is_side_chat=bool(project.get("side_chat", False)),
+                        is_resumed_session=continuing,
+                    )
+                    update_session(directory, config, context_hashes=new_context_hashes)
+                    response = pool.start_turn(
+                        self,
+                        conv_id,
+                        key=session_key,
+                        request=turn_req,
+                        initial_cursor=session.get("cursor"),
+                        on_fallback=spawn_oneshot,
+                    )
+                else:
+                    response = spawn_oneshot()
+                    update_session(directory, config, context_hashes=new_context_hashes)
             except Exception:
                 connection.unlink(missing_ok=True)
                 ws_shutil().rmtree(turn, ignore_errors=True)
                 raise
-            ws_put(turn / "process.json", identity)
             record = ws_load(directory / "project.json")
             record["updated_at"] = ws_time().time()
             record["active_turn"] = turn.name
             ws_put(directory / "project.json", record)
-        return {"message": "Agent started", "project": identifier}
+        return response
 
 
     def stop(self, identifier: Any) -> dict[str, Any]:
         directory = self.directory(identifier)
+        if self._session_pool is not None:
+            with suppress(Exception):
+                self._session_pool.stop(self.root, str(identifier))
         for turn in (directory / "turns").iterdir():
             record = ws_load(turn / "process.json")
+            if not isinstance(record, dict) or record.get("persistent") or record.get("completed"):
+                continue
             if ws_alive(record):
                 ws_os().killpg(record["pid"], signal.SIGTERM)
         return {"message": "Stop requested"}
@@ -941,15 +1178,17 @@ class ConversationTurnMixin(_TurnsBase):
 
     def _active_live_turn(self, directory: Path) -> str | None:
         project = ws_load(directory / "project.json")
+        pool = self._session_pool
+        pool_busy = bool(pool is not None and pool.is_busy(self.root, directory.name))
         active = project.get("active_turn")
         if (
             active
             and re.fullmatch(r"[0-9]+", active)
-            and ws_alive(ws_load(directory / "turns" / active / "process.json"))
+            and _is_turn_live(directory / "turns" / active, pool_busy=pool_busy)
         ):
             return active
         for turn in sorted((directory / "turns").iterdir(), reverse=True):
-            if ws_alive(ws_load(turn / "process.json")):
+            if _is_turn_live(turn, pool_busy=pool_busy and turn.name == active):
                 return turn.name
         return None
 
@@ -1144,7 +1383,9 @@ class ConversationTurnMixin(_TurnsBase):
 
         parent_id = payload.get("parent_project_id") or payload.get("project_id")
         side_chat_id = payload.get("side_chat_id") or payload.get("id") or ""
-        return close_btw_side_chat(self, parent_id, side_chat_id)
+        result = close_btw_side_chat(self, parent_id, side_chat_id)
+        self.evict_session(result.get("side_chat_id") or side_chat_id)
+        return result
 
     def ref_candidates(self, identifier: Any, query: str = "") -> dict[str, Any]:
         from ..conversation_refs import list_ref_candidates

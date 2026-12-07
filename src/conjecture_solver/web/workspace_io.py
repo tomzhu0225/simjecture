@@ -119,7 +119,15 @@ def text(
     return value.strip()
 
 
+_PERSISTENT_PROC_KEYS = frozenset({"persistent", "completed", "warming"})
+
+
 def alive(record: Any) -> bool:
+    if isinstance(record, Mapping):
+        if record.get("completed"):
+            return False
+        if any(k in record for k in _PERSISTENT_PROC_KEYS):
+            record = {k: v for k, v in record.items() if k not in _PERSISTENT_PROC_KEYS}
     try:
         return bool(record) and process_identity_matches(ProcessIdentity.model_validate(record))
     except ValueError:
@@ -232,6 +240,15 @@ def spawn(
     return identity.model_dump(mode="json") if identity else {}
 
 
+_DEFAULT_SPAWN = spawn
+
+
+def ws_spawn_is_default() -> bool:
+    mod = _facade()
+    fn = getattr(mod, "spawn", spawn)
+    return fn is _DEFAULT_SPAWN and spawn is _DEFAULT_SPAWN
+
+
 def record_setup_duration(
     directory: Path,
     action: str,
@@ -338,6 +355,11 @@ if TYPE_CHECKING:
         """Extended ``TYPE_CHECKING`` host protocol for ``web.workspace`` mixins."""
 
         knowledge: Any
+        _session_pool: Any
+        def enable_session_pool(self, pool: Any = None) -> Any: ...
+        def close_session_pool(self) -> None: ...
+        def evict_session(self, identifier: Any) -> None: ...
+        def prewarm(self, identifier: Any) -> dict[str, Any]: ...
         @property
         def machine_registry(self) -> Any: ...
         def settings(self) -> dict[str, Any]: ...

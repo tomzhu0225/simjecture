@@ -107,15 +107,25 @@ else:
             config["model"] = "m2"
         assert run_external("Current request", root, config, turn, w) == "done"
         task = (turn / "cli/turn/task.txt").read_text()
-        assert "instrument with its installed catalogue tool or variant ID" in task
-        assert "Omitted tool fields preserve" in task
-        for name in ("start_subagents", "subagent_status", "run_micro_study", "review_work"):
-            sample = re.search(rf"w\.{name}\([^)]*\)", task)
-            assert sample, name
-            assert isinstance(ast.parse(sample[0], mode="eval").body, ast.Call)
+        if number == 1:
+            assert (
+                "The Simjecture workspace Python bridge and simulation, subagent, swarm, "
+                "and study tools from earlier turns still apply." in task
+            )
+            assert "instrument with its installed catalogue tool or variant ID" not in task
+            assert "Current request" in task
+        else:
+            assert "instrument with its installed catalogue tool or variant ID" in task
+            assert "Omitted tool fields preserve" in task
+            for name in ("start_subagents", "subagent_status", "run_micro_study", "review_work"):
+                sample = re.search(rf"w\.{name}\([^)]*\)", task)
+                assert sample, name
+                assert isinstance(ast.parse(sample[0], mode="eval").body, ast.Call)
         args = json.loads((root / "argv.json").read_text())
         assert (flag in args) == (number == 1)
-    assert load_session(root.parent, config)["cursor"] == "session-m2"
+    saved = load_session(root.parent, config)
+    assert saved["cursor"] == "session-m2"
+    assert saved["context_hashes"]["bridge"]
 
 
 def test_codex_reconnect_then_completion_preserves_answer_and_session(tmp_path, monkeypatch):
@@ -293,3 +303,112 @@ def test_resumed_send_checks_live_process_without_rebuilding_transcript(tmp_path
     assert "old request" not in (turn / "prompt.txt").read_text()
     with pytest.raises(ValueError, match="already working"):
         workspace.send(project["id"], {"message": "Start a second turn."})
+
+
+def test_context_hash_update_session_bridge_dedup_and_serve_stdio(tmp_path, monkeypatch):
+    import types
+
+    from conjecture_solver.workspace_agent import main as agent_main
+    from conjecture_solver.workspace_external import (
+        COMPACT_EXTERNAL_BRIDGE_REMINDER,
+        build_external_bridge,
+    )
+    from conjecture_solver.workspace_sessions import context_hash, update_session
+
+    digest_a = context_hash("alpha-β")
+    assert len(digest_a) == 64
+    assert digest_a == context_hash("alpha-β")
+    assert digest_a != context_hash("alpha-γ")
+
+    config = dict(backend="codex", model="m1", base_url="https://a.example/v1", api_key="secret")
+    save_session(
+        tmp_path,
+        config,
+        cursor="cur-1",
+        history=[{"role": "user", "content": "hi"}],
+        reasoning_records=[{"markers": ["hi"], "reasoning_content": "private"}],
+        reasoning_messages={"k": "v"},
+    )
+    updated = update_session(tmp_path, config, context_hashes={"inventory": digest_a})
+    assert updated["cursor"] == "cur-1"
+    assert updated["history"] == [{"role": "user", "content": "hi"}]
+    assert updated["reasoning_records"] == [{"markers": ["hi"], "reasoning_content": "private"}]
+    assert updated["reasoning_messages"] == {"k": "v"}
+    assert updated["context_hashes"] == {"inventory": digest_a}
+
+    updated2 = update_session(tmp_path, config, context_hashes={"bridge": "h-bridge"})
+    assert updated2["context_hashes"] == {"inventory": digest_a, "bridge": "h-bridge"}
+    assert (tmp_path / "agent-session.json").stat().st_mode & 0o777 == 0o600
+
+    # Route change discards prior context hashes and session state.
+    switched = update_session(tmp_path, config | {"model": "m2"}, cursor="cur-2")
+    assert switched["cursor"] == "cur-2"
+    assert "history" not in switched and "context_hashes" not in switched
+
+    ws = types.SimpleNamespace(root=tmp_path / ".workspace")
+    full, bridge_hash = build_external_bridge(ws, "conv-1", tmp_path / "files", session={})
+    assert bridge_hash == context_hash(full)
+    assert "Omitted tool fields preserve" in full
+
+    # Without a cursor, full bridge is still returned even if hash matches.
+    text_no_cursor, _ = build_external_bridge(
+        ws, "conv-1", tmp_path / "files", session={"context_hashes": {"bridge": bridge_hash}}
+    )
+    assert text_no_cursor == full
+
+    # Matching cursor + hash compacts the bridge to the 1-line reminder.
+    compact, hash_again = build_external_bridge(
+        ws,
+        "conv-1",
+        tmp_path / "files",
+        session={"cursor": "cur-1", "context_hashes": {"bridge": bridge_hash}},
+    )
+    assert compact == COMPACT_EXTERNAL_BRIDGE_REMINDER
+    assert hash_again == bridge_hash
+
+    # Changing bridge input invalidates the hash and returns the full bridge.
+    changed_text, changed_hash = build_external_bridge(
+        ws,
+        "conv-1",
+        tmp_path / "other-files",
+        session={"cursor": "cur-1", "context_hashes": {"bridge": bridge_hash}},
+    )
+    assert changed_hash != bridge_hash
+    assert "Omitted tool fields preserve" in changed_text
+
+    # --serve-stdio dispatches to workspace_stdio_worker.serve_stdio without --prompt-file.
+    received: dict[str, object] = {}
+    fake_worker = types.ModuleType("conjecture_solver.workspace_stdio_worker")
+
+    def _fake_serve_stdio(**kwargs: object) -> int:
+        received.update(kwargs)
+        return 7
+
+    fake_worker.serve_stdio = _fake_serve_stdio  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "conjecture_solver.workspace_stdio_worker", fake_worker)
+    rc = agent_main(
+        [
+            "--provider-config",
+            "conn.json",
+            "--cwd",
+            str(tmp_path),
+            "--workspace",
+            str(tmp_path / ".workspace"),
+            "--project",
+            "conv-1",
+            "--model",
+            "m1",
+            "--serve-stdio",
+        ]
+    )
+    assert rc == 7
+    assert received == {
+        "provider_config": "conn.json",
+        "cwd": tmp_path.resolve(),
+        "workspace_root": tmp_path / ".workspace",
+        "project": "conv-1",
+        "model": "m1",
+    }
+    with pytest.raises(SystemExit) as exc_info:
+        agent_main(["--provider-config", "conn.json", "--cwd", str(tmp_path)])
+    assert exc_info.value.code == 2

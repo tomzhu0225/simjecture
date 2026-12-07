@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-06T14:19:43Z",
+  "generated_at": "2026-12-07T01:54:01Z",
   "source_run": "local-7shard-sysmon-post-wave2",
   "defaults": {
     "unit_seconds": 5.0,
@@ -35,6 +35,7 @@
     "packages/simjecture-monitor/tests/test_training_cli.py": 0.01,
     "packages/simjecture-monitor/tests/test_workflow_attention.py": 0.01,
     "packages/simjecture-monitor/tests/test_workflow_returns.py": 0.06,
+    "tests/test_activity_streaming.py": 0.01,
     "tests/test_adapter.py": 0.01,
     "tests/test_agent_skills.py": 1.15,
     "tests/test_agent_supervisor.py": 3.17,
@@ -191,6 +192,10 @@
     "tests/test_scientific_review.py": 0.19,
     "tests/test_search.py": 0.68,
     "tests/test_semantics.py": 0.0,
+    "tests/test_session_acp_transport.py": 4.0,
+    "tests/test_session_builtin_transport.py": 3.58,
+    "tests/test_session_codex_transport.py": 0.38,
+    "tests/test_session_pool_manager.py": 0.31,
     "tests/test_sidebar_layout_browser.py": 2.5,
     "tests/test_solver_development.py": 0.96,
     "tests/test_study.py": 0.87,

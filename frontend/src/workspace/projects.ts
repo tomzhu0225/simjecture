@@ -22,6 +22,41 @@ import { homeExamplePrompts } from "./tools-catalog.ts";
 
 let refreshProjectController: AbortController | null = null;
 let openProjectController: AbortController | null = null;
+let prewarmTimer: ReturnType<typeof setTimeout> | null = null;
+
+export const PREWARM_DEBOUNCE_MS = 250;
+
+export function cancelScheduledPrewarm(): void {
+  if (prewarmTimer !== null) {
+    clearTimeout(prewarmTimer);
+    prewarmTimer = null;
+  }
+}
+
+export function schedulePrewarm(
+  project: ProjectDetail | null | undefined,
+  delayMs = PREWARM_DEBOUNCE_MS,
+): void {
+  cancelScheduledPrewarm();
+  if (
+    !project ||
+    !project.id ||
+    project.side_chat ||
+    project.running ||
+    ws().readonly ||
+    isHosted()
+  ) {
+    return;
+  }
+  const projectId = project.id;
+  prewarmTimer = setTimeout(() => {
+    prewarmTimer = null;
+    if (ws().readonly || isHosted()) return;
+    const active = ws().project;
+    if (active && (active.id !== projectId || active.side_chat || active.running)) return;
+    void api("prewarm", { id: projectId }).catch(() => {});
+  }, delayMs);
+}
 
 // i18n-technical-start: figure reference pattern for scoped message cache invalidation
 const FIGURE_REFERENCE_RE =
@@ -153,6 +188,7 @@ export async function reloadProjects(signal?: AbortSignal): Promise<void> {
 export async function openProject(id: string, signal?: AbortSignal): Promise<boolean> {
   const currentState = ws();
   const request = ++currentState.projectRequest;
+  cancelScheduledPrewarm();
   openProjectController?.abort();
   const controller = new AbortController();
   openProjectController = controller;
@@ -210,7 +246,11 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
   if (currentState.mode === "autonomous" && !openCliStudy) {
     await h.renderStudies();
   }
-  return request === currentState.projectRequest && currentState.project?.id === id;
+  const active = request === currentState.projectRequest && currentState.project?.id === id;
+  if (active) {
+    schedulePrewarm(currentState.project ?? project);
+  }
+  return active;
 }
 
 export async function refreshProject(
@@ -808,6 +848,7 @@ export async function send(): Promise<void> {
   if (!message) return;
   // Navigation and new typing may happen while either request is pending.
   await h.saveConversationAgent("conversation", { onlyIfChanged: true });
+  cancelScheduledPrewarm();
   const payload: Record<string, unknown> = { project, message };
   if (references.length) payload.knowledge_refs = references;
   if (convRefs.length) payload.conversation_refs = convRefs;

@@ -10,6 +10,8 @@ export interface I18nKeyParamMap {
   readonly "activity.checking-simulation": never;
   readonly "activity.checking-subagent": never;
   readonly "activity.checking-swarm": never;
+  readonly "activity.connecting": never;
+  readonly "activity.connecting-to": "backend";
   readonly "activity.controlling-swarm": never;
   readonly "activity.editing-file": never;
   readonly "activity.editing-files": never;
@@ -33,6 +35,9 @@ export interface I18nKeyParamMap {
   readonly "activity.searching-the-web": never;
   readonly "activity.thinking": never;
   readonly "activity.using-a-tool": never;
+  readonly "activity.using-tool": "tool";
+  readonly "activity.waiting-for-agent": never;
+  readonly "activity.warming-up": "backend";
   readonly "activity.writing-a-response": never;
   readonly "benchmarks.agentVersionEffort": "agent" | "effort" | "version";
   readonly "benchmarks.cohortSummary": "backend" | "hardware" | "harness" | "runner" | "seconds" | "task" | "version";
