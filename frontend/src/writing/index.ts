@@ -14,6 +14,7 @@ import {
 } from "./api.ts";
 import { openSaveVersionDialog } from "./dialogs.ts";
 import { buildDirectEditor, jumpToLine } from "./editor.ts";
+import { attachWritingSplitResizer } from "./split-resizer.ts";
 import {
   createWritingStore,
   entryFor,
@@ -411,7 +412,8 @@ export function createWorkspaceWriting(): WorkspaceWritingApi {
             leftCol.append(pre);
           }
           renderPdfPane(store, rightCol, data, helpers, canEdit);
-          grid.append(leftCol, rightCol);
+          const resizer = attachWritingSplitResizer(grid);
+          grid.append(leftCol, resizer, rightCol);
           body.append(grid);
           void ensurePdfLoaded(store, root, data.path, helpers);
           return true;
