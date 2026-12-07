@@ -125,7 +125,8 @@ def test_real_handoff_starts_successor_without_completion(tmp_path):
         "(cwd/'handoff.json').write_text(json.dumps(payload))\n"
         "subprocess.run([sys.executable,str(cwd/'kernel_call.py'),'handoff',"
         "str(cwd/'handoff.json')],check=True)\n"
-        "if not state['assignment_id'].endswith('-1'): (cwd.parent/'control.json').write_text('{\"command\":\"pause\"}')\n"
+        "if not state['assignment_id'].endswith('-1'):\n"
+        " (cwd.parent/'control.json').write_text('{\"command\":\"pause\"}')\n"
     )
     fake.chmod(0o700)
     args = argparse.Namespace(
