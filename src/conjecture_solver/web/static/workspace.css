@@ -1077,7 +1077,7 @@ wa-split-panel.project-layout::part(divider):hover {
   margin: 0; font-family: inherit; font-size: var(--text-base, 14px); font-weight: 600;
   color: var(--text, var(--ink)); letter-spacing: -0.01em; line-height: 1.3;
 }
-.tool-category-divider[data-category="Fluids & MHD"] .tool-category-accent { background: var(--status-info-fg, #2558b8); }
+.tool-category-divider[data-category="Fluid dynamics"] .tool-category-accent { background: var(--status-info-fg, #2558b8); }
 .tool-category-divider[data-category="Materials & radiation"] .tool-category-accent { background: var(--status-warn-fg, #8a560f); }
 .tool-category-divider[data-category="CAD & simulation"] .tool-category-accent { background: var(--graph-instrument, #0f766e); }
 .tool-category-divider[data-category="Analysis & data"] .tool-category-accent { background: var(--status-success-fg, #1c6b46); }
@@ -1107,7 +1107,7 @@ wa-split-panel.project-layout::part(divider):hover {
   position: relative; z-index: 2; align-self: flex-start; margin: 0 0 10px;
   padding: 5px 11px; font-size: var(--text-xs, 12px); font-weight: 600;
 }
-.research-tool-card[data-category="Fluids & MHD"] .research-tool-icon { background: var(--status-info-bg, #eaf1fd); color: var(--status-info-fg, #2558b8); }
+.research-tool-card[data-category="Fluid dynamics"] .research-tool-icon { background: var(--status-info-bg, #eaf1fd); color: var(--status-info-fg, #2558b8); }
 .research-tool-card[data-category="Materials & radiation"] .research-tool-icon { background: var(--status-warn-bg, #fef3dc); color: var(--status-warn-fg, #8a560f); }
 .research-tool-card[data-category="CAD & simulation"] .research-tool-icon {
   background: color-mix(in srgb, var(--graph-instrument, #0f766e) 14%, var(--surface, #ffffff));

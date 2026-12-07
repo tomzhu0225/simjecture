@@ -146,8 +146,8 @@ CATEGORIES = {
     "Workflow assistance",
     "CAD & simulation",
     "Analysis & data",
-    "Fluids & MHD",
-    "Plasma & fusion",
+    "Fluid dynamics",
+    "Plasma & MHD",
     "Materials & radiation",
     "Connected tools",
 }

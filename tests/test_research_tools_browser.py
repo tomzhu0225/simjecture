@@ -190,11 +190,17 @@ def test_catalog_search_filters_keyboard_and_setup_permissions(
                 "n.classList.contains('is-first-visible')])"
             )
             assert divider_categories[:4] == [
-                ["Plasma & fusion", True],
-                ["Fluids & MHD", False],
+                ["Plasma & MHD", True],
+                ["Fluid dynamics", False],
                 ["Materials & radiation", False],
                 ["CAD & simulation", False],
             ]
+            assert (
+                available_dividers.nth(0).locator(".tool-category-count").inner_text() == "4"
+            )
+            assert (
+                available_dividers.nth(1).locator(".tool-category-count").inner_text() == "1"
+            )
             search = page.get_by_role("searchbox", name="Search research tools")
             category = page.get_by_role("combobox", name="Filter tools by category")
             search.fill(" WARPX ")

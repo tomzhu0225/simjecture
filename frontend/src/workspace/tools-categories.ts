@@ -16,8 +16,8 @@ export interface CategoryDividerContainer {
 
 // i18n-technical-start: canonical category keys localized via SimjectureI18n.label()
 export const TOOL_CATEGORY_ORDER: readonly string[] = [
-  "Plasma & fusion",
-  "Fluids & MHD",
+  "Plasma & MHD",
+  "Fluid dynamics",
   "Materials & radiation",
   "CAD & simulation",
   "Analysis & data",

@@ -40,10 +40,10 @@ describe("tools-categories", () => {
       "Zebra lab",
       "Materials & radiation",
       "Alpha lab",
-      "Plasma & fusion",
+      "Plasma & MHD",
       "CAD & simulation",
       "Analysis & data",
-      "Fluids & MHD",
+      "Fluid dynamics",
       "Workflow assistance",
     ];
     assert.deepEqual(shuffled.sort(compareToolCategories), [
@@ -56,17 +56,17 @@ describe("tools-categories", () => {
   it("groups tools by category while preserving order inside each shelf", () => {
     const tools = [
       { id: "gmsh", category: "CAD & simulation" },
-      { id: "solps", category: "Plasma & fusion" },
+      { id: "solps", category: "Plasma & MHD" },
       { id: "elmer", category: "CAD & simulation" },
-      { id: "jorek", category: "Plasma & fusion" },
-      { id: "flash", category: "Fluids & MHD" },
+      { id: "jorek", category: "Plasma & MHD" },
+      { id: "warp-lbm", category: "Fluid dynamics" },
     ];
     const grouped = groupToolsByCategory(tools, (item) => item.category);
     assert.deepEqual(
       grouped.map((g) => [g.category, g.items.map((item) => item.id)]),
       [
-        ["Plasma & fusion", ["solps", "jorek"]],
-        ["Fluids & MHD", ["flash"]],
+        ["Plasma & MHD", ["solps", "jorek"]],
+        ["Fluid dynamics", ["warp-lbm"]],
         ["CAD & simulation", ["gmsh", "elmer"]],
       ],
     );
@@ -74,8 +74,8 @@ describe("tools-categories", () => {
 
   it("hides empty category dividers and marks only the first visible divider", () => {
     const dividers = [
-      makeDivider("Plasma & fusion"),
-      makeDivider("Fluids & MHD"),
+      makeDivider("Plasma & MHD"),
+      makeDivider("Fluid dynamics"),
       makeDivider("Materials & radiation"),
     ];
     const grid = { querySelectorAll: () => dividers };
@@ -86,7 +86,7 @@ describe("tools-categories", () => {
     syncCategoryDividers(
       grid,
       new Map([
-        ["Fluids & MHD", 2],
+        ["Fluid dynamics", 2],
         ["Materials & radiation", 5],
       ]),
       setBadge,

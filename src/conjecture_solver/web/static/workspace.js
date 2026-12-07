@@ -840,8 +840,8 @@
 
   // src/workspace/tools-categories.ts
   var TOOL_CATEGORY_ORDER = [
-    "Plasma & fusion",
-    "Fluids & MHD",
+    "Plasma & MHD",
+    "Fluid dynamics",
     "Materials & radiation",
     "CAD & simulation",
     "Analysis & data",
@@ -1079,7 +1079,7 @@
         SimjectureI18n.message("ui.cylinder-flow"),
         SimjectureI18n.message("ui.warp-lbm-2d-fluid-dynamics"),
         "LB",
-        "Fluids & MHD"
+        "Fluid dynamics"
       ],
       "iter-pack": [
         SimjectureI18n.message("ui.iter-pack"),
@@ -1087,17 +1087,17 @@
         "IT",
         "Analysis & data"
       ],
-      solps: ["SOLPS-ITER", SimjectureI18n.message("ui.edge-plasma"), "SP", "Plasma & fusion"],
-      jorek: ["JOREK", SimjectureI18n.message("ui.tokamak-mhd"), "JK", "Plasma & fusion"],
-      dina: ["DINA-PS", SimjectureI18n.message("ui.scenario-modelling"), "DN", "Plasma & fusion"],
-      "warpx-cpu": ["WarpX · CPU", SimjectureI18n.message("ui.particle-in-cell"), "WX", "Plasma & fusion"],
+      solps: ["SOLPS-ITER", SimjectureI18n.message("ui.edge-plasma"), "SP", "Plasma & MHD"],
+      jorek: ["JOREK", SimjectureI18n.message("ui.tokamak-mhd"), "JK", "Plasma & MHD"],
+      dina: ["DINA-PS", SimjectureI18n.message("ui.scenario-modelling"), "DN", "Plasma & MHD"],
+      "warpx-cpu": ["WarpX · CPU", SimjectureI18n.message("ui.particle-in-cell"), "WX", "Plasma & MHD"],
       "warpx-cuda": [
         "WarpX · CUDA",
         SimjectureI18n.message("ui.gpu-particle-in-cell"),
         "WX",
-        "Plasma & fusion"
+        "Plasma & MHD"
       ],
-      flash: ["FLASH", SimjectureI18n.message("ui.hydrodynamics-mhd"), "FL", "Fluids & MHD"],
+      flash: ["FLASH", SimjectureI18n.message("ui.hydrodynamics-mhd"), "FL", "Plasma & MHD"],
       atomec: ["atoMEC", SimjectureI18n.message("ui.atomic-physics"), "AT", "Materials & radiation"],
       "singularity-eos": [
         "Singularity-EOS",
