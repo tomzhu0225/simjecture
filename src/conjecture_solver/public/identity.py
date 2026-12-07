@@ -8,6 +8,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from .store_db import JOB_USAGE_SELECT, hydrate_job_rows
+from .store_schema import LimitReached
 
 if TYPE_CHECKING:
     from ..research_protocols import StoreHostProtocol
@@ -30,12 +31,18 @@ class Identities(_IdentitiesBase):
             ).fetchone()
         return dict(row) if row else None
 
-    def authorize_identity(self, owner, github_id, login, name):
+    def authorize_identity(self, owner, github_id, login, name, *, ip_hash: str = ""):
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         with self.connect(write=True) as db:
-            visitor = db.execute("SELECT * FROM visitors WHERE id=?", (owner,)).fetchone()
-            if not visitor or visitor["account_id"] or visitor["retiring"] or visitor["expired"]:
-                raise ValueError("Sign out before connecting another account")
+            if owner is not None:
+                visitor = db.execute("SELECT * FROM visitors WHERE id=?", (owner,)).fetchone()
+                if (
+                    not visitor
+                    or visitor["account_id"]
+                    or visitor["retiring"]
+                    or visitor["expired"]
+                ):
+                    raise ValueError("Sign out before connecting another account")
             account = db.execute(
                 "SELECT id FROM accounts WHERE github_id=?", (str(github_id),)
             ).fetchone()
@@ -51,25 +58,57 @@ class Identities(_IdentitiesBase):
                 "VALUES(?,'personal','Personal',?)",
                 (identifier, now),
             )
-            db.execute(
-                "UPDATE visitors SET token_hash=?,csrf=?,account_id=?,created=? WHERE id=?",
-                (self.digest(token), csrf, identifier, now, owner),
-            )
+            if owner is not None:
+                db.execute(
+                    "UPDATE visitors SET token_hash=?,csrf=?,account_id=?,created=? WHERE id=?",
+                    (self.digest(token), csrf, identifier, now, owner),
+                )
+            else:
+                new_visitor_id = secrets.token_hex(16)
+                db.execute(
+                    "INSERT INTO visitors("
+                    "id,token_hash,csrf,created,ip_hash,account_id,last_seen"
+                    ") VALUES(?,?,?,?,?,?,?)",
+                    (new_visitor_id, self.digest(token), csrf, now, ip_hash, identifier, now),
+                )
         return token, self.visitor(token)
 
-    def oauth_start(self, owner):
+    def oauth_start(
+        self,
+        owner: str | None = None,
+        *,
+        ip: str | None = None,
+        max_pending_per_ip: int = 20,
+    ):
         state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
+        now = time.time()
         with self.connect(write=True) as db:
-            row = db.execute(
-                "SELECT retiring,expired FROM visitors WHERE id=?", (owner,)
-            ).fetchone()
-            if not row or row["retiring"] or row["expired"]:
-                raise ValueError("Guest session ended; reload before signing in")
-            db.execute("DELETE FROM oauth_states WHERE expires<?", (time.time(),))
-            db.execute(
-                "INSERT INTO oauth_states VALUES(?,?,?,?)",
-                (self.digest(state), owner, verifier, time.time() + 600),
-            )
+            if owner is not None:
+                row = db.execute(
+                    "SELECT retiring,expired FROM visitors WHERE id=?", (owner,)
+                ).fetchone()
+                if not row or row["retiring"] or row["expired"]:
+                    raise ValueError("Guest session ended; reload before signing in")
+                db.execute("DELETE FROM oauth_states WHERE expires<?", (now,))
+                db.execute(
+                    "INSERT INTO oauth_states VALUES(?,?,?,?)",
+                    (self.digest(state), owner, verifier, now + 600),
+                )
+            else:
+                ip_hash = self.digest(ip or "unknown")
+                db.execute("DELETE FROM oauth_login_states WHERE expires<?", (now,))
+                pending_count = db.execute(
+                    "SELECT COUNT(*) FROM oauth_login_states WHERE ip_hash=? AND expires>?",
+                    (ip_hash, now),
+                ).fetchone()[0]
+                if pending_count >= max_pending_per_ip:
+                    raise LimitReached(
+                        "Too many sign-in attempts for this connection; try again in a few minutes"
+                    )
+                db.execute(
+                    "INSERT INTO oauth_login_states VALUES(?,?,?,?)",
+                    (self.digest(state), verifier, ip_hash, now + 600),
+                )
         return state, verifier
 
     def oauth_hold(self, owner):
@@ -96,7 +135,21 @@ class Identities(_IdentitiesBase):
             ).fetchone()
             db.execute("DELETE FROM oauth_states WHERE digest=?", (digest,))
             if not row:
-                return None
+                login_row = db.execute(
+                    "SELECT digest,verifier,ip_hash,expires FROM oauth_login_states "
+                    "WHERE digest=? AND expires>?",
+                    (digest, now),
+                ).fetchone()
+                db.execute("DELETE FROM oauth_login_states WHERE digest=?", (digest,))
+                if not login_row:
+                    return None
+                return {
+                    "digest": login_row["digest"],
+                    "visitor": None,
+                    "verifier": login_row["verifier"],
+                    "ip_hash": login_row["ip_hash"],
+                    "expires": login_row["expires"],
+                }
             visitor = db.execute(
                 "SELECT retiring,expired FROM visitors WHERE id=?", (row["visitor"],)
             ).fetchone()

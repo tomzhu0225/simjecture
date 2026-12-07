@@ -502,3 +502,77 @@ def test_hosted_interactive_worker_carries_brainstorming_and_replication_guidanc
     assert "keep the turn exploratory" in system_prompt
     assert "For a replication request" in system_prompt
     assert "call prepare_study only when the user asks" in system_prompt
+
+
+def test_standalone_github_signin_works_after_guest_visitor_limit_reached(
+    app, tmp_path, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    from conjecture_solver.public.store import LimitReached
+
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"public_origin": "http://testserver", "daily_visitors": 2})
+    )
+    app.state.login.credentials = {
+        "client_id": "public-client",
+        "client_secret": "ephemeral-client-secret",
+    }
+
+    def provider(request):
+        if request.url.host == "github.com":
+            form = parse_qs(request.content.decode())
+            assert form["client_secret"] == ["ephemeral-client-secret"] and form["code_verifier"]
+            return httpx.Response(200, json={"access_token": "ephemeral-access-token"})
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"id": 321, "login": "scientist", "name": "Scientist"})
+        return httpx.Response(200, json=[{"email": "scientist@example.org", "verified": True}])
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real(**kw, transport=httpx.MockTransport(provider))
+    )
+
+    # Exhaust both guest slots from the same IP; the 3rd hits 429 with login_available=True.
+    origin_hdr = {"Origin": "http://testserver"}
+    for _ in range(2):
+        c = TestClient(app)
+        assert c.post("/api/session", json={}, headers=origin_hdr).status_code == 200
+    blocked = TestClient(app)
+    r429 = blocked.post("/api/session", json={}, headers=origin_hdr)
+    assert r429.status_code == 429
+    assert r429.json()["login_available"] is True
+
+    # Without any guest session cookie, GitHub OAuth start + callback still succeeds!
+    start = blocked.get("/api/auth/github/start", follow_redirects=False)
+    assert start.status_code == 302
+    query = parse_qs(urlsplit(start.headers["location"]).query)
+    assert query["code_challenge_method"] == ["S256"]
+    assert blocked.get("/api/auth/github/callback?state=wrong&code=code").status_code == 400
+    done = blocked.get(
+        "/api/auth/github/callback",
+        params={"state": query["state"][0], "code": "code"},
+        follow_redirects=False,
+    )
+    assert done.status_code == 303 and done.headers["location"] == "/workspace"
+    boot = blocked.get("/api/workspace/bootstrap").json()
+    assert boot["hosting"]["account"]["login"] == "scientist"
+    # Single-use replay rejected.
+    assert (
+        blocked.get(
+            "/api/auth/github/callback", params={"state": query["state"][0], "code": "code"}
+        ).status_code
+        == 400
+    )
+    # Per-IP pending standalone OAuth start cap enforced.
+    app.state.store.oauth_start(None, ip="203.0.113.5", max_pending_per_ip=2)
+    app.state.store.oauth_start(None, ip="203.0.113.5", max_pending_per_ip=2)
+    with pytest.raises(LimitReached):
+        app.state.store.oauth_start(None, ip="203.0.113.5", max_pending_per_ip=2)
+    # Authenticated logins do not consume anonymous guest daily_visitors cap.
+    _, auth_row = app.state.store.authorize_identity(
+        None, 999, "member2", "Member Two", ip_hash=app.state.store.digest("203.0.113.9")
+    )
+    assert auth_row["account_id"] is not None
+    _, guest_row = app.state.store.create_visitor("203.0.113.9", max_per_day=1)
+    assert guest_row["account_id"] is None

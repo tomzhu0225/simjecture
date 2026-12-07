@@ -188,7 +188,14 @@ def register_api_routes(
         old = store.visitor(request.cookies.get(cookie_name))
         if old:
             return {"csrf_token": old["csrf"]}
-        token, row = store.create_visitor(client_ip(request))
+        max_per_day = max(1, int(p.get("daily_visitors", 10)))
+        try:
+            token, row = store.create_visitor(client_ip(request), max_per_day=max_per_day)
+        except LimitReached as error:
+            return JSONResponse(
+                {"detail": str(error), "login_available": login.ready()},
+                status_code=429,
+            )
         response = JSONResponse({"csrf_token": row["csrf"]})
         set_session_cookie(response, token)
         return response
@@ -446,9 +453,12 @@ def register_api_routes(
             raise HTTPException(404, "Artifact not found") from None
 
     def auth_start(request: Any) -> Any:
-        row = visitor(request)
+        row = store.visitor(request.cookies.get(cookie_name))
+        owner_id = row["id"] if row else None
         try:
-            state, url = login.authorization(row["id"])
+            state, url = login.authorization(owner_id, ip=client_ip(request))
+        except LimitReached as error:
+            raise HTTPException(429, str(error)) from None
         except ValueError as error:
             raise HTTPException(503, str(error)) from None
         response = RedirectResponse(url, status_code=302)

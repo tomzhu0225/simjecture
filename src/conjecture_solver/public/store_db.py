@@ -240,7 +240,8 @@ class StoreBase:
         identifier = secrets.token_hex(16)
         with self.connect(write=True) as db:
             count = db.execute(
-                "SELECT COUNT(*) FROM visitors WHERE ip_hash=? AND created>?",
+                "SELECT COUNT(*) FROM visitors "
+                "WHERE ip_hash=? AND account_id IS NULL AND created>?",
                 (ip_hash, time.time() - 86400),
             ).fetchone()[0]
             if count >= max_per_day:

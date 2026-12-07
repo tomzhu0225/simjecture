@@ -86,12 +86,16 @@ class GitHubLogin:
             (self.store.root / ".oauth-inlet.sock").unlink(missing_ok=True)
         self.credentials = {}
 
-    def authorization(self, owner):
+    def authorization(self, owner: str | None = None, *, ip: str | None = None):
         if not self.ready():
             raise ValueError("GitHub sign-in is not configured")
-        if self.store.account(owner):
+        if owner is not None and self.store.account(owner):
             raise ValueError("Sign out before changing accounts")
-        state, verifier = self.store.oauth_start(owner)
+        state, verifier = (
+            self.store.oauth_start(None, ip=ip)
+            if owner is None
+            else self.store.oauth_start(owner)
+        )
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
             .rstrip(b"=")
@@ -196,6 +200,15 @@ class GitHubLogin:
             raise ValueError("Verify an email address on GitHub before signing in")
         if not isinstance(user.get("id"), int) or user["id"] <= 0:
             raise ValueError("GitHub identity was not verified")
+        if pending.get("visitor") is None:
+            return await asyncio.to_thread(
+                self.store.authorize_identity,
+                None,
+                user["id"],
+                str(user.get("login", ""))[:80],
+                str(user.get("name") or user.get("login", ""))[:200],
+                ip_hash=str(pending.get("ip_hash") or ""),
+            )
         return await asyncio.to_thread(
             self.store.authorize_identity,
             pending["visitor"],

@@ -1,6 +1,7 @@
 import type { WaSplitPanelElement } from "../../types/webawesome.d.ts";
+import { ApiError } from "../shared/api.ts";
 import { SmartPoller } from "../shared/poller.ts";
-import { initAccountUi } from "./account.ts";
+import { initAccountUi, renderHostedLoginFallback } from "./account.ts";
 import {
   agentControls,
   agentPayload,
@@ -886,5 +887,18 @@ export function startWorkspace(): void {
         await openResearchAction(campaign, kind);
       }
     })
-    .catch((error) => toast(error instanceof Error ? error.message : String(error), true));
+    .catch((error) => {
+      const msg = error instanceof Error ? error.message : String(error);
+      toast(msg, true);
+      if (isHosted()) {
+        const loginAvailable =
+          error instanceof ApiError &&
+          error.data &&
+          typeof error.data === "object" &&
+          "login_available" in error.data
+            ? Boolean((error.data as { login_available?: unknown }).login_available)
+            : true;
+        renderHostedLoginFallback(msg, loginAvailable);
+      }
+    });
 }
