@@ -21,7 +21,8 @@ def test_first_visit_tour_waits_for_delayed_loading(
     try:
         # Exercise automatic first-visit behavior, without the ?tour override.
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => false})")
-        page.route("**" + delayed_path, lambda route: pending.append(route))
+        route_pattern = "**" + delayed_path + "*"
+        page.route(route_pattern, lambda route: pending.append(route))
         with page.expect_request(lambda req: delayed_path in req.url):
             page.goto(origin + "/workspace", wait_until="commit")
         expect(page.locator("#quick-start")).to_be_visible()
@@ -30,7 +31,7 @@ def test_first_visit_tour_waits_for_delayed_loading(
             page.wait_for_function(
                 """() => document.readyState !== 'loading'
                 && performance.getEntriesByType('resource').some(
-                    r => r.name.endsWith('/assets/workspace.js') && r.responseEnd > 0
+                    r => new URL(r.name).pathname === '/assets/workspace.js' && r.responseEnd > 0
                 )"""
             )
         else:
@@ -44,7 +45,7 @@ def test_first_visit_tour_waits_for_delayed_loading(
         assert len(pending) == 1
         expect(page.locator(".tour-card")).to_have_count(0)
         pending.pop().continue_()
-        page.unroute("**" + delayed_path)
+        page.unroute(route_pattern)
         expect(page.get_by_role("dialog", name="Ask your agent anything")).to_be_visible()
         page.locator(".tour-skip").click()
         page.reload(wait_until="domcontentloaded")
