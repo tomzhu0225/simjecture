@@ -210,12 +210,11 @@ def call_oneshot(
     *,
     flags: Sequence[str] = (),
 ) -> Any:
+    import asyncio
+
     path = directory / "host-arguments.json"
     resolve_agent_supervisor_attr("atomic_json", atomic_json)(path, arguments or {})
-    command = [
-        sys.executable,
-        "-m",
-        "conjecture_solver.oneshot",
+    argv = [
         "--workspace",
         str(root.parent),
         "--campaign",
@@ -223,7 +222,24 @@ def call_oneshot(
         *flags,
     ]
     if tool:
-        command += [tool, "--arguments-file", str(path)]
+        argv += [tool, "--arguments-file", str(path)]
+    try:
+        asyncio.get_running_loop()
+        in_loop = True
+    except RuntimeError:
+        in_loop = False
+    if not in_loop:
+        from .mcp_server import MCPBridgeError
+        from .oneshot import _run, build_parser
+
+        parsed = build_parser().parse_args(argv)
+        try:
+            result = asyncio.run(_run(parsed))
+        except (MCPBridgeError, ValueError, OSError, json.JSONDecodeError) as error:
+            raise RuntimeError(str(error)) from error
+        # Round-trip through JSON to match the subprocess wire contract (including allow_nan=False).
+        return json.loads(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    command = [sys.executable, "-m", "conjecture_solver.oneshot", *argv]
     completed = subprocess.run(command, capture_output=True, text=True, timeout=60)
     payload = json.loads(completed.stdout)
     if completed.returncode or not payload.get("ok"):

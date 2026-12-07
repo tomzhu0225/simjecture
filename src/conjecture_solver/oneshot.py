@@ -16,6 +16,7 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -220,8 +221,8 @@ async def _run(args: argparse.Namespace) -> Any:
         bridge.shutdown()
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         result = asyncio.run(_run(args))
     except (MCPBridgeError, ValueError, OSError, json.JSONDecodeError) as error:

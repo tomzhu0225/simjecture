@@ -135,6 +135,7 @@ def test_real_handoff_starts_successor_without_completion(tmp_path):
         instructions_file=instructions,
         wall_seconds=30,
         turn_seconds=20,
+        handoff_grace_seconds=0.05,
         launch_poll_seconds=0.02,
         executable=str(fake),
         model="fake",
