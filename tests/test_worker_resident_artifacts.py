@@ -65,42 +65,6 @@ def produced_study(tmp_path, produced_study_template):
         cleanup_service(service)
 
 
-def test_default_resident_and_same_worker_analysis_with_on_demand_fetch(make_service):
-    service = make_service()
-    assert service.artifact_policy() == "remote"
-    parent = produce(service)
-    workspace = service.root / "experiments" / parent["id"] / "workspace"
-    assert not (workspace / "dataset.bin").exists()
-    assert not (workspace / "summary.json").exists()
-    assert parent["remote_artifacts"]["dataset.bin"]["bytes"] == 600000
-    assert parent["scientific_status"] == "unreviewed"
-    reference = {"input.bin": {"experiment": parent["id"], "path": "dataset.bin"}}
-    (service.work / "analyze.py").write_text(
-        "from pathlib import Path\n"
-        "data=Path('input.bin').read_bytes()\n"
-        "Path('answer.json').write_text('{\\\"length\\\":%d}' % len(data))\n"
-    )
-    analysis = service.run(
-        "analyze.py", outputs=["answer.json"], stage="exploration", remote_inputs=reference
-    )
-    assert analysis["machine"] == "node-a"
-    assert not (service.root / "experiments" / analysis["id"] / "workspace/input.bin").exists()
-    resolved = analysis["binding"]["remote_inputs"]["input.bin"]
-    assert resolved["job"] == parent["remote_job"]
-    assert resolved["sha256"] == parent["remote_artifacts"]["dataset.bin"]["sha256"]
-    analysis = finish(service, analysis["id"])
-    assert analysis["status"] == "succeeded", analysis
-    assert "answer.json" in analysis["remote_artifacts"]
-    assert not (service.root / "experiments" / analysis["id"] / "workspace/answer.json").exists()
-    path = Path(service.fetch_remote(analysis["id"], "answer.json")["path"])
-    assert json.loads(path.read_text()) == {"length": 600000}
-    assert not (workspace / "dataset.bin").exists()
-    assert service.fetch_remote(parent["id"], "dataset.bin")["sha256"] == resolved["sha256"]
-    assert (
-        hashlib.sha256((workspace / "dataset.bin").read_bytes()).hexdigest() == resolved["sha256"]
-    )
-
-
 def test_resident_bindings_reject_placement_and_namespace_conflicts(produced_study):
     service, parent = produced_study
     (service.work / "analyze.py").write_text("print('fixture')\n")
@@ -132,6 +96,41 @@ def test_resident_bindings_reject_placement_and_namespace_conflicts(produced_stu
             stage="exploration",
             remote_inputs={"x": {"experiment": parent["id"], "path": "missing.bin"}},
         )
+
+
+def test_default_resident_and_same_worker_analysis_with_on_demand_fetch(produced_study):
+    service, parent = produced_study
+    assert service.artifact_policy() == "remote"
+    workspace = service.root / "experiments" / parent["id"] / "workspace"
+    assert not (workspace / "dataset.bin").exists()
+    assert not (workspace / "summary.json").exists()
+    assert parent["remote_artifacts"]["dataset.bin"]["bytes"] == 600000
+    assert parent["scientific_status"] == "unreviewed"
+    reference = {"input.bin": {"experiment": parent["id"], "path": "dataset.bin"}}
+    (service.work / "analyze.py").write_text(
+        "from pathlib import Path\n"
+        "data=Path('input.bin').read_bytes()\n"
+        "Path('answer.json').write_text('{\\\"length\\\":%d}' % len(data))\n"
+    )
+    analysis = service.run(
+        "analyze.py", outputs=["answer.json"], stage="exploration", remote_inputs=reference
+    )
+    assert analysis["machine"] == "node-a"
+    assert not (service.root / "experiments" / analysis["id"] / "workspace/input.bin").exists()
+    resolved = analysis["binding"]["remote_inputs"]["input.bin"]
+    assert resolved["job"] == parent["remote_job"]
+    assert resolved["sha256"] == parent["remote_artifacts"]["dataset.bin"]["sha256"]
+    analysis = finish(service, analysis["id"])
+    assert analysis["status"] == "succeeded", analysis
+    assert "answer.json" in analysis["remote_artifacts"]
+    assert not (service.root / "experiments" / analysis["id"] / "workspace/answer.json").exists()
+    path = Path(service.fetch_remote(analysis["id"], "answer.json")["path"])
+    assert json.loads(path.read_text()) == {"length": 600000}
+    assert not (workspace / "dataset.bin").exists()
+    assert service.fetch_remote(parent["id"], "dataset.bin")["sha256"] == resolved["sha256"]
+    assert (
+        hashlib.sha256((workspace / "dataset.bin").read_bytes()).hexdigest() == resolved["sha256"]
+    )
 
 
 def test_method_commitment_and_remote_review_metadata_bind_reference(produced_study):
