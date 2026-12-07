@@ -12,7 +12,7 @@ import threading
 import time as time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -109,6 +109,38 @@ class Workspace(
         self.api_path = self.root / "api-connection.json"
         self.preferences_path = self.root / "agent-preferences.json"
         self.projects_root = self.root.parent / "projects"
+        self._session_pool: Any = None
+
+    def enable_session_pool(self, pool: Any = None) -> Any:
+        if getattr(self, "hosted", False):
+            return None
+        if pool is not None:
+            self._session_pool = pool
+            return self._session_pool
+        if self._session_pool is None:
+            from ..session_pool import WorkspaceSessionPool
+
+            self._session_pool = WorkspaceSessionPool()
+        return self._session_pool
+
+    def close_session_pool(self) -> None:
+        pool = self._session_pool
+        self._session_pool = None
+        if pool is not None:
+            with suppress(Exception):
+                pool.shutdown()
+
+    def evict_session(self, identifier: Any) -> None:
+        pool = self._session_pool
+        if pool is not None and isinstance(identifier, str) and identifier:
+            with suppress(Exception):
+                pool.evict(self.root, identifier)
+
+    def _evict_all_sessions(self) -> None:
+        if self._session_pool is None:
+            return
+        for path in self.projects_root.glob("*/project.json"):
+            self.evict_session(path.parent.name)
 
     def _resolve_knowledge(self) -> Any:
         from ..knowledge import Knowledge
@@ -167,6 +199,24 @@ class Workspace(
         return path
 
 
+    def select_agent(self, identifier: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        previous: Any = None
+        if identifier is not None and self._session_pool is not None:
+            with suppress(ValueError, OSError):
+                previous = load(self.directory(identifier) / "project.json").get("agent")
+        agent = super().select_agent(identifier, payload)
+        if identifier is not None:
+            if payload.get("update_all_models"):
+                self._evict_all_sessions()
+            elif previous != agent:
+                self.evict_session(identifier)
+        return agent
+
+    def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        result = super().save_settings(payload)
+        self._evict_all_sessions()
+        return result
+
     def save_api(self, payload: dict[str, Any]) -> dict[str, Any]:
         # Reuse endpoint/key validation without overwriting the default CLI selection.
         base_url = text(payload, "base_url", 2000).rstrip("/")
@@ -188,6 +238,7 @@ class Workspace(
             if not key and old.get("base_url") == base_url:
                 key = old.get("api_key", "")
             private_json(self.api_path, dict(backend="builtin", base_url=base_url, api_key=key))
+        self._evict_all_sessions()
         return self.settings()
 
 

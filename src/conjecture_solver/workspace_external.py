@@ -108,6 +108,31 @@ def _external_workspace_bridge(workspace: Any, conv_id: str, scratch_dir: Path) 
     return bridge
 
 
+COMPACT_EXTERNAL_BRIDGE_REMINDER = (
+    "The Simjecture workspace Python bridge and simulation, subagent, swarm, "
+    "and study tools from earlier turns still apply."
+)
+
+
+def build_external_bridge(
+    workspace: Any,
+    conv_id: str,
+    scratch_dir: Path,
+    *,
+    session: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Return ``(bridge_text, bridge_hash)``, compacting unchanged resumed bridges."""
+    from .workspace_sessions import context_hash
+
+    full_bridge = _external_workspace_bridge(workspace, conv_id, scratch_dir)
+    bridge_hash = context_hash(full_bridge)
+    if session and session.get("cursor"):
+        hashes = session.get("context_hashes")
+        if isinstance(hashes, dict) and hashes.get("bridge") == bridge_hash:
+            return COMPACT_EXTERNAL_BRIDGE_REMINDER, bridge_hash
+    return full_bridge, bridge_hash
+
+
 def run_external(
     prompt: str,
     root: Path,
@@ -155,7 +180,7 @@ def run_external(
     # An isolated helper's controller also owns the native CLI's separate session.
     if workspace is None:
         supervisor.record_review_identity = True
-    from .workspace_sessions import load_session, save_session
+    from .workspace_sessions import load_session, update_session
 
     session = load_session(project_dir, config) if workspace else {}
     if session.get("cursor"):
@@ -167,7 +192,26 @@ def run_external(
     emit_event("tool", name=config["backend"], arguments={"task": "Working in project files"})
     emit_event("activity", state="connecting", label="Connecting to " + config["backend"])
     # Native CLI agents can access the same durable brief and installation bridge.
-    bridge = _external_workspace_bridge(workspace, conv_id, scratch_dir) if workspace else ""
+    bridge = ""
+    bridge_hash = ""
+    if workspace:
+        bridge, bridge_hash = build_external_bridge(
+            workspace, conv_id, scratch_dir, session=session
+        )
+
+    def _persist_external_session() -> None:
+        if not (workspace and supervisor.state.get("worker_cursor")):
+            return
+        raw_hashes = session.get("context_hashes")
+        existing_hashes = dict(raw_hashes) if isinstance(raw_hashes, dict) else {}
+        if bridge_hash:
+            existing_hashes["bridge"] = bridge_hash
+        update_session(
+            project_dir,
+            config,
+            cursor=supervisor.state["worker_cursor"],
+            context_hashes=existing_hashes,
+        )
     from .web.steering import (
         consume_pending_steering,
         format_steering_injection,
@@ -190,8 +234,7 @@ def run_external(
     try:
         while True:
             rc = supervisor.launch(output, current_prompt)
-            if workspace and supervisor.state.get("worker_cursor"):
-                save_session(project_dir, config, cursor=supervisor.state["worker_cursor"])
+            _persist_external_session()
             pending = consume_pending_steering(steering_dir)
             if not pending or steer_round >= 24:
                 break
@@ -213,8 +256,7 @@ def run_external(
                     f"{bridge}\n\n{prompt}\n\n{injected}" if bridge else f"{prompt}\n\n{injected}"
                 )
     finally:
-        if workspace and supervisor.state.get("worker_cursor"):
-            save_session(project_dir, config, cursor=supervisor.state["worker_cursor"])
+        _persist_external_session()
     messages: list[str] = []
     for line in (output / "response.json").read_text().splitlines():
         try:

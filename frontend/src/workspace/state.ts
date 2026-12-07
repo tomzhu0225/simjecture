@@ -135,6 +135,7 @@ export interface ProjectDetail extends WorkspaceProject {
   name: string;
   collection?: string | null;
   cli_attached?: boolean;
+  side_chat?: boolean;
   running?: boolean;
   agent?: AgentConfig;
   swarm_mode?: string;
@@ -550,9 +551,31 @@ export function bytes(n: number | null | undefined): string {
   return formatBytes(n);
 }
 
+const CONNECTING_TO_ACTIVITY_RE = /^connecting to\s+(.+)$/i;
+const WARMING_UP_ACTIVITY_RE = /^warming up\s+(.+)$/i;
+const USING_TOOL_ACTIVITY_RE = /^using\s+(.+)$/i;
+
 export function activityLabel(value: unknown): string {
-  const key = `activity.${String(value ?? "").toLowerCase().replaceAll(" ", "-")}`;
-  return SimjectureI18n.known(key, String(value ?? ""));
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  const key = `activity.${raw.toLowerCase().replaceAll(" ", "-")}`;
+  const known = SimjectureI18n.known(key, raw);
+  if (known !== raw) return known;
+  const connectingMatch = CONNECTING_TO_ACTIVITY_RE.exec(raw);
+  if (connectingMatch) {
+    return SimjectureI18n.t("activity.connecting-to", { backend: connectingMatch[1] });
+  }
+  const warmingMatch = WARMING_UP_ACTIVITY_RE.exec(raw);
+  if (warmingMatch) {
+    return SimjectureI18n.t("activity.warming-up", { backend: warmingMatch[1] });
+  }
+  if (key !== "activity.using-a-tool") {
+    const usingMatch = USING_TOOL_ACTIVITY_RE.exec(raw);
+    if (usingMatch) {
+      return SimjectureI18n.t("activity.using-tool", { tool: usingMatch[1] });
+    }
+  }
+  return known;
 }
 
 export function toast(message: unknown, error = false): void {

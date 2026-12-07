@@ -87,14 +87,42 @@ class SimjectureWebApplication:
         self.default_engine = default_engine
         self._monitors: dict[str, MVPRunMonitor] = {}
         self._lock = threading.RLock()
-        from ..workspace_projects import WorkspaceDirectory
+        from ..workspace_projects import DEFAULT_SPACE, WorkspaceDirectory
 
-        self.workspaces = WorkspaceDirectory(self.runs_root)
+        self.session_pool: Any = None
+        if self.allow_mutations and os.environ.get("SIMJECTURE_PERSISTENT_SESSIONS", "1") != "0":
+            from ..session_pool import WorkspaceSessionPool
+
+            self.session_pool = WorkspaceSessionPool()
+
+        class _PooledWorkspaceDirectory(WorkspaceDirectory):
+            def __init__(self, runs_root: Path, pool: Any) -> None:
+                super().__init__(runs_root)
+                self._pool = pool
+
+            def open(self, space: str = DEFAULT_SPACE) -> Any:
+                ws = super().open(space)
+                if (
+                    self._pool is not None
+                    and not getattr(ws, "hosted", False)
+                    and hasattr(ws, "enable_session_pool")
+                ):
+                    ws.enable_session_pool(self._pool)
+                return ws
+
+        self.workspaces: Any = _PooledWorkspaceDirectory(self.runs_root, self.session_pool)
         self.workspace = self.workspaces.open()
         for project in self.all_conversations():
             for _study, root in self._iter_verified_project_studies(project):
                 with suppress(OSError, ValueError):
                     self.registry.register(root)
+
+    def close(self) -> None:
+        """Shut down shared warm agent sessions cleanly."""
+        pool = getattr(self, "session_pool", None)
+        if pool is not None:
+            with suppress(Exception):
+                pool.shutdown()
 
     def study_limits(self, token: str | None, payload: dict[str, Any]) -> dict[str, Any]:
         self._require_mutations()

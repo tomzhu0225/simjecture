@@ -82,7 +82,7 @@ def interrupted_turn_summary(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--provider-config", required=True)
-    parser.add_argument("--prompt-file", type=Path, required=True)
+    parser.add_argument("--prompt-file", type=Path, required=False, default=None)
     parser.add_argument("--cwd", type=Path, required=True)
     parser.add_argument("--model")
     parser.add_argument("--wall-seconds", type=float, default=None)
@@ -96,7 +96,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--swarm-dir", type=Path)
     parser.add_argument("--swarm-member")
     parser.add_argument("--swarm-role")
+    parser.add_argument("--serve-stdio", action="store_true")
     args = parser.parse_args(argv)
+    if args.serve_stdio:
+        from .workspace_stdio_worker import serve_stdio
+
+        return serve_stdio(
+            provider_config=args.provider_config,
+            cwd=args.cwd.resolve(),
+            workspace_root=args.workspace,
+            project=args.project,
+            model=args.model,
+        )
+    if args.prompt_file is None:
+        parser.error("the following arguments are required: --prompt-file")
     config = read_provider(args.provider_config, api_only=args.judge)
     workspace = None
     if args.workspace:

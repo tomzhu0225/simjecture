@@ -6,8 +6,57 @@ import json
 from pathlib import Path
 from typing import Any
 
+_ACP_KIND_TO_TOOL: dict[str, str] = {
+    "read": "read_file",
+    "edit": "write_file",
+    "delete": "write_file",
+    "move": "write_file",
+    "search": "grep",
+    "execute": "run_command",
+    "fetch": "fetch_page",
+}
 
-def read_events(path, limit=512000):
+
+def _thinking() -> dict[str, Any]:
+    return dict(state="thinking", label="Thinking", source="CLI activity")
+
+
+def _responding() -> dict[str, Any]:
+    return dict(state="responding", label="Writing a response", source="CLI activity")
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip().startswith("{"):
+        try:
+            parsed = json.loads(value)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            return {}
+    return {}
+
+
+def _normalize_args(arguments: Any) -> dict[str, Any]:
+    raw = _as_dict(arguments)
+    normalized: dict[str, Any] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            continue
+        nk = key.lower().replace("_", "").replace("-", "")
+        if nk not in normalized or (normalized[nk] in (None, "") and value not in (None, "")):
+            normalized[nk] = value
+    return normalized
+
+
+def _format_command(value: Any) -> str:
+    if isinstance(value, list):
+        return " ".join(str(part) for part in value)
+    return str(value or "")
+
+
+def read_events(path: str | Path, limit: int = 512000) -> list[dict[str, Any]]:
     path = Path(path)
     if not path.is_file() or path.is_symlink():
         return []
@@ -17,7 +66,7 @@ def read_events(path, limit=512000):
         raw = stream.read(limit)
     if size > limit:
         raw = raw.partition(b"\n")[2]
-    events = []
+    events: list[dict[str, Any]] = []
     for line in raw.decode(errors="replace").splitlines():
         try:
             event = json.loads(line)
@@ -28,31 +77,52 @@ def read_events(path, limit=512000):
     return events
 
 
-def describe_tool(name, arguments):
+def describe_tool(name: Any, arguments: Any) -> dict[str, str]:
     """Describe public operations; never surface model reasoning blocks."""
-    args = arguments if isinstance(arguments, dict) else {}
+    args = _normalize_args(arguments)
     normalized = str(name).lower()
     path = (
-        args.get("target_file")
-        or args.get("file_path")
+        args.get("targetfile")
+        or args.get("filepath")
         or args.get("path")
-        or args.get("target_directory")
+        or args.get("absolutepath")
+        or args.get("targetdirectory")
+        or args.get("directorypath")
+        or args.get("searchpath")
     )
-    if normalized in {"read_file", "read_skill"}:
+    if normalized in {"read_file", "read_skill", "view_file"}:
         label = "Reading skill" if normalized == "read_skill" else "Reading file"
         detail = path or args.get("name", "")
-    elif normalized in {"grep", "search", "glob"}:
-        label, detail = (
-            "Searching files",
-            str(args.get("pattern", "")) + (" in " + str(path) if path else ""),
-        )
-    elif normalized in {"write", "write_file", "search_replace", "apply_patch"}:
+    elif normalized in {"grep", "grep_search", "search", "glob", "find_by_name"}:
+        query = str(args.get("pattern") or args.get("query") or "")
+        label = "Searching files"
+        detail = query + (" in " + str(path) if path else "")
+    elif normalized in {
+        "write",
+        "write_file",
+        "write_to_file",
+        "edit_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "search_replace",
+        "apply_patch",
+    }:
         label, detail = "Editing file", path or "Project files"
     elif normalized in {"list_dir", "list_directory"}:
         label, detail = "Inspecting folder", path or "Project files"
-    elif normalized in {"run_terminal_command", "terminal", "bash", "command_execution"}:
+    elif normalized in {
+        "run_terminal_command",
+        "run_command",
+        "terminal",
+        "bash",
+        "shell",
+        "command_execution",
+    }:
         label = "Running command"
-        detail = args.get("description") or str(args.get("command", "")).split("\n", 1)[0]
+        cmd_line = _format_command(
+            args.get("command") or args.get("commandline") or args.get("cmd") or ""
+        )
+        detail = args.get("description") or cmd_line.split("\n", 1)[0]
     elif normalized in {"run_simulation", "simulation_status"}:
         label = "Launching simulation" if normalized == "run_simulation" else "Checking simulation"
         detail = args.get("name") or args.get("identifier", "")
@@ -78,7 +148,7 @@ def describe_tool(name, arguments):
             "swarm_import": "Importing swarm artifact",
             "swarm_control": "Controlling swarm",
         }[normalized]
-        detail = args.get("title") or args.get("swarm_id") or args.get("recipient") or ""
+        detail = args.get("title") or args.get("swarmid") or args.get("recipient") or ""
     elif normalized in {"swarm_board_read", "swarm_board_post"}:
         label = (
             "Reading swarm board" if normalized == "swarm_board_read" else "Posting to swarm board"
@@ -90,8 +160,12 @@ def describe_tool(name, arguments):
     elif normalized == "review_work":
         label = "Independent review"
         detail = args.get("claim", "")
-    elif "web" in normalized or normalized == "fetch_page":
-        label = "Reading web page" if normalized == "fetch_page" else "Searching the web"
+    elif "web" in normalized or normalized in {"fetch_page", "read_url_content"}:
+        label = (
+            "Reading web page"
+            if normalized in {"fetch_page", "read_url_content"}
+            else "Searching the web"
+        )
         detail = args.get("query") or args.get("url", "")
     elif normalized == "progress_update":
         label, detail = "Progress update", args.get("message", "")
@@ -100,7 +174,7 @@ def describe_tool(name, arguments):
     return dict(label=label, detail=str(detail)[:300])
 
 
-def public_tool_output(content):
+def public_tool_output(content: Any) -> str:
     if isinstance(content, str):
         try:
             value = json.loads(content)
@@ -119,74 +193,466 @@ def public_tool_output(content):
     return str(content)[-24000:]
 
 
-def native_activity(path, turn, live):
-    activity: dict[str, Any] | None = None
-    commands: dict[str, dict[str, Any]] = {}
-    actions: dict[str, dict[str, Any]] = {}
-    preview = ""
-    block_text = ""
-    for event in read_events(path):
-        item = event.get("item", {})
+def _merge_descriptor(
+    actions: dict[str, dict[str, Any]],
+    identifier: str,
+    raw_name: Any,
+    raw_args: dict[str, Any],
+    fallback_name: str = "tool",
+) -> dict[str, str]:
+    existing = actions.get(identifier)
+    has_name = isinstance(raw_name, str) and bool(raw_name.strip())
+    if not has_name and existing:
+        return dict(label=str(existing.get("label", "")), detail=str(existing.get("detail", "")))
+    descriptor = describe_tool(raw_name if has_name else fallback_name, raw_args)
+    if (
+        existing
+        and not raw_args
+        and existing.get("detail")
+        and descriptor["label"] == existing.get("label")
+    ):
+        descriptor["detail"] = str(existing["detail"])
+    return descriptor
+
+
+class _ActivityState:
+    def __init__(self, turn: str, live: bool) -> None:
+        self.turn = turn
+        self.live = live
+        self.activity: dict[str, Any] | None = None
+        self.commands: dict[str, dict[str, Any]] = {}
+        self.actions: dict[str, dict[str, Any]] = {}
+        self.preview = ""
+        self.block_text = ""
+
+    def append_preview(self, text: str, *, allow_preview: bool = True) -> None:
+        if self.live and allow_preview and text:
+            self.block_text = (self.block_text + text)[-16000:]
+            self.preview = self.block_text
+
+    def handle_agy(self, event: dict[str, Any]) -> bool:
+        evt_name = event.get("event")
+        if evt_name == "init":
+            self.activity = _thinking()
+            return True
+        if evt_name != "step_update":
+            return False
+        raw_payload = event.get("step_update")
+        if not isinstance(raw_payload, dict):
+            raw_payload = event.get("payload")
+        payload = raw_payload if isinstance(raw_payload, dict) else {}
+        step = payload.get("step_type")
+        step_state = str(payload.get("state") or "").upper()
+        if step in {"user_input", "system_message", "thinking", "reasoning"}:
+            self.activity = _thinking()
+            return True
+        if step == "tool":
+            info = payload.get("tool_info")
+            tool_info = info if isinstance(info, dict) else {}
+            raw_name = payload.get("tool_name") or tool_info.get("name")
+            raw_args = _as_dict(
+                tool_info.get("parameters")
+                or tool_info.get("arguments")
+                or payload.get("parameters")
+                or payload.get("arguments")
+            )
+            raw_idx = payload.get("step_index")
+            identifier = (
+                str(raw_idx) if raw_idx is not None and raw_idx != "" else str(len(self.actions))
+            )
+            descriptor = _merge_descriptor(self.actions, identifier, raw_name, raw_args)
+            if step_state == "DONE":
+                status = "completed"
+            elif step_state in {"ERROR", "FAILED", "CANCELLED", "CANCELED"}:
+                status = "failed"
+            else:
+                status = "running"
+            self.actions[identifier] = dict(id=identifier, status=status, **descriptor)
+            self.activity = (
+                _thinking()
+                if status in {"completed", "failed"}
+                else dict(state="working", source="CLI activity", **descriptor)
+            )
+            return True
+        if step == "agent_response":
+            text_delta = payload.get("text_delta")
+            if isinstance(text_delta, str) and text_delta:
+                self.activity = _responding()
+                self.append_preview(text_delta, allow_preview=not event.get("parent_tool_use_id"))
+            elif step_state == "DONE":
+                self.activity = _thinking()
+            return True
+        return True
+
+    def handle_acp(self, event: dict[str, Any]) -> bool:
+        if event.get("method") != "session/update":
+            return False
+        params = event.get("params")
+        if not isinstance(params, dict):
+            return True
+        upd = params.get("update")
+        if not isinstance(upd, dict):
+            return True
+        kind = upd.get("sessionUpdate")
+        if kind == "agent_thought_chunk":
+            self.activity = _thinking()
+            return True
+        if kind in {"tool_call", "tool_call_update"}:
+            if str(upd.get("kind") or "").lower() == "think":
+                self.activity = _thinking()
+                return True
+            raw_id = upd.get("toolCallId")
+            if raw_id is None or raw_id == "":
+                raw_id = upd.get("id")
+            identifier = (
+                str(raw_id) if raw_id is not None and raw_id != "" else str(len(self.actions))
+            )
+            acp_kind = _ACP_KIND_TO_TOOL.get(str(upd.get("kind") or "").lower())
+            raw_name = upd.get("name") or upd.get("toolName") or acp_kind or upd.get("title")
+            raw_args = _as_dict(
+                upd.get("args")
+                or upd.get("rawInput")
+                or upd.get("arguments")
+                or upd.get("input")
+            )
+            if not raw_args and isinstance(upd.get("locations"), list):
+                first_loc = next(
+                    (
+                        loc.get("path")
+                        for loc in upd["locations"]
+                        if isinstance(loc, dict)
+                        and isinstance(loc.get("path"), str)
+                        and loc["path"]
+                    ),
+                    None,
+                )
+                if first_loc:
+                    raw_args = {"path": first_loc}
+            descriptor = _merge_descriptor(self.actions, identifier, raw_name, raw_args)
+            raw_status = str(upd.get("status") or "").lower()
+            if raw_status in {"completed", "done", "succeeded", "success"}:
+                status = "completed"
+            elif raw_status in {"failed", "error", "cancelled", "canceled"}:
+                status = "failed"
+            else:
+                status = "running"
+            self.actions[identifier] = dict(id=identifier, status=status, **descriptor)
+            self.activity = (
+                _thinking()
+                if status in {"completed", "failed"}
+                else dict(state="working", source="CLI activity", **descriptor)
+            )
+            return True
+        if kind == "agent_message_chunk":
+            content = upd.get("content")
+            if isinstance(content, dict) and content.get("type") == "text":
+                text = content.get("text")
+                if isinstance(text, str):
+                    self.activity = _responding()
+                    if text:
+                        self.append_preview(text, allow_preview=not event.get("parent_tool_use_id"))
+            return True
+        return True
+
+    def handle_codex_rpc(self, event: dict[str, Any]) -> bool:
+        method = event.get("method")
+        if not isinstance(method, str):
+            return False
+        raw_params = event.get("params")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+        if method == "turn/started":
+            self.activity = _thinking()
+            return True
+        if method in {
+            "item/reasoning/summaryTextDelta",
+            "item/reasoning/textDelta",
+            "item/reasoning/summaryPartAdded",
+        } or method.startswith("item/reasoning/"):
+            self.activity = _thinking()
+            return True
+        if method == "item/agentMessage/delta":
+            delta_txt = params.get("delta", "")
+            self.activity = _responding()
+            if isinstance(delta_txt, str) and delta_txt:
+                self.append_preview(delta_txt, allow_preview=not event.get("parent_tool_use_id"))
+            return True
+        if method == "item/commandExecution/outputDelta":
+            self._handle_codex_output_delta(params)
+            return True
+        if method in {"item/started", "item/completed"}:
+            rpc_item = params.get("item")
+            if isinstance(rpc_item, dict):
+                self._handle_codex_item(
+                    rpc_item,
+                    completed=(method == "item/completed"),
+                    allow_preview=not event.get("parent_tool_use_id"),
+                )
+            return True
+        return False
+
+    def _handle_codex_output_delta(self, params: dict[str, Any]) -> None:
+        item_id = params.get("itemId")
+        if item_id is None:
+            item_id = params.get("item_id")
+        if item_id is None:
+            item_id = params.get("id")
+        delta_out = params.get("delta")
+        if delta_out is None:
+            delta_out = params.get("output")
+        if item_id is not None and isinstance(delta_out, str):
+            key = str(item_id)
+            if key in self.commands:
+                self.commands[key]["output"] = (self.commands[key]["output"] + delta_out)[-24000:]
+
+    def _handle_codex_item(
+        self, rpc_item: dict[str, Any], *, completed: bool, allow_preview: bool
+    ) -> None:
+        item_type = rpc_item.get("type")
+        if item_type == "reasoning":
+            self.activity = _thinking()
+            return
+        if item_type == "agentMessage":
+            self.activity = _responding()
+            text = rpc_item.get("text")
+            if isinstance(text, str) and text:
+                if self.live and allow_preview:
+                    self.block_text = text[-16000:]
+                    self.preview = self.block_text
+            elif not completed:
+                self.block_text = ""
+            return
+        if item_type == "commandExecution":
+            self._handle_codex_command(rpc_item, completed=completed)
+            return
+        if item_type == "fileChange":
+            self._handle_codex_file_change(rpc_item, completed=completed)
+            return
+        if item_type == "mcpToolCall":
+            self._handle_codex_mcp_tool(rpc_item, completed=completed)
+            return
+        if item_type == "webSearch":
+            self._handle_codex_web_search(rpc_item, completed=completed)
+
+    def _handle_codex_command(self, rpc_item: dict[str, Any], *, completed: bool) -> None:
+        raw_id = rpc_item.get("id")
+        identifier = (
+            str(raw_id) if raw_id is not None and raw_id != "" else str(len(self.commands))
+        )
+        existing_cmd = self.commands.get(identifier)
+        raw_cmd = rpc_item.get("command")
+        cmd_str = (
+            _format_command(raw_cmd)
+            if raw_cmd
+            else (str(existing_cmd["command"]) if existing_cmd else "")
+        )
+        raw_status = str(rpc_item.get("status") or "").lower()
+        exit_code = (
+            rpc_item.get("exitCode") if "exitCode" in rpc_item else rpc_item.get("exit_code")
+        )
+        if completed:
+            failed = raw_status in {"failed", "declined", "error", "cancelled", "canceled"} or (
+                isinstance(exit_code, int) and exit_code != 0
+            )
+            status = "failed" if failed else "succeeded"
+        else:
+            status = "running"
+        prev_output = str(existing_cmd["output"]) if existing_cmd else ""
+        agg = rpc_item.get("aggregatedOutput")
+        if agg is None:
+            agg = rpc_item.get("aggregated_output")
+        output_text = str(agg)[-24000:] if isinstance(agg, str) and agg else prev_output
+        self.commands[identifier] = dict(
+            id="native-" + self.turn + "-" + identifier,
+            name=(cmd_str or "CLI command")[:90],
+            command=cmd_str,
+            status=status if self.live or status != "running" else "interrupted",
+            output=output_text,
+            native=True,
+            source_turn=self.turn,
+            kind="command",
+            live=self.live and status == "running",
+            scientific_status="exploration",
+        )
+        descriptor = describe_tool(
+            "command_execution",
+            {"command": cmd_str, "description": rpc_item.get("description", "")},
+        )
+        self.actions[identifier] = dict(id=identifier, status=status, **descriptor)
+        self.activity = (
+            _thinking()
+            if completed
+            else dict(state="running_command", source="CLI activity", **descriptor)
+        )
+
+    def _handle_codex_file_change(self, rpc_item: dict[str, Any], *, completed: bool) -> None:
+        raw_id = rpc_item.get("id")
+        identifier = (
+            str(raw_id) if raw_id is not None and raw_id != "" else str(len(self.actions))
+        )
+        changes = rpc_item.get("changes")
+        paths = (
+            [str(c["path"]) for c in changes if isinstance(c, dict) and c.get("path")]
+            if isinstance(changes, list)
+            else []
+        )
+        direct_path = (
+            rpc_item.get("path") or rpc_item.get("file_path") or rpc_item.get("target_file") or ""
+        )
+        if paths:
+            label = "Editing file" if len(paths) == 1 else "Editing files"
+            descriptor = dict(label=label, detail=", ".join(paths[:3])[:300])
+        elif direct_path:
+            descriptor = dict(label="Editing file", detail=str(direct_path)[:300])
+        elif identifier in self.actions:
+            existing = self.actions[identifier]
+            descriptor = dict(
+                label=str(existing.get("label", "Editing files")),
+                detail=str(existing.get("detail", "")),
+            )
+        else:
+            descriptor = dict(label="Editing files", detail="")
+        raw_status = str(rpc_item.get("status") or "").lower()
+        status = (
+            ("failed" if raw_status in {"failed", "declined", "error"} else "completed")
+            if completed
+            else "running"
+        )
+        self.actions[identifier] = dict(id=identifier, status=status, **descriptor)
+        self.activity = (
+            _thinking()
+            if completed
+            else dict(state="working", source="CLI activity", **descriptor)
+        )
+
+    def _handle_codex_mcp_tool(self, rpc_item: dict[str, Any], *, completed: bool) -> None:
+        raw_id = rpc_item.get("id")
+        identifier = (
+            str(raw_id) if raw_id is not None and raw_id != "" else str(len(self.actions))
+        )
+        raw_name = rpc_item.get("tool") or rpc_item.get("name")
+        raw_args = _as_dict(rpc_item.get("arguments") or rpc_item.get("args"))
+        if raw_name:
+            descriptor = _merge_descriptor(self.actions, identifier, raw_name, raw_args)
+        elif identifier in self.actions:
+            existing = self.actions[identifier]
+            descriptor = dict(
+                label=str(existing.get("label", "Using a tool")),
+                detail=str(existing.get("detail", "")),
+            )
+        else:
+            descriptor = dict(label="Using a tool", detail=str(rpc_item.get("server") or "")[:300])
+        raw_status = str(rpc_item.get("status") or "").lower()
+        failed = bool(rpc_item.get("error")) or raw_status in {"failed", "error"}
+        status = ("failed" if failed else "completed") if completed else "running"
+        self.actions[identifier] = dict(id=identifier, status=status, **descriptor)
+        self.activity = (
+            _thinking()
+            if completed
+            else dict(state="working", source="CLI activity", **descriptor)
+        )
+
+    def _handle_codex_web_search(self, rpc_item: dict[str, Any], *, completed: bool) -> None:
+        raw_id = rpc_item.get("id")
+        identifier = (
+            str(raw_id) if raw_id is not None and raw_id != "" else str(len(self.actions))
+        )
+        raw_action = rpc_item.get("action")
+        action_obj: dict[str, Any] = raw_action if isinstance(raw_action, dict) else {}
+        query = rpc_item.get("query") or action_obj.get("query") or action_obj.get("url") or ""
+        if query:
+            descriptor = describe_tool("web_search", {"query": query})
+        elif identifier in self.actions:
+            existing = self.actions[identifier]
+            descriptor = dict(
+                label=str(existing.get("label", "Searching the web")),
+                detail=str(existing.get("detail", "")),
+            )
+        else:
+            descriptor = describe_tool("web_search", {})
+        raw_status = str(rpc_item.get("status") or "").lower()
+        status = (
+            ("failed" if raw_status in {"failed", "error"} else "completed")
+            if completed
+            else "running"
+        )
+        self.actions[identifier] = dict(id=identifier, status=status, **descriptor)
+        self.activity = (
+            _thinking()
+            if completed
+            else dict(state="working", source="CLI activity", **descriptor)
+        )
+
+    def handle_legacy(self, event: dict[str, Any]) -> None:
+        raw_item = event.get("item")
+        item = raw_item if isinstance(raw_item, dict) else {}
         kind = item.get("type")
         if kind == "reasoning" or event.get("type") == "thinking":
-            activity = dict(state="thinking", label="Thinking", source="CLI activity")
+            self.activity = _thinking()
         elif kind == "command_execution":
-            identifier = str(item.get("id") or len(commands))
+            identifier = str(item.get("id") or len(self.commands))
             status = (
                 "running"
                 if event.get("type") != "item.completed"
                 else ("succeeded" if item.get("exit_code", 0) == 0 else "failed")
             )
-            commands[identifier] = dict(
-                id="native-" + turn + "-" + identifier,
-                name=item.get("command", "CLI command")[:90],
-                command=item.get("command", ""),
-                status=status if live or status != "running" else "interrupted",
+            self.commands[identifier] = dict(
+                id="native-" + self.turn + "-" + identifier,
+                name=str(item.get("command", "CLI command"))[:90],
+                command=str(item.get("command", "")),
+                status=status if self.live or status != "running" else "interrupted",
                 output=str(item.get("aggregated_output", ""))[-24000:],
                 native=True,
-                source_turn=turn,
+                source_turn=self.turn,
                 kind="command",
-                live=live and status == "running",
+                live=self.live and status == "running",
                 scientific_status="exploration",
             )
             descriptor = describe_tool("command_execution", item)
-            activity = dict(state="running_command", source="CLI activity", **descriptor)
-            actions[identifier] = dict(id=identifier, status=status, **descriptor)
+            self.activity = dict(state="running_command", source="CLI activity", **descriptor)
+            self.actions[identifier] = dict(id=identifier, status=status, **descriptor)
         elif kind in {"file_change", "web_search", "mcp_tool_call"}:
-            activity = dict(
+            self.activity = dict(
                 state="working",
                 label={
                     "file_change": "Editing files",
                     "web_search": "Searching",
                     "mcp_tool_call": "Using a tool",
-                }[kind],
+                }[str(kind)],
                 source="CLI activity",
             )
         elif kind == "agent_message":
-            activity = dict(state="responding", label="Writing a response", source="CLI activity")
-            if live and not event.get("parent_tool_use_id") and isinstance(item.get("text"), str):
-                preview = item["text"][-16000:]
+            self.activity = _responding()
+            if (
+                self.live
+                and not event.get("parent_tool_use_id")
+                and isinstance(item.get("text"), str)
+            ):
+                self.preview = item["text"][-16000:]
         # Anthropic-compatible public stream events (Grok and some CLI adapters).
-        stream = event.get("event") if isinstance(event.get("event"), dict) else event
-        delta = stream.get("delta", {})
-        public_message = live and not event.get("parent_tool_use_id")
+        raw_stream = event.get("event")
+        stream: dict[str, Any] = raw_stream if isinstance(raw_stream, dict) else event
+        raw_delta = stream.get("delta")
+        delta = raw_delta if isinstance(raw_delta, dict) else {}
+        public_message = self.live and not event.get("parent_tool_use_id")
         if public_message and stream.get("type") in {"message_start", "content_block_start"}:
-            block = stream.get("content_block", {})
+            raw_block = stream.get("content_block")
+            block = raw_block if isinstance(raw_block, dict) else {}
             block_text = block.get("text", "") if block.get("type") == "text" else ""
-            if block_text:
-                preview = block_text[-16000:]
+            self.block_text = block_text if isinstance(block_text, str) else ""
+            if self.block_text:
+                self.preview = self.block_text[-16000:]
         if delta.get("type") in {"thinking_delta", "reasoning_delta"}:
-            activity = dict(state="thinking", label="Thinking", source="CLI activity")
+            self.activity = _thinking()
         elif delta.get("type") == "text_delta":
-            activity = dict(state="responding", label="Writing a response", source="CLI activity")
+            self.activity = _responding()
             if public_message and isinstance(delta.get("text"), str):
-                block_text = (block_text + delta["text"])[-16000:]
-                preview = block_text
-        blocks = (
-            event.get("message", {}).get("content", [])
-            if isinstance(event.get("message"), dict)
-            else []
-        )
+                self.block_text = (self.block_text + delta["text"])[-16000:]
+                self.preview = self.block_text
+        self._handle_legacy_blocks(event, public_message=public_message)
+    def _handle_legacy_blocks(self, event: dict[str, Any], *, public_message: bool) -> None:
+        raw_message = event.get("message")
+        raw_blocks = raw_message.get("content", []) if isinstance(raw_message, dict) else []
+        blocks = raw_blocks if isinstance(raw_blocks, list) else []
         if public_message and event.get("type") == "assistant":
             full_text = "\n".join(
                 b["text"]
@@ -196,58 +662,60 @@ def native_activity(path, turn, live):
                 and isinstance(b.get("text"), str)
             )
             if full_text:
-                preview = full_text[-16000:]
-                activity = dict(
-                    state="responding", label="Writing a response", source="CLI activity"
-                )
+                self.preview = full_text[-16000:]
+                self.activity = _responding()
         for block in blocks:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "thinking":
-                activity = dict(state="thinking", label="Thinking", source="CLI activity")
+                self.activity = _thinking()
             if block.get("type") == "tool_use":
-                name, arguments = block.get("name", "tool"), block.get("input", {})
-                identifier = str(block.get("id") or len(actions))
+                name = block.get("name", "tool")
+                arguments = _as_dict(block.get("input"))
+                identifier = str(block.get("id") or len(self.actions))
                 descriptor = describe_tool(name, arguments)
-                actions[identifier] = dict(id=identifier, status="running", **descriptor)
-                activity = dict(state="working", source="CLI activity", **descriptor)
+                self.actions[identifier] = dict(id=identifier, status="running", **descriptor)
+                self.activity = dict(state="working", source="CLI activity", **descriptor)
                 if name in {"run_terminal_command", "bash", "terminal"}:
-                    commands[identifier] = dict(
-                        id="native-" + turn + "-" + identifier,
+                    self.commands[identifier] = dict(
+                        id="native-" + self.turn + "-" + identifier,
                         name=descriptor["detail"][:90] or "CLI command",
-                        command=arguments.get("command", ""),
+                        command=str(arguments.get("command", "")),
                         status="running",
                         output="",
                         native=True,
-                        source_turn=turn,
+                        source_turn=self.turn,
                         kind="command",
-                        live=live,
+                        live=self.live,
                         scientific_status="exploration",
                     )
             elif block.get("type") == "tool_result":
                 identifier = str(block.get("tool_use_id"))
                 status = "failed" if block.get("is_error") else "completed"
-                if identifier in actions:
-                    actions[identifier]["status"] = status
-                if identifier in commands:
-                    commands[identifier].update(
+                if identifier in self.actions:
+                    self.actions[identifier]["status"] = status
+                if identifier in self.commands:
+                    self.commands[identifier].update(
                         status="failed" if block.get("is_error") else "succeeded",
                         live=False,
                         output=public_tool_output(block.get("content", "")),
                     )
-        if event.get("event") == "step_update":
-            payload = event.get("step_update", event.get("payload", {}))
-            step = payload.get("step_type")
-            if step in {"thinking", "reasoning"}:
-                activity = dict(state="thinking", label="Thinking", source="CLI activity")
-            elif step == "tool":
-                activity = dict(state="working", label="Using a tool", source="CLI activity")
-    if activity is not None:
-        if preview:
-            activity["preview"] = preview
-        activity["recent_actions"] = list(actions.values())[-8:]
+
+
+def native_activity(
+    path: str | Path, turn: str, live: bool
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    state = _ActivityState(turn, live)
+    for event in read_events(path):
+        if state.handle_agy(event) or state.handle_acp(event) or state.handle_codex_rpc(event):
+            continue
+        state.handle_legacy(event)
+    if state.activity is not None:
+        if state.preview:
+            state.activity["preview"] = state.preview
+        state.activity["recent_actions"] = list(state.actions.values())[-8:]
     if not live:
-        for command in commands.values():
+        for command in state.commands.values():
             if command["status"] == "running":
                 command.update(status="interrupted", live=False)
-    return activity, list(commands.values())
+    return state.activity, list(state.commands.values())

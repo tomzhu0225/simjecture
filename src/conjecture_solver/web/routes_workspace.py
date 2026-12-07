@@ -592,6 +592,13 @@ def _dispatch_workspace_post_turns(
     if endpoint in {"message", "send"}:
         pid = payload.get("project") or payload.get("project_id")
         return workspace.send(pid, payload)
+    if endpoint == "prewarm":
+        target = (
+            payload.get("id")
+            if "id" in payload
+            else (payload.get("project") or payload.get("project_id"))
+        )
+        return workspace.prewarm(target)
     if endpoint == "refs/promote":
         return workspace.promote_ref(payload)
     if endpoint == "btw/create":

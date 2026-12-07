@@ -11,6 +11,7 @@ import {
   type AgentConfig,
   type AgentSelection,
 } from "./state.ts";
+import { schedulePrewarm } from "./projects.ts";
 
 let agentWrite: Promise<unknown> = Promise.resolve();
 let bulkAgentPending = false;
@@ -343,6 +344,9 @@ export async function saveConversationAgent(
       if (payload.swarm_mode) activeState.project.swarm_mode = payload.swarm_mode;
       activeState.homeAgent = savedAgent;
       h.renderProject();
+      if (!onlyIfChanged && !activeState.project.side_chat) {
+        schedulePrewarm(ws().project);
+      }
     }
     globalThis.WorkspaceComposer?.refresh(scope);
     return result;
