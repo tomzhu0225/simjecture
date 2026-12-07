@@ -897,7 +897,7 @@ function renderMessages(p: ProjectDetail, force: boolean): void {
   if (revision === currentState.messageRevision) return;
 
   const container = $("messages");
-  if (!container) return;
+  if (!container || typeof container.querySelectorAll !== "function") return;
   const messageScroll = container.scrollTop;
   const nearEnd = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
   const openSteps = new Set(

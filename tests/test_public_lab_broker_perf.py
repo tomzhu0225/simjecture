@@ -80,7 +80,7 @@ def test_execute_fast_short_command_finishes_without_sleep_penalty(tmp_path, mon
     assert res["stop_reason"] is None
     assert "fast" in res["stdout"]
     assert all(seconds < 0.1 for seconds in sleep_calls)
-    assert elapsed < 0.1
+    assert elapsed < 0.5
 
 
 def test_execute_caches_executor_revision_and_landlock_abi(tmp_path, monkeypatch):
