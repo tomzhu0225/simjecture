@@ -310,6 +310,8 @@ export interface WorkspaceState {
   project: ProjectDetail | null;
   loadingProjectId?: string | null;
   lastProjectFetchAt?: number;
+  hostedStreamConnected?: boolean;
+  sendingProjectId?: string | null;
   pollPausedAuth?: boolean;
   projectRequest: number;
   projectFetchSeq: number;
@@ -366,6 +368,8 @@ export const state: WorkspaceState = {
   project: null,
   loadingProjectId: null,
   lastProjectFetchAt: 0,
+  hostedStreamConnected: false,
+  sendingProjectId: null,
   pollPausedAuth: false,
   projectRequest: 0,
   projectFetchSeq: 0,
@@ -534,10 +538,30 @@ export function isHosted(): boolean {
   return testOverrides.hosted ?? hosted;
 }
 
+export const hostedStreamHooks: {
+  sync: (project?: ProjectDetail | null) => void;
+  close: () => void;
+} = {
+  sync: noop,
+  close: noop,
+};
+
 export const h: WorkspaceRuntimeHooks = new Proxy(workspaceHooks, {
   get(target, prop) {
     const key = prop as keyof WorkspaceRuntimeHooks;
-    return testOverrides.hooks?.[key] ?? target[key];
+    const value = testOverrides.hooks?.[key] ?? target[key];
+    if (key === "syncInspectorMode" && typeof value === "function") {
+      return () => {
+        (value as () => void)();
+        const st = ws();
+        if (st.view !== "project") {
+          hostedStreamHooks.close();
+        } else if (!st.loadingProjectId && !st.sendingProjectId) {
+          hostedStreamHooks.sync(st.project);
+        }
+      };
+    }
+    return value;
   },
 });
 
@@ -758,7 +782,12 @@ export async function action(
 }
 
 export function md(node: HTMLElement, text: unknown): void {
-  window.WorkspaceRich.render(node, String(text || ""), ws().project);
+  const rich = typeof window !== "undefined" ? window.WorkspaceRich : undefined;
+  if (rich && typeof rich.render === "function") {
+    rich.render(node, String(text || ""), ws().project);
+  } else {
+    node.textContent = String(text || "");
+  }
 }
 
 export function isSafeHttpUrl(url: unknown): url is string {

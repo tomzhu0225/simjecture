@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from collections import OrderedDict
@@ -18,6 +19,90 @@ _SHA_CACHE_LOCK = threading.Lock()
 _MAX_SHA_CACHE = 1024
 _SHA_CACHE: OrderedDict[tuple[str, int, int, int], str] = OrderedDict()
 _MAX_SIMULATIONS_CACHE = 256
+_MAX_TIMELINE_EVENTS = 50
+_MAX_RECENT_ACTIONS = 5
+_MAX_LIVE_NON_PREVIEW_SCAN = 100
+
+_TOOL_STARTED_LABELS: dict[str, str] = {
+    "read_file": "Reading file",
+    "write_file": "Editing file",
+    "edit_file": "Editing file",
+    "list_files": "Inspecting folder",
+    "inspect_project": "Inspecting project",
+    "inspect_study": "Inspecting study",
+    "knowledge_search": "Searching knowledge",
+    "knowledge_read": "Reading knowledge",
+    "list_native_tools": "Checking installed tools",
+    "run_command": "Running command",
+    "simulate": "Launching simulation",
+    "simulate_native": "Launching simulation",
+    "prepare_study": "Preparing study brief",
+    "submit_review": "Independent review",
+}
+
+_TOOL_FINISHED_LABELS: dict[str, str] = {
+    "read_file": "Read file",
+    "write_file": "Edited file",
+    "edit_file": "Edited file",
+    "list_files": "Inspected folder",
+    "inspect_project": "Inspected project",
+    "inspect_study": "Inspected study",
+    "knowledge_search": "Searched knowledge",
+    "knowledge_read": "Read knowledge",
+    "list_native_tools": "Checked installed tools",
+    "run_command": "Command completed",
+    "simulate": "Simulation completed",
+    "simulate_native": "Simulation completed",
+    "prepare_study": "Study brief prepared",
+    "submit_review": "Independent review",
+}
+
+_STATIC_EVENT_LABELS: dict[str, str] = {
+    "queued": "Waiting in queue",
+    "started": "Starting run",
+    "thinking": "Thinking",
+    "preview": "Writing a response",
+    "provider_wait": "Waiting for model capacity",
+    "provider_error": "Reconnecting to the model",
+    "review": "Independent review",
+    "review_incomplete": "Independent review",
+    "usage": "Response received",
+    "brief_prepared": "Study brief prepared",
+    "knowledge_read": "Read knowledge",
+    "cancel_requested": "Stopping run",
+}
+
+
+def _stream_revision(
+    job_id: str | None, status: str | None, last_event_id: int, preview_len: int
+) -> str:
+    raw = f"{job_id or ''}|{status or ''}|{last_event_id}|{preview_len}"
+    return hashlib.sha256(raw.encode()).hexdigest()[:20]
+
+
+def _decode_event_row(row: Any) -> dict[str, Any]:
+    try:
+        parsed = json.loads(row["body"])
+    except (TypeError, ValueError):
+        parsed = {}
+    body = parsed if isinstance(parsed, dict) else {}
+    return {**body, "id": row["id"], "created": row["created"], "kind": row["kind"]}
+
+
+def _format_wait_detail(event: dict[str, Any]) -> str:
+    message = str(event.get("message") or "").strip()
+    seconds = event.get("seconds")
+    secs_text = ""
+    if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+        secs = max(0.0, float(seconds))
+        secs_text = f"{int(secs)}s" if secs.is_integer() else f"{secs:.1f}s"
+    if message and secs_text:
+        return f"{message} ({secs_text})"[:300]
+    if message:
+        return message[:300]
+    if secs_text:
+        return f"Retrying in {secs_text}"
+    return "Waiting for shared model capacity"
 
 
 def _cached_sha(path: Path) -> str:
@@ -45,6 +130,240 @@ def _copy_sim_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         row | {"files": [dict(f) for f in row["files"]], "inputs": list(row["inputs"])}
         for row in rows
     ]
+
+
+def _describe_tool_event(
+    kind: str, event: dict[str, Any], pending_tools: dict[str, str]
+) -> dict[str, Any]:
+    tool = str(event.get("tool") or event.get("name") or "").strip()
+    lower = tool.lower()
+    if kind == "tool_started":
+        detail = str(event.get("detail") or event.get("message") or "").strip()[:300]
+        if tool:
+            pending_tools[tool] = detail
+        label = _TOOL_STARTED_LABELS.get(lower) or (f"Using {tool}" if tool else "Using a tool")
+        return {
+            "label": label,
+            "detail": detail,
+            "status": "running",
+            "timeline_type": "tool",
+            "in_recent": True,
+            "in_timeline": True,
+        }
+    ok = event.get("ok", True) is not False
+    inherited = pending_tools.pop(tool, "") if tool else ""
+    detail = str(event.get("detail") or event.get("message") or inherited).strip()[:300]
+    if ok:
+        label = _TOOL_FINISHED_LABELS.get(lower) or (
+            f"Completed {tool}" if tool else "Tool completed"
+        )
+    elif lower == "run_command":
+        label = "Command failed"
+    elif lower in {"simulate", "simulate_native"}:
+        label = "Simulation failed"
+    elif lower in _TOOL_FINISHED_LABELS:
+        label = f"{_TOOL_FINISHED_LABELS[lower]} failed"
+    else:
+        label = f"{tool} failed" if tool else "Tool failed"
+    return {
+        "label": label,
+        "detail": detail,
+        "status": "completed" if ok else "failed",
+        "timeline_type": "observation",
+        "in_recent": True,
+        "in_timeline": True,
+    }
+
+
+def _describe_live_event(
+    event: dict[str, Any], pending_tools: dict[str, str]
+) -> dict[str, Any] | None:
+    kind = event.get("kind")
+    if not isinstance(kind, str):
+        return None
+    if kind in {"tool_started", "tool_finished"}:
+        return _describe_tool_event(kind, event, pending_tools)
+    if kind in {"experiment_started", "experiment_finished", "experiment_failed"}:
+        is_cmd = event.get("execution_kind") == "command"
+        detail = str(
+            event.get("name")
+            or event.get("tool")
+            or event.get("message")
+            or event.get("experiment")
+            or ""
+        ).strip()[:300]
+        if kind == "experiment_started":
+            return {
+                "label": "Command running" if is_cmd else "Simulation running",
+                "detail": detail,
+                "status": "running",
+                "timeline_type": "tool",
+                "in_recent": True,
+                "in_timeline": True,
+            }
+        failed = kind == "experiment_failed" or event.get("status") in {
+            "failed",
+            "command_failed",
+            "error",
+        }
+        return {
+            "label": (
+                ("Command failed" if failed else "Command completed")
+                if is_cmd
+                else ("Simulation failed" if failed else "Simulation completed")
+            ),
+            "detail": detail,
+            "status": "failed" if failed else "completed",
+            "timeline_type": "observation",
+            "in_recent": True,
+            "in_timeline": True,
+        }
+    if kind == "knowledge_read":
+        detail = str(
+            event.get("title") or event.get("location") or event.get("message") or ""
+        ).strip()[:300]
+        return {
+            "label": _STATIC_EVENT_LABELS[kind],
+            "detail": detail,
+            "status": "completed",
+            "timeline_type": "tool",
+            "in_recent": True,
+            "in_timeline": True,
+        }
+    if kind == "provider_wait":
+        return {
+            "label": _STATIC_EVENT_LABELS[kind],
+            "detail": _format_wait_detail(event),
+            "status": "waiting",
+            "timeline_type": "activity",
+            "in_recent": True,
+            "in_timeline": True,
+        }
+    if kind in {"provider_error", "brief_prepared", "review", "review_incomplete"}:
+        verdict = event.get("verdict")
+        decision = verdict.get("decision", "") if isinstance(verdict, dict) else ""
+        detail = str(event.get("message") or decision or "").strip()[:300]
+        return {
+            "label": _STATIC_EVENT_LABELS[kind],
+            "detail": detail,
+            "status": "waiting" if kind == "provider_error" else "recorded",
+            "timeline_type": "activity",
+            "in_recent": True,
+            "in_timeline": True,
+        }
+    if kind in {"thinking", "usage"}:
+        return {
+            "label": _STATIC_EVENT_LABELS[kind],
+            "detail": str(event.get("message") or "").strip()[:300],
+            "status": "running" if kind == "thinking" else "recorded",
+            "timeline_type": None,
+            "in_recent": True,
+            "in_timeline": False,
+        }
+    if kind in {"queued", "started", "cancel_requested"}:
+        return {
+            "label": _STATIC_EVENT_LABELS[kind],
+            "detail": str(event.get("message") or "").strip()[:300],
+            "status": "waiting" if kind == "queued" else "running",
+            "timeline_type": None,
+            "in_recent": False,
+            "in_timeline": False,
+        }
+    return None
+
+
+def _project_live_events(
+    job: dict[str, Any],
+    latest_event: dict[str, Any] | None,
+    latest_preview: dict[str, Any] | None,
+    non_preview_events: list[dict[str, Any]],
+    *,
+    default_detail: str = "",
+) -> dict[str, Any]:
+    pending_tools: dict[str, str] = {}
+    recent: list[dict[str, str]] = []
+    timeline: list[dict[str, Any]] = []
+    last_step_id = -1
+    last_step: dict[str, str] | None = None
+    for event in non_preview_events:
+        desc = _describe_live_event(event, pending_tools)
+        if desc is None:
+            continue
+        event_id = int(event.get("id") or 0)
+        if event_id >= last_step_id:
+            last_step_id = event_id
+            last_step = {"label": desc["label"], "detail": desc["detail"]}
+        if desc["in_recent"]:
+            recent.append(
+                {
+                    "label": desc["label"],
+                    "status": desc["status"],
+                    "detail": desc["detail"],
+                }
+            )
+        if desc["in_timeline"]:
+            entry: dict[str, Any] = {
+                "id": event_id,
+                "type": desc["timeline_type"],
+                "label": desc["label"],
+                "detail": desc["detail"],
+                "status": desc["status"],
+                "created": event.get("created"),
+            }
+            summary_text = f"{desc['label']}: {desc['detail']}" if desc["detail"] else desc["label"]
+            if desc["timeline_type"] == "tool":
+                entry["name"] = summary_text
+            elif desc["timeline_type"] == "observation":
+                entry["text"] = summary_text
+            timeline.append(entry)
+
+    raw_preview = latest_preview.get("text") if latest_preview is not None else ""
+    preview = raw_preview if isinstance(raw_preview, str) else ""
+    preview_id = int(latest_preview.get("id") or 0) if latest_preview is not None else -1
+
+    is_running = job.get("status") in {"queued", "running"}
+    if not is_running:
+        activity: dict[str, Any] | None = None
+    else:
+        preview_is_latest = bool(
+            preview
+            and latest_preview is not None
+            and (
+                preview_id > last_step_id
+                or (preview_id == last_step_id and latest_event is latest_preview)
+            )
+        )
+        if preview_is_latest:
+            act_label = _STATIC_EVENT_LABELS["preview"]
+            act_detail = default_detail
+        elif last_step is not None:
+            act_label = last_step["label"]
+            act_detail = last_step["detail"] or default_detail
+        elif job.get("status") == "running":
+            act_label = _STATIC_EVENT_LABELS["started"]
+            act_detail = default_detail
+        else:
+            act_label = _STATIC_EVENT_LABELS["queued"]
+            act_detail = default_detail
+        activity = {
+            "label": act_label,
+            "detail": act_detail,
+            "recent_actions": recent[-_MAX_RECENT_ACTIONS:],
+        }
+
+    last_event_id = int(latest_event.get("id") or 0) if latest_event is not None else 0
+    last_activity_at = (
+        latest_event["created"]
+        if latest_event is not None and latest_event.get("created") is not None
+        else job.get("created")
+    )
+    return {
+        "preview": preview if is_running else "",
+        "activity": activity,
+        "events": timeline[-_MAX_TIMELINE_EVENTS:],
+        "last_event_id": last_event_id,
+        "last_activity_at": last_activity_at,
+    }
 
 
 if TYPE_CHECKING:
@@ -190,6 +509,120 @@ class WorkspaceFilesMixin(_FilesBase):
             raise LookupError("Simulation not found")
         return self._simulation_row(job, service, record)
 
+    def _load_job_live_events(
+        self, job_id: str, *, db: Any = None, include_preview: bool = True
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
+        if db is not None or hasattr(self.store, "connect"):
+
+            def _query(
+                conn: Any,
+            ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
+                latest_row = conn.execute(
+                    "SELECT id,created,kind,body FROM events WHERE job=? ORDER BY id DESC LIMIT 1",
+                    (job_id,),
+                ).fetchone()
+                if latest_row is None:
+                    return None, None, []
+                latest_event = _decode_event_row(latest_row)
+                if not include_preview:
+                    latest_preview = None
+                elif latest_event["kind"] == "preview":
+                    latest_preview = latest_event
+                else:
+                    preview_row = conn.execute(
+                        "SELECT id,created,kind,body FROM events "
+                        "WHERE job=? AND kind='preview' ORDER BY id DESC LIMIT 1",
+                        (job_id,),
+                    ).fetchone()
+                    latest_preview = _decode_event_row(preview_row) if preview_row else None
+                non_preview_rows = conn.execute(
+                    "SELECT id,created,kind,body FROM events "
+                    "WHERE job=? AND kind!='preview' ORDER BY id DESC LIMIT ?",
+                    (job_id, _MAX_LIVE_NON_PREVIEW_SCAN),
+                ).fetchall()
+                non_preview = [_decode_event_row(r) for r in reversed(non_preview_rows)]
+                return latest_event, latest_preview, non_preview
+
+            if db is not None:
+                return _query(db)
+            with self.store.connect() as conn:
+                return _query(conn)
+
+        raw_events = list(self.store.events(job_id))
+        latest_event = raw_events[-1] if raw_events else None
+        latest_preview = (
+            next((e for e in reversed(raw_events) if e.get("kind") == "preview"), None)
+            if include_preview
+            else None
+        )
+        non_preview = [e for e in raw_events if e.get("kind") != "preview"][
+            -_MAX_LIVE_NON_PREVIEW_SCAN:
+        ]
+        return latest_event, latest_preview, non_preview
+
+    def project_stream_state(self, project_id: str, owner: str) -> dict[str, Any]:
+        if not isinstance(project_id, str) or not project_id or not owner:
+            raise LookupError("Project not found")
+        empty_state = {
+            "project_id": project_id,
+            "running": False,
+            "job_id": None,
+            "status": None,
+            "revision": _stream_revision(None, None, 0, 0),
+            "preview": "",
+            "activity": None,
+            "events": [],
+        }
+        if hasattr(self.store, "connect"):
+            with self.store.connect() as db:
+                row = db.execute(
+                    "SELECT id FROM projects WHERE id=? AND deleting=0 AND "
+                    + self.store.owner_clause(),
+                    (project_id, owner, owner),
+                ).fetchone()
+                if not row:
+                    raise LookupError("Project not found")
+                job_row = db.execute(
+                    "SELECT id,status,created,started,finished FROM jobs "
+                    "WHERE project=? AND deleted=0 "
+                    "ORDER BY CASE WHEN status IN ('queued','running') THEN 0 ELSE 1 END, "
+                    "created DESC, rowid DESC LIMIT 1",
+                    (project_id,),
+                ).fetchone()
+                if job_row is None:
+                    return empty_state
+                job = dict(job_row)
+                is_running = job["status"] in {"queued", "running"}
+                latest_event, latest_preview, non_preview = self._load_job_live_events(
+                    job["id"], db=db, include_preview=is_running
+                )
+        else:
+            p = self.require_project(project_id, owner)
+            jobs = p.get("jobs", [])
+            active = next((j for j in jobs if j["status"] in {"queued", "running"}), None)
+            job = active or (jobs[-1] if jobs else None)
+            if job is None:
+                return empty_state
+            is_running = job["status"] in {"queued", "running"}
+            latest_event, latest_preview, non_preview = self._load_job_live_events(
+                job["id"], include_preview=is_running
+            )
+
+        projected = _project_live_events(job, latest_event, latest_preview, non_preview)
+        preview = projected["preview"]
+        return {
+            "project_id": project_id,
+            "running": is_running,
+            "job_id": job["id"],
+            "status": job["status"],
+            "revision": _stream_revision(
+                job["id"], job["status"], projected["last_event_id"], len(preview)
+            ),
+            "preview": preview,
+            "activity": projected["activity"],
+            "events": projected["events"],
+        }
+
     def project(
         self,
         identifier: str,
@@ -222,7 +655,7 @@ class WorkspaceFilesMixin(_FilesBase):
             if j["mode"] == "research"
         ]
         running = next((j for j in p["jobs"] if j["status"] in {"queued", "running"}), None)
-        running_events = self.store.events(running["id"]) if running else []
+        live_bundle = self._load_job_live_events(running["id"]) if running else None
         cited_job_ids = list(
             {m["job"] for m in p["messages"] if m.get("job") and m["job"] in jobs_by_id}
         )
@@ -236,8 +669,8 @@ class WorkspaceFilesMixin(_FilesBase):
                 jid: [
                     e
                     for e in (
-                        running_events
-                        if running and jid == running["id"]
+                        live_bundle[2]
+                        if running and live_bundle is not None and jid == running["id"]
                         else self.store.events(jid)
                     )
                     if e["kind"] == "knowledge_read"
@@ -262,50 +695,32 @@ class WorkspaceFilesMixin(_FilesBase):
             }
             for m in p["messages"]
         ]
-        if running:
-            events = running_events
-            labels = {
-                "thinking": "Thinking",
-                "experiment_started": "Simulation running",
-                "experiment_finished": "Simulation completed",
-                "review": "Independent review",
-                "usage": "Response received",
-                "brief_prepared": "Study brief prepared",
-                "provider_error": "Reconnecting to the model",
-            }
-            recent = [
-                {
-                    "label": (
-                        "Command running"
-                        if e["kind"] == "experiment_started"
-                        else "Command completed"
-                    )
-                    if e.get("execution_kind") == "command"
-                    and e["kind"] in ("experiment_started", "experiment_finished")
-                    else labels[e["kind"]],
-                    "status": "recorded",
-                    "detail": e.get("message", ""),
-                }
-                for e in events
-                if e["kind"] in labels
-            ]
+        if running and live_bundle is not None:
+            default_detail = (
+                "Your task continues if you close this page."
+                if resolved_account
+                else "Sign in to keep this investigation after leaving the site."
+            )
+            projected = _project_live_events(
+                running,
+                live_bundle[0],
+                live_bundle[1],
+                live_bundle[2],
+                default_detail=default_detail,
+            )
             messages.append(
                 {
                     "role": "assistant",
                     "turn": "job-" + running["id"],
                     "content": "",
+                    "preview": projected["preview"],
                     "agent": dict(agent),
                     "running": True,
                     "started_at": running["started"] or running["created"],
-                    "last_activity_at": events[-1]["created"] if events else running["created"],
+                    "last_activity_at": projected["last_activity_at"],
                     "monitored_runs": len(simulations_by_job[running["id"]]),
-                    "activity": {
-                        "label": recent[-1]["label"] if recent else "Waiting in queue",
-                        "detail": "Your task continues if you close this page."
-                        if resolved_account
-                        else "Sign in to keep this investigation after leaving the site.",
-                        "recent_actions": recent[-5:],
-                    },
+                    "activity": projected["activity"],
+                    "events": projected["events"],
                 }
             )
         return {

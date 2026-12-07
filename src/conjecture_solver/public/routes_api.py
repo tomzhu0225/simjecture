@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import json
 import shutil
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from .. import __version__
@@ -18,6 +19,49 @@ from .worker import DEFAULT_HYPOTHESIS
 
 AVATAR_CACHE_MAX_ENTRIES = 256
 AVATAR_CACHE_TTL_SECONDS = 3600.0
+SSE_POLL_INTERVAL_SECONDS = 0.15
+SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
+
+
+def _fallback_project_stream_state(store: Any, project_id: str, owner: str) -> dict[str, Any]:
+    with store.connect() as db:
+        proj = db.execute(
+            "SELECT id FROM projects WHERE id=? AND deleting=0 AND " + store.owner_clause(),
+            (project_id, owner, owner),
+        ).fetchone()
+        if not proj:
+            raise LookupError("Project not found")
+        job = db.execute(
+            "SELECT id,status FROM jobs WHERE project=? AND deleted=0 "
+            "ORDER BY created DESC, id DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+    job_id = job["id"] if job else None
+    status = job["status"] if job else None
+    running = status in {"queued", "running"}
+    raw_events = store.events(job_id) if job_id else []
+    preview = ""
+    filtered: list[dict[str, Any]] = []
+    for ev in raw_events:
+        if ev.get("kind") == "preview":
+            preview = str(ev.get("text") or "")
+        else:
+            filtered.append(ev)
+    last_id = raw_events[-1]["id"] if raw_events else 0
+    return {
+        "project_id": project_id,
+        "running": running,
+        "job_id": job_id,
+        "status": status,
+        "revision": f"{job_id}:{status}:{last_id}:{len(preview)}",
+        "preview": preview,
+        "activity": (
+            {"label": "Waiting in queue" if status == "queued" else "Thinking", "detail": ""}
+            if running
+            else None
+        ),
+        "events": filtered[-20:],
+    }
 
 
 class _BoundedAvatarCache:
@@ -85,7 +129,13 @@ def register_api_routes(
     oauth_cookie_name: str,
 ) -> None:
     from fastapi import HTTPException, Request
-    from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+    from fastapi.responses import (
+        FileResponse,
+        JSONResponse,
+        RedirectResponse,
+        Response,
+        StreamingResponse,
+    )
     from pydantic import BaseModel, ConfigDict, Field
 
     class SessionInput(BaseModel):
@@ -98,6 +148,11 @@ def register_api_routes(
         hypothesis: str = Field(default=DEFAULT_HYPOTHESIS, min_length=16, max_length=4000)
 
     api_headers = {**headers, "Cache-Control": "no-store"}
+
+    def notify_dispatcher() -> None:
+        callback = getattr(app.state, "wake_dispatcher", None)
+        if callable(callback):
+            callback()
 
     def health() -> dict[str, Any]:
         return {
@@ -170,6 +225,7 @@ def register_api_routes(
             limits=workspace.limits(row["id"]),
             privileged=workspace.is_owner(row["id"]),
         )
+        notify_dispatcher()
         return public_job(job)
 
     def detail(request: Any, identifier: str) -> dict[str, Any]:
@@ -185,6 +241,7 @@ def register_api_routes(
         job = store.cancel(identifier, row["id"])
         if not job:
             raise HTTPException(404, "Investigation not found")
+        notify_dispatcher()
         return public_job(job)
 
     def heartbeat(request: Any, payload: dict[str, Any]) -> Any:
@@ -280,12 +337,86 @@ def register_api_routes(
         except Exception as error:
             raise map_workspace_error(error) from None
 
+    def _load_stream_state(project_id: str, owner_id: str) -> dict[str, Any]:
+        fn: Any = getattr(workspace, "project_stream_state", None)
+        if fn is not None:
+            return dict(fn(project_id, owner_id))
+        return _fallback_project_stream_state(store, project_id, owner_id)
+
+    async def workspace_project_stream(request: Any) -> Any:
+        def _init_stream() -> tuple[str, str, dict[str, Any]]:
+            row = visitor(request)
+            query = dict(request.query_params)
+            project_id = query.get("id", "")
+            space = query.get("workspace", "personal")
+            from .organization import Organization
+
+            organization = Organization(store, row["id"], space)
+            conv = organization.conversation(project_id)
+            state = _load_stream_state(conv["id"], row["id"])
+            return conv["id"], row["id"], state
+
+        try:
+            project_id, owner_id, initial_state = await asyncio.to_thread(_init_stream)
+        except (HTTPException, LimitReached):
+            raise
+        except Exception as error:
+            raise map_workspace_error(error) from None
+
+        poll_interval = float(
+            getattr(app.state, "sse_poll_interval", SSE_POLL_INTERVAL_SECONDS)
+        )
+        keepalive_interval = float(
+            getattr(app.state, "sse_keepalive_interval", SSE_KEEPALIVE_INTERVAL_SECONDS)
+        )
+
+        async def event_stream() -> AsyncIterator[str]:
+            state = initial_state
+            last_emit = time.monotonic()
+            if not state.get("running"):
+                yield f"event: done\ndata: {json.dumps(state, separators=(',', ':'))}\n\n"
+                return
+            last_revision = str(state.get("revision", ""))
+            yield f"event: update\ndata: {json.dumps(state, separators=(',', ':'))}\n\n"
+            while True:
+                await asyncio.sleep(poll_interval)
+                if await request.is_disconnected():
+                    return
+                try:
+                    state = await asyncio.to_thread(_load_stream_state, project_id, owner_id)
+                except (LookupError, PermissionError):
+                    payload = {"project_id": project_id, "running": False, "job_id": None}
+                    yield f"event: done\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n"
+                    return
+                if not state.get("running"):
+                    yield f"event: done\ndata: {json.dumps(state, separators=(',', ':'))}\n\n"
+                    return
+                revision = str(state.get("revision", ""))
+                now = time.monotonic()
+                if revision != last_revision:
+                    last_revision = revision
+                    last_emit = now
+                    yield f"event: update\ndata: {json.dumps(state, separators=(',', ':'))}\n\n"
+                elif now - last_emit >= keepalive_interval:
+                    last_emit = now
+                    yield ": keepalive\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     def campaign_control(request: Any, identifier: str, action: str) -> dict[str, str]:
         row = visitor(request, mutation=True)
         if action != "cancel":
             raise HTTPException(403, "Only stopping a study is supported in hosted workspaces.")
         if not store.cancel(identifier, row["id"]):
             raise HTTPException(404, "Study not found")
+        notify_dispatcher()
         return {"message": "Stop requested"}
 
     def campaigns(request: Any) -> dict[str, Any]:
@@ -437,6 +568,7 @@ def register_api_routes(
         bootstrap,
         workspace_get,
         workspace_post,
+        workspace_project_stream,
         campaign_control,
         campaigns,
         snapshot,
@@ -463,6 +595,9 @@ def register_api_routes(
     app.add_api_route("/api/jobs/{identifier}/artifacts", artifacts, methods=["GET"])
     app.add_api_route(
         "/api/jobs/{identifier}/artifacts/{experiment}/{name:path}", download, methods=["GET"]
+    )
+    app.add_api_route(
+        "/api/workspace/project/stream", workspace_project_stream, methods=["GET"]
     )
     app.add_api_route("/api/workspace/{name}", workspace_get, methods=["GET"])
     app.add_api_route("/api/workspace/{name}", workspace_post, methods=["POST"])

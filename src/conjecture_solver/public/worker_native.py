@@ -53,9 +53,10 @@ def run_native_case(
         ),
     )
     store.event(job, "experiment_started", {"experiment": record["id"], "tool": identifier})
+    wait_started = time.monotonic()
     while record["status"] in {"running", "queued"}:
         worker_facade.check_running(store, job)
-        time.sleep(0.3)
+        time.sleep(0.05 if time.monotonic() - wait_started < 2.0 else 0.25)
         record = service._read("experiments", record["id"])
     sync_journal(service)
     if record["status"] != "succeeded":

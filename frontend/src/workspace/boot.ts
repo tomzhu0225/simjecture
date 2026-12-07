@@ -13,10 +13,12 @@ import {
 import { initBenchmarksHostUi } from "./benchmarks-host.ts";
 import { initMachinesUi } from "./machines.ts";
 import {
+  closeHostedProjectStream,
   formatLiveElapsed,
   formatLiveIdleSince,
   initProjectsUi,
   reloadProjects,
+  syncHostedProjectStream,
 } from "./projects.ts";
 import { initRouterUi, projectLink, view } from "./router.ts";
 import { initSettingsUi } from "./settings.ts";
@@ -390,6 +392,7 @@ export async function boot(): Promise<void> {
 }
 
 export const ACTIVE_PROJECT_POLL_MS = 2000;
+export const STREAMING_PROJECT_HEARTBEAT_MS = 12000;
 export const IDLE_PROJECT_POLL_MS = 20000;
 
 function configuredTestPollMs(): number | null {
@@ -428,7 +431,13 @@ export function hasActiveProjectWork(st = ws()): boolean {
 export function projectPollCadenceMs(
   st = ws(),
   testPollMs: number | null = configuredTestPollMs(),
+  hostedMode = isHosted(),
 ): number {
+  if (hostedMode && st.hostedStreamConnected && st.project?.running && !st.studyLiveActive) {
+    return testPollMs !== null
+      ? Math.min(STREAMING_PROJECT_HEARTBEAT_MS, testPollMs * 4)
+      : STREAMING_PROJECT_HEARTBEAT_MS;
+  }
   if (hasActiveProjectWork(st)) return 0;
   return testPollMs !== null ? Math.min(IDLE_PROJECT_POLL_MS, testPollMs * 4) : IDLE_PROJECT_POLL_MS;
 }
@@ -472,12 +481,17 @@ export function initPoller(): SmartPoller {
 
   workspaceHooks.pausePoller = () => {
     ws().pollPausedAuth = true;
+    closeHostedProjectStream();
     workspacePoller?.stop();
   };
   workspaceHooks.resumePoller = () => {
     ws().pollPausedAuth = false;
     if (workspacePoller && !workspacePoller.isRunning) {
       workspacePoller.start(false);
+    }
+    const active = ws();
+    if (active.view === "project" && active.project?.running) {
+      syncHostedProjectStream(active.project);
     }
   };
 
@@ -512,14 +526,20 @@ export function initPoller(): SmartPoller {
       }
       if (currentState.view === "project" && currentState.project) {
         const id = currentState.project.id;
+        if (hostedMode && currentState.project.running && !currentState.sendingProjectId) {
+          syncHostedProjectStream(currentState.project);
+        }
         const now = Date.now();
         if (lastPolledProjectId !== id) {
           lastPolledProjectId = id;
           lastProjectPollAt = 0;
         }
         const lastKnownFetch = currentState.lastProjectFetchAt || lastProjectPollAt;
-        const cadenceMs = projectPollCadenceMs(currentState, testPollMs);
-        if (cadenceMs === 0 || now - lastKnownFetch >= cadenceMs) {
+        const cadenceMs = projectPollCadenceMs(currentState, testPollMs, hostedMode);
+        if (
+          currentState.sendingProjectId !== id &&
+          (cadenceMs === 0 || now - lastKnownFetch >= cadenceMs)
+        ) {
           lastProjectPollAt = now;
           const projectReq = currentState.projectRequest;
           const fetchSeq = currentState.projectFetchSeq;
@@ -693,6 +713,7 @@ function initDeleteDialog(): void {
         });
         const currentState = ws();
         if (currentState.project?.id === id) {
+          closeHostedProjectStream({ resetCooldown: true });
           currentState.project = null;
           currentState.messageRevision = "";
           currentState.preparedBriefSignature = "";

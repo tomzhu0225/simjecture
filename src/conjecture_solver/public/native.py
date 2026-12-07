@@ -4,12 +4,14 @@ This module is frozen into each experiment so the diagnostic implementation is
 reviewable. The operator registry pins binaries and templates by SHA-256.
 """
 
+import errno
 import hashlib
 import json
 import math
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import zipfile
@@ -85,6 +87,25 @@ def digest(path):
     return result
 
 
+def _configured_gpus(config: Any) -> list[str]:
+    if not isinstance(config, dict):
+        return []
+    raw = config.get("gpus")
+    if raw is None:
+        raw = config.get("gpu_ids")
+    if not isinstance(raw, list):
+        return []
+    gpus = [str(item).strip() for item in raw if str(item).strip() != ""]
+    return list(dict.fromkeys(gpus))
+
+
+def _copy_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    copied = dict(entry)
+    if isinstance(copied.get("gpus"), list):
+        copied["gpus"] = list(copied["gpus"])
+    return copied
+
+
 def registry(root):
     root_path = Path(root).resolve()
     settings_sig, config = _read_json_cached(root_path / "settings.json", missing_ok=True)
@@ -98,10 +119,18 @@ def registry(root):
         cached = _REGISTRY_CACHE.get(cache_key)
         if cached is not None:
             _REGISTRY_CACHE.move_to_end(cache_key)
-            return [dict(entry) for entry in cached]
+            return [_copy_entry(entry) for entry in cached]
     default_gpu_lock = str(root_path / "gpu.lock")
+    default_warp_cache = str(root_path / ".cache" / "warp")
+    configured_gpus = _configured_gpus(config)
+    defaults: dict[str, Any] = {
+        "gpu_lock": default_gpu_lock,
+        "warp_cache_path": default_warp_cache,
+    }
+    if configured_gpus:
+        defaults["gpus"] = configured_gpus
     entries = [
-        {"gpu_lock": default_gpu_lock, **entry}
+        {**defaults, **entry}
         for entry in value["tools"]
         if entry.get("qualified") is True
         and (not entry.get("runtime_only") or config.get("executor_qualified") is True)
@@ -111,7 +140,7 @@ def registry(root):
         _REGISTRY_CACHE.move_to_end(cache_key)
         while len(_REGISTRY_CACHE) > _MAX_REGISTRY_CACHE:
             _REGISTRY_CACHE.popitem(last=False)
-    return [dict(entry) for entry in entries]
+    return [_copy_entry(entry) for entry in entries]
 
 
 def validate(entry, parameters):
@@ -143,20 +172,75 @@ def _infer_public_root(start):
     return None
 
 
-def gpu_lock_path(case=None, *, root=None):
+def _gpu_lock_filename(gpu: Any) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(gpu).strip())
+    if not safe or safe in {".", ".."}:
+        return "gpu.lock"
+    return f"gpu-{safe}.lock"
+
+
+def gpu_lock_path(case=None, *, root=None, gpu=None):
+    filename = "gpu.lock" if gpu is None else _gpu_lock_filename(gpu)
     if root is not None:
-        return Path(root).resolve() / "gpu.lock"
+        return Path(root).resolve() / filename
     if isinstance(case, dict):
         if case.get("gpu_lock"):
-            return Path(case["gpu_lock"])
+            base = Path(case["gpu_lock"])
+            return base if gpu is None else base.parent / filename
         if case.get("root"):
-            return Path(case["root"]).resolve() / "gpu.lock"
+            return Path(case["root"]).resolve() / filename
     env_root = os.environ.get("SIMJECTURE_PUBLIC_ROOT")
     if env_root:
-        return Path(env_root).resolve() / "gpu.lock"
+        return Path(env_root).resolve() / filename
     cwd = Path.cwd().resolve()
     inferred = _infer_public_root(cwd)
-    return (inferred or cwd) / "gpu.lock"
+    return (inferred or cwd) / filename
+
+
+def warp_cache_path(case=None, *, root=None) -> Path:
+    env_cache = os.environ.get("WARP_CACHE_PATH", "").strip()
+    if env_cache and root is None:
+        return Path(env_cache)
+    if root is not None:
+        return Path(root).resolve() / ".cache" / "warp"
+    if isinstance(case, dict):
+        if case.get("warp_cache_path"):
+            return Path(case["warp_cache_path"])
+        if case.get("root"):
+            return Path(case["root"]).resolve() / ".cache" / "warp"
+        if case.get("gpu_lock"):
+            return Path(case["gpu_lock"]).resolve().parent / ".cache" / "warp"
+    env_root = os.environ.get("SIMJECTURE_PUBLIC_ROOT")
+    if env_root:
+        return Path(env_root).resolve() / ".cache" / "warp"
+    inferred = _infer_public_root(Path.cwd())
+    if inferred is not None:
+        return inferred / ".cache" / "warp"
+    uid_fn = getattr(os, "getuid", None)
+    suffix = f"-{uid_fn()}" if callable(uid_fn) else ""
+    return Path(tempfile.gettempdir()) / f"simjecture-warp-cache{suffix}"
+
+
+def _case_gpus(case: Any = None, *, root: Any = None) -> list[str]:
+    if isinstance(case, dict):
+        configured = _configured_gpus(case)
+        if configured:
+            return configured
+    search_root = None
+    if root is not None:
+        search_root = Path(root).resolve()
+    elif isinstance(case, dict):
+        if case.get("root"):
+            search_root = Path(case["root"]).resolve()
+        elif case.get("gpu_lock"):
+            search_root = Path(case["gpu_lock"]).resolve().parent
+    if search_root is None:
+        env_root = os.environ.get("SIMJECTURE_PUBLIC_ROOT")
+        search_root = Path(env_root).resolve() if env_root else _infer_public_root(Path.cwd())
+    if search_root is not None:
+        _, settings = _read_json_cached(search_root / "settings.json", missing_ok=True)
+        return _configured_gpus(settings)
+    return []
 
 
 def materialize(entry, parameters, destination, *, root=None):
@@ -176,15 +260,31 @@ def materialize(entry, parameters, destination, *, root=None):
         raise ValueError("Unresolved operator template parameter")
     destination.mkdir(parents=True, exist_ok=True)
     (destination / "native-input.txt").write_text(text)
+    resolved_root = None
     lock_path = None
     if root is not None:
-        lock_path = str(Path(root).resolve() / "gpu.lock")
+        resolved_root = Path(root).resolve()
+        lock_path = str(resolved_root / "gpu.lock")
     elif entry.get("gpu_lock"):
         lock_path = str(Path(entry["gpu_lock"]))
+        resolved_root = Path(lock_path).resolve().parent
     else:
         inferred = _infer_public_root(destination)
         if inferred is not None:
+            resolved_root = inferred
             lock_path = str(inferred / "gpu.lock")
+    gpus = _configured_gpus(entry)
+    if not gpus and resolved_root is not None:
+        _, settings = _read_json_cached(resolved_root / "settings.json", missing_ok=True)
+        gpus = _configured_gpus(settings)
+    if root is not None and resolved_root is not None:
+        warp_cache = str(resolved_root / ".cache" / "warp")
+    elif entry.get("warp_cache_path"):
+        warp_cache = str(Path(entry["warp_cache_path"]))
+    elif resolved_root is not None:
+        warp_cache = str(resolved_root / ".cache" / "warp")
+    else:
+        warp_cache = None
     case = {
         "tool": entry["id"],
         "name": entry["name"],
@@ -203,6 +303,10 @@ def materialize(entry, parameters, destination, *, root=None):
     }
     if lock_path is not None:
         case["gpu_lock"] = lock_path
+    if gpus:
+        case["gpus"] = gpus
+    if warp_cache is not None:
+        case["warp_cache_path"] = warp_cache
     (destination / "native-case.json").write_text(json.dumps(case, indent=2) + "\n")
     return case
 
@@ -344,13 +448,48 @@ def gpu_lease(case, *, root=None):
     if case["family"] in {"warpx", "lbm"}:
         import fcntl
 
-        lock_path = gpu_lock_path(case, root=root)
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with lock_path.open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
+        gpus = _case_gpus(case, root=root)
+        if not gpus:
+            lock_path = gpu_lock_path(case, root=root)
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            with lock_path.open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                yield "0"
+            return
+        if len(gpus) == 1:
+            gpu = gpus[0]
+            lock_path = gpu_lock_path(case, root=root, gpu=gpu)
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            with lock_path.open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                yield gpu
+            return
+        start = (os.getpid() + threading.get_ident()) % len(gpus)
+        ordered = gpus[start:] + gpus[:start]
+        lock_paths = [(gpu, gpu_lock_path(case, root=root, gpu=gpu)) for gpu in ordered]
+        for _, path in lock_paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        while True:
+            for gpu, path in lock_paths:
+                lock = path.open("a")
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as error:
+                    lock.close()
+                    if error.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                        continue
+                    raise
+                try:
+                    yield gpu
+                finally:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_UN)
+                    finally:
+                        lock.close()
+                return
+            time.sleep(0.05)
     else:
-        yield
+        yield None
 
 
 def execute_case():
@@ -369,10 +508,9 @@ def execute_case():
     # site-packages. Otherwise CHERAB's NumPy 1.x extensions load public NumPy 2.x.
     environment.pop("PYTHONPATH", None)
     environment.pop("PYTHONHOME", None)
-    # Separate hosted jobs serialize GPU examples through a host-owned lock.
+    # Separate hosted jobs serialize GPU examples through per-GPU host-owned locks.
     # The wait is inside the experiment timeout and cancellation process group.
     if case["family"] == "warpx":
-        environment["CUDA_VISIBLE_DEVICES"] = "0"
         command = [case["binary"], "native-input.txt"]
     elif case["family"] == "flash":
         Path("flash.par").write_bytes(Path("native-input.txt").read_bytes())
@@ -381,13 +519,16 @@ def execute_case():
         command = [case["binary"], "iter-demo.py"]
     elif case["family"] == "lbm":
         Path("lbm-demo.py").write_bytes(Path("native-input.txt").read_bytes())
-        environment["CUDA_VISIBLE_DEVICES"] = "0"
-        environment["WARP_CACHE_PATH"] = str(Path.cwd() / ".warp-cache")
+        cache_dir = warp_cache_path(case)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        environment["WARP_CACHE_PATH"] = str(cache_dir)
         command = [case["binary"], "lbm-demo.py"]
     else:
         raise ValueError("Unknown host-owned runtime family")
     started = time.time()
-    with gpu_lease(case), Path("native.log").open("w") as log:
+    with gpu_lease(case) as assigned_gpu, Path("native.log").open("w") as log:
+        if assigned_gpu is not None:
+            environment["CUDA_VISIBLE_DEVICES"] = str(assigned_gpu)
         subprocess.run(
             command,
             env=environment,

@@ -15,12 +15,12 @@ from pathlib import Path
 
 request=json.loads(Path("lab-request.json").read_text())
 archive=io.BytesIO()
-with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED) as z:
+with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED) as z:
     for name in request["inputs"]:
         source=Path("payload")/name
         info=zipfile.ZipInfo(name)
         info.external_attr=(0o100000 | request["modes"][name])<<16
-        info.compress_type=zipfile.ZIP_DEFLATED
+        info.compress_type=zipfile.ZIP_STORED
         z.writestr(info,source.read_bytes())
 message={"command":request["command"],"inputs":base64.b64encode(archive.getvalue()).decode(),
          "outputs":request["outputs"],"timeout":request["timeout"]}
@@ -183,9 +183,10 @@ class HostedLab:
             "experiment_started",
             {"experiment": record["id"], "name": name, "execution_kind": kind},
         )
+        poll_started = time.monotonic()
         while record["status"] in {"running", "queued"}:
             check_running(self.store, identifier)
-            time.sleep(0.3)
+            time.sleep(0.05 if time.monotonic() - poll_started < 2.0 else 0.25)
             record = self.service._read("experiments", record["id"])
         sync_journal(self.service)
         workspace = self.service.root / "experiments" / record["id"] / "workspace"

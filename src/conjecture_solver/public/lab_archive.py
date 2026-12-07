@@ -109,8 +109,12 @@ def collect_outputs(
     validate_stat: Callable[[os.stat_result], bool] | None = None,
 ) -> bytes:
     stream = io.BytesIO()
+    if not outputs:
+        with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED):
+            pass
+        return stream.getvalue()
     total, count = 0, 0
-    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
         for path in sorted(directory.rglob("*")):
             rel_path = path.relative_to(directory)
             if any(part.startswith(".executor-") for part in rel_path.parts):

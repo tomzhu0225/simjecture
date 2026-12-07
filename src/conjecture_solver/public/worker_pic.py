@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 from pydantic import Field
@@ -102,6 +103,24 @@ NUMERICAL_INPUTS = [
 ]
 
 
+def materialize_pic_inputs(service: Any) -> None:
+    """Copy the fixed PIC driver and numerical input package into service.work on demand."""
+    program_path = service.work / "public_pic.py"
+    if not program_path.exists():
+        program_path.write_text(PROGRAM)
+    source_root = Path(__file__).resolve().parents[1]
+    for name in NUMERICAL_INPUTS:
+        target = service.work / name
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        relative = Path(name).relative_to("trial_numeric")
+        # Preserve exact original source; only the outer package name changes.
+        target.write_bytes(
+            b"" if relative.name == "__init__.py" else (source_root / relative).read_bytes()
+        )
+
+
 def configure_case(service: Any, values: dict[str, Any]) -> str:
     config = PICCase.model_validate(values).validated().model_dump(mode="json")
     name = "cases/" + fingerprint(config)[:24] + ".json"
@@ -135,6 +154,7 @@ def run_case(
             "next_action": "Submit the smallest sufficient recorded evidence set for review; "
             "if scientifically insufficient, explain the concrete evidence gap.",
         }
+    materialize_pic_inputs(service)
     case = configure_case(service, values)
     # The command is a constant. The parameter file is strictly validated by the host.
     # Copy it to a stable input name because the runner accepts no model-supplied argv.
@@ -149,9 +169,10 @@ def run_case(
         purpose="comparison",
     )
     store.event(job, "experiment_started", {"experiment": record["id"], "parameters": values})
+    wait_started = time.monotonic()
     while record["status"] in {"running", "queued"}:
         worker_facade.check_running(store, job)
-        time.sleep(0.3)
+        time.sleep(0.05 if time.monotonic() - wait_started < 2.0 else 0.25)
         record = service._read("experiments", record["id"])
     sync_journal(service)
     if record["status"] != "succeeded":

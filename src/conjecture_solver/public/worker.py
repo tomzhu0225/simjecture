@@ -7,8 +7,11 @@ agent-authored scientific code runs through the separately confined lab service.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import signal
+import sqlite3
 import sys
 import threading
 import time
@@ -30,6 +33,7 @@ from .worker_pic import (
     compact_review_packet,
     compact_status,
     configure_case,
+    materialize_pic_inputs,
     run_case,
 )
 
@@ -46,17 +50,36 @@ __all__ = [
     "execute",
     "interactive",
     "main",
+    "materialize_pic_inputs",
     "native_agent_tools",
     "native_instructions",
     "research",
     "run_case",
     "run_native_case",
+    "run_standby",
 ]
 
 
+class _StandbyExit(BaseException):
+    """Raised on SIGTERM while idle in standby so the process exits 0 cleanly."""
+
+
+def _open_store(root: str | Path) -> Store:
+    root_path = Path(root)
+    db_path = root_path / "public.sqlite3"
+    if db_path.is_file() and db_path.stat().st_size > 0:
+        return Store(root_path, initialize=False)
+    return Store(root_path, initialize=True)
+
+
 def execute(root: str | Path, identifier: str) -> None:
-    store = Store(Path(root))
-    job = store.job(identifier)
+    store = _open_store(root)
+    try:
+        job = store.job(identifier)
+    except sqlite3.OperationalError:
+        store.close()
+        store = Store(Path(root), initialize=True)
+        job = store.job(identifier)
     if not job or job["status"] != "running":
         raise ValueError("Job has not been admitted")
     directory = store.root / "jobs" / identifier / "study"
@@ -111,16 +134,6 @@ def execute(root: str | Path, identifier: str) -> None:
             else ""
         )
     )
-    (service.work / "public_pic.py").write_text(PROGRAM)
-    source_root = Path(__file__).resolve().parents[1]
-    for name in NUMERICAL_INPUTS:
-        target = service.work / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        relative = Path(name).relative_to("trial_numeric")
-        # Preserve exact original source; only the outer package name changes.
-        target.write_bytes(
-            b"" if relative.name == "__init__.py" else (source_root / relative).read_bytes()
-        )
 
     def interrupted(signum: int, frame: Any) -> None:
         del signum, frame
@@ -192,11 +205,90 @@ def execute(root: str | Path, identifier: str) -> None:
     store.event(identifier, status, {"message": summary})
 
 
-def main() -> None:
+def _prewarm_imports() -> None:
+    """Import heavy runtime modules while idle with zero tenant data loaded."""
+    for module_name in (
+        "httpx",
+        "openai",
+        "openai.types.chat",
+        "smolagents",
+        "smolagents.models",
+    ):
+        with contextlib.suppress(ImportError):
+            __import__(module_name)
+    from .. import research_service, workspace_protocol  # noqa: F401
+    from . import knowledge, lab, native, worker_agents, worker_model, workspace  # noqa: F401
+
+
+def _validate_standby_job_id(job_id: Any) -> str:
+    if (
+        not isinstance(job_id, str)
+        or not job_id
+        or "/" in job_id
+        or "\\" in job_id
+        or job_id in (".", "..")
+    ):
+        raise ValueError("Invalid standby job_id")
+    return job_id
+
+
+def run_standby(root: str | Path, *, redirect_fds: bool = True) -> None:
+    """Pre-warm imports, signal readiness, then execute at most one job and exit."""
+    with contextlib.redirect_stdout(sys.stderr):
+        _prewarm_imports()
+
+    def _on_idle_term(signum: int, frame: Any) -> None:
+        del signum, frame
+        raise _StandbyExit()
+
+    previous_handler = signal.signal(signal.SIGTERM, _on_idle_term)
+    try:
+        sys.stdout.write(json.dumps({"ready": True}) + "\n")
+        sys.stdout.flush()
+        raw_line = sys.stdin.readline()
+    except _StandbyExit:
+        return
+    finally:
+        signal.signal(signal.SIGTERM, previous_handler)
+    if not raw_line or not raw_line.strip():
+        return
+    payload = json.loads(raw_line)
+    if not isinstance(payload, dict):
+        raise ValueError("Expected JSON object on standby stdin")
+    job_id = _validate_standby_job_id(payload.get("job_id"))
+    job_dir = Path(root).resolve() / "jobs" / job_id
+    job_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(var, "1")
+    os.environ["MPLCONFIGDIR"] = str(job_dir / ".mpl")
+    log_path = job_dir / "worker.log"
+    with log_path.open("a", encoding="utf-8") as log:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if redirect_fds:
+            try:
+                if sys.stdout.fileno() == 1 and sys.stderr.fileno() == 2:
+                    os.dup2(log.fileno(), 1)
+                    os.dup2(log.fileno(), 2)
+            except (AttributeError, OSError, ValueError):
+                pass
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            execute(root, job_id)
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True)
-    parser.add_argument("--job", required=True)
-    args = parser.parse_args()
+    parser.add_argument("--job")
+    parser.add_argument("--standby", action="store_true")
+    args = parser.parse_args(argv)
+    if args.standby:
+        if args.job:
+            parser.error("--standby cannot be combined with --job")
+        run_standby(args.root)
+        return
+    if not args.job:
+        parser.error("either --job or --standby is required")
     execute(args.root, args.job)
 
 
