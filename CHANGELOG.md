@@ -4,7 +4,19 @@ This project follows semantic versioning. Dates use ISO 8601.
 
 ## Unreleased
 
-## 0.9.0 - 2026-12-06
+## 0.9.0 - 2026-12-07
+
+- **Persistent warm agent sessions and hosted responsiveness:** keep agent
+  sessions pre-warmed across backends with live SSE token streaming, standby
+  workers, static asset bundling and immutable caching, ASGI/SQLite pooling,
+  and in-process supervisor `oneshot` calls — cutting `simjecture.com` cold
+  first paint from 6.57s to 1.10s (6.0× faster) and warm transfer by 98.5%.
+
+- **Hosted LaTeX/PDF writing, Lean 4.24 + Mathlib, and standalone GitHub login:**
+  enable the confined LaTeX/PDF writing workbench (TeX Live, XeLaTeX, CJK
+  fonts, `latexdiff`, rasterized PNG preview) and Lean 4.24 + Mathlib tool
+  verification in hosted mode, group Research tools into domain shelves, and
+  allow GitHub OAuth sign-in without requiring a guest visitor cookie.
 
 - **Workspace organization, writing plugin, linked folders, and `/btw` side chat:**
   add project and conversation context menus with drag-and-drop organization,
