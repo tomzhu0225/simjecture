@@ -2139,6 +2139,7 @@
   "workspace.writing.pluginEnabled": "Enabled",
   "workspace.writing.pluginDisabled": "Disabled",
   "workspace.writing.pluginStateSaved": "Writing plugin {state}",
+  "workspace.writing.resizeSplit": "Drag to resize source and PDF panes (double-click to reset)",
   "workspace.plugins.heading": "Workspace plugins",
   "workspace.panels.widthWide": "Wide pane (click for focus mode)",
   "workspace.panels.widthFocus": "Focus pane (click to restore)",

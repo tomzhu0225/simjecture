@@ -270,8 +270,8 @@ html[data-inspector-width="focus"] .conversation-column .prompt-composer .compos
   overflow: hidden; display: flex; flex-direction: column;
 }
 .file-viewer-code {
-  margin: 0; padding: 10px 12px;
-  font: var(--text-xs, 12px)/1.65 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  margin: 0; padding: 12px 14px;
+  font: 15px/1.65 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   background: var(--surface-code, #171a26); color: var(--code-fg, #dbe1f0);
   overflow: auto; tab-size: 4;
 }
@@ -280,12 +280,12 @@ html[data-inspector-width="focus"] .conversation-column .prompt-composer .compos
 .file-viewer-body .file-viewer-diff { min-height: 100%; box-sizing: border-box; }
 .file-viewer-body .file-viewer-code code.hljs { padding: 0; background: transparent; }
 
-.file-viewer-markdown { padding: 16px 18px; max-width: 78ch; font-size: var(--text-base, 14px); line-height: 1.7; }
+.file-viewer-markdown { padding: 16px 18px; max-width: 78ch; font-size: 15.5px; line-height: 1.7; }
 .file-viewer-table-wrap { overflow: auto; max-height: 420px; }
 .file-viewer-body .file-viewer-table-wrap { max-height: none; height: 100%; }
 .file-viewer-table {
   width: 100%; border-collapse: collapse;
-  font: var(--text-xs, 12px)/1.5 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font: 13.5px/1.5 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 }
 .file-viewer-table th,
 .file-viewer-table td {
@@ -298,7 +298,7 @@ html[data-inspector-width="focus"] .conversation-column .prompt-composer .compos
 }
 
 .file-viewer-diff {
-  font: var(--text-xs, 12px)/1.55 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font: 14px/1.55 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   background: var(--surface-code, #141722); color: var(--code-fg, #cfd6e8);
 }
 .file-diff-line {

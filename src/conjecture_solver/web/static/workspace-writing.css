@@ -39,12 +39,40 @@
 }
 .writing-split-grid {
   flex: 1; min-height: 0; height: 100%; display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); overflow: hidden;
+  grid-template-columns: minmax(160px, var(--writing-split-ratio, 50%)) 8px minmax(160px, 1fr);
+  overflow: hidden;
 }
 .writing-split-col {
   display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
 }
-.writing-split-col:first-child { border-right: 1px solid var(--border, var(--line)); }
+.writing-split-resizer {
+  position: relative; width: 8px; cursor: col-resize; touch-action: none;
+  user-select: none; background: transparent; outline: none;
+  display: flex; align-items: center; justify-content: center;
+}
+.writing-split-resizer::before {
+  content: ""; width: 2px; height: 100%; background: var(--border, var(--line));
+  transition: background-color var(--dur-fast, 120ms) var(--ease-standard, ease), width var(--dur-fast, 120ms) var(--ease-standard, ease);
+}
+.writing-split-resizer::after {
+  content: ""; position: absolute; width: 4px; height: 28px; border-radius: var(--radius-pill, 999px);
+  background: var(--border-strong, #c5c8d8); opacity: 0.7;
+  transition: background-color var(--dur-fast, 120ms) var(--ease-standard, ease), opacity var(--dur-fast, 120ms) var(--ease-standard, ease);
+}
+.writing-split-resizer:hover::before,
+.writing-split-resizer:focus-visible::before,
+.writing-split-resizer.is-dragging::before {
+  width: 2px; background: var(--accent);
+}
+.writing-split-resizer:hover::after,
+.writing-split-resizer:focus-visible::after,
+.writing-split-resizer.is-dragging::after {
+  background: var(--accent); opacity: 1;
+}
+.writing-split-resizer:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus-ring, var(--accent));
+}
+body.writing-split-dragging { cursor: col-resize; user-select: none; }
 .writing-pdf-pane {
   display: flex; flex-direction: column; flex: 1 1 auto;
   height: 100%; min-width: 0; min-height: 0; overflow: hidden;
@@ -101,6 +129,7 @@ button.writing-log-item:hover {
 
 @media (max-width: 900px) {
   .writing-split-grid { grid-template-columns: 1fr; overflow-y: auto; }
+  .writing-split-resizer { display: none; }
   .writing-split-col:first-child {
     border-right: 0;
     border-bottom: 1px solid var(--border, var(--line));

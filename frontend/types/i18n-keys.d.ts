@@ -2167,6 +2167,7 @@ export interface I18nKeyParamMap {
   readonly "workspace.writing.pluginStateSaved": "state";
   readonly "workspace.writing.previewPdf": never;
   readonly "workspace.writing.reloadedFromDisk": "path";
+  readonly "workspace.writing.resizeSplit": never;
   readonly "workspace.writing.saveVersionLabel": never;
   readonly "workspace.writing.saveVersionMenu": never;
   readonly "workspace.writing.saveVersionPlaceholder": never;

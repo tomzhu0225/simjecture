@@ -1058,6 +1058,123 @@
   }
   __name(buildDirectEditor, "buildDirectEditor");
 
+  // src/writing/split-resizer.ts
+  var WRITING_SPLIT_RATIO_KEY = "simjecture-writing-split-ratio";
+  var WRITING_SPLIT_DEFAULT = 50;
+  var WRITING_SPLIT_MIN = 20;
+  var WRITING_SPLIT_MAX = 80;
+  function clampSplitRatio(value) {
+    if (!Number.isFinite(value)) return WRITING_SPLIT_DEFAULT;
+    return Math.round(Math.min(WRITING_SPLIT_MAX, Math.max(WRITING_SPLIT_MIN, value)) * 10) / 10;
+  }
+  __name(clampSplitRatio, "clampSplitRatio");
+  function loadSplitRatio() {
+    try {
+      const raw = localStorage.getItem(WRITING_SPLIT_RATIO_KEY);
+      if (raw != null && raw.trim() !== "") {
+        return clampSplitRatio(Number(raw));
+      }
+    } catch {
+    }
+    return WRITING_SPLIT_DEFAULT;
+  }
+  __name(loadSplitRatio, "loadSplitRatio");
+  function saveSplitRatio(ratio) {
+    try {
+      localStorage.setItem(WRITING_SPLIT_RATIO_KEY, String(clampSplitRatio(ratio)));
+    } catch {
+    }
+  }
+  __name(saveSplitRatio, "saveSplitRatio");
+  function attachWritingSplitResizer(grid) {
+    const resizer = el("div", void 0, "writing-split-resizer");
+    resizer.setAttribute("role", "separator");
+    resizer.setAttribute("aria-orientation", "vertical");
+    resizer.setAttribute("aria-valuemin", String(WRITING_SPLIT_MIN));
+    resizer.setAttribute("aria-valuemax", String(WRITING_SPLIT_MAX));
+    resizer.setAttribute("tabindex", "0");
+    const label = t("workspace.writing.resizeSplit");
+    resizer.setAttribute("aria-label", label);
+    resizer.title = label;
+    let current = loadSplitRatio();
+    const applyRatio = /* @__PURE__ */ __name((next, persist = false) => {
+      current = clampSplitRatio(next);
+      grid.style.setProperty("--writing-split-ratio", `${current}%`);
+      resizer.setAttribute("aria-valuenow", String(Math.round(current)));
+      if (persist) saveSplitRatio(current);
+    }, "applyRatio");
+    applyRatio(current, false);
+    let dragging = false;
+    let activePointerId = null;
+    const ratioFromClientX = /* @__PURE__ */ __name((clientX) => {
+      const rect = grid.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return null;
+      return (clientX - rect.left) / rect.width * 100;
+    }, "ratioFromClientX");
+    const endDrag = /* @__PURE__ */ __name(() => {
+      if (!dragging) return;
+      dragging = false;
+      activePointerId = null;
+      resizer.classList.remove("is-dragging");
+      document.body?.classList?.remove("writing-split-dragging");
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      saveSplitRatio(current);
+    }, "endDrag");
+    const onPointerMove = /* @__PURE__ */ __name((event) => {
+      if (!dragging) return;
+      if (activePointerId !== null && event.pointerId !== activePointerId) return;
+      const next = ratioFromClientX(event.clientX);
+      if (next !== null) applyRatio(next, false);
+    }, "onPointerMove");
+    const onPointerUp = /* @__PURE__ */ __name((event) => {
+      if (activePointerId !== null && event.pointerId !== activePointerId) return;
+      if (activePointerId !== null) {
+        try {
+          resizer.releasePointerCapture?.(activePointerId);
+        } catch {
+        }
+      }
+      endDrag();
+    }, "onPointerUp");
+    resizer.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      dragging = true;
+      activePointerId = event.pointerId ?? null;
+      resizer.classList.add("is-dragging");
+      document.body?.classList?.add("writing-split-dragging");
+      if (activePointerId !== null) {
+        try {
+          resizer.setPointerCapture?.(activePointerId);
+        } catch {
+        }
+      }
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointercancel", onPointerUp);
+    });
+    resizer.addEventListener("dblclick", () => {
+      applyRatio(WRITING_SPLIT_DEFAULT, true);
+    });
+    resizer.addEventListener("keydown", (event) => {
+      const step = event.shiftKey ? 5 : 2;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        applyRatio(current - step, true);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        applyRatio(current + step, true);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        applyRatio(WRITING_SPLIT_DEFAULT, true);
+      }
+    });
+    return resizer;
+  }
+  __name(attachWritingSplitResizer, "attachWritingSplitResizer");
+
   // src/writing/index.ts
   function formatErrorItem(err) {
     const filePart = (err.file || "").trim();
@@ -1343,7 +1460,8 @@
               leftCol.append(pre);
             }
             renderPdfPane(store, rightCol, data, helpers, canEdit);
-            grid.append(leftCol, rightCol);
+            const resizer = attachWritingSplitResizer(grid);
+            grid.append(leftCol, resizer, rightCol);
             body.append(grid);
             void ensurePdfLoaded(store, root, data.path, helpers);
             return true;

@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..writing_engine import detect_writing_toolchain
+from .. import writing_engine
 
 PLUGIN_STATE_FILENAME = ".simjecture_writing_plugin.json"
 
@@ -59,7 +59,7 @@ def set_writing_plugin_enabled(workspace: Any, enabled: Any) -> dict[str, Any]:
 
 
 def writing_status(workspace: Any, *, force_refresh: bool = False) -> dict[str, Any]:
-    tc = detect_writing_toolchain(force_refresh=force_refresh)
+    tc = writing_engine.detect_writing_toolchain(force_refresh=force_refresh)
     return tc | {
         "plugin_id": "writing",
         "enabled": get_writing_plugin_enabled(workspace),
@@ -68,7 +68,7 @@ def writing_status(workspace: Any, *, force_refresh: bool = False) -> dict[str, 
 
 def writing_plugin_card(workspace: Any) -> dict[str, Any]:
     """Build the Research tools (#view-tools) card for the Writing (LaTeX & PDF) plugin."""
-    tc = detect_writing_toolchain()
+    tc = writing_engine.detect_writing_toolchain()
     enabled = get_writing_plugin_enabled(workspace)
     installed = bool(tc.get("can_compile"))
     return {

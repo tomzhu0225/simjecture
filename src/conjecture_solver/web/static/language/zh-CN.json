@@ -2139,6 +2139,7 @@
   "workspace.writing.pluginEnabled": "已启用",
   "workspace.writing.pluginDisabled": "已停用",
   "workspace.writing.pluginStateSaved": "写作插件：{state}",
+  "workspace.writing.resizeSplit": "拖动调整源码与 PDF 分栏宽度（双击重置）",
   "workspace.plugins.heading": "工作区插件",
   "workspace.panels.widthWide": "宽屏面板（点击进入专注模式）",
   "workspace.panels.widthFocus": "专注面板（点击恢复默认宽度）",
