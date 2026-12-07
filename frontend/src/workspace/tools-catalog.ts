@@ -1,5 +1,10 @@
 import { icon } from "../shared/icons.ts";
 import {
+  compareToolCategories,
+  groupToolsByCategory,
+  syncCategoryDividers,
+} from "./tools-categories.ts";
+import {
   $,
   action,
   api,
@@ -604,6 +609,10 @@ export function filterToolCatalog(): void {
     ]),
   );
   const counts = { active: 0, installed: 0, available: 0 };
+  const categoryCounts: Record<"installed" | "available", Map<string, number>> = {
+    installed: new Map(),
+    available: new Map(),
+  };
   for (const tool of tools) {
     const card = cards.get(tool.id);
     if (!card) continue;
@@ -614,7 +623,21 @@ export function filterToolCatalog(): void {
         (currentState.toolFilter === "installed" ? Boolean(tool.installed) : !tool.installed)) &&
       matchesToolSearch(tool, terms);
     card.hidden = !matches;
-    if (matches) counts[toolSection(tool)] += 1;
+    if (matches) {
+      const section = toolSection(tool);
+      counts[section] += 1;
+      if (section === "installed" || section === "available") {
+        const cat = toolCategory(tool);
+        categoryCounts[section].set(cat, (categoryCounts[section].get(cat) || 0) + 1);
+      }
+    }
+  }
+  for (const section of ["installed", "available"] as const) {
+    const grid = $(`${section}-tool-grid`);
+    if (!grid) continue;
+    syncCategoryDividers(grid, categoryCounts[section], (badge, count) => {
+      SimjectureI18n.content(badge, count);
+    });
   }
   const total = counts.active + counts.installed + counts.available;
   const activeCount = $("active-count");
@@ -690,6 +713,20 @@ function toolCardSignature(tool: ToolRecord): string {
   });
 }
 
+function createToolCategoryDivider(section: "installed" | "available", category: string): HTMLElement {
+  const divider = el("div", undefined, "tool-category-divider");
+  divider.dataset.toolCategoryHeader = category;
+  divider.dataset.toolSection = section;
+  divider.dataset.category = category;
+  const accent = el("span", undefined, "tool-category-accent");
+  accent.setAttribute("aria-hidden", "true");
+  const title = el("h3", undefined, "tool-category-title");
+  SimjectureI18n.bindText(title, () => SimjectureI18n.label(category, category));
+  const count = el("span", "0", "count-badge tool-category-count");
+  divider.append(accent, title, count);
+  return divider;
+}
+
 export function renderToolsView(): void {
   const currentState = ws();
   if (currentState.view !== "tools") return;
@@ -756,17 +793,23 @@ export function renderToolsView(): void {
     available: $("available-tool-grid"),
   };
   const existingCards = new Map<string, HTMLElement>();
-  for (const grid of Object.values(grids)) {
+  const existingDividers = new Map<string, HTMLElement>();
+  for (const [section, grid] of Object.entries(grids) as Array<
+    ["active" | "installed" | "available", HTMLElement | null]
+  >) {
     if (!grid) continue;
     for (const child of Array.from(grid.children) as HTMLElement[]) {
       if (child.dataset.tool) existingCards.set(child.dataset.tool, child);
+      else if (child.dataset.toolCategoryHeader) {
+        existingDividers.set(`${section}::${child.dataset.toolCategoryHeader}`, child);
+      }
     }
   }
 
   const categorySelect = $<HTMLSelectElement>("tool-category");
   if (categorySelect) {
     const category = categorySelect.value;
-    const categories = [...new Set(tools.map(toolCategory))].sort();
+    const categories = [...new Set(tools.map(toolCategory))].sort(compareToolCategories);
     categorySelect.replaceChildren(
       SimjectureI18n.bindText(new Option("", "all"), () =>
         SimjectureI18n.t("ui.all-categories"),
@@ -781,7 +824,10 @@ export function renderToolsView(): void {
     if (categories.includes(category)) categorySelect.value = category;
   }
 
-  const desiredByGrid: Record<"active" | "installed" | "available", HTMLElement[]> = {
+  const entriesByGrid: Record<
+    "active" | "installed" | "available",
+    Array<{ tool: ToolRecord; card: HTMLElement }>
+  > = {
     active: [],
     installed: [],
     available: [],
@@ -798,8 +844,26 @@ export function renderToolsView(): void {
       card = researchToolCard(tool);
       card.dataset.cardRevision = cardSig;
     }
-    desiredByGrid[toolSection(tool)].push(card);
+    entriesByGrid[toolSection(tool)].push({ tool, card });
   });
+
+  const desiredByGrid: Record<"active" | "installed" | "available", HTMLElement[]> = {
+    active: entriesByGrid.active.map((entry) => entry.card),
+    installed: [],
+    available: [],
+  };
+  for (const section of ["installed", "available"] as const) {
+    const groups = groupToolsByCategory(entriesByGrid[section], (entry) => toolCategory(entry.tool));
+    for (const group of groups) {
+      const dividerKey = `${section}::${group.category}`;
+      const divider =
+        existingDividers.get(dividerKey) || createToolCategoryDivider(section, group.category);
+      desiredByGrid[section].push(divider);
+      for (const entry of group.items) {
+        desiredByGrid[section].push(entry.card);
+      }
+    }
+  }
 
   for (const key of ["active", "installed", "available"] as const) {
     const grid = grids[key];

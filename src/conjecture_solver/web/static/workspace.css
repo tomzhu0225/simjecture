@@ -1057,10 +1057,32 @@ wa-split-panel.project-layout::part(divider):hover {
 .tool-search-empty p { color: var(--text-muted, var(--muted)); font-size: var(--text-sm, 13px); }
 .tool-search-empty button { font-size: var(--text-xs, 12px); }
 .research-tools-view .inventory-heading { margin: 27px 0 13px; align-items: center; }
-.research-tools-view .inventory-heading h2 { font-size: 15px; letter-spacing: -0.1px; }
+#available-tool-section .inventory-heading { margin-top: 34px; }
+.research-tools-view .inventory-heading h2 { font-size: 16px; letter-spacing: -0.1px; }
 .research-tools-view .inventory-heading p { font-size: var(--text-2xs, 11px); }
-.research-tools-view .count-badge { font-size: var(--text-2xs, 11px); padding: 2px 7px; background: var(--surface-soft, var(--soft)); color: var(--text-muted, var(--muted)); }
+.research-tools-view .count-badge { font-size: var(--text-2xs, 11px); padding: 2px 7px; background: var(--surface-soft, var(--soft)); color: var(--text-muted, var(--muted)); font-variant-numeric: tabular-nums; }
 .research-tool-grid { align-items: stretch; gap: 16px; }
+.tool-category-divider {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 10px;
+  margin: 16px 0 -4px; padding-top: 22px;
+  border-top: 1px solid color-mix(in srgb, var(--border-strong, var(--border)) 72%, transparent);
+}
+.tool-category-divider[hidden] { display: none; }
+.tool-category-divider.is-first-visible { margin-top: 2px; padding-top: 2px; border-top: 0; }
+.tool-category-accent {
+  width: 4px; height: 18px; flex: 0 0 auto; border-radius: var(--radius-pill, 999px);
+  background: var(--accent);
+}
+.tool-category-title {
+  margin: 0; font-family: inherit; font-size: var(--text-base, 14px); font-weight: 600;
+  color: var(--text, var(--ink)); letter-spacing: -0.01em; line-height: 1.3;
+}
+.tool-category-divider[data-category="Fluids & MHD"] .tool-category-accent { background: var(--status-info-fg, #2558b8); }
+.tool-category-divider[data-category="Materials & radiation"] .tool-category-accent { background: var(--status-warn-fg, #8a560f); }
+.tool-category-divider[data-category="CAD & simulation"] .tool-category-accent { background: var(--graph-instrument, #0f766e); }
+.tool-category-divider[data-category="Analysis & data"] .tool-category-accent { background: var(--status-success-fg, #1c6b46); }
+.tool-category-divider[data-category="Workflow assistance"] .tool-category-accent { background: var(--status-active-fg, #5442b2); }
+.tool-category-divider[data-category="Connected tools"] .tool-category-accent { background: var(--status-neutral-fg, #4a5266); }
 .research-tool-card {
   position: relative; border: 1px solid var(--border, var(--line)); border-radius: var(--radius-lg, 14px);
   padding: 20px; background: var(--surface, var(--white)); display: flex; flex-direction: column;
@@ -1087,7 +1109,13 @@ wa-split-panel.project-layout::part(divider):hover {
 }
 .research-tool-card[data-category="Fluids & MHD"] .research-tool-icon { background: var(--status-info-bg, #eaf1fd); color: var(--status-info-fg, #2558b8); }
 .research-tool-card[data-category="Materials & radiation"] .research-tool-icon { background: var(--status-warn-bg, #fef3dc); color: var(--status-warn-fg, #8a560f); }
+.research-tool-card[data-category="CAD & simulation"] .research-tool-icon {
+  background: color-mix(in srgb, var(--graph-instrument, #0f766e) 14%, var(--surface, #ffffff));
+  color: var(--graph-instrument, #0f766e);
+}
 .research-tool-card[data-category="Analysis & data"] .research-tool-icon { background: var(--status-success-bg, #e1f4ea); color: var(--status-success-fg, #1c6b46); }
+.research-tool-card[data-category="Workflow assistance"] .research-tool-icon { background: var(--status-active-bg, #ece8fb); color: var(--status-active-fg, #5442b2); }
+.research-tool-card[data-category="Connected tools"] .research-tool-icon { background: var(--status-neutral-bg, #f0f1f7); color: var(--status-neutral-fg, #4a5266); }
 .research-tool-top { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 13px; }
 .research-tool-icon {
   width: 34px; height: 34px; flex: 0 0 auto; border-radius: var(--radius-md, 10px);

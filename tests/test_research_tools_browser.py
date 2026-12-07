@@ -182,6 +182,18 @@ def test_catalog_search_filters_keyboard_and_setup_permissions(
             page.goto(f"{base}/workspace#tools")
             visible = page.locator(".research-tool-card:visible")
             expect(visible).to_have_count(len(catalog) + 1)
+            available_dividers = page.locator("#available-tool-grid .tool-category-divider:visible")
+            divider_categories = available_dividers.evaluate_all(
+                "nodes => nodes.map(n => ["
+                "n.dataset.toolCategoryHeader, "
+                "n.classList.contains('is-first-visible')])"
+            )
+            assert divider_categories[:4] == [
+                ["Plasma & fusion", True],
+                ["Fluids & MHD", False],
+                ["Materials & radiation", False],
+                ["CAD & simulation", False],
+            ]
             search = page.get_by_role("searchbox", name="Search research tools")
             category = page.get_by_role("combobox", name="Filter tools by category")
             search.fill(" WARPX ")
@@ -194,6 +206,14 @@ def test_catalog_search_filters_keyboard_and_setup_permissions(
             search.fill("")
             category.select_option("CAD & simulation")
             expect(visible).to_have_count(3)
+            expect(available_dividers).to_have_count(1)
+            expect(available_dividers.first).to_have_attribute(
+                "data-tool-category-header", "CAD & simulation"
+            )
+            assert available_dividers.first.evaluate(
+                "n => n.classList.contains('is-first-visible')"
+            )
+            expect(available_dividers.first.locator(".tool-category-count")).to_have_text("3")
             assert set(visible.evaluate_all("nodes => nodes.map(n => n.dataset.tool)")) == {
                 "freecad", "gmsh", "elmer"
             }
@@ -205,6 +225,8 @@ def test_catalog_search_filters_keyboard_and_setup_permissions(
             search.fill("fac")
             expect(visible).to_have_count(1)
             expect(visible).to_have_attribute("data-tool", "fac")
+            expect(available_dividers).to_have_count(1)
+            expect(available_dividers.first.locator(".tool-category-count")).to_have_text("1")
             visible.click()
             expect(page.locator("#tool-details-dialog")).to_contain_text(
                 "Relativistic atomic structure and rates"
