@@ -151,6 +151,7 @@
     "tests/test_public_worker_streaming.py": 2.5,
     "tests/test_public_workspace.py": 5.58,
     "tests/test_public_workspace_perf.py": 0.45,
+    "tests/test_public_writing_and_lean.py": 1.6,
     "tests/test_qe_deployment_prerequisites.py": 1.03,
     "tests/test_qe_research_plan.py": 0.12,
     "tests/test_qin1_demo_record.py": 0.16,

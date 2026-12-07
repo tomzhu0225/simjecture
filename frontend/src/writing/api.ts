@@ -43,13 +43,14 @@ interface ApiErrorLike {
 
 export function disableWritingForHost(store: WritingStore): void {
   store.disabledByHost = true;
+  store.hostEnabled = false;
   getWorkspacePluginsRuntime()?.setEnabled("writing", false, { silent: true });
 }
 
 export function isWritingUnavailable(store: WritingStore): boolean {
   return Boolean(
     !store.ctx ||
-      store.ctx.hosted ||
+      (store.ctx.hosted && !store.hostEnabled) ||
       store.disabledByHost ||
       getWorkspacePluginsRuntime()?.isEnabled?.("writing") === false,
   );
@@ -58,7 +59,7 @@ export function isWritingUnavailable(store: WritingStore): boolean {
 export async function fetchStatus(store: WritingStore): Promise<WritingStatusResponse | null> {
   const ctx = store.ctx;
   if (!ctx) return null;
-  if (ctx.hosted || store.disabledByHost) {
+  if ((ctx.hosted && !store.hostEnabled) || store.disabledByHost) {
     disableWritingForHost(store);
     return null;
   }

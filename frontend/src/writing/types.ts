@@ -169,6 +169,7 @@ export interface LatexdiffEntry {
 
 export interface WorkspaceWritingApi {
   init: (options: WritingContext) => void;
+  enableForHost: () => void;
   onProjectRender: (project?: WritingProject | null) => void;
   snapshotHasFile: (root: string, snapName: string, relPath: string) => boolean;
   isSnapshotFile: (path: string | null | undefined) => boolean;

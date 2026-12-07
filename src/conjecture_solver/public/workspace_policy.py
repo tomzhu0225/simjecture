@@ -185,6 +185,9 @@ class WorkspacePolicyMixin(_PolicyBase):
             ),
         }
 
+    def writing_enabled(self) -> bool:
+        return bool(self.settings().get("writing_enabled"))
+
     def hosting(self, owner: str, *, account: Any = _UNSET) -> dict[str, Any]:
         cfg = self.settings()
         resolved = self.store.account(owner) if account is _UNSET else account
@@ -214,6 +217,7 @@ class WorkspacePolicyMixin(_PolicyBase):
                 "organize_projects": member,
                 "knowledge": member,
                 "project_files": False,
+                "writing": bool(cfg.get("writing_enabled")),
             },
         }
 

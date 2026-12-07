@@ -108,6 +108,10 @@ export async function boot(): Promise<void> {
   if (hostedMode && data.hosting) {
     currentState.hosting = data.hosting;
     h.renderHosting();
+    if (data.hosting.permissions?.writing) {
+      (window as unknown as { WorkspaceWriting?: { enableForHost?: () => void } })
+        .WorkspaceWriting?.enableForHost?.();
+    }
     for (const node of document.querySelectorAll<HTMLElement>('[data-view="machines"]')) {
       node.hidden = true;
     }
