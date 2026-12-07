@@ -89,6 +89,7 @@ def test_tool_panel_isolates_expansion_preserves_logs_and_scopes_missing_runtime
             neighbor = page.locator('[data-tool="flash"]')
             expect(card).to_contain_text("Detected")
             expect(page.locator("#installed-tool-grid").locator(card)).to_be_visible()
+            expect(page.locator("#installed-tool-grid .tool-category-divider")).to_have_count(0)
             assert missing not in card.inner_text() and card.locator("details").count() == 0
             height = neighbor.bounding_box()["height"]
             grid = page.locator("#installed-tool-grid").bounding_box()["height"]

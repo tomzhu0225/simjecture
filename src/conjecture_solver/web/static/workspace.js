@@ -2402,10 +2402,7 @@ ${steps}${diagnostics}`;
       ])
     );
     const counts = { active: 0, installed: 0, available: 0 };
-    const categoryCounts = {
-      installed: /* @__PURE__ */ new Map(),
-      available: /* @__PURE__ */ new Map()
-    };
+    const availableCategoryCounts = /* @__PURE__ */ new Map();
     for (const tool of tools) {
       const card = cards.get(tool.id);
       if (!card) continue;
@@ -2414,16 +2411,15 @@ ${steps}${diagnostics}`;
       if (matches) {
         const section = toolSection(tool);
         counts[section] += 1;
-        if (section === "installed" || section === "available") {
+        if (section === "available") {
           const cat = toolCategory(tool);
-          categoryCounts[section].set(cat, (categoryCounts[section].get(cat) || 0) + 1);
+          availableCategoryCounts.set(cat, (availableCategoryCounts.get(cat) || 0) + 1);
         }
       }
     }
-    for (const section of ["installed", "available"]) {
-      const grid = $2(`${section}-tool-grid`);
-      if (!grid) continue;
-      syncCategoryDividers(grid, categoryCounts[section], (badge, count) => {
+    const availableGrid = $2("available-tool-grid");
+    if (availableGrid) {
+      syncCategoryDividers(availableGrid, availableCategoryCounts, (badge, count) => {
         SimjectureI18n.content(badge, count);
       });
     }
@@ -2502,10 +2498,9 @@ ${steps}${diagnostics}`;
     });
   }
   __name(toolCardSignature, "toolCardSignature");
-  function createToolCategoryDivider(section, category) {
+  function createToolCategoryDivider(category) {
     const divider = el2("div", void 0, "tool-category-divider");
     divider.dataset.toolCategoryHeader = category;
-    divider.dataset.toolSection = section;
     divider.dataset.category = category;
     const accent = el2("span", void 0, "tool-category-accent");
     accent.setAttribute("aria-hidden", "true");
@@ -2581,12 +2576,12 @@ ${steps}${diagnostics}`;
     };
     const existingCards = /* @__PURE__ */ new Map();
     const existingDividers = /* @__PURE__ */ new Map();
-    for (const [section, grid] of Object.entries(grids)) {
+    for (const grid of Object.values(grids)) {
       if (!grid) continue;
       for (const child of Array.from(grid.children)) {
         if (child.dataset.tool) existingCards.set(child.dataset.tool, child);
-        else if (child.dataset.toolCategoryHeader) {
-          existingDividers.set(`${section}::${child.dataset.toolCategoryHeader}`, child);
+        else if (grid === grids.available && child.dataset.toolCategoryHeader) {
+          existingDividers.set(child.dataset.toolCategoryHeader, child);
         }
       }
     }
@@ -2629,18 +2624,18 @@ ${steps}${diagnostics}`;
     });
     const desiredByGrid = {
       active: entriesByGrid.active.map((entry) => entry.card),
-      installed: [],
+      installed: entriesByGrid.installed.map((entry) => entry.card),
       available: []
     };
-    for (const section of ["installed", "available"]) {
-      const groups = groupToolsByCategory(entriesByGrid[section], (entry) => toolCategory(entry.tool));
-      for (const group of groups) {
-        const dividerKey = `${section}::${group.category}`;
-        const divider = existingDividers.get(dividerKey) || createToolCategoryDivider(section, group.category);
-        desiredByGrid[section].push(divider);
-        for (const entry of group.items) {
-          desiredByGrid[section].push(entry.card);
-        }
+    const availableGroups = groupToolsByCategory(
+      entriesByGrid.available,
+      (entry) => toolCategory(entry.tool)
+    );
+    for (const group of availableGroups) {
+      const divider = existingDividers.get(group.category) || createToolCategoryDivider(group.category);
+      desiredByGrid.available.push(divider);
+      for (const entry of group.items) {
+        desiredByGrid.available.push(entry.card);
       }
     }
     for (const key of ["active", "installed", "available"]) {
