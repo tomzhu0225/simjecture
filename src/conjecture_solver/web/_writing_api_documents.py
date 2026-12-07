@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import writing_engine
 from ..writing_engine import (
     DEFAULT_RENDER_DPI,
     FIGURE_SUFFIXES,
@@ -14,7 +15,6 @@ from ..writing_engine import (
     compile_tex,
     create_from_template,
     create_snapshot,
-    detect_writing_toolchain,
     diff_against_snapshot,
     get_render_artifact_path,
     get_rendered_pdf_page,
@@ -109,7 +109,7 @@ def writing_workspace(workspace: Any, space: str, query: dict[str, list[str]]) -
         "also_editing": list(target.also_editing),
         "name": target.name,
         "enabled": get_writing_plugin_enabled(workspace),
-        "toolchain": detect_writing_toolchain(),
+        "toolchain": writing_engine.detect_writing_toolchain(),
         "files": files,
         "active_tex_candidates": tex_candidates,
         "artifacts": _discover_artifacts(target, space),
@@ -450,7 +450,7 @@ def writing_snapshots(workspace: Any, query: dict[str, list[str]]) -> dict[str, 
         collection_id=_one_opt(query, "collection_id"),
         scope=_one_opt(query, "scope"),
     )
-    tc = detect_writing_toolchain()
+    tc = writing_engine.detect_writing_toolchain()
     return {
         "project_id": target.target_id,
         "scope": target.scope,
