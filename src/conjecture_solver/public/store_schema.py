@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 TERMINAL = {"completed", "failed", "cancelled", "budget_exhausted", "interrupted", "unresolved"}
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS accounts (
@@ -40,6 +40,9 @@ _SCHEMA_STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS oauth_states (
         digest TEXT PRIMARY KEY, visitor TEXT NOT NULL REFERENCES visitors(id),
         verifier TEXT NOT NULL, expires REAL NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS oauth_login_states (
+        digest TEXT PRIMARY KEY, verifier TEXT NOT NULL,
+        ip_hash TEXT NOT NULL, expires REAL NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs(id),
         created REAL NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)""",
@@ -137,6 +140,9 @@ _INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_requests_created ON requests(created)",
     "CREATE INDEX IF NOT EXISTS idx_oauth_states_visitor_expires ON oauth_states(visitor, expires)",
     "CREATE INDEX IF NOT EXISTS idx_oauth_states_expires ON oauth_states(expires)",
+    "CREATE INDEX IF NOT EXISTS idx_oauth_login_states_ip_expires "
+    "ON oauth_login_states(ip_hash, expires)",
+    "CREATE INDEX IF NOT EXISTS idx_oauth_login_states_expires ON oauth_login_states(expires)",
     "CREATE INDEX IF NOT EXISTS idx_visitor_leases_visitor_expires "
     "ON visitor_leases(visitor, expires)",
     "CREATE INDEX IF NOT EXISTS idx_hosted_collections_tenant_ws "

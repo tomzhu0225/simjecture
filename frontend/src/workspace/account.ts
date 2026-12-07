@@ -1,6 +1,23 @@
 import { icon } from "../shared/icons.ts";
 import { $, action, api, el, h as hooks, isHosted, workspaceHooks, ws } from "./state.ts";
 
+let fallbackLoginAvailable = true;
+
+function buildGitHubLoginLink(loginAvailable: boolean, className = "secondary"): HTMLAnchorElement {
+  const login = el(
+    "a",
+    SimjectureI18n.live(() =>
+      loginAvailable
+        ? SimjectureI18n.t("ui.sign-in-with-github")
+        : SimjectureI18n.t("ui.github-sign-in-being-configured"),
+    ),
+    className,
+  );
+  if (loginAvailable) login.href = "/api/auth/github/start";
+  else login.setAttribute("aria-disabled", "true");
+  return login;
+}
+
 export function closeAccount(): void {
   const accountBox = $("hosting-account");
   const accountButton = $("account-button");
@@ -31,7 +48,11 @@ export function renderAccount(): void {
   const box = $("hosting-account");
   const button = $<HTMLButtonElement>("account-button");
   if (!box || !button) return;
-  const signature = JSON.stringify([h || currentState.settings, currentState.readonly]);
+  const signature = JSON.stringify([
+    h || currentState.settings,
+    currentState.readonly,
+    isHostedMode ? fallbackLoginAvailable : null,
+  ]);
   if (box.dataset.signature === signature) return;
   box.dataset.signature = signature;
 
@@ -144,19 +165,13 @@ export function renderAccount(): void {
         });
       box.append(out);
     } else {
-      const login = el(
-        "a",
-        SimjectureI18n.live(() =>
-          h.login_available
-            ? SimjectureI18n.t("ui.sign-in-with-github")
-            : SimjectureI18n.t("ui.github-sign-in-being-configured"),
-        ),
-        "secondary",
-      );
-      if (h.login_available) login.href = "/api/auth/github/start";
-      else login.setAttribute("aria-disabled", "true");
-      box.append(login);
+      box.append(buildGitHubLoginLink(Boolean(h.login_available)));
     }
+  } else if (isHostedMode) {
+    box.append(
+      el("small", SimjectureI18n.message("ui.temporary-workspace-sign-in-to-keep-your-files-and-results")),
+    );
+    box.append(buildGitHubLoginLink(fallbackLoginAvailable));
   }
 
   const menu = el("div", undefined, "account-menu-links");
@@ -196,6 +211,42 @@ export function renderHosting(): void {
   if (isHosted() && ws().hosting) renderAccount();
 }
 
+export function renderHostedLoginFallback(message: string, loginAvailable = true): void {
+  if (!isHosted()) return;
+  fallbackLoginAvailable = loginAvailable;
+  renderAccount();
+  const accountBox = $("hosting-account");
+  const accountButton = $("account-button");
+  if (accountBox && accountButton) {
+    accountBox.hidden = false;
+    accountButton.setAttribute("aria-expanded", "true");
+  }
+  const helpEl = $("first-request-help");
+  if (helpEl) {
+    helpEl.hidden = false;
+    const textNode = document.createTextNode(message);
+    if (loginAvailable) {
+      helpEl.replaceChildren(
+        textNode,
+        document.createTextNode(" "),
+        buildGitHubLoginLink(true, "text-button"),
+      );
+    } else {
+      helpEl.replaceChildren(textNode);
+    }
+  }
+  const statusBtn = $("execution-status");
+  if (statusBtn) {
+    SimjectureI18n.content(statusBtn, SimjectureI18n.message("ui.sign-in"));
+  }
+  const homePickerSummary = document.querySelector<HTMLElement>(
+    "#home-agent-picker .agent-picker-summary",
+  );
+  if (homePickerSummary) {
+    SimjectureI18n.content(homePickerSummary, SimjectureI18n.message("ui.sign-in"));
+  }
+}
+
 export function updateThemeToggle(): void {
   const toggle = $("theme-toggle");
   if (!toggle) return;
@@ -223,6 +274,7 @@ export function initAccountUi(): void {
   const accountButton = $("account-button");
   if (accountBox && accountButton) {
     accountButton.onclick = () => {
+      if (accountBox.childElementCount === 0 && isHosted()) renderAccount();
       accountBox.hidden = !accountBox.hidden;
       accountButton.setAttribute("aria-expanded", String(!accountBox.hidden));
       if (!accountBox.hidden) {

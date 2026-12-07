@@ -124,3 +124,40 @@ def test_member_workspaces_projects_and_knowledge_in_browser(tmp_path, width, ch
             assert not errors
         finally:
             context.close()
+
+
+def test_hosted_visitor_limit_still_exposes_github_signin_link(tmp_path, chromium_browser):
+    from playwright.sync_api import expect
+
+    app = create_app(tmp_path, dispatch=False, secure_cookies=False)
+    app.state.login.credentials = {
+        "client_id": "public-client",
+        "client_secret": "ephemeral-client-secret",
+    }
+    # Pre-exhaust the single daily guest visitor slot for loopback.
+    app.state.store.create_visitor("127.0.0.1", max_per_day=1)
+    page_errors = []
+    with serve_asgi(
+        app,
+        before_start=lambda origin: (tmp_path / "settings.json").write_text(
+            json.dumps({"public_origin": origin, "daily_visitors": 1})
+        ),
+    ) as origin:
+        context = chromium_browser.new_context(viewport={"width": 1280, "height": 800})
+        try:
+            page = context.new_page()
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.goto(origin + "/", wait_until="domcontentloaded")
+            # Account popover opens automatically with a clickable Sign in with GitHub link.
+            account_login = page.locator('#hosting-account a[href="/api/auth/github/start"]')
+            expect(account_login).to_be_visible(timeout=10000)
+            # Composer helper also explains the limit and offers direct GitHub sign-in.
+            help_login = page.locator('#first-request-help a[href="/api/auth/github/start"]')
+            expect(help_login).to_be_visible()
+            expect(page.locator("#first-request-help")).to_contain_text(
+                "Daily visitor limit reached"
+            )
+            expect(page.locator("#execution-status")).not_to_contain_text("Checking execution")
+            assert not page_errors
+        finally:
+            context.close()
