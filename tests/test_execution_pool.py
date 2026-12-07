@@ -37,7 +37,14 @@ def registry(tmp_path, _prepared_pool_template):
 
 
 def test_parallel_placement_retry_identity_and_central_artifacts(tmp_path, registry):
-    service = study(tmp_path, registry)
+    # Give parallel sandboxed workers a wide overlap window under busy 2-vCPU CI runners.
+    script = (
+        "import json, time\n"
+        "from pathlib import Path\n"
+        "time.sleep(1.8)\n"
+        "Path('result.json').write_text(json.dumps({'value': 4}))\n"
+    )
+    service = study(tmp_path, registry, script)
     first = service.run("calc.py", outputs=["result.json"], key="first", stage="exploration")
     second = service.run("calc.py", outputs=["result.json"], key="second", stage="exploration")
     assert first["machine"] != second["machine"]

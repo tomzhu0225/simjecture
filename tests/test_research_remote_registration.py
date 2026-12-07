@@ -140,7 +140,18 @@ def remote_study(tmp_path, _prepared_native_template):
             service.cancel_active()
 
 
-def test_remote_append_runs_and_remains_source_bound(remote_study, tmp_path):
+def test_remote_registration_rejects_original_replacement(remote_study, tmp_path):
+    service, capabilities = remote_study
+    instrument(capabilities, tmp_path, "new-runtime")
+    executable = tmp_path / "original/python-tool"
+    executable.chmod(0o755)
+    executable.write_text(executable.read_text() + "# Changed original instrument\n")
+    with pytest.raises(ValueError, match="immutable"):
+        service.register_capability("new-runtime", machine="native")
+    assert service._all("capability_additions") == []
+
+
+def test_remote_append_registers_idempotently_and_reads_source(remote_study, tmp_path):
     service, capabilities = remote_study
     manifest = (service.root / "research.json").read_bytes()
     old_hashes = service.capability_hashes()
@@ -169,6 +180,23 @@ def test_remote_append_runs_and_remains_source_bound(remote_study, tmp_path):
     assert "runpy.run_path" in json.dumps(
         service.read_instrument(alias, root="runtime", path="python-tool")
     )
+
+
+def test_remote_append_runs_and_binds_method_validation(remote_study, tmp_path):
+    service, capabilities = remote_study
+    instrument(capabilities, tmp_path, "new-runtime")
+    added = service.register_capability(
+        "new-runtime",
+        machine="native",
+        development=dict(
+            parent_capability="original--at-native",
+            change_type="numerical",
+            rationale="Register a separately versioned experimental implementation.",
+            preserved_assumptions="Preserve the readiness calculation and original instrument.",
+            validation_plan="Execute through the exact worker and inspect the new source.",
+        ),
+    )
+    alias = "new-runtime--at-native"
     receipt = service.run("calc.py", capability=alias, outputs=["result.json"], stage="exploration")
     result = finish(service, [receipt["id"]])[0]
     assert result["status"] == "succeeded", result
@@ -187,17 +215,6 @@ def test_remote_append_runs_and_remains_source_bound(remote_study, tmp_path):
         validation_experiments=[result["id"]],
     )
     assert method["binding"]["runtime_sha256"] == added["runtime_sha256"]
-
-
-def test_remote_registration_rejects_original_replacement(remote_study, tmp_path):
-    service, capabilities = remote_study
-    instrument(capabilities, tmp_path, "new-runtime")
-    executable = tmp_path / "original/python-tool"
-    executable.chmod(0o755)
-    executable.write_text(executable.read_text() + "# Changed original instrument\n")
-    with pytest.raises(ValueError, match="immutable"):
-        service.register_capability("new-runtime", machine="native")
-    assert service._all("capability_additions") == []
 
 
 def test_remote_registration_rejects_worker_identity_change(remote_study, tmp_path, monkeypatch):

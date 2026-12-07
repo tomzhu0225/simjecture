@@ -929,9 +929,9 @@ def test_study_tab_pinned_composer_draft_preservation_lead_and_swarm(
     control_calls: list[dict] = []
     study_fetches: list[str] = []
 
-    def track_study(route):
-        study_fetches.append(route.request.url)
-        route.continue_()
+    def track_study_response(response):
+        if "/api/workspace/study?" in response.url:
+            study_fetches.append(response.url)
 
     def capture_swarm_control(route):
         body = route.request.post_data_json
@@ -939,7 +939,7 @@ def test_study_tab_pinned_composer_draft_preservation_lead_and_swarm(
         route.fulfill(json={"ok": True, "message": "Board message posted"})
 
     with _served_page(app, make_context, poll_ms=100) as (base, page, expect):
-        page.route("**/api/workspace/study?*", track_study)
+        page.on("response", track_study_response)
         page.route("**/api/workspace/study-swarm-control", capture_swarm_control)
         page.goto(base + _study_route(project_id, campaign), wait_until="domcontentloaded")
         center = page.locator(f"#study-{campaign} .study-live-center")
