@@ -240,6 +240,10 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
     setProjectLoadingState(true, summary?.name || "");
     h.view("project");
     h.renderProjects();
+    if (summary?.collection) {
+      const picker = $<HTMLSelectElement>("conversation-collection");
+      if (picker) picker.value = summary.collection;
+    }
   } else if (currentState.view !== "project") {
     h.view("project");
   }
