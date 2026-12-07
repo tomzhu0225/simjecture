@@ -1,185 +1,136 @@
-# Simjecture
+<div align="center">
 
-[![PyPI](https://img.shields.io/pypi/v/simjecture)](https://pypi.org/project/simjecture/)
-[![CI](https://github.com/tomzhu0225/simjecture/actions/workflows/ci.yml/badge.svg)](https://github.com/tomzhu0225/simjecture/actions/workflows/ci.yml)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.21945748.svg)](https://doi.org/10.5281/zenodo.21945748)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/src/conjecture_solver/web/static/brand/simjecture-lockup-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/src/conjecture_solver/web/static/brand/simjecture-lockup-light.svg">
+  <img alt="Simjecture" src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/src/conjecture_solver/web/static/brand/simjecture-lockup-light.svg" height="42">
+</picture>
 
-[Try online](https://simjecture.com) · [Documentation](https://drawingsword.com/simjecture/) ·
-[Research loop](https://drawingsword.com/simjecture/concepts/research-loop.html) · [Recorded studies](https://drawingsword.com/simjecture/demos/index.html) ·
-[Contributing](https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md)
+<p><strong>Hypothesize. Simulate. Falsify.</strong></p>
 
-[中文安装、使用与开发指南](https://drawingsword.com/simjecture/zh-cn/research-group-guide.html)
+<p>
+  <a href="https://pypi.org/project/simjecture/"><img src="https://img.shields.io/pypi/v/simjecture" alt="PyPI"></a>
+  <a href="https://github.com/tomzhu0225/simjecture/actions/workflows/ci.yml"><img src="https://github.com/tomzhu0225/simjecture/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://doi.org/10.5281/zenodo.21945748"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.21945748.svg" alt="DOI"></a>
+</p>
 
-**Hypothesize. Simulate. Falsify.**
+<p>
+  English · <a href="https://github.com/tomzhu0225/simjecture/blob/main/README.zh-CN.md">简体中文</a> &nbsp;|&nbsp;
+  <a href="https://simjecture.com">Try online</a> ·
+  <a href="https://drawingsword.com/simjecture/">Docs</a> ·
+  <a href="https://drawingsword.com/simjecture/demos/index.html">Recorded studies</a> ·
+  <a href="https://github.com/tomzhu0225/simjecture/blob/main/CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md">Contributing</a>
+</p>
 
-Simjecture runs autonomous numerical investigations from a human-defined scientific
-question. An agent designs experiments, searches for counterexamples and tests
-revised hypotheses. The evidence system preserves what ran and a separate reviewer
-examines whether the results justify the conclusion.
+</div>
 
-You set the question, physical scope and budget. The agent chooses how to work.
-You can inspect intermediate results, steer the investigation and continue it in a
-new phase. The result is a research record you can follow from hypothesis to code,
-measurements, counterexamples and review.
+Simjecture is an open-source research workspace for running numerical simulations, testing hypotheses against counterexamples, checking proofs in Lean 4, and drafting papers from verified outputs.
 
-## The research loop
+You set the question, physical scope, and budget. Work interactively with an agent in chat, or hand off a longer investigation to an autonomous study with multi-agent swarms, numerical controls, and independent review.
 
-[![Human direction and director oversight connect scientific hypothesis testing with independently reviewed instrument development](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/architecture/research-loop.png)](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/architecture/research-loop.pdf)
+<p align="center">
+  <a href="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/architecture/research-loop.pdf">
+    <img alt="Counterexample-driven research loop with independent review" src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/architecture/research-loop.png" width="92%">
+  </a>
+</p>
 
-A counterexample must survive the relevant numerical controls. Under the **repair**
-completion policy, the agent then proposes the smallest justified change to the
-hypothesis, commits its predictions before testing them, and collects fresh
-validation evidence. Missing evidence sends the work back through the loop.
+## Autonomous studies & parallel swarm workers
 
-The **answer** policy can also finish with a reviewed falsification of the original
-claim. New browser studies default to answer; the CLI defaults to repair.
+During an **Autonomous study**, agents design experiments, check numerical controls, and look for counterexamples. Depending on the completion mode, a run either finishes once a counterexample holds up (`answer`, browser default) or proposes a minimal revision and validates it with fresh runs (`repair`, CLI default). Frozen code, inputs, commands, and output hashes are checked by a separate reviewer before a conclusion is accepted.
 
-An optional research director monitors active runs, stops unaffordable experiments,
-and requests replans when strategy stalls. The monitor records every adjustment and
-its rationale alongside the study trace; see
-[director control and recovery](https://drawingsword.com/simjecture/how-to/minimal-oversight.html#instrument-registration-recovery).
+**Swarm workers** run by default in v0.9.0. A lead agent can fan out isolated parallel workers for analysis, coding, and verification; workers only see read-only inputs inside their sandbox, and every output goes through SHA-256 verification before entering the main study store.
 
-Read [how the loop works](https://drawingsword.com/simjecture/concepts/research-loop.html) or
-[how evidence is checked](https://drawingsword.com/simjecture/concepts/evidence-and-claims.html).
+<p align="center">
+  <img alt="Simjecture parallel swarm workers with isolated sandboxes and SHA-256 gate" src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/readme/v090-swarm-en.png" width="100%">
+</p>
 
-## Follow a real investigation
+More detail: [research loop](https://drawingsword.com/simjecture/concepts/research-loop.html) · [evidence and review](https://drawingsword.com/simjecture/concepts/evidence-and-claims.html) · [director oversight](https://drawingsword.com/simjecture/how-to/minimal-oversight.html#instrument-registration-recovery).
 
-The [**orbital-accuracy walkthrough**](https://drawingsword.com/simjecture/demos/kepler-energy.html)
-investigates a concrete question: **does small energy error imply an accurate
-trajectory?** It connects the research brief, numerical experiments, hypothesis
-revisions, and independent review—finding five counterexamples in the original matrix
-and supporting a four-case repair with fresh simulations. The retained record can be
-verified locally in Python.
+## Persistent sessions, linked folders & `/btw`
 
-[**Magnetic-island coalescence with FLASH**](https://drawingsword.com/simjecture/demos/island-coalescence.html)
-investigates a reconnection-rate scaling band with MHD simulations, numerical
-qualification, and an independently reviewed counterexample.
+**Warm session pool.** Agent sessions stay pre-warmed in memory instead of restarting and reloading context on every turn, making follow-ups and mid-run steering immediate.
 
-![FLASH fields and the independently reviewed reconnection-rate contrast](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/fresh-v070-island-fields.png)
+<p align="center">
+  <img alt="Cold start per turn vs persistent warm session pool" src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/readme/v090-sessions-en.png" width="100%">
+</p>
 
-[**FLASH → WarpX kinetic follow-up**](https://drawingsword.com/simjecture/demos/flash-warpx-patch.html)
-couples an MHD current sheet into local particle-in-cell calculations. Two fresh
-particle seeds and numerical controls support the finite pressure prediction, with
-independent claim and report acceptance.
+**Linked folders, `@` references & `/btw`.** Mount local code or paper directories with read-only or writable permissions while keeping original files clean, cite prior runs with `@`, and open `/btw` side tabs from a read-only snapshot to check math, errors, or papers without interrupting the main thread.
 
-![FLASH source, kinetic fields, pressure maps and reviewed numerical controls](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/fresh-v070-coupled-fields.png)
+<p align="center">
+  <img alt="Linked local folders, @ references, and multi-tab /btw side chat" src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/readme/v090-workflow-en.png" width="100%">
+</p>
 
-[**From hardware design to 3D plasma (Qin-1)**](https://drawingsword.com/simjecture/demos/qin1-hardware-plasma.html)
-connects **CAD → mesh → circuits and electromagnetics → 3D plasma → visualization**.
-An agent revised the coil and feed geometry, solved current sharing with Elmer,
-and transferred the checked device field into native 3D WarpX. The selected
-paired-feed design delivers **33–34% more upstream transverse field while retaining
-97.8% of the array current** across matched refinements, while five plasma controls
-pinpoint 11–71% bulk-flux sensitivity for follow-up mesh and resolution work. Explore
-the [interactive results](https://drawingsword.com/simjecture/_static/demos/qin1/viewer.html)
-or [inspect the retained record](https://github.com/tomzhu0225/simjecture/tree/main/demos/qin1_multiphysics).
+## Solvers, Lean 4, and LaTeX writing
 
-[![Actual conductor geometry and 3D plasma density surfaces for the single-feed reference and paired-feed candidate](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/qin1/plasma_hardware_overlap.png)](https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/qin1/plasma_hardware_overlap.pdf)
+**Solvers & compute.** Python (NumPy, SciPy, pandas, Matplotlib, PyVista) works out of the box. More solvers and tools live under **Research tools** and run locally in a sandbox or over [SSH workers](https://drawingsword.com/simjecture/how-to/ssh-workers.html):
 
-For a long-run stress test, the
-[**48 hour FRC campaign on eight GPUs**](https://drawingsword.com/simjecture/research/frc-48-hour-campaign-20261014.html)
-documents two days of multi-GPU solver development, numerical controls, public
-model-usage and API-cost accounting, and controller lessons from an unresolved merger
-study.
+<p align="center">
+  <img alt="Research tools catalog grouped by domain" src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/readme/v090-tools-shelves.png" width="100%">
+</p>
 
-## What the evidence system preserves
+- **Plasma & MHD:** WarpX (CPU / CUDA), FLASH, SOLPS-ITER, JOREK, DINA-PS, ITER diagnostics
+- **Fluid dynamics:** Warp-LBM GPU [cylinder flow](https://drawingsword.com/simjecture/how-to/cylinder-flow.html) (contributed by [Zifei Meng](https://github.com/ZifeiMengSPH))
+- **CAD, meshing & FEM:** [FreeCAD, Gmsh, Elmer](https://drawingsword.com/simjecture/how-to/cad-and-simulation.html); experimental Windows adapters for [CST](https://drawingsword.com/simjecture/how-to/cst-windows.html) and SOLIDWORKS
+- **Materials & radiation:** [Quantum ESPRESSO DFT](https://drawingsword.com/simjecture/how-to/quantum-espresso.html), Frankfurt FEOS, Material EOS / opacity, FAC atomic physics
 
-| Question you should be able to ask | Recorded material |
-|---|---|
-| What was being tested? | Original hypothesis, operator requirements and committed repairs |
-| What actually ran? | Frozen source and inputs, command, runtime identity and execution receipt |
-| Where did this number come from? | Output files, hashes and the experiment cited by the claim |
-| What challenged the result? | Counterexamples, controls, failed attempts and review gaps |
-| Why did the investigation finish? | Independent review, completion policy and budget or stop reason |
+**Lean 4 + Mathlib.** Verify analytical derivations and discrete conservation laws with Lean 4.24 and Mathlib. Every check records the `.lean` source, zero-`sorry` status, and full transitive axioms (`propext`, `Classical.choice`, `Quot.sound`).
 
-A repaired claim requires fresh validation runs rather than reusing earlier exploratory
-results. The service automatically verifies committed source, required cases, and
-recorded output hashes, while an independent reviewer evaluates numerical adequacy and
-scientific conclusions. See [the evidence guide](https://drawingsword.com/simjecture/concepts/evidence-and-claims.html).
+<p align="center">
+  <img alt="Lean 4 conservation proof checked in the workspace" src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/readme/v090-lean-proof.png" width="100%">
+</p>
+
+**LaTeX & PDF writing.** When you're ready to write up results, edit `.tex` and `.bib` files beside your simulations with live split-pane PDF preview, snapshots, word and `latexdiff` comparison, and figures linked back to the runs that produced them. Works locally with `tectonic` or TeX Live, and on [simjecture.com](https://simjecture.com) with sandboxed TeX Live, XeLaTeX, and CJK fonts.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/readme/v090-writing-split-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/readme/v090-writing-split-light.png">
+    <img alt="Split-pane LaTeX source editor and live compiled PDF preview" src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/readme/v090-writing-split-light.png" width="100%">
+  </picture>
+</p>
+
+## Recorded studies
+
+- [**Qin-1 hardware → 3D plasma**](https://drawingsword.com/simjecture/demos/qin1-hardware-plasma.html): FreeCAD → Gmsh → Elmer → 3D WarpX. The revised paired-feed coil delivers **33–34% more upstream transverse field** at **97.8% of the array current**, while five plasma controls flag 11–71% bulk-flux sensitivity for follow-up mesh refinement ([interactive 3D viewer](https://drawingsword.com/simjecture/_static/demos/qin1/viewer.html), [retained record](https://github.com/tomzhu0225/simjecture/tree/main/demos/qin1_multiphysics)).
+- [**FLASH → WarpX kinetic patch**](https://drawingsword.com/simjecture/demos/flash-warpx-patch.html): Couples an MHD current sheet into local WarpX PIC runs, with fresh particle seeds and numerical controls confirming finite kinetic pressure departure.
+- [**Magnetic-island coalescence**](https://drawingsword.com/simjecture/demos/island-coalescence.html): Resistive MHD simulations in FLASH with numerical controls and an independently reviewed counterexample.
+- [**Kepler orbital accuracy**](https://drawingsword.com/simjecture/demos/kepler-energy.html): Python ODE walkthrough testing whether small energy error implies an accurate trajectory (5 counterexamples, 4-case repair, reproducible locally).
+- [**48-hour FRC campaign on 8 GPUs**](https://drawingsword.com/simjecture/research/frc-48-hour-campaign-20261014.html): Multi-GPU stress test with full API-cost accounting and controller postmortem from an unresolved merger study.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="https://drawingsword.com/simjecture/demos/qin1-hardware-plasma.html">
+        <img src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/qin1/plasma_hardware_overlap.png" alt="Qin-1 conductor geometry and 3D plasma density surfaces" width="100%">
+      </a>
+      <br><sub>Qin-1: conductor geometry and 3D WarpX plasma density</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="https://drawingsword.com/simjecture/demos/flash-warpx-patch.html">
+        <img src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/demos/fresh-v070-coupled-fields.png" alt="FLASH source, WarpX kinetic fields, pressure maps, and numerical controls" width="100%">
+      </a>
+      <br><sub>FLASH → WarpX: MHD handoff, kinetic fields, and controls</sub>
+    </td>
+  </tr>
+</table>
 
 ## Try it
 
-Open **[simjecture.com](https://simjecture.com)** for the hosted workspace with
-supplied inference and compute within usage limits. Signed-in visitors can upload
-files and retain projects. Guest conversations and artifacts are temporary.
+**Online:** Open [simjecture.com](https://simjecture.com). The hosted workspace includes 11 pre-installed sandboxed tools (WarpX CUDA, FLASH 4.8, Warp-LBM, ITER pack, FreeCAD, Gmsh, Elmer, FEOS, Material EOS, Lean 4.24 + Mathlib, and LaTeX & PDF), with hosted models and compute included within daily usage limits. Sign in with GitHub to keep projects and uploaded files.
 
-For your own Linux or WSL machine, install the latest stable release:
+**Local (Linux / WSL):**
 
 ```bash
 curl -fsSL https://github.com/tomzhu0225/simjecture/releases/latest/download/install.sh | bash
 ```
 
-The installer verifies the release bundle and prepares Python and the browser
-workspace. Reopen it with `~/simjecture/start-workspace`. Research files live under
-`~/simjecture/artifacts/projects`. See [installation options](https://drawingsword.com/simjecture/getting-started/installation.html).
+Reopen anytime with `~/simjecture/start-workspace`. Files live under `~/simjecture/artifacts/projects`. Open **Knowledge → Connect folder** to make local papers and code searchable across conversations (no embedding server needed). The UI supports English and 简体中文.
 
-In the local workspace, open **Knowledge → Connect folder** to make research files
-searchable across new conversations. The library also indexes completed workspace
-discussions and study reports, with versioned source citations. Indexing needs no
-embedding service. See [the knowledge library guide](https://drawingsword.com/simjecture/getting-started/research-workspace.html#local-knowledge-library).
+Guides: [installation](https://drawingsword.com/simjecture/getting-started/installation.html) · [first study](https://drawingsword.com/simjecture/getting-started/first-run.html) · [headless runs](https://drawingsword.com/simjecture/how-to/headless-studies.html) · [adding custom tools](https://drawingsword.com/simjecture/how-to/guided-commissioning.html) · [Conjecture 1 monitor](https://drawingsword.com/simjecture/how-to/scientific-attention.html) · [security](https://github.com/tomzhu0225/simjecture/blob/main/SECURITY.md).
 
-1. Choose a compatible API model or an authenticated native agent in the workspace.
-2. Discuss your question and prepare a study brief with **Autonomous study**.
-3. Review its hypothesis, evidence requirements, completion policy and budget.
-4. Start the investigation and follow its experiments and **Evidence & review**.
+## Contribute, cite, license
 
-The [first-study tutorial](https://drawingsword.com/simjecture/getting-started/first-run.html) walks through the full
-counterexample-and-repair workflow. [Headless studies](https://drawingsword.com/simjecture/how-to/headless-studies.html)
-cover terminal launches and automation.
+If you want to try Simjecture on a real problem or add a solver, diagnostic, or benchmark, see [CONTRIBUTING.md](https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md) or [open an issue](https://github.com/tomzhu0225/simjecture/issues).
 
-For longer-running work, optional [projects and workspaces](https://drawingsword.com/simjecture/how-to/projects-and-workspaces.html)
-group conversations and shared context, or keep separate local lab environments.
-The default remains a single personal workspace. CLI and HTTP interfaces expose
-the same project operations for external agents and scripts.
-
-## Bring your instruments and compute
-
-Python studies run out of the box without an external solver. Optional capabilities
-include WarpX, operator-supplied FLASH, [CAD, meshing and FEM tools](https://drawingsword.com/simjecture/how-to/cad-and-simulation.html)
-(FreeCAD, Gmsh, Elmer), [Quantum ESPRESSO DFT](https://drawingsword.com/simjecture/how-to/quantum-espresso.html),
-Lean 4 / Mathlib, EOS/opacity and FAC atomic-physics tools, ITER diagnostics, and
-[GPU cylinder flow](https://drawingsword.com/simjecture/how-to/cylinder-flow.html). The cylinder solver and its
-validation records were contributed by [Zifei Meng](https://github.com/ZifeiMengSPH).
-
-An experimental [Windows application interface](https://drawingsword.com/simjecture/how-to/windows-applications.html)
-shares job execution, input snapshots, and artifact collection across product adapters.
-It supports [CST magnetostatic jobs](https://drawingsword.com/simjecture/how-to/cst-windows.html), native CST Python
-scripts, and SOLIDWORKS part rebuild/export (STEP, IGES, STL) via trusted Windows
-processes.
-
-- [Commission a scientific instrument](https://drawingsword.com/simjecture/how-to/guided-commissioning.html) or
-  [add your own capability](https://drawingsword.com/simjecture/how-to/add-a-capability.html).
-- Add optional scientific attention with [**Conjecture 1**](https://huggingface.co/tomzhu0225/Conjecture-1-4B/tree/v0.1)
-  ([`packages/simjecture-monitor`](https://github.com/tomzhu0225/simjecture/tree/main/packages/simjecture-monitor),
-  [setup guide](https://drawingsword.com/simjecture/how-to/scientific-attention.html)).
-- [Run experiments on local or SSH workers](https://drawingsword.com/simjecture/how-to/ssh-workers.html).
-- [Steer or continue an investigation](https://drawingsword.com/simjecture/how-to/continuation-steering.html).
-- [Compare agents on recorded diagnostic tasks](https://drawingsword.com/simjecture/how-to/llm-bench.html).
-- [Operate a hosted service](https://drawingsword.com/simjecture/how-to/public-trials.html).
-
-Native agents retain their existing tools and run with their host-account access.
-Numerical experiments use the selected execution backend, Bubblewrap by default.
-Read [security guidance](https://github.com/tomzhu0225/simjecture/blob/main/SECURITY.md) and
-[restricted-host setup](https://drawingsword.com/simjecture/how-to/restricted-containers.html) when deploying workers.
-
-## Contribute
-
-Help us test the research process on meaningful questions. Contributions can add
-scientific instruments, validated diagnostics, reproducible studies, numerical
-review, documentation or infrastructure. Start with [CONTRIBUTING.md](https://github.com/tomzhu0225/simjecture/blob/main/CONTRIBUTING.md)
-or [open an issue](https://github.com/tomzhu0225/simjecture/issues) to discuss a study
-or a substantial change.
-
-[Release notes](https://github.com/tomzhu0225/simjecture/blob/main/CHANGELOG.md) ·
-[Research status](https://drawingsword.com/simjecture/research/status.html) ·
-[Archive & release checks](https://drawingsword.com/simjecture/archive/index.html)
-
-## Citation and license
-
-Use [CITATION.cff](https://github.com/tomzhu0225/simjecture/blob/main/CITATION.cff) and identify the exact version and Git commit used
-for a result. The [concept DOI](https://doi.org/10.5281/zenodo.21945748) identifies
-the release series.
-
-Copyright 2026 Bowen Zhu and contributors. Licensed under [Apache 2.0](https://github.com/tomzhu0225/simjecture/blob/main/LICENSE).
-See [third-party notices](https://github.com/tomzhu0225/simjecture/blob/main/THIRD_PARTY_NOTICES.md) for upstream attribution and
-redistribution requirements.
+Cite via [CITATION.cff](https://github.com/tomzhu0225/simjecture/blob/main/CITATION.cff) with the exact version and commit ([concept DOI](https://doi.org/10.5281/zenodo.21945748)). Copyright 2026 Bowen Zhu and contributors, [Apache 2.0](https://github.com/tomzhu0225/simjecture/blob/main/LICENSE) ([third-party notices](https://github.com/tomzhu0225/simjecture/blob/main/THIRD_PARTY_NOTICES.md)).
