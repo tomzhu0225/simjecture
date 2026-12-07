@@ -13,21 +13,40 @@ def text(value, label, maximum, *, optional=False):
 class Organization:
     def __init__(self, store, owner, workspace="personal"):
         self.store, self.owner = store, owner
-        self.account = store.account(owner)
-        self.tenant = self.account["id"] if self.account else None
         if not isinstance(workspace, str) or not 1 <= len(workspace) <= 100:
             raise ValueError("Invalid workspace")
         self.workspace = workspace
-        if self.account:
-            with store.connect(write=True) as db:
-                db.execute(
-                    "INSERT OR IGNORE INTO hosted_workspaces(tenant,id,name,created) "
-                    "VALUES(?,'personal','Personal',?)",
-                    (self.tenant, time.time()),
-                )
-            self.require_workspace()
-        elif workspace != "personal":
-            raise PermissionError("Sign in to use saved workspaces")
+        with store.connect() as db:
+            row = db.execute(
+                "SELECT a.id,a.github_id,a.login,a.name,w.id AS workspace_id "
+                "FROM visitors v JOIN accounts a ON a.id=v.account_id "
+                "LEFT JOIN hosted_workspaces w ON w.tenant=a.id AND w.id=? "
+                "WHERE v.id=?",
+                (workspace, owner),
+            ).fetchone()
+        if row:
+            self.account = {
+                "id": row["id"],
+                "github_id": row["github_id"],
+                "login": row["login"],
+                "name": row["name"],
+            }
+            self.tenant = self.account["id"]
+            if row["workspace_id"] is None:
+                if workspace == "personal":
+                    with store.connect(write=True) as db:
+                        db.execute(
+                            "INSERT OR IGNORE INTO hosted_workspaces(tenant,id,name,created) "
+                            "VALUES(?,'personal','Personal',?)",
+                            (self.tenant, time.time()),
+                        )
+                else:
+                    raise LookupError("Workspace not found")
+        else:
+            self.account = None
+            self.tenant = None
+            if workspace != "personal":
+                raise PermissionError("Sign in to use saved workspaces")
 
     def require_member(self):
         if not self.account:
@@ -177,8 +196,8 @@ class Organization:
     def conversation(self, identifier):
         if not isinstance(identifier, str) or not 1 <= len(identifier) <= 100:
             raise ValueError("Invalid conversation identifier")
-        project = self.store.project(identifier, self.owner)
-        if not project or project["workspace"] != self.workspace:
+        project = self.store.project_header(identifier, self.owner, workspace=self.workspace)
+        if not project:
             raise LookupError("Conversation not found in this workspace")
         return project
 

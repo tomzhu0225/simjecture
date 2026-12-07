@@ -393,7 +393,7 @@ def test_install_progress_failure_and_agent_recovery(tmp_path, monkeypatch, make
             page.goto(base, wait_until="domcontentloaded")
             if width < 650:
                 page.get_by_role("button", name="Expand left sidebar", exact=True).click()
-            page.get_by_role("button", name="Research tools", exact=True).click()
+            page.locator('.nav-item[data-view="tools"]').click()
             card = page.locator('[data-tool="iter-pack"]')
             # Running setup moves to the top and shows its stage, timer and latest output.
             active = page.locator("#active-tool-grid [data-tool='iter-pack']")
@@ -523,7 +523,7 @@ def test_source_tools_open_agent_assisted_installation_conversations(
             ("flash", "FLASH", "references/local-deployment.md"),
             ("warpx-cuda", "WarpX · CUDA", "references/local-cuda-deployment.md"),
         ]:
-            page.get_by_role("button", name="Research tools", exact=True).click()
+            page.locator('.nav-item[data-view="tools"]').click()
             page.locator(f'[data-tool="{identifier}"]').click()
             page.locator("#tool-details-dialog").get_by_role(
                 "button", name="Install with agent", exact=True

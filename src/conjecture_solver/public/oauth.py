@@ -1,5 +1,6 @@
 """GitHub identity verification with an ephemeral, local credential inlet."""
 
+import asyncio
 import base64
 import contextlib
 import hashlib
@@ -9,16 +10,21 @@ import os
 import socket
 import struct
 import threading
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import urlencode
 
 OAUTH_COOKIE = "simjecture_oauth"
 
 
 class GitHubLogin:
-    def __init__(self, store, settings):
+    def __init__(self, store: Any, settings: Callable[[], dict[str, Any]]) -> None:
         self.store, self.settings = store, settings
         self.credentials = {}
         self.socket = None
+        self._http_client: Any = None
+        self._http_loop: Any = None
+        self._http_factory: Any = None
 
     def ready(self):
         return bool(self.credentials.get("client_id") and self.credentials.get("client_secret"))
@@ -103,9 +109,46 @@ class GitHubLogin:
             }
         )
 
-    async def callback(self, state, cookie, code):
+    async def _client(self) -> Any:
         import httpx
 
+        loop = asyncio.get_running_loop()
+        factory = httpx.AsyncClient
+        client = self._http_client
+        if (
+            client is not None
+            and not getattr(client, "is_closed", False)
+            and self._http_loop is loop
+            and self._http_factory is factory
+        ):
+            return client
+        if (
+            client is not None
+            and not getattr(client, "is_closed", False)
+            and self._http_loop is loop
+        ):
+            with contextlib.suppress(Exception):
+                await client.aclose()
+        client = factory(timeout=20, trust_env=False)
+        self._http_client = client
+        self._http_loop = loop
+        self._http_factory = factory
+        return client
+
+    async def aclose(self) -> None:
+        client, self._http_client = self._http_client, None
+        old_loop, self._http_loop = self._http_loop, None
+        self._http_factory = None
+        if client is not None and not getattr(client, "is_closed", False):
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if old_loop is None or old_loop is running:
+                with contextlib.suppress(Exception):
+                    await client.aclose()
+
+    async def callback(self, state, cookie, code):
         if (
             not state
             or len(state) > 128
@@ -113,45 +156,50 @@ class GitHubLogin:
             or not hmac.compare_digest(state.encode("utf-8"), cookie.encode("utf-8"))
         ):
             raise ValueError("Sign-in state does not match this browser")
-        pending = self.store.oauth_consume(state)
+        pending = await asyncio.to_thread(self.store.oauth_consume, state)
         if not pending or not code or len(code) > 512 or not self.ready():
             raise ValueError("Sign-in expired; please start again")
         credentials = self.credentials.copy()
+        redirect_uri = (await asyncio.to_thread(self.settings))["public_origin"].rstrip(
+            "/"
+        ) + "/api/auth/github/callback"
         # The provider token is used only during this request, then discarded.
-        async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
-            response = await client.post(
-                "https://github.com/login/oauth/access_token",
-                data={
-                    **credentials,
-                    "code": code,
-                    "code_verifier": pending["verifier"],
-                    "redirect_uri": self.settings()["public_origin"].rstrip("/")
-                    + "/api/auth/github/callback",
-                },
-                headers={"Accept": "application/json"},
-            )
-            response.raise_for_status()
-            token = response.json().get("access_token")
-            if not token:
-                raise ValueError("GitHub did not authorize this sign-in")
-            headers = {
-                "Authorization": "Bearer " + token,
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "Simjecture-SignIn",
-                "X-GitHub-Api-Version": "2022-11-28",
-            }
-            profile = await client.get("https://api.github.com/user", headers=headers)
-            emails = await client.get("https://api.github.com/user/emails", headers=headers)
-            profile.raise_for_status()
-            emails.raise_for_status()
-            user = profile.json()
-            if not any(e.get("verified") is True for e in emails.json()):
-                raise ValueError("Verify an email address on GitHub before signing in")
-            if not isinstance(user.get("id"), int) or user["id"] <= 0:
-                raise ValueError("GitHub identity was not verified")
-            return self.store.authorize_identity(
-                pending["visitor"],
-                user["id"],
-                str(user.get("login", ""))[:80],
-                str(user.get("name") or user.get("login", ""))[:200],
-            )
+        client = await self._client()
+        response = await client.post(
+            "https://github.com/login/oauth/access_token",
+            data={
+                **credentials,
+                "code": code,
+                "code_verifier": pending["verifier"],
+                "redirect_uri": redirect_uri,
+            },
+            headers={"Accept": "application/json"},
+        )
+        response.raise_for_status()
+        token = response.json().get("access_token")
+        if not token:
+            raise ValueError("GitHub did not authorize this sign-in")
+        headers = {
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "Simjecture-SignIn",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        profile, emails = await asyncio.gather(
+            client.get("https://api.github.com/user", headers=headers),
+            client.get("https://api.github.com/user/emails", headers=headers),
+        )
+        profile.raise_for_status()
+        emails.raise_for_status()
+        user = profile.json()
+        if not any(e.get("verified") is True for e in emails.json()):
+            raise ValueError("Verify an email address on GitHub before signing in")
+        if not isinstance(user.get("id"), int) or user["id"] <= 0:
+            raise ValueError("GitHub identity was not verified")
+        return await asyncio.to_thread(
+            self.store.authorize_identity,
+            pending["visitor"],
+            user["id"],
+            str(user.get("login", ""))[:80],
+            str(user.get("name") or user.get("login", ""))[:200],
+        )

@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import secrets
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from .store_db import JOB_USAGE_SELECT, hydrate_job_rows
 
 if TYPE_CHECKING:
     from ..research_protocols import StoreHostProtocol
@@ -38,14 +40,20 @@ class Identities(_IdentitiesBase):
                 "SELECT id FROM accounts WHERE github_id=?", (str(github_id),)
             ).fetchone()
             identifier = account[0] if account else secrets.token_hex(16)
+            now = time.time()
             db.execute(
                 "INSERT INTO accounts(id,github_id,login,name,created) VALUES(?,?,?,?,?) "
                 "ON CONFLICT(github_id) DO UPDATE SET login=excluded.login,name=excluded.name",
-                (identifier, str(github_id), login, name, time.time()),
+                (identifier, str(github_id), login, name, now),
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO hosted_workspaces(tenant,id,name,created) "
+                "VALUES(?,'personal','Personal',?)",
+                (identifier, now),
             )
             db.execute(
                 "UPDATE visitors SET token_hash=?,csrf=?,account_id=?,created=? WHERE id=?",
-                (self.digest(token), csrf, identifier, time.time(), owner),
+                (self.digest(token), csrf, identifier, now, owner),
             )
         return token, self.visitor(token)
 
@@ -104,8 +112,9 @@ class Identities(_IdentitiesBase):
             )
         return dict(row)
 
-    def create_project(self, owner, name, *, workspace="personal", collection=None,
-                       knowledge_sources=None):
+    def create_project(
+        self, owner, name, *, workspace="personal", collection=None, knowledge_sources=None
+    ):
         from .organization import Organization
 
         organization = Organization(self, owner, workspace)
@@ -121,23 +130,123 @@ class Identities(_IdentitiesBase):
             db.execute(
                 "INSERT INTO projects(id,owner,name,created,workspace,collection,knowledge_sources)"
                 " VALUES(?,?,?,?,?,?,?)",
-                (identifier, owner, name, time.time(), workspace, collection,
-                 json.dumps(knowledge_sources) if knowledge_sources is not None else None),
+                (
+                    identifier,
+                    owner,
+                    name,
+                    time.time(),
+                    workspace,
+                    collection,
+                    json.dumps(knowledge_sources) if knowledge_sources is not None else None,
+                ),
             )
         return self.project(identifier, owner)
 
+    def project_header(self, identifier, owner=None, *, workspace=None):
+        clauses = ["id=?", "deleting=0"]
+        params: list[Any] = [identifier]
+        if workspace is not None:
+            clauses.append("workspace=?")
+            params.append(workspace)
+        if owner:
+            clauses.append(self.owner_clause())
+            params.extend((owner, owner))
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT * FROM projects WHERE " + " AND ".join(clauses),
+                params,
+            ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["brief"] = json.loads(row["brief"]) if row["brief"] else None
+        return result
+
+    def project_summaries(self, owner: str, workspace: str | None = None) -> list[dict[str, Any]]:
+        clauses = [self.owner_clause(), "deleting=0"]
+        params: list[Any] = [owner, owner]
+        if workspace is not None:
+            clauses.append("workspace=?")
+            params.append(workspace)
+        with self.connect() as db:
+            project_rows = db.execute(
+                "SELECT id,name,collection,workspace,created FROM projects WHERE "
+                + " AND ".join(clauses)
+                + " ORDER BY created DESC",
+                params,
+            ).fetchall()
+            if not project_rows:
+                return []
+            project_ids = [r["id"] for r in project_rows]
+            running_projects: set[str] = set()
+            studies_by_project: dict[str, list[dict[str, Any]]] = {pid: [] for pid in project_ids}
+            for start in range(0, len(project_ids), 500):
+                batch = project_ids[start : start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                for j in db.execute(
+                    "SELECT project,id,status,mode FROM jobs "
+                    f"WHERE project IN ({placeholders}) "
+                    "AND (status IN ('queued','running') OR mode='research') "
+                    "ORDER BY created",
+                    batch,
+                ):
+                    pid = j["project"]
+                    if j["status"] in {"queued", "running"}:
+                        running_projects.add(pid)
+                    if j["mode"] == "research":
+                        studies_by_project[pid].append({"campaign": j["id"]})
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "running": r["id"] in running_projects,
+                "collection": r["collection"],
+                "workspace": r["workspace"],
+                "created_at": r["created"],
+                "studies": studies_by_project[r["id"]],
+            }
+            for r in project_rows
+        ]
+
     def projects(self, owner):
         with self.connect() as db:
-            ids = [
-                r[0]
-                for r in db.execute(
-                    "SELECT id FROM projects WHERE "
-                    + self.owner_clause()
-                    + " AND deleting=0 ORDER BY created DESC",
-                    (owner, owner),
-                )
-            ]
-        return [p for identifier in ids if (p := self.project(identifier, owner))]
+            project_rows = db.execute(
+                "SELECT * FROM projects WHERE "
+                + self.owner_clause()
+                + " AND deleting=0 ORDER BY created DESC",
+                (owner, owner),
+            ).fetchall()
+            if not project_rows:
+                return []
+            project_ids = [r["id"] for r in project_rows]
+            messages_by_project: dict[str, list[dict[str, Any]]] = {pid: [] for pid in project_ids}
+            jobs_by_project: dict[str, list[dict[str, Any]]] = {pid: [] for pid in project_ids}
+            for start in range(0, len(project_ids), 500):
+                batch = project_ids[start : start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                for m in db.execute(
+                    "SELECT project,id,job,role,content,created FROM messages "
+                    f"WHERE project IN ({placeholders}) ORDER BY id",
+                    batch,
+                ):
+                    msg = dict(m)
+                    pid = msg.pop("project")
+                    messages_by_project[pid].append(msg)
+                job_rows = db.execute(
+                    JOB_USAGE_SELECT
+                    + f"WHERE j.project IN ({placeholders}) GROUP BY j.id ORDER BY j.created",
+                    batch,
+                ).fetchall()
+                for job in hydrate_job_rows(db, job_rows):
+                    jobs_by_project[job["project"]].append(job)
+        results: list[dict[str, Any]] = []
+        for row in project_rows:
+            item = dict(row)
+            item["brief"] = json.loads(row["brief"]) if row["brief"] else None
+            item["messages"] = messages_by_project[row["id"]]
+            item["jobs"] = jobs_by_project[row["id"]]
+            results.append(item)
+        return results
 
     def project(self, identifier, owner=None):
         with self.connect() as db:
@@ -157,12 +266,11 @@ class Identities(_IdentitiesBase):
                     (identifier,),
                 )
             ]
-            result["jobs"] = [
-                self.job(r[0])
-                for r in db.execute(
-                    "SELECT id FROM jobs WHERE project=? ORDER BY created", (identifier,)
-                )
-            ]
+            job_rows = db.execute(
+                JOB_USAGE_SELECT + "WHERE j.project=? GROUP BY j.id ORDER BY j.created",
+                (identifier,),
+            ).fetchall()
+            result["jobs"] = hydrate_job_rows(db, job_rows)
         return result
 
     def save_brief(self, identifier, brief):

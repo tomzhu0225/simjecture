@@ -2,78 +2,163 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
-from ..web.assets import render_i18n_messages
+from ..web.assets import (
+    CACHE_CONTROL_NO_STORE,
+    file_content_digest,
+    format_etag,
+    format_last_modified,
+    is_not_modified,
+    render_hosted_html,
+    render_i18n_messages_asset,
+    resolve_safe_static_file,
+    static_cache_control,
+)
+
+_PUBLIC_ASSET_NAMES = frozenset({"app.js", "styles.css", "logo.svg"})
+_ALLOWED_ASSET_SUFFIXES = frozenset({".js", ".css", ".svg", ".woff", ".woff2", ".png", ".ico"})
+
+
+def _transform_workspace_html(html: str) -> str:
+    html = html.replace('<html lang="en">', '<html lang="en" data-hosted>')
+    return html.replace(
+        "<head>",
+        '<head><meta name="simjecture-hosted" content="true" />'
+        '<script src="/assets/hosted-session.js" defer></script>',
+    )
+
+
+def _transform_monitor_html(html: str) -> str:
+    return html.replace(
+        "<head>",
+        '<head><meta name="simjecture-hosted" content="true" />'
+        '<script src="/assets/hosted-session.js" defer></script>',
+    )
 
 
 def register_static_routes(app: Any, *, headers: dict[str, str]) -> None:
-    from fastapi import HTTPException
+    from fastapi import HTTPException, Request
     from fastapi.responses import FileResponse, HTMLResponse, Response
 
     from . import server as public_server
 
-    async def introduction() -> Any:
-        return FileResponse(public_server.STATIC / "index.html", headers=headers)
+    base_headers = {k: v for k, v in headers.items() if k.lower() != "cache-control"}
+    html_headers = {**base_headers, "Cache-Control": CACHE_CONTROL_NO_STORE}
 
-    async def public_asset(name: str) -> Any:
-        if name not in {"app.js", "styles.css", "logo.svg"}:
+    def _serve_static_file(
+        request: Any,
+        path: Path,
+        st: os.stat_result,
+        *,
+        immutable: bool = False,
+    ) -> Any:
+        digest = file_content_digest(path, stat_result=st)
+        etag = format_etag(digest)
+        cache_control = static_cache_control(
+            version=digest[:8],
+            query_version=request.query_params.get("v"),
+            immutable=immutable,
+        )
+        resp_headers = {
+            **base_headers,
+            "Cache-Control": cache_control,
+            "ETag": etag,
+            "Last-Modified": format_last_modified(st.st_mtime),
+        }
+        if is_not_modified(request.headers, etag=etag, last_modified=st.st_mtime):
+            return Response(status_code=304, headers=resp_headers)
+        return FileResponse(path, headers=resp_headers, stat_result=st)
+
+    def introduction() -> Any:
+        html = render_hosted_html(
+            public_server.STATIC / "index.html",
+            workspace_static=public_server.WORKSPACE_STATIC,
+            public_static=public_server.STATIC,
+            transform_key="hosted-about",
+        )
+        return HTMLResponse(html, headers=html_headers)
+
+    def public_asset(request: Any, name: str) -> Any:
+        if name not in _PUBLIC_ASSET_NAMES:
             raise HTTPException(404, "Not found")
-        return FileResponse(public_server.STATIC / name, headers=headers)
+        resolved = resolve_safe_static_file(public_server.STATIC, name)
+        if resolved is None:
+            raise HTTPException(404, "Not found")
+        return _serve_static_file(request, resolved[0], resolved[2])
 
-    async def workspace_index() -> Any:
-        html = (public_server.WORKSPACE_STATIC / "workspace.html").read_text()
-        html = html.replace('<html lang="en">', '<html lang="en" data-hosted>')
-        html = html.replace(
-            "<head>",
-            '<head><meta name="simjecture-hosted" content="true" />'
-            '<script src="/assets/hosted-session.js" defer></script>',
+    def workspace_index() -> Any:
+        html = render_hosted_html(
+            public_server.WORKSPACE_STATIC / "workspace.html",
+            workspace_static=public_server.WORKSPACE_STATIC,
+            public_static=public_server.STATIC,
+            transform_key="hosted-workspace",
+            transform=_transform_workspace_html,
         )
-        return HTMLResponse(html, headers=headers)
+        return HTMLResponse(html, headers=html_headers)
 
-    async def monitor_index() -> Any:
-        html = (
-            (public_server.WORKSPACE_STATIC / "index.html")
-            .read_text()
-            .replace(
-                "<head>",
-                '<head><meta name="simjecture-hosted" content="true" />'
-                '<script src="/assets/hosted-session.js" defer></script>',
-            )
+    def monitor_index() -> Any:
+        html = render_hosted_html(
+            public_server.WORKSPACE_STATIC / "index.html",
+            workspace_static=public_server.WORKSPACE_STATIC,
+            public_static=public_server.STATIC,
+            transform_key="hosted-monitor",
+            transform=_transform_monitor_html,
         )
-        return HTMLResponse(html, headers=headers)
+        return HTMLResponse(html, headers=html_headers)
 
-    async def asset(name: str) -> Any:
+    def asset(request: Any, name: str) -> Any:
         if name == "hosted.css":
-            return FileResponse(public_server.STATIC / name, headers=headers)
+            resolved_hosted = resolve_safe_static_file(public_server.STATIC, name)
+            if resolved_hosted is None:
+                raise HTTPException(404, "Not found")
+            return _serve_static_file(request, resolved_hosted[0], resolved_hosted[2])
         static_root = public_server.WORKSPACE_STATIC
-        path = static_root / name
-        try:
-            path.resolve().relative_to(static_root.resolve())
-        except ValueError:
-            raise HTTPException(404, "Not found") from None
-        if (
-            not path.is_file()
-            or path.is_symlink()
-            or (
-                path.suffix not in {".js", ".css", ".svg", ".woff", ".woff2", ".png", ".ico"}
-                and not (path.parent == static_root / "language" and path.suffix == ".json")
-            )
+        resolved = resolve_safe_static_file(static_root, name)
+        if resolved is None:
+            raise HTTPException(404, "Not found")
+        path, rel, st = resolved
+        if path.suffix not in _ALLOWED_ASSET_SUFFIXES and not (
+            rel.parent == Path("language") and path.suffix == ".json"
         ):
             raise HTTPException(404, "Not found")
-        if name == "i18n-messages.js":
-            return Response(
-                render_i18n_messages(static_root),
-                media_type="text/javascript",
-                headers=headers,
+        if rel.as_posix() == "i18n-messages.js":
+            body, digest, last_modified_ts = render_i18n_messages_asset(static_root)
+            etag = format_etag(digest)
+            cache_control = static_cache_control(
+                version=digest[:8],
+                query_version=request.query_params.get("v"),
+                immutable=False,
             )
-        return FileResponse(path, headers=headers)
+            resp_headers = {
+                **base_headers,
+                "Cache-Control": cache_control,
+                "ETag": etag,
+                "Last-Modified": format_last_modified(last_modified_ts),
+            }
+            if is_not_modified(request.headers, etag=etag, last_modified=last_modified_ts):
+                return Response(status_code=304, headers=resp_headers)
+            return Response(body, media_type="text/javascript", headers=resp_headers)
+        is_vendor = rel.as_posix().startswith("vendor/")
+        return _serve_static_file(request, path, st, immutable=is_vendor)
 
-    async def favicon() -> Any:
-        return FileResponse(public_server.WORKSPACE_STATIC / "brand/favicon.svg", headers=headers)
+    def favicon(request: Any) -> Any:
+        resolved = resolve_safe_static_file(public_server.WORKSPACE_STATIC, "brand/favicon.svg")
+        if resolved is None:
+            raise HTTPException(404, "Not found")
+        return _serve_static_file(request, resolved[0], resolved[2])
 
-    async def favicon_ico() -> Any:
-        return FileResponse(public_server.WORKSPACE_STATIC / "brand/favicon.ico", headers=headers)
+    def favicon_ico(request: Any) -> Any:
+        resolved = resolve_safe_static_file(public_server.WORKSPACE_STATIC, "brand/favicon.ico")
+        if resolved is None:
+            raise HTTPException(404, "Not found")
+        return _serve_static_file(request, resolved[0], resolved[2])
+
+    # Register after annotating so FastAPI resolves Request with postponed annotations.
+    for endpoint in (public_asset, asset, favicon, favicon_ico):
+        endpoint.__annotations__["request"] = Request
 
     app.add_api_route("/", workspace_index, methods=["GET"])
     app.add_api_route("/about", introduction, methods=["GET"])

@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..llm_bench import leaderboard as _leaderboard_mod
+from ..llm_bench import official as _official_mod
 from .workspace_io import (
     text,
     ws_alive,
@@ -25,6 +28,63 @@ if TYPE_CHECKING:
     _BenchmarkBase = _WorkspaceHost
 else:
     _BenchmarkBase = object
+
+_DEFAULT_PUBLISHED_REPORTS = _leaderboard_mod.published_reports
+_DEFAULT_NORMALIZE = _leaderboard_mod.normalize
+_DEFAULT_PUBLIC_GRADE = _leaderboard_mod.public_grade
+_DEFAULT_SUMMARIZE = _leaderboard_mod.summarize
+_DEFAULT_OFFICIAL_DASHBOARD = _official_mod.dashboard
+
+_BENCHMARK_CACHE_LOCK = threading.Lock()
+_OFFICIAL_DASHBOARD_CACHE: tuple[tuple[Any, ...], Any] | None = None
+_PUBLISHED_BUNDLE_CACHE: tuple[tuple[str, int, int, int] | None, dict[str, Any]] | None = None
+
+
+def _cached_official_dashboard(dashboard_fn: Any) -> Any:
+    global _OFFICIAL_DASHBOARD_CACHE
+    if dashboard_fn is not _DEFAULT_OFFICIAL_DASHBOARD:
+        return dashboard_fn()
+    bundle_key = _leaderboard_mod._file_cache_key(
+        _official_mod.RESULTS / f"{_official_mod.EDITION}.json"
+    )
+    ledger_key = _leaderboard_mod._file_cache_key(
+        _official_mod.RESULTS / f"{_official_mod.EDITION}-valuation.json"
+    )
+    cache_key = (_official_mod.EDITION, bundle_key, ledger_key)
+    with _BENCHMARK_CACHE_LOCK:
+        cached = _OFFICIAL_DASHBOARD_CACHE
+        if cached is not None and cached[0] == cache_key:
+            return _leaderboard_mod._clone_json(cached[1])
+    result = dashboard_fn()
+    with _BENCHMARK_CACHE_LOCK:
+        _OFFICIAL_DASHBOARD_CACHE = (cache_key, _leaderboard_mod._clone_json(result))
+    return result
+
+
+def _cached_published_bundle() -> dict[str, Any]:
+    global _PUBLISHED_BUNDLE_CACHE
+    file_key, published = _leaderboard_mod._published_reports_cached()
+    with _BENCHMARK_CACHE_LOCK:
+        cached = _PUBLISHED_BUNDLE_CACHE
+        if cached is not None and cached[0] == file_key:
+            return cached[1]
+    by_key: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = {}
+    for report in published:
+        value = _DEFAULT_NORMALIZE(report)
+        key = value["trial_key"] or value["report_sha256"]
+        by_key[key] = (report, value, _DEFAULT_PUBLIC_GRADE(report))
+    normalized_values = [entry[1] for entry in by_key.values()]
+    bundle = {
+        "published_count": len(published),
+        "by_key": by_key,
+        "owned_keys": frozenset(by_key),
+        "leaderboard": _leaderboard_mod._summarize_normalized(normalized_values),
+        "empty_leaderboard": _leaderboard_mod._summarize_normalized([]),
+        "grade_reports": [entry[2] for entry in by_key.values()],
+    }
+    with _BENCHMARK_CACHE_LOCK:
+        _PUBLISHED_BUNDLE_CACHE = (file_key, bundle)
+    return bundle
 
 
 class BenchmarkWorkspaceMixin(_BenchmarkBase):
@@ -58,8 +118,29 @@ class BenchmarkWorkspaceMixin(_BenchmarkBase):
             ]
         }
         imported_paths = list((self.root / "benchmark-reports").glob("*.json"))
+        community = community_reports()
+        use_fast_published = (
+            published_reports is _DEFAULT_PUBLISHED_REPORTS
+            and normalize is _DEFAULT_NORMALIZE
+            and public_grade is _DEFAULT_PUBLIC_GRADE
+            and summarize is _DEFAULT_SUMMARIZE
+        )
+        has_local_grades = any(bool(project["grade"]) for project in result["projects"])
+        if use_fast_published and not imported_paths and not community and not has_local_grades:
+            bundle = _cached_published_bundle()
+            result["leaderboard"] = _leaderboard_mod._clone_json(bundle["leaderboard"])
+            result["local_leaderboard"] = _leaderboard_mod._clone_json(bundle["empty_leaderboard"])
+            result["official"] = _cached_official_dashboard(dashboard)
+            result["imported_trials"] = 0
+            result["campaigns"] = self.benchmark_campaigns()
+            result["published_trials"] = bundle["published_count"]
+            result["community_trials"] = 0
+            result["grade_reports"] = _leaderboard_mod._clone_json(bundle["grade_reports"])
+            return result
+
         reports: dict[str, dict[str, Any]] = {p.stem: ws_load(p) for p in imported_paths}
         normalized_cache: dict[int, dict[str, Any]] = {}
+        public_grade_cache: dict[int, dict[str, Any]] = {}
 
         def _cached_normalize(report: dict[str, Any]) -> dict[str, Any]:
             report_id = id(report)
@@ -69,15 +150,24 @@ class BenchmarkWorkspaceMixin(_BenchmarkBase):
                 normalized_cache[report_id] = cached
             return cached
 
-        published = published_reports()
-        community = community_reports()
         owned_keys: set[str] = set()
-        for report in published:
-            value = _cached_normalize(report)
-            key = value["trial_key"] or value["report_sha256"]
-            owned_keys.add(key)
-            # A shipped audit supersedes an earlier local copy of that host grade.
-            reports[key] = report
+        if use_fast_published:
+            bundle = _cached_published_bundle()
+            published_count = bundle["published_count"]
+            for key, (report, value, grade_item) in bundle["by_key"].items():
+                owned_keys.add(key)
+                reports[key] = report
+                normalized_cache[id(report)] = value
+                public_grade_cache[id(report)] = grade_item
+        else:
+            published = published_reports()
+            published_count = len(published)
+            for report in published:
+                value = _cached_normalize(report)
+                key = value["trial_key"] or value["report_sha256"]
+                owned_keys.add(key)
+                # A shipped audit supersedes an earlier local copy of that host grade.
+                reports[key] = report
         for report in community:
             value = _cached_normalize(report)
             reports.setdefault(value["trial_key"] or value["report_sha256"], report)
@@ -88,22 +178,39 @@ class BenchmarkWorkspaceMixin(_BenchmarkBase):
                 key = value["trial_key"] or value["report_sha256"]
                 if key not in owned_keys:
                     reports[key] = report
-        result["leaderboard"] = summarize(list(reports.values()))
+        report_values = list(reports.values())
+        if use_fast_published:
+            result["leaderboard"] = _leaderboard_mod._summarize_normalized(
+                [_cached_normalize(report) for report in report_values]
+            )
+        else:
+            result["leaderboard"] = summarize(report_values)
         # Public custom-model results contain current-pack local/community trials.
         # Owned grades and earlier qualifications remain in the audit download.
-        local_reports = []
-        for report in reports.values():
+        local_reports: list[dict[str, Any]] = []
+        local_normalized: list[dict[str, Any]] = []
+        for report in report_values:
             value = _cached_normalize(report)
             identity = value["trial_key"] or value["report_sha256"]
             if identity not in owned_keys and report.get("pack_version") == result["version"]:
                 local_reports.append(report)
-        result["local_leaderboard"] = summarize(local_reports)
-        result["official"] = dashboard()
+                local_normalized.append(value)
+        result["local_leaderboard"] = (
+            _leaderboard_mod._summarize_normalized(local_normalized)
+            if use_fast_published
+            else summarize(local_reports)
+        )
+        result["official"] = _cached_official_dashboard(dashboard)
         result["imported_trials"] = len(imported_paths)
         result["campaigns"] = self.benchmark_campaigns()
-        result["published_trials"] = len(published)
+        result["published_trials"] = published_count
         result["community_trials"] = len(community)
-        result["grade_reports"] = [public_grade(report) for report in reports.values()]
+        result["grade_reports"] = [
+            _leaderboard_mod._clone_json(public_grade_cache[id(report)])
+            if id(report) in public_grade_cache
+            else public_grade(report)
+            for report in report_values
+        ]
         return result
 
     def benchmark_campaigns(self) -> list[dict[str, Any]]:

@@ -7,13 +7,105 @@ import json
 import secrets
 import shutil
 import sqlite3
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 from .store_schema import LimitReached, initialize_schema
+
+_THREAD_LOCAL = threading.local()
+_MAX_THREAD_CONNS = 8
+_CONNECTION_PRAGMAS = (
+    "PRAGMA foreign_keys=ON",
+    "PRAGMA synchronous=NORMAL",
+    "PRAGMA busy_timeout=5000",
+    "PRAGMA cache_size=-32000",
+    "PRAGMA temp_store=MEMORY",
+    "PRAGMA mmap_size=268435456",
+)
+
+
+class _PooledConnection:
+    __slots__ = ("conn", "ino", "depth", "write_depth")
+
+    def __init__(self, conn: sqlite3.Connection, ino: tuple[int, int] | None) -> None:
+        self.conn = conn
+        self.ino = ino
+        self.depth = 0
+        self.write_depth = 0
+
+
+def _path_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _thread_pool() -> OrderedDict[str, _PooledConnection]:
+    pool: OrderedDict[str, _PooledConnection] | None = getattr(_THREAD_LOCAL, "pool", None)
+    if pool is None:
+        pool = OrderedDict()
+        _THREAD_LOCAL.pool = pool
+    return pool
+
+
+def _close_quietly(conn: sqlite3.Connection) -> None:
+    with suppress(sqlite3.Error):
+        conn.close()
+
+
+def close_thread_connections() -> None:
+    """Close and clear all thread-local pooled SQLite connections on the current thread."""
+    pool = _thread_pool()
+    for entry in list(pool.values()):
+        _close_quietly(entry.conn)
+    pool.clear()
+
+
+def hydrate_job_rows(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    """Convert joined job+usage rows into standard job dicts with batched queue positions."""
+    if not rows:
+        return []
+    queue_positions: dict[str, int] | None = None
+    if any(row["status"] == "queued" for row in rows):
+        queued = db.execute(
+            "SELECT id FROM jobs WHERE status='queued' ORDER BY created,id"
+        ).fetchall()
+        queue_positions = {r[0]: idx for idx, r in enumerate(queued, 1)}
+    jobs: list[dict[str, Any]] = []
+    for row in rows:
+        job = dict(row)
+        usage = {
+            "requests": job.pop("_usage_requests"),
+            "input_tokens": job.pop("_usage_input_tokens"),
+            "output_tokens": job.pop("_usage_output_tokens"),
+        }
+        if job["status"] == "queued" and queue_positions is not None:
+            pos = queue_positions.get(job["id"])
+            if pos is not None:
+                job["queue_position"] = pos
+        job["usage"] = usage
+        job["study_brief"] = json.loads(job["study_brief"]) if job["study_brief"] else None
+        job["reference_context"] = (
+            json.loads(job["reference_context"]) if job["reference_context"] else None
+        )
+        jobs.append(job)
+    return jobs
+
+
+JOB_USAGE_SELECT = (
+    "SELECT j.*, "
+    "COUNT(r.id) AS _usage_requests, "
+    "COALESCE(SUM(r.input_tokens), 0) AS _usage_input_tokens, "
+    "COALESCE(SUM(r.output_tokens), 0) AS _usage_output_tokens "
+    "FROM jobs j LEFT JOIN requests r ON r.job = j.id "
+)
 
 
 class StoreBase:
@@ -25,32 +117,107 @@ class StoreBase:
         settings = json.loads(path.read_text()) if path.exists() else {}
         return shutil.disk_usage(self.root).free >= settings.get("minimum_free_bytes", 1024**3)
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, initialize: bool = True) -> None:
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.root / "public.sqlite3"
-        with self.connect() as db:
-            initialize_schema(db)
-        self.path.chmod(0o600)
+        if initialize:
+            with self.connect() as db:
+                initialize_schema(db)
+            if self.path.exists() and (self.path.stat().st_mode & 0o777) != 0o600:
+                self.path.chmod(0o600)
+
+    def _acquire_connection(self) -> _PooledConnection:
+        pool = _thread_pool()
+        path_key = str(self.path)
+        entry = pool.get(path_key)
+        if entry is not None:
+            if entry.depth > 0:
+                return entry
+            try:
+                _ = entry.conn.in_transaction
+                alive = True
+            except sqlite3.ProgrammingError:
+                alive = False
+            current_ino = _path_identity(self.path)
+            if alive and current_ino is not None and entry.ino == current_ino:
+                pool.move_to_end(path_key)
+                return entry
+            pool.pop(path_key, None)
+            _close_quietly(entry.conn)
+        if len(pool) >= _MAX_THREAD_CONNS:
+            for stale_key, stale_entry in list(pool.items()):
+                if stale_entry.depth == 0:
+                    pool.pop(stale_key, None)
+                    _close_quietly(stale_entry.conn)
+                    break
+        conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        try:
+            conn.row_factory = sqlite3.Row
+            for pragma in _CONNECTION_PRAGMAS:
+                conn.execute(pragma)
+        except BaseException:
+            _close_quietly(conn)
+            raise
+        entry = _PooledConnection(conn, _path_identity(self.path))
+        pool[path_key] = entry
+        return entry
+
+    def close(self) -> None:
+        """Close the current thread's pooled SQLite connection for this store."""
+        pool = _thread_pool()
+        entry = pool.pop(str(self.path), None)
+        if entry is not None:
+            _close_quietly(entry.conn)
+
+    @staticmethod
+    def close_thread_connections() -> None:
+        """Close all pooled SQLite connections on the current thread."""
+        close_thread_connections()
 
     @contextmanager
     def connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        db.execute("PRAGMA synchronous=NORMAL")
+        entry = self._acquire_connection()
+        db = entry.conn
+        entry.depth += 1
+        started_txn = False
+        savepoint_name: str | None = None
+        if write:
+            entry.write_depth += 1
         try:
             if write:
-                db.execute("BEGIN IMMEDIATE")
+                if db.in_transaction:
+                    savepoint_name = f"_sp_{entry.depth}"
+                    db.execute(f"SAVEPOINT {savepoint_name}")
+                else:
+                    db.execute("BEGIN IMMEDIATE")
+                    started_txn = True
             yield db
-            if write:
+            if savepoint_name is not None:
+                db.execute(f"RELEASE SAVEPOINT {savepoint_name}")
+            elif started_txn and db.in_transaction:
                 db.commit()
         except BaseException:
-            if write:
+            if savepoint_name is not None:
+                try:
+                    db.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name}")
+                    db.execute(f"RELEASE SAVEPOINT {savepoint_name}")
+                except sqlite3.Error:
+                    if db.in_transaction:
+                        db.rollback()
+            elif started_txn and db.in_transaction:
                 db.rollback()
             raise
         finally:
-            db.close()
+            if write:
+                entry.write_depth -= 1
+            entry.depth -= 1
+            if entry.depth == 0:
+                try:
+                    if db.in_transaction:
+                        db.rollback()
+                except sqlite3.Error:
+                    self.close()
 
     @staticmethod
     def digest(token: str) -> str:

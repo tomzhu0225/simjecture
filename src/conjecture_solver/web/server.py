@@ -41,7 +41,41 @@ MAX_REQUEST_BYTES = 64 * 1024
 _STATIC_CACHE_LOCK = threading.Lock()
 _STATIC_CACHE_MAX_ENTRIES = 512
 _STATIC_CACHE: dict[tuple[Any, ...], tuple[bytes, str]] = {}
+_PDF_RENDER_LOCKS_GUARD = threading.Lock()
+_PDF_RENDER_LOCKS_MAX_ENTRIES = 256
+_PDF_RENDER_LOCKS: dict[tuple[str, str, int, str], threading.Lock] = {}
 render_i18n_messages = _render_i18n_messages
+
+
+class _NullWriter:
+    """Discard response body writes on HEAD requests after headers are sent."""
+
+    def write(self, data: bytes | bytearray | memoryview) -> int:
+        return len(data)
+
+    def flush(self) -> None:
+        return None
+
+
+_NULL_WRITER = _NullWriter()
+
+
+def _pdf_render_lock(
+    base_dir: Path, clean_path: str, dpi: int, state_root: Path | None
+) -> threading.Lock:
+    key = (str(base_dir), clean_path, dpi, "" if state_root is None else str(state_root))
+    with _PDF_RENDER_LOCKS_GUARD:
+        lock = _PDF_RENDER_LOCKS.get(key)
+        if lock is None:
+            if len(_PDF_RENDER_LOCKS) >= _PDF_RENDER_LOCKS_MAX_ENTRIES:
+                idle_keys = [
+                    k for k, existing in _PDF_RENDER_LOCKS.items() if not existing.locked()
+                ]
+                for idle_key in idle_keys[: len(idle_keys) // 2 + 1]:
+                    _PDF_RENDER_LOCKS.pop(idle_key, None)
+            lock = threading.Lock()
+            _PDF_RENDER_LOCKS[key] = lock
+        return lock
 
 
 def _etag_matches(if_none_match: str | None, etag: str) -> bool:
@@ -185,6 +219,8 @@ STATIC_ASSETS = frozenset(
         "workspace-study-live.js",
         "workspace-study-live.css",
         "workspace-refresh.css",
+        "workspace-bundle.css",
+        "monitor-bundle.css",
         "vendor/highlight-11.11.1.min.js",
         "vendor/highlight-github-dark.css",
         "vendor/dagre-2.0.0.min.js",
@@ -211,6 +247,7 @@ class SimjectureHTTPServer(ThreadingHTTPServer):
 
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128
 
     def __init__(
         self,
@@ -287,12 +324,30 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
     server_version = "Simjecture/0.2.2"
+    disable_nagle_algorithm = True
+    timeout = 30
 
     def _http_server(self) -> SimjectureHTTPServer:
         return cast(SimjectureHTTPServer, self.server)
 
-    def do_GET(self) -> None:  # noqa: N802 - stdlib handler contract
+    def _is_head(self) -> bool:
+        return bool(
+            getattr(self, "_head_request", False) or getattr(self, "command", "GET") == "HEAD"
+        )
+
+    def _request_body_absent(self) -> bool:
+        if self.headers.get("Transfer-Encoding"):
+            return False
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            return True
+        return raw_length.strip() in {"", "0"}
+
+    def _handle_get(self, *, head: bool) -> None:
         self._headers_sent = False
+        self._head_request = head
+        self._orig_wfile: Any = None
+        body_absent = self._request_body_absent()
         parsed = urlsplit(self.path)
         try:
             if parsed.path.startswith("/api/workspace/"):
@@ -300,16 +355,33 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                 return
             handle_campaign_get(self, parsed)
         except WebApplicationError as error:
-            self.close_connection = True
+            if not body_absent or error.status not in {400, 404}:
+                self.close_connection = True
             self._error(error.status, str(error), error.payload)
         except _CLIENT_DISCONNECT_ERRORS:
             self.close_connection = True
             return
         except Exception:
+            if not body_absent:
+                self.close_connection = True
             self._error(500, "local web interface failed to process the request")
+        finally:
+            orig_wfile = getattr(self, "_orig_wfile", None)
+            if orig_wfile is not None:
+                self.wfile = orig_wfile
+                self._orig_wfile = None
+            self._head_request = False
+
+    def do_GET(self) -> None:  # noqa: N802 - stdlib handler contract
+        self._handle_get(head=False)
+
+    def do_HEAD(self) -> None:  # noqa: N802 - stdlib handler contract
+        self._handle_get(head=True)
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler contract
         self._headers_sent = False
+        self._head_request = False
+        self._body_consumed = False
         parsed = urlsplit(self.path)
         try:
             self._authorize_mutation()
@@ -320,17 +392,23 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                 return
             handle_campaign_post(self, parsed, payload)
         except WebApplicationError as error:
-            self.close_connection = True
+            if not self._body_consumed or error.status not in {400, 404}:
+                self.close_connection = True
             self._error(error.status, str(error), error.payload)
         except _CLIENT_DISCONNECT_ERRORS:
             self.close_connection = True
             return
         except Exception:
+            if not self._body_consumed:
+                self.close_connection = True
             self._error(500, "local web interface failed to process the request")
 
     def end_headers(self) -> None:
         self._headers_sent = True
         super().end_headers()
+        if getattr(self, "_head_request", False) and getattr(self, "_orig_wfile", None) is None:
+            self._orig_wfile = self.wfile
+            self.wfile = cast(Any, _NULL_WRITER)
 
     def log_message(self, format: str, *args: Any) -> None:
         if self._http_server().verbose:
@@ -373,6 +451,8 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         if length <= 0 or length > maximum:
             raise WebApplicationError("request body is empty or too large", status=413)
         raw = self.rfile.read(length)
+        if len(raw) == length and not self.headers.get("Transfer-Encoding"):
+            self._body_consumed = True
         try:
             payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -427,7 +507,8 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             self._not_modified(cache=cache, etag=etag)
             return
         self._begin(HTTPStatus.OK, content_type, len(body), cache=cache, etag=etag)
-        self.wfile.write(body)
+        if not self._is_head():
+            self.wfile.write(body)
 
     def _stream_study_pdf_page(
         self, workspace: Any, resolved_root: Any, query: dict[str, list[str]]
@@ -467,7 +548,12 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("File is not accessible in study files")
             raw_dpi = (query.get("dpi", [""])[0] or "").strip()
             dpi = max(72, min(300, int(raw_dpi))) if raw_dpi else DEFAULT_RENDER_DPI
-            with workspace.lock():
+            with _pdf_render_lock(
+                resolved_root.base_dir,
+                clean_path,
+                dpi,
+                resolved_root.state_root,
+            ):
                 png_path = get_rendered_pdf_page(
                     resolved_root.base_dir,
                     clean_path,
@@ -486,6 +572,8 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         for key, value in ARTIFACT_SECURITY_HEADERS.items():
             self.send_header(key, value)
         self.end_headers()
+        if self._is_head():
+            return
         with png_path.open("rb") as stream:
             while chunk := stream.read(64 * 1024):
                 self.wfile.write(chunk)
@@ -561,6 +649,8 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
         for key, value in ARTIFACT_SECURITY_HEADERS.items():
             self.send_header(key, value)
         self.end_headers()
+        if self._is_head():
+            return
         with resource.path.open("rb") as stream:
             while chunk := stream.read(64 * 1024):
                 self.wfile.write(chunk)
@@ -568,7 +658,8 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
     def _json(self, payload: Any, *, status: int = HTTPStatus.OK) -> None:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self._begin(status, "application/json; charset=utf-8", len(body), cache="no-store")
-        self.wfile.write(body)
+        if not self._is_head():
+            self.wfile.write(body)
 
     def _error(
         self, status: int, message: str, payload: dict[str, Any] | None = None

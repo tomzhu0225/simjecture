@@ -10,37 +10,108 @@ import math
 import os
 import re
 import subprocess
+import threading
 import time
 import zipfile
+from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 OUTPUTS = ("result.json", "evolution.png", "raw-output.zip", "provenance.json")
 
+_CACHE_LOCK = threading.Lock()
+_MAX_DIGEST_CACHE = 512
+_DIGEST_CACHE: OrderedDict[tuple[str, int, int, int], str] = OrderedDict()
+_MAX_JSON_CACHE = 64
+_JSON_CACHE: OrderedDict[str, tuple[tuple[int, int, int], Any]] = OrderedDict()
+_MAX_REGISTRY_CACHE = 32
+_REGISTRY_CACHE: OrderedDict[
+    tuple[str, tuple[int, int, int] | None, str, tuple[int, int, int] | None],
+    list[dict[str, Any]],
+] = OrderedDict()
+
+
+def _read_json_cached(
+    path: Path, *, missing_ok: bool = False
+) -> tuple[tuple[int, int, int] | None, Any]:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        if missing_ok:
+            return None, {}
+        raise
+    sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+    key = str(path)
+    with _CACHE_LOCK:
+        cached = _JSON_CACHE.get(key)
+        if cached is not None and cached[0] == sig:
+            _JSON_CACHE.move_to_end(key)
+            return sig, cached[1]
+    parsed = json.loads(path.read_text())
+    with _CACHE_LOCK:
+        _JSON_CACHE[key] = (sig, parsed)
+        _JSON_CACHE.move_to_end(key)
+        while len(_JSON_CACHE) > _MAX_JSON_CACHE:
+            _JSON_CACHE.popitem(last=False)
+    return sig, parsed
+
 
 def digest(path):
+    target = Path(path)
+    key: tuple[str, int, int, int] | None
+    try:
+        st = target.stat()
+        key = (str(target.resolve()), st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key is not None:
+        with _CACHE_LOCK:
+            cached = _DIGEST_CACHE.get(key)
+            if cached is not None:
+                _DIGEST_CACHE.move_to_end(key)
+                return cached
     value = hashlib.sha256()
-    with Path(path).open("rb") as stream:
+    with target.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             value.update(chunk)
-    return value.hexdigest()
+    result = value.hexdigest()
+    if key is not None:
+        with _CACHE_LOCK:
+            _DIGEST_CACHE[key] = result
+            _DIGEST_CACHE.move_to_end(key)
+            while len(_DIGEST_CACHE) > _MAX_DIGEST_CACHE:
+                _DIGEST_CACHE.popitem(last=False)
+    return result
 
 
 def registry(root):
     root_path = Path(root).resolve()
-    settings = root_path / "settings.json"
-    config = json.loads(settings.read_text()) if settings.exists() else {}
+    settings_sig, config = _read_json_cached(root_path / "settings.json", missing_ok=True)
     path = config.get("tools_registry")
     if not path:
         return []
-    value = json.loads(Path(path).read_text())
+    reg_path = Path(path)
+    reg_sig, value = _read_json_cached(reg_path, missing_ok=False)
+    cache_key = (str(root_path), settings_sig, str(reg_path), reg_sig)
+    with _CACHE_LOCK:
+        cached = _REGISTRY_CACHE.get(cache_key)
+        if cached is not None:
+            _REGISTRY_CACHE.move_to_end(cache_key)
+            return [dict(entry) for entry in cached]
     default_gpu_lock = str(root_path / "gpu.lock")
-    return [
+    entries = [
         {"gpu_lock": default_gpu_lock, **entry}
         for entry in value["tools"]
         if entry.get("qualified") is True
         and (not entry.get("runtime_only") or config.get("executor_qualified") is True)
     ]
+    with _CACHE_LOCK:
+        _REGISTRY_CACHE[cache_key] = entries
+        _REGISTRY_CACHE.move_to_end(cache_key)
+        while len(_REGISTRY_CACHE) > _MAX_REGISTRY_CACHE:
+            _REGISTRY_CACHE.popitem(last=False)
+    return [dict(entry) for entry in entries]
 
 
 def validate(entry, parameters):

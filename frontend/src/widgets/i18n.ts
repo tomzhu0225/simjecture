@@ -251,36 +251,151 @@ export function createSimjectureI18n(): SimjectureI18nApi {
     }
   }
 
-  function update(value: string): void {
-    if (language === value) return;
-    language = value;
-    document.documentElement.lang = language;
-    apply();
-    window.dispatchEvent(new Event("simjecture-language"));
+  function isLocaleLoaded(value: string): boolean {
+    if (value === "en") return true;
+    if (typeof window.SimjectureLocaleLoaded === "function") {
+      return window.SimjectureLocaleLoaded(value);
+    }
+    return Object.values(messages).some((entry) => Object.hasOwn(entry, value));
   }
 
-  let initialized = false;
+  function readStoredPreference(): string {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return typeof saved === "string" && saved.length > 0 ? saved : "en";
+    } catch {
+      return "en";
+    }
+  }
 
-  function setLanguage(value: string): Promise<void> | void {
-    if (!initialized) return ready.then(() => { setLanguage(value); });
-    if (!supported(value)) return;
+  function persistLanguage(value: string): void {
     try {
       localStorage.setItem(STORAGE_KEY, value);
     } catch {
       // Storage may be unavailable.
     }
-    update(value);
+  }
+
+  function createOption(name: string, code: string): HTMLOptionElement {
+    const option =
+      typeof Option === "function"
+        ? new Option(name, code)
+        : Object.assign(document.createElement("option"), { value: code, textContent: name });
+    option.lang = code;
+    return option;
+  }
+
+  function syncPickers(enable = false): void {
+    const entries = Object.entries(window.SimjectureLanguages);
+    const next = entries.map(([code, name]) => `${code}\0${name}`);
+    for (const picker of document.querySelectorAll<HTMLSelectElement>("[data-language-select]")) {
+      const current = picker.options
+        ? Array.from(picker.options, (opt) => `${opt.value}\0${opt.textContent ?? ""}`)
+        : [];
+      if (current.length !== next.length || current.some((item, index) => item !== next[index])) {
+        picker.replaceChildren(...entries.map(([code, name]) => createOption(name, code)));
+      }
+      if (enable) picker.disabled = false;
+      if (picker.value !== language && supported(language)) {
+        picker.value = language;
+      }
+    }
+  }
+
+  function update(value: string): void {
+    if (language === value) return;
+    language = value;
+    document.documentElement.lang = language;
+    syncPickers();
+    apply();
+    window.dispatchEvent(new Event("simjecture-language"));
+  }
+
+  let initialized = false;
+  let requestSeq = 0;
+  let pendingLocale: string | null = null;
+  let pendingPersist = false;
+  let pendingPromise: Promise<void> | null = null;
+
+  function applyResolvedLocale(target: string, persist: boolean): Promise<void> | void {
+    if (supported(target) && isLocaleLoaded(target)) {
+      requestSeq += 1;
+      pendingLocale = null;
+      pendingPersist = false;
+      pendingPromise = null;
+      if (persist) persistLanguage(target);
+      update(target);
+      return;
+    }
+    if (pendingLocale === target && pendingPromise) {
+      if (persist) pendingPersist = true;
+      return pendingPromise;
+    }
+    if (typeof window.SimjectureLoadLocale !== "function") {
+      if (!persist) {
+        requestSeq += 1;
+        pendingLocale = null;
+        pendingPersist = false;
+        pendingPromise = null;
+        update(supported(target) ? target : "en");
+      }
+      return;
+    }
+    const seq = ++requestSeq;
+    pendingLocale = target;
+    pendingPersist = persist;
+    const task = window.SimjectureLoadLocale(target).then((ok) => {
+      if (seq !== requestSeq) return;
+      const shouldPersist = pendingPersist;
+      pendingLocale = null;
+      pendingPersist = false;
+      pendingPromise = null;
+      syncPickers();
+      if (!ok || !supported(target)) {
+        if (shouldPersist) {
+          for (const picker of document.querySelectorAll<HTMLSelectElement>("[data-language-select]")) {
+            if (picker.value !== language) picker.value = language;
+          }
+        } else {
+          update("en");
+        }
+        return;
+      }
+      if (shouldPersist) persistLanguage(target);
+      update(target);
+    });
+    pendingPromise = task;
+    return task;
+  }
+
+  function setLanguage(value: string): Promise<void> | void {
+    if (!initialized) return ready.then(() => setLanguage(value));
+    if (typeof value !== "string" || !value) return;
+    if (value === language && isLocaleLoaded(value) && pendingLocale === null) return;
+    return applyResolvedLocale(value, true);
   }
 
   document.addEventListener("change", (event) => {
-    if (event.target instanceof HTMLSelectElement && event.target.matches("[data-language-select]")) {
+    if (
+      typeof HTMLSelectElement === "function" &&
+      event.target instanceof HTMLSelectElement &&
+      event.target.matches("[data-language-select]")
+    ) {
       void setLanguage(event.target.value);
     }
   });
   window.addEventListener("storage", (event) => {
-    if (event.key === STORAGE_KEY || event.key === null) update(storedLanguage());
+    if (event.key === STORAGE_KEY || event.key === null) {
+      void applyResolvedLocale(readStoredPreference(), false);
+    }
   });
-  window.addEventListener("pageshow", () => update(storedLanguage()));
+  window.addEventListener("pageshow", (event) => {
+    if ("persisted" in event && !(event as PageTransitionEvent).persisted) return;
+    void applyResolvedLocale(readStoredPreference(), false);
+  });
+  window.addEventListener("simjecture-languages-updated", () => {
+    if (initialized) syncPickers();
+  });
 
   const ready = window.SimjectureMessagesReady.then(async () => {
     if (document.readyState === "loading") {
@@ -288,18 +403,9 @@ export function createSimjectureI18n(): SimjectureI18nApi {
         document.addEventListener("DOMContentLoaded", () => resolve(), { once: true }),
       );
     }
-    for (const picker of document.querySelectorAll<HTMLSelectElement>("[data-language-select]")) {
-      picker.replaceChildren(
-        ...Object.entries(window.SimjectureLanguages).map(([code, name]) => {
-          const option = new Option(name, code);
-          option.lang = code;
-          return option;
-        }),
-      );
-      picker.disabled = false;
-    }
     language = storedLanguage();
     document.documentElement.lang = language;
+    syncPickers(true);
     initialized = true;
     apply();
     if (language !== "en") {

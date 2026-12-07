@@ -3,13 +3,47 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..research_service import sha
 from .native import registry
+
+_BENCHMARKS_LOCK = threading.Lock()
+_BENCHMARKS_CACHE: dict[str, Any] | None = None
+
+
+def _hosted_benchmarks() -> dict[str, Any]:
+    global _BENCHMARKS_CACHE
+    with _BENCHMARKS_LOCK:
+        cached = _BENCHMARKS_CACHE
+    if cached is None:
+        from ..llm_bench.leaderboard import public_grade, published_reports, summarize
+        from ..llm_bench.official import dashboard
+        from ..llm_bench.pack import catalogue
+
+        pack = catalogue()
+        reports = [r for r in published_reports() if r.get("pack_version") == pack["version"]]
+        built = pack | {
+            "official": dashboard(),
+            "leaderboard": summarize(reports),
+            "local_leaderboard": summarize([]),
+            "grade_reports": [public_grade(r) for r in reports],
+            "published_trials": len(reports),
+            "community_trials": 0,
+            "imported_trials": 0,
+            "projects": [],
+            "campaigns": [],
+        }
+        with _BENCHMARKS_LOCK:
+            if _BENCHMARKS_CACHE is None:
+                _BENCHMARKS_CACHE = built
+            cached = _BENCHMARKS_CACHE
+    return dict(cached) | {"projects": [], "campaigns": []}
+
 
 if TYPE_CHECKING:
     from .workspace_policy import HostedWorkspaceHost
@@ -23,18 +57,37 @@ else:
 
 
 class WorkspaceDispatchMixin(_DispatchBase):
+    def _upload_lock(self, project_id: str) -> threading.Lock:
+        with self._cache_lock:
+            lock = self._upload_locks.get(project_id)
+            if lock is None:
+                if len(self._upload_locks) >= 256:
+                    self._upload_locks.clear()
+                lock = threading.Lock()
+                self._upload_locks[project_id] = lock
+            return lock
+
     def get(self, name: str, query: dict[str, Any], owner: str, csrf: str) -> Any:
+        if name == "tools":
+            return self.tools()
+        if name == "benchmarks":
+            return _hosted_benchmarks()
+        if name == "machines":
+            return {"machines": [], "local_defaults": {}, "enabled": False}
+        if name == "swarms":
+            return {"swarms": []}
+
         from .organization import Organization
 
         space = query.get("workspace", "personal")
         organization = Organization(self.store, owner, space)
         identifier = query.get("id", "")
         if name == "bootstrap":
-            return self.bootstrap(owner, csrf, space)
+            return self.bootstrap(owner, csrf, space, organization=organization)
         if name.startswith("knowledge-"):
             from .knowledge import HostedKnowledge
 
-            library = HostedKnowledge(self.store, owner, space)
+            library = HostedKnowledge(self.store, owner, space, organization=organization)
             if name == "knowledge-status":
                 return library.status()
             if name == "knowledge-search":
@@ -53,42 +106,15 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 )
             raise PermissionError("Hosted knowledge uses saved conversations only")
         if name == "project":
-            organization.conversation(identifier)
-            return self.project(identifier, owner)
-        if name == "tools":
-            return self.tools()
-        if name == "benchmarks":
-            from ..llm_bench.leaderboard import public_grade, published_reports, summarize
-            from ..llm_bench.official import dashboard
-            from ..llm_bench.pack import catalogue
-
-            pack = catalogue()
-            reports = [r for r in published_reports() if r.get("pack_version") == pack["version"]]
-            return pack | {
-                "official": dashboard(),
-                "leaderboard": summarize(reports),
-                "local_leaderboard": summarize([]),
-                "grade_reports": [public_grade(r) for r in reports],
-                "published_trials": len(reports),
-                "community_trials": 0,
-                "imported_trials": 0,
-                "projects": [],
-                "campaigns": [],
-            }
-        if name == "machines":
-            return {"machines": [], "local_defaults": {}, "enabled": False}
+            conv = organization.conversation(identifier)
+            return self.project(identifier, owner, project=conv, account=organization.account)
         if name == "simulation":
-            organization.conversation(identifier)
-            p = self.project(identifier, owner)
-            row = next((r for r in p["simulations"] if r["id"] == query.get("simulation")), None)
-            if not row:
-                raise LookupError("Simulation not found")
-            return row
+            conv = organization.conversation(identifier)
+            return self.simulation(conv["id"], query.get("simulation"), owner)
         if name == "file-content":
             from ..web.file_viewer import read_file_view
 
-            organization.conversation(identifier)
-            p = self.require_project(identifier, owner)
+            p = organization.conversation(identifier)
             source = query.get("source", "files")
             rel_path = query.get("path", "")
             if source == "simulation":
@@ -138,7 +164,10 @@ class WorkspaceDispatchMixin(_DispatchBase):
                         "preview_url": f"/api/workspace/simulation-file?{q}&preview=1",
                         "truncated": False,
                     }
-                raw = path.read_bytes()[: MAX_INLINE_BYTES + 1]
+                if suffix == ".pdf":
+                    return base | {"kind": "binary", "truncated": False}
+                with path.open("rb") as fh:
+                    raw = fh.read(MAX_INLINE_BYTES + 1)
                 truncated = len(raw) > MAX_INLINE_BYTES
                 if _is_binary_bytes(raw[:MAX_INLINE_BYTES]):
                     return base | {"kind": "binary", "truncated": truncated}
@@ -159,7 +188,9 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 if kind == "table":
                     out["table"] = _parse_table(text_content, "\t" if suffix == ".tsv" else ",")
                 return out
-            self.project_file(p["id"], rel_path, owner)
+            path = self._resolve_project_file(p["id"], rel_path)
+            if path.suffix.lower() == ".pdf":
+                return self._hosted_pdf_metadata(p["id"], path, space)
             return read_file_view(
                 self.store.root / "projects" / p["id"],
                 p["id"],
@@ -167,13 +198,49 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 source="files",
                 workspace_space=space,
             )
-        if name == "swarms":
-            return {"swarms": []}
         if name == "study":
-            return self.study(identifier, owner)
+            return self.study(identifier, owner, since=query.get("since"))
         if name == "study-experiment":
             return self.study_experiment(identifier, query.get("experiment", ""), owner)
         raise self._forbid("This action is not available in hosted workspaces.")
+
+    def _hosted_pdf_metadata(self, project_id: str, path: Path, space: str) -> dict[str, Any]:
+        from urllib.parse import urlencode
+
+        from ..web.file_viewer import file_category, file_language
+
+        files_root = self.store.root / "projects" / project_id / "files"
+        clean_path = path.relative_to(files_root).as_posix()
+        stat = path.stat()
+        params: dict[str, str] = {"id": project_id, "path": clean_path}
+        if space and space != "personal":
+            params["workspace"] = space
+        return {
+            "path": clean_path,
+            "name": path.name,
+            "root": "conversation",
+            "root_label": "Conversation files",
+            "mode": "rw",
+            "is_git": False,
+            "is_linked": False,
+            "also_editing": [],
+            "source": "files",
+            "source_label": "Conversation files",
+            "simulation": None,
+            "bytes": stat.st_size,
+            "mtime": stat.st_mtime,
+            "mime_type": "application/pdf",
+            "language": file_language(clean_path),
+            "category": file_category(".pdf"),
+            "editable": False,
+            "can_open_in_writer": False,
+            "download_url": f"/api/workspace/file?{urlencode(params)}",
+            "change": "unchanged",
+            "diff": {"has_diff": False, "added_lines": 0, "removed_lines": 0, "lines": []},
+            "kind": "binary",
+            "sha256": self._file_sha256(path) if stat.st_size <= 32 * 1024 * 1024 else None,
+            "truncated": False,
+        }
 
     def post(
         self, name: str, values: dict[str, Any], owner: str, space: str = "personal"
@@ -193,7 +260,7 @@ class WorkspaceDispatchMixin(_DispatchBase):
             if set(values) != {"project", "collection"}:
                 raise ValueError("Choose a conversation and project")
             organization.assign(values["project"], values["collection"])
-            return self.project(values["project"], owner)
+            return self.project(values["project"], owner, account=organization.account)
         if name == "rename-conversation":
             from ..workspace_projects import conversation_name
 
@@ -206,11 +273,11 @@ class WorkspaceDispatchMixin(_DispatchBase):
                     "UPDATE projects SET name=? WHERE id=? AND workspace=? AND deleting=0",
                     (title, project["id"], space),
                 )
-            return self.project(project["id"], owner)
+            return self.project(project["id"], owner, account=organization.account)
         if name.startswith("knowledge-"):
             from .knowledge import HostedKnowledge
 
-            library = HostedKnowledge(self.store, owner, space)
+            library = HostedKnowledge(self.store, owner, space, organization=organization)
             if name == "knowledge-refresh" and not values:
                 library.sync()
                 return library.status()
@@ -219,21 +286,23 @@ class WorkspaceDispatchMixin(_DispatchBase):
             if name == "knowledge-selection" and set(values) == {"project", "sources"}:
                 return library.select(values["project"], values["sources"])
             raise self._forbid("Hosted knowledge uses saved conversations only")
+        conv: dict[str, Any] | None = None
         if values.get("project"):
-            organization.conversation(values["project"])
+            conv = organization.conversation(values["project"])
         if name == "delete-project":
             from .deletion import ProjectDeletion
 
             if set(values) != {"project", "confirm"} or values["confirm"] != values["project"]:
                 raise ValueError("Confirm the conversation before deleting it")
-            self.require_project(values["project"], owner)
+            if conv is None:
+                self.require_project(values["project"], owner)
             return ProjectDeletion(self.store).request(values["project"], owner)
         if name == "upload":
-            if not self.store.account(owner):
+            if not organization.account:
                 raise self._forbid("Sign in to add files")
             if set(values) != {"project", "name", "data"}:
                 raise ValueError("Invalid upload fields")
-            p = self.require_project(values["project"], owner)
+            p = conv if conv is not None else self.require_project(values["project"], owner)
             from .lab_broker import safe_name
 
             safe_target = safe_name(values["name"])
@@ -244,13 +313,8 @@ class WorkspaceDispatchMixin(_DispatchBase):
             content = base64.b64decode(values["data"], validate=True)
             if len(content) > 64 * 1024**2:
                 raise ValueError("File exceeds 64 MiB")
-            with self.store.connect(write=True) as db:
-                if not db.execute(
-                    "SELECT id FROM projects WHERE id=? AND deleting=0 AND "
-                    + self.store.owner_clause(),
-                    (p["id"], owner, owner),
-                ).fetchone():
-                    raise LookupError("Conversation not found")
+            digest_hex = hashlib.sha256(content).hexdigest()
+            with self._upload_lock(p["id"]):
                 root = self.files_root(p["id"])
                 path = root / safe_target
                 if path.is_symlink():
@@ -265,10 +329,17 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 try:
                     with os.fdopen(fd, "wb") as stream:
                         stream.write(content)
+                    with self.store.connect() as db:
+                        if not db.execute(
+                            "SELECT id FROM projects WHERE id=? AND deleting=0 AND "
+                            + self.store.owner_clause(),
+                            (p["id"], owner, owner),
+                        ).fetchone():
+                            raise LookupError("Conversation not found")
                     os.replace(temporary, path)
                 finally:
                     Path(temporary).unlink(missing_ok=True)
-            return {"name": str(safe_target), "size": len(content), "sha256": sha(path)}
+            return {"name": str(safe_target), "size": len(content), "sha256": digest_hex}
         if name == "tool-demo":
             if set(values) != {"name"}:
                 raise ValueError("Choose an installed example")
@@ -282,20 +353,24 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 f"Run the {entry['name']} starter preset.",
                 p["id"],
                 action="native:" + entry["id"],
+                organization=organization,
+                project_row=p,
             )
             return {"project": p["id"], "job": job["id"]}
         if name == "models":
             if values.get("backend", "builtin") != "builtin":
                 raise self._forbid("Agent and model settings are fixed in hosted workspaces.")
+            model = self.agent()["model"]
             return {
-                "models": [{"id": self.agent()["model"], "name": self.agent()["model"]}],
-                "default": self.agent()["model"],
+                "models": [{"id": model, "name": model}],
+                "default": model,
                 "note": "Hosted by Simjecture · model settings fixed",
             }
         if name == "agent":
-            if any(values.get(k, v) != v for k, v in self.agent().items()):
+            current = self.agent()
+            if any(values.get(k, v) != v for k, v in current.items()):
                 raise self._forbid("Agent and model settings are fixed in hosted workspaces.")
-            return self.agent()
+            return current
         if name == "projects":
             if set(values) - {"name", "agent", "collection", "knowledge_sources"}:
                 raise ValueError("Unsupported project field")
@@ -306,7 +381,9 @@ class WorkspaceDispatchMixin(_DispatchBase):
             if selection is not None:
                 from .knowledge import HostedKnowledge
 
-                HostedKnowledge(self.store, owner, space).allowed(selection=selection)
+                HostedKnowledge(self.store, owner, space, organization=organization).allowed(
+                    selection=selection
+                )
             p = self.store.create_project(
                 owner,
                 project_name,
@@ -314,11 +391,19 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 collection=values.get("collection"),
                 knowledge_sources=selection,
             )
-            return self.project(p["id"], owner)
-        return self._post_project_action(name, values, owner)
+            return self.project(p["id"], owner, project=p, account=organization.account)
+        return self._post_project_action(
+            name, values, owner, organization=organization, project_row=conv
+        )
 
     def _post_project_action(
-        self, name: str, values: dict[str, Any], owner: str
+        self,
+        name: str,
+        values: dict[str, Any],
+        owner: str,
+        *,
+        organization: Any = None,
+        project_row: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         allowed = {
             "message": {"project", "message", "knowledge_refs"},
@@ -358,7 +443,10 @@ class WorkspaceDispatchMixin(_DispatchBase):
             raise self._forbid("This action is not available in hosted workspaces.")
         if set(values) - allowed[name]:
             raise ValueError("Unsupported operation field")
-        p = self.require_project(values.get("project"), owner)
+        if project_row is not None and "jobs" in project_row and "brief" in project_row:
+            p = project_row
+        else:
+            p = self.require_project(values.get("project"), owner)
         if name == "message":
             message = values.get("message", "")
             if not isinstance(message, str) or not 1 <= len(message) <= 4000:
@@ -366,7 +454,15 @@ class WorkspaceDispatchMixin(_DispatchBase):
             references = values.get("knowledge_refs", [])
             if not isinstance(references, list):
                 raise ValueError("Knowledge references must be a list")
-            j = self.enqueue(owner, "interactive", message, p["id"], references=references)
+            j = self.enqueue(
+                owner,
+                "interactive",
+                message,
+                p["id"],
+                references=references,
+                organization=organization,
+                project_row=p,
+            )
             return {"id": j["id"], "message": "Your agent is queued"}
         if name == "brief":
             return self.brief(p, values)
@@ -379,7 +475,15 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 if approach == "draft"
                 else "Ask me the missing questions needed to prepare an autonomous study."
             )
-            j = self.enqueue(owner, "interactive", message, p["id"], action=approach)
+            j = self.enqueue(
+                owner,
+                "interactive",
+                message,
+                p["id"],
+                action=approach,
+                organization=organization,
+                project_row=p,
+            )
             return {"id": j["id"]}
         if name == "new-study":
             self.store.save_brief(p["id"], None)
@@ -419,7 +523,14 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 prior = [j for j in p["jobs"] if j["mode"] == "research"]
                 if prior:
                     return {"campaign": prior[-1]["id"]}
-            j = self.enqueue(owner, "research", p["brief"]["question"], p["id"])
+            j = self.enqueue(
+                owner,
+                "research",
+                p["brief"]["question"],
+                p["id"],
+                organization=organization,
+                project_row=p,
+            )
             with self.store.connect(write=True) as db:
                 db.execute("UPDATE projects SET brief_launched=1 WHERE id=?", (p["id"],))
             return {"campaign": j["id"]}
@@ -428,7 +539,12 @@ class WorkspaceDispatchMixin(_DispatchBase):
             if j["project"] != p["id"]:
                 raise LookupError("Study not found in this project")
             self.enqueue(
-                owner, "interactive", "Explain the completed study and its limitations.", p["id"]
+                owner,
+                "interactive",
+                "Explain the completed study and its limitations.",
+                p["id"],
+                organization=organization,
+                project_row=p,
             )
             return {"message": "Explanation queued"}
         if name == "stop-simulation":

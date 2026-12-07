@@ -204,21 +204,12 @@
   content: ""; position: absolute; inset: 0 auto 0 0; width: 3px;
   background: var(--border-strong, var(--line));
 }
-.swarm-worker-card:has(.run-state.succeeded)::before,
-.swarm-worker-card:has(.run-state.completed)::before,
 .swarm-worker-card[data-status="succeeded"]::before,
 .swarm-worker-card[data-status="completed"]::before { background: var(--status-success-fg, #1c6b46); }
-.swarm-worker-card:has(.run-state.failed)::before,
-.swarm-worker-card:has(.run-state.timed_out)::before,
-.swarm-worker-card:has(.run-state.cancelled)::before,
-.swarm-worker-card:has(.run-state.interrupted)::before,
 .swarm-worker-card[data-status="failed"]::before,
 .swarm-worker-card[data-status="timed_out"]::before,
 .swarm-worker-card[data-status="cancelled"]::before,
 .swarm-worker-card[data-status="interrupted"]::before { background: var(--danger, #a73a2b); }
-.swarm-worker-card:has(.run-state.blocked)::before,
-.swarm-worker-card:has(.run-state.skipped)::before,
-.swarm-worker-card:has(.run-state.waiting_deps)::before,
 .swarm-worker-card[data-status="blocked"]::before,
 .swarm-worker-card[data-status="skipped"]::before,
 .swarm-worker-card[data-status="waiting_deps"]::before { background: var(--status-warn-fg, #8a560f); }

@@ -15,6 +15,7 @@ def _scan_dir_revision(directory: Path, pattern: str = "*.json") -> str:
     count = 0
     latest = 0
     total_size = 0
+    ino_xor = 0
     for entry in directory.glob(pattern):
         if entry.is_symlink():
             continue
@@ -22,12 +23,13 @@ def _scan_dir_revision(directory: Path, pattern: str = "*.json") -> str:
             st = entry.stat()
             count += 1
             total_size += st.st_size
+            ino_xor ^= st.st_ino
             if st.st_mtime_ns > latest:
                 latest = st.st_mtime_ns
-    return f"{count}:{latest}:{total_size}"
+    return f"{count}:{latest}:{total_size}:{ino_xor}"
 
 
-def compute_revision(snapshot: Any, *, root: Path | None = None, live: Any = None) -> str:
+def compute_revision(snapshot: Any = None, *, root: Path | None = None, live: Any = None) -> str:
     pieces: list[str] = []
     if isinstance(snapshot, dict):
         raw_inner = snapshot.get("snapshot")
@@ -64,8 +66,13 @@ def compute_revision(snapshot: Any, *, root: Path | None = None, live: Any = Non
     for name in (
         "hypothesis_ledger.json",
         "mvp_report.json",
+        "mvp_manifest.json",
+        "transcript.jsonl",
         "research_report.json",
         "research.json",
+        "study-launch.json",
+        "study-mode.json",
+        "campaign_closeout.json",
         "budget_requests",
         "supervisor/state.json",
         "worker_wait.json",
@@ -75,9 +82,13 @@ def compute_revision(snapshot: Any, *, root: Path | None = None, live: Any = Non
         "swarm_workers",
         "swarms",
         "operator_input/control.json",
+        "operator_input/launch.json",
         "operator_input/dsh_activity.jsonl",
         "operator_input/dsh_state.json",
         "operator_steering/delivery.json",
+        "RESULTS.md",
+        "research/RESULTS.md",
+        "research/research/RESULTS.md",
     ):
         path = root / name
         if path.is_symlink():
@@ -85,7 +96,7 @@ def compute_revision(snapshot: Any, *, root: Path | None = None, live: Any = Non
             continue
         try:
             st = path.stat()
-            pieces.append(f"{st.st_mtime_ns}:{st.st_size}")
+            pieces.append(f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}")
         except OSError:
             pieces.append("-")
     swarms_dir = root / "swarms"
@@ -101,7 +112,7 @@ def compute_revision(snapshot: Any, *, root: Path | None = None, live: Any = Non
                 try:
                     st = target.stat()
                     pieces.append(
-                        f"{swarm_path.name}/{inner_name}:{st.st_mtime_ns}:{st.st_size}"
+                        f"{swarm_path.name}/{inner_name}:{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
                     )
                 except OSError:
                     pieces.append(f"{swarm_path.name}/{inner_name}:-")
@@ -131,12 +142,20 @@ def compute_revision(snapshot: Any, *, root: Path | None = None, live: Any = Non
         "steering_msgs:" + _scan_dir_revision(root / "operator_steering" / "messages", "*.json")
     )
     pieces.append("swarm_imports:" + _scan_dir_revision(root / "swarm_imports", "*.json"))
+    pieces.append("budget_reqs:" + _scan_dir_revision(root / "budget_requests", "*.json"))
+    pieces.append("report_reqs:" + _scan_dir_revision(root / "report_requests", "*.json"))
+    pieces.append("methods:" + _scan_dir_revision(root / "methods", "*.json"))
+    pieces.append("progress:" + _scan_dir_revision(root / "progress", "*.json"))
+    pieces.append("cap_add:" + _scan_dir_revision(root / "capability_additions", "*.json"))
+    jobs_dir = root / "jobs" / "jobs"
+    if jobs_dir.is_dir() and not jobs_dir.is_symlink():
+        pieces.append("jobs:" + _scan_dir_revision(jobs_dir, "*/state.json"))
     if (root / "study-launch.json").exists():
         from ..study_status import supervisor_directory
 
         with suppress(OSError):
             st = (supervisor_directory(root) / "state.json").stat()
-            pieces.append(f"{st.st_mtime_ns}:{st.st_size}")
+            pieces.append(f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}")
     return hashlib.sha256("|".join(pieces).encode()).hexdigest()[:20]
 
 

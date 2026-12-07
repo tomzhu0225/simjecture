@@ -41,15 +41,15 @@ def test_first_paint_and_slow_bootstrap_keep_the_same_layout(
         page.on("pageerror", lambda error: errors.append(str(error)))
         # Hold the application script, then its bootstrap. These are distinct
         # first-paint states: neither may show the former local-only interface.
-        page.route("**/assets/workspace.js", lambda route: scripts.append(route))
+        page.route("**/assets/workspace.js*", lambda route: scripts.append(route))
         page.route("**/api/workspace/bootstrap", lambda route: bootstraps.append(route))
         page.goto(origin + "/workspace", wait_until="commit")
         # Visibility probes can inspect the parsed DOM while render-blocking
         # CSS is still in flight. Test the first renderable layout, with the
         # unrelated entrance animation disabled for geometry comparisons.
         page.wait_for_function(
-            """() => ['account-rail.css', 'workspace-composer.css', 'interface.css'].every(
-                name => [...document.styleSheets].some(sheet => sheet.href?.endsWith('/' + name))
+            """() => [...document.styleSheets].some(
+                sheet => sheet.href && sheet.href.includes('/workspace-bundle.css')
             )"""
         )
         rail = page.locator(".account-rail")

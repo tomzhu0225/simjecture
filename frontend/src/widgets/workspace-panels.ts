@@ -256,15 +256,34 @@ export function createWorkspacePanels(): WorkspacePanelsApi {
       } catch {
         // Synthetic pointer events in tests may not support capture.
       }
+      let pendingX: number | null = null;
+      let dragRaf = 0;
+      const flushDrag = () => {
+        dragRaf = 0;
+        if (pendingX === null) return;
+        const x = pendingX;
+        pendingX = null;
+        dragSize(side, x, { persist: false });
+      };
       const move = (e: PointerEvent) => {
         if (e.pointerId !== pointerId) return;
         if (!moved && Math.abs(e.clientX - origin) < 5) return;
         moved = true;
         document.documentElement.classList.add("resizing-panels");
-        dragSize(side, e.clientX, { persist: false });
+        pendingX = e.clientX;
+        if (typeof requestAnimationFrame === "function") {
+          if (!dragRaf) dragRaf = requestAnimationFrame(flushDrag);
+        } else {
+          flushDrag();
+        }
       };
       const finish = (e: PointerEvent) => {
         if (e.pointerId !== pointerId) return;
+        if (dragRaf && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(dragRaf);
+          dragRaf = 0;
+        }
+        if (pendingX !== null) flushDrag();
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", finish);
         window.removeEventListener("pointercancel", finish);

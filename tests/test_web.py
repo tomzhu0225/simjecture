@@ -365,8 +365,12 @@ def test_direct_cli_output_lock_is_projected_as_live(tmp_path: Path) -> None:
 
 
 def test_web_assets_keep_live_detail_state_and_separate_operator_views() -> None:
+    repo_root = STATIC_ROOT.parents[3]
     html = (STATIC_ROOT / "index.html").read_text()
     javascript = (STATIC_ROOT / "app.js").read_text()
+    monitor_ts = "\n".join(
+        path.read_text() for path in sorted((repo_root / "frontend/src/monitor").glob("*.ts"))
+    )
     markdown = (STATIC_ROOT / "markdown.js").read_text()
     stylesheet = (STATIC_ROOT / "styles.css").read_text()
 
@@ -377,35 +381,29 @@ def test_web_assets_keep_live_detail_state_and_separate_operator_views() -> None
     assert "All claim kinds" in html
     messages = (STATIC_ROOT / "language/en.json").read_text()
     assert "Scientific only" in messages
-    assert 'SimjectureI18n.t("ui.scientific-only")' in javascript
+    assert '"ui.scientific-only"' in javascript
     for kind in ("Scientific", "Instrument", "Diagnostic", "Control"):
         assert kind in html
     assert "Decisions, lab notes, tool results, and model usage." in html
-    assert (
-        "expandedDetails: new Set()" in javascript
-        or "expandedDetails: /* @__PURE__ */ new Set()" in javascript
-    )
-    assert "persistentDetails(" in javascript
+    assert "expandedDetails: new Set" in monitor_ts
+    assert "persistentDetails(" in monitor_ts
     assert "setPointerCapture" in javascript
     assert "simjecture-graph-layout-v2" in javascript
-    assert "renderCommissioningInspector" in javascript
-    assert "renderLoopProgress" in javascript
-    assert (
-        'SimjectureI18n.t("ui.event-role", { p0: SimjectureI18n.label(event.research_role) })'
-        in javascript
-    )
-    assert '"marker-end": "url(#graph-arrow)"' in javascript
-    assert "handleGraphWheel" in javascript
-    assert "bindGraphCanvasPan" in javascript
-    assert "fitZoomForLayout" in javascript
-    assert "dagreLayoutCandidate" in javascript
-    assert 'relation: "qualifies"' in javascript
-    assert 'relation: "enables evidence for"' in javascript
+    assert "renderCommissioningInspector" in monitor_ts
+    assert "renderLoopProgress" in monitor_ts
+    assert '"ui.event-role"' in javascript
+    assert "url(#graph-arrow)" in javascript
+    assert "handleGraphWheel" in monitor_ts
+    assert "bindGraphCanvasPan" in monitor_ts
+    assert "fitZoomForLayout" in monitor_ts
+    assert "dagreLayoutCandidate" in monitor_ts
+    assert '"qualifies"' in javascript
+    assert '"enables evidence for"' in javascript
     assert "graph-node-clip-" in javascript
     assert "scientific target:" in messages
-    assert 'SimjectureI18n.t("ui.graph-scientific-target"' in javascript
-    assert "scientificPreviewText" in javascript
-    assert "autoMath: true" in javascript
+    assert '"ui.graph-scientific-target"' in javascript
+    assert "scientificPreviewText" in monitor_ts
+    assert "autoMath: true" in monitor_ts
     assert "DOMPurify.sanitize" in markdown
     assert 'output: "mathml"' in markdown
     assert "chainedInequalityPattern" in markdown

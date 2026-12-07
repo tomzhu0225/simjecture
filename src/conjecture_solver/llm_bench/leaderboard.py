@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import statistics
+import threading
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,7 @@ __all__ = [
     "HISTORICAL_PILOT",
     "PRICES",
     "PRICING_DATE",
+    "PUBLISHED_RESULTS_PATH",
     "TOKEN_FIELDS",
     "community_reports",
     "fingerprint",
@@ -39,24 +42,89 @@ __all__ = [
     "wilson",
 ]
 
+PUBLISHED_RESULTS_PATH = Path(__file__).with_name("results") / "owned-2026-10-01.json"
+COMMUNITY_RESULTS_ROOT = Path(__file__).with_name("results") / "community"
+
+_PUBLISHED_CACHE_LOCK = threading.Lock()
+_PUBLISHED_CACHE: tuple[tuple[str, int, int, int], list[dict[str, Any]]] | None = None
+_COMMUNITY_CACHE_LOCK = threading.Lock()
+_COMMUNITY_CACHE: tuple[tuple[tuple[str, int, int, int], ...], list[dict[str, Any]]] | None = None
+
+
+def _clone_json(value: Any) -> Any:
+    value_type = type(value)
+    if (
+        value is None
+        or value_type is str
+        or value_type is int
+        or value_type is float
+        or value_type is bool
+    ):
+        return value
+    if value_type is dict:
+        return {k: _clone_json(v) for k, v in value.items()}
+    if value_type is list:
+        return [_clone_json(item) for item in value]
+    if value_type is tuple:
+        return tuple(_clone_json(item) for item in value)
+    return copy.deepcopy(value)
+
+
+def _file_cache_key(path: Path) -> tuple[str, int, int, int] | None:
+    try:
+        resolved = path.resolve(strict=True)
+        if not resolved.is_file():
+            return None
+        st = resolved.stat()
+    except OSError:
+        return None
+    return (str(resolved), st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _published_reports_cached() -> tuple[tuple[str, int, int, int] | None, list[dict[str, Any]]]:
+    """Return stat-keyed cached shipped reports; callers must not mutate the result."""
+    global _PUBLISHED_CACHE
+    path = PUBLISHED_RESULTS_PATH
+    key = _file_cache_key(path)
+    if key is None:
+        return None, []
+    with _PUBLISHED_CACHE_LOCK:
+        cached = _PUBLISHED_CACHE
+        if cached is not None and cached[0] == key:
+            return key, cached[1]
+    reports = json.loads(path.read_text())["reports"]
+    with _PUBLISHED_CACHE_LOCK:
+        _PUBLISHED_CACHE = (key, reports)
+    return key, reports
+
 
 def published_reports() -> list[dict[str, Any]]:
     """Curated host grades shipped with Simjecture; no credentials or transcripts."""
-    path = Path(__file__).with_name("results") / "owned-2026-10-01.json"
-    if not path.is_file():
-        return []
-    return json.loads(path.read_text())["reports"]
-
-
-COMMUNITY_RESULTS_ROOT = Path(__file__).with_name("results") / "community"
+    _, reports = _published_reports_cached()
+    return _clone_json(reports)
 
 
 def community_reports() -> list[dict[str, Any]]:
     """Reviewed submission bundles remain community declarations in separate cohorts."""
-    reports: list[dict[str, Any]] = []
-    for path in sorted(COMMUNITY_RESULTS_ROOT.glob("*.json")):
-        if path.is_symlink() or path.stat().st_size > 4_000_000:
+    global _COMMUNITY_CACHE
+    paths = sorted(COMMUNITY_RESULTS_ROOT.glob("*.json"))
+    sig_items: list[tuple[str, int, int, int]] = []
+    for path in paths:
+        if path.is_symlink():
             raise ValueError("Community grade bundles must be regular JSON files under 4 MB")
+        st = path.stat()
+        if st.st_size > 4_000_000:
+            raise ValueError("Community grade bundles must be regular JSON files under 4 MB")
+        sig_items.append((str(path.resolve()), st.st_mtime_ns, st.st_size, st.st_ino))
+    if not sig_items:
+        return []
+    sig = tuple(sig_items)
+    with _COMMUNITY_CACHE_LOCK:
+        cached = _COMMUNITY_CACHE
+        if cached is not None and cached[0] == sig:
+            return _clone_json(cached[1])
+    reports: list[dict[str, Any]] = []
+    for path in paths:
         bundle = json.loads(path.read_text())
         for raw in bundle["reports"]:
             report = public_grade(raw)
@@ -64,7 +132,9 @@ def community_reports() -> list[dict[str, Any]]:
             if comparison["protocol"] == "controlled":
                 comparison["protocol"] = "community-controlled"
             reports.append(report)
-    return reports
+    with _COMMUNITY_CACHE_LOCK:
+        _COMMUNITY_CACHE = (sig, reports)
+    return _clone_json(reports)
 
 
 def wilson(passes: int, trials: int) -> list[float]:
@@ -84,7 +154,14 @@ def summarize(reports: list[dict[str, Any]], *, minimum_trials: int = 5) -> dict
         or minimum_trials < 2
     ):
         raise ValueError("At least two trials are required for Pareto eligibility")
-    normalized = [normalize(report) for report in reports]
+    return _summarize_normalized(
+        [normalize(report) for report in reports], minimum_trials=minimum_trials
+    )
+
+
+def _summarize_normalized(
+    normalized: list[dict[str, Any]], *, minimum_trials: int = 5
+) -> dict[str, Any]:
     unique: dict[str, dict[str, Any]] = {}
     unidentified: list[dict[str, Any]] = []
     duplicates = 0

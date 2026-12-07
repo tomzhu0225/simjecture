@@ -171,13 +171,15 @@ export function buildStudyLiveContext({
   projectId,
   isSelected,
   openDetails,
+  getOpenDetails,
 }: {
   study: StudySummary;
   studies: StudySummary[];
   data: Record<string, unknown>;
   projectId: string;
   isSelected: boolean;
-  openDetails: Set<string | undefined>;
+  openDetails?: Set<string | undefined>;
+  getOpenDetails?: () => Set<string | undefined>;
 }): Record<string, unknown> {
   return {
     study,
@@ -243,7 +245,7 @@ export function buildStudyLiveContext({
         targetStudy?.campaign || study.campaign,
         targetData?.live?.budget_control,
         projectId,
-        openDetails,
+        openDetails ?? getOpenDetails?.() ?? new Set<string | undefined>(),
       );
     },
     evidenceHref: window.StudyNavigation.evidence(study.campaign),
@@ -262,6 +264,23 @@ interface StudyFetchEntry {
   data?: Record<string, unknown>;
   error?: string;
   unchanged?: boolean;
+}
+
+function hashResultsText(value: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${value.length}:${(hash >>> 0).toString(36)}`;
+}
+
+function normalizeStudyEntryForRev({ study, data, error }: StudyFetchEntry): unknown {
+  if (!data || typeof data.results !== "string") {
+    return { study, data, error };
+  }
+  const { results, ...rest } = data;
+  return { study, data: { ...rest, results: hashResultsText(results) }, error };
 }
 
 export async function renderStudies({
@@ -387,7 +406,7 @@ export async function renderStudies({
   ) {
     return;
   }
-  const normalized = responses.map(({ study, data, error }) => ({ study, data, error }));
+  const normalized = responses.map(normalizeStudyEntryForRev);
   const rev = JSON.stringify([selectedCampaign, hasLiveConsole, studiesSignature, normalized]);
   if (rev === currentState.studyRevision) return;
   const container = $("study-runs");
@@ -409,14 +428,15 @@ export async function renderStudies({
       }
     },
   };
-  const openDetails = new Set(
-    [
-      ...Array.from(container.querySelectorAll<HTMLElement>("details[open]")),
-      ...studySlotNodes.flatMap((slot) =>
-        Array.from(slot.querySelectorAll<HTMLElement>("details[open]")),
-      ),
-    ].map((x) => x.dataset.key),
-  );
+  const collectOpenDetails = (): Set<string | undefined> =>
+    new Set(
+      [
+        ...Array.from(container.querySelectorAll<HTMLElement>("details[open]")),
+        ...studySlotNodes.flatMap((slot) =>
+          Array.from(slot.querySelectorAll<HTMLElement>("details[open]")),
+        ),
+      ].map((x) => x.dataset.key),
+    );
 
   if (hasLiveConsole && selectedEntry) {
     const { study, data, error } = selectedEntry;
@@ -454,7 +474,14 @@ export async function renderStudies({
       studyLiveApi?.render?.(
         card,
         rightSlots,
-        buildStudyLiveContext({ study, studies, data, projectId, isSelected: true, openDetails }),
+        buildStudyLiveContext({
+          study,
+          studies,
+          data,
+          projectId,
+          isSelected: true,
+          getOpenDetails: collectOpenDetails,
+        }),
       );
       card.dataset.liveMounted = "true";
     }
@@ -465,7 +492,14 @@ export async function renderStudies({
     return;
   }
 
-  renderFallbackStudies(container, responses, selectedCampaign, projectId, openDetails, studyLiveApi);
+  renderFallbackStudies(
+    container,
+    responses,
+    selectedCampaign,
+    projectId,
+    collectOpenDetails(),
+    studyLiveApi,
+  );
   currentState.studyRevision = rev;
   currentState.studyRenderedSelection = selectedCampaign;
   currentState.studyRenderedLive = hasLiveConsole;

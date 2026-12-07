@@ -157,6 +157,7 @@ export interface ProjectListItem {
   name: string;
   collection?: string | null;
   cli_attached?: boolean;
+  running?: boolean;
   studies?: StudySummary[];
 }
 
@@ -307,6 +308,9 @@ export interface WorkspaceState {
   settings: WorkspaceSettingsDetail;
   projects: ProjectListItem[];
   project: ProjectDetail | null;
+  loadingProjectId?: string | null;
+  lastProjectFetchAt?: number;
+  pollPausedAuth?: boolean;
   projectRequest: number;
   projectFetchSeq: number;
   view: string;
@@ -360,6 +364,9 @@ export const state: WorkspaceState = {
   settings: {},
   projects: [],
   project: null,
+  loadingProjectId: null,
+  lastProjectFetchAt: 0,
+  pollPausedAuth: false,
   projectRequest: 0,
   projectFetchSeq: 0,
   view: "home",
@@ -403,9 +410,12 @@ export const state: WorkspaceState = {
 };
 
 export interface WorkspaceMonitorInstance {
-  render(project: ProjectDetail | null): void;
-  open(id: string | null, options?: { reveal?: boolean }): Promise<void>;
-  update?(): Promise<void>;
+  render(
+    project: ProjectDetail | null,
+    options?: { skipUpdate?: boolean; signal?: AbortSignal },
+  ): void;
+  open(id: string | null, options?: { reveal?: boolean; signal?: AbortSignal }): Promise<void>;
+  update?(options?: { force?: boolean; signal?: AbortSignal }): Promise<void>;
 }
 
 export interface WorkspaceRuntimeHooks {
@@ -416,7 +426,7 @@ export interface WorkspaceRuntimeHooks {
   reloadProjects: (signal?: AbortSignal) => Promise<void>;
   openProject: (id: string, signal?: AbortSignal) => Promise<boolean>;
   refreshProject: (id?: string, signal?: AbortSignal) => Promise<ProjectDetail | null>;
-  renderProject: (force?: boolean) => void;
+  renderProject: (force?: boolean, signal?: AbortSignal) => void;
   send: () => Promise<void>;
   view: (name: string) => void;
   mode: (name: string, options?: { force?: boolean; fromRoute?: boolean }) => void;
@@ -447,6 +457,8 @@ export interface WorkspaceRuntimeHooks {
   continueStudyFromChat: (campaign: string, guidance: string) => Promise<unknown>;
   resetReviewControls: () => void;
   getMonitor: () => WorkspaceMonitorInstance | null;
+  pausePoller: () => void;
+  resumePoller: () => void;
 }
 
 const noop = () => {};
@@ -488,6 +500,8 @@ export const workspaceHooks: WorkspaceRuntimeHooks = {
   continueStudyFromChat: async () => undefined,
   resetReviewControls: noop,
   getMonitor: () => null,
+  pausePoller: noop,
+  resumePoller: noop,
 };
 
 export interface WorkspaceTestOverrides {
@@ -595,6 +609,56 @@ export function resolveWorkspaceUrl(path: string, space?: string | null): string
   return sharedWorkspaceURL(path, space);
 }
 
+let csrfRefreshInFlight: Promise<string | null> | null = null;
+
+async function refreshCsrfToken(
+  fetchFn: typeof fetch,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (!csrfRefreshInFlight) {
+    const run = (async () => {
+      try {
+        const res = await fetchFn("/api/me", { credentials: "same-origin" });
+        if (!res.ok) return null;
+        const data = safeParseJson(await res.text()) as { csrf_token?: string } | null;
+        const token = typeof data?.csrf_token === "string" ? data.csrf_token : "";
+        if (!token) return null;
+        const st = ws();
+        st.token = token;
+        if (st.pollPausedAuth) {
+          st.pollPausedAuth = false;
+          h.resumePoller();
+        }
+        return token;
+      } catch {
+        return null;
+      }
+    })().finally(() => {
+      if (csrfRefreshInFlight === run) csrfRefreshInFlight = null;
+    });
+    csrfRefreshInFlight = run;
+  }
+  const shared = csrfRefreshInFlight;
+  if (!signal) return shared;
+  if (signal.aborted) {
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
+  return new Promise<string | null>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("The operation was aborted.", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    shared.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 export async function api<T = Record<string, unknown>>(
   path: string,
   payload?: unknown,
@@ -604,36 +668,56 @@ export async function api<T = Record<string, unknown>>(
     return testOverrides.api<T>(path, payload, options);
   }
   const currentState = ws();
-  const isHostedMode = isHosted();
-  return apiRequest<T>(path, payload, {
-    ...options,
-    token: options.token ?? currentState.token,
-    hosted: options.hosted ?? isHostedMode,
-    onHosting: (hostingData) => {
-      currentState.hosting = hostingData as HostingDetail;
-      h.renderHosting();
-    },
-    onUnauthorizedBootstrap: async () => {
-      const fetchFn = options.fetchImpl ?? globalThis.fetch;
-      const session = await fetchFn("/api/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-        signal: options.signal,
-      });
-      const raw = await session.text();
-      const sessionData = safeParseJson(raw) as { csrf_token?: string; detail?: string } | null;
-      if (!session.ok || !sessionData?.csrf_token) {
-        throw new ApiError(
-          sessionData?.detail || SimjectureI18n.t("ui.unable-to-start-a-visitor-session"),
-          session.status,
-          sessionData,
-        );
-      }
-      currentState.token = sessionData.csrf_token;
-      return sessionData.csrf_token;
-    },
-  });
+  const hostedFlag = options.hosted ?? isHosted();
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  try {
+    const result = await apiRequest<T>(path, payload, {
+      ...options,
+      token: options.token ?? currentState.token,
+      hosted: hostedFlag,
+      onHosting: (hostingData) => {
+        currentState.hosting = hostingData as HostingDetail;
+        h.renderHosting();
+      },
+      onCsrfRefresh:
+        options.onCsrfRefresh ??
+        (hostedFlag ? () => refreshCsrfToken(fetchFn, options.signal) : undefined),
+      onUnauthorizedBootstrap: async () => {
+        const session = await fetchFn("/api/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+          signal: options.signal,
+        });
+        const raw = await session.text();
+        const sessionData = safeParseJson(raw) as { csrf_token?: string; detail?: string } | null;
+        if (!session.ok || !sessionData?.csrf_token) {
+          throw new ApiError(
+            sessionData?.detail || SimjectureI18n.t("ui.unable-to-start-a-visitor-session"),
+            session.status,
+            sessionData,
+          );
+        }
+        currentState.token = sessionData.csrf_token;
+        if (currentState.pollPausedAuth) {
+          currentState.pollPausedAuth = false;
+          h.resumePoller();
+        }
+        return sessionData.csrf_token;
+      },
+    });
+    if (currentState.pollPausedAuth) {
+      currentState.pollPausedAuth = false;
+      h.resumePoller();
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      currentState.pollPausedAuth = true;
+      h.pausePoller();
+    }
+    throw error;
+  }
 }
 
 const RUNNING_LOCKED_BUTTONS = new Set([

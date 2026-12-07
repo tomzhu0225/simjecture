@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import mimetypes
 import re
 import shlex
 import sys
+import threading
+import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import SplitResult, parse_qs, quote
@@ -18,6 +21,33 @@ if TYPE_CHECKING:
 
 CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 _PREVIEW_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"})
+_MACHINE_PROBE_TTL_SECONDS = 60.0
+_MACHINE_PROBE_LOCK = threading.Lock()
+_MACHINE_PROBE_CACHE: dict[str, tuple[int, Any, float, dict[str, Any]]] = {}
+
+
+def _cached_probe_execution_backend(probe_fn: Any, backend: str = "bubblewrap") -> Any:
+    now = time.monotonic()
+    fn_id = id(probe_fn)
+    with _MACHINE_PROBE_LOCK:
+        cached = _MACHINE_PROBE_CACHE.get(backend)
+        if (
+            cached is not None
+            and cached[0] == fn_id
+            and cached[1] is probe_fn
+            and (now - cached[2]) < _MACHINE_PROBE_TTL_SECONDS
+        ):
+            return copy.deepcopy(cached[3])
+    result = probe_fn(backend)
+    if isinstance(result, dict):
+        with _MACHINE_PROBE_LOCK:
+            _MACHINE_PROBE_CACHE[backend] = (
+                fn_id,
+                probe_fn,
+                time.monotonic(),
+                copy.deepcopy(result),
+            )
+    return result
 _STUDY_LIVE_KEYS: tuple[str, ...] = (
     "status",
     "activity",
@@ -79,18 +109,20 @@ def _handle_study_get(
     from ..research_continuation import steering
     from ..research_finalization import working_report
     from ..study_status import study_status
+    from . import application as app_mod
     from .workspace import load
 
     app = handler._http_server().application
     token = handler._one_value(query, "id")
     since = query.get("since", [None])[0]
     root = app.resolve_campaign(token)
-    status = cast(dict[str, Any], study_status(root))
-    snapshot = call_with_optional_status(app.campaign_snapshot, token, status=status)
-    revision = app._revision(snapshot, root=root, live=status)
+    live_flag = bool(app_mod._is_live(root))
+    revision = app._revision(None, root=root, live=live_flag)
     if since and since == revision:
         handler._json({"unchanged": True, "revision": revision})
         return
+    status = cast(dict[str, Any], study_status(root))
+    snapshot = call_with_optional_status(app.campaign_snapshot, token, status=status)
     result = working_report(root, status.get("finalization"))
     manifest = status.get("manifest")
     continuation = manifest.get("continuation") if isinstance(manifest, dict) else None
@@ -212,6 +244,8 @@ def _stream_workspace_file(
     for key, value in artifact_security_headers.items():
         handler.send_header(key, value)
     handler.end_headers()
+    if getattr(handler, "command", "GET") == "HEAD":
+        return
     with path.open("rb") as stream:
         while chunk := stream.read(64 * 1024):
             handler.wfile.write(chunk)
@@ -287,7 +321,8 @@ def _handle_knowledge_get(
         for key, value in artifact_security_headers.items():
             handler.send_header(key, value)
         handler.end_headers()
-        handler.wfile.write(body)
+        if getattr(handler, "command", "GET") != "HEAD":
+            handler.wfile.write(body)
         return True
     return False
 
@@ -414,7 +449,7 @@ def handle_workspace_get(
         elif endpoint == "machine":
             from ..execution import probe_execution_backend
 
-            handler._json(probe_execution_backend("bubblewrap"))
+            handler._json(_cached_probe_execution_backend(probe_execution_backend, "bubblewrap"))
         elif endpoint == "continuation-preview":
             from ..research_continuation import preview
 

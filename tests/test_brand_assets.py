@@ -246,7 +246,14 @@ def test_both_headers_use_shared_decorative_artwork_and_favicons(
     assert icons["/favicon.ico"]["type"] == "image/x-icon"
     assert set(icons["/favicon.ico"]["sizes"].split()) == {"16x16", "32x32", "48x48"}
     stylesheets = [attrs["href"] for attrs in links if attrs.get("rel") == "stylesheet"]
-    assert stylesheets[-1] == "/assets/interface.css"
+    expected_bundle = (
+        "/assets/workspace-bundle.css" if route == "/workspace" else "/assets/monitor-bundle.css"
+    )
+    assert stylesheets == [expected_bundle]
+    bundle_status, _, bundle_body = _get(brand_server, expected_bundle)
+    assert bundle_status == 200
+    assert b".brand-logo" in bundle_body
+    assert b".brand-logo-dark" in bundle_body
 
 
 def test_shared_brand_css_keeps_existing_security_policy(brand_server):

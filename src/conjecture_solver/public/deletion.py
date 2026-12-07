@@ -89,11 +89,12 @@ class ProjectDeletion:
             ).fetchone():
                 return True
             ids = [r[0] for r in db.execute("SELECT id FROM jobs WHERE project=?", (identifier,))]
-        jobs = [self.store.job(j) for j in ids]
+        jobs = self.store.jobs_by_ids(ids)
         if quiesce_jobs(self.store, jobs, "Conversation deleted by its owner"):
             return False
         # The tombstone rejects new jobs/uploads while stopped workers and their
-        # workspaces are removed. Keep it durable if filesystem removal fails.
+        # workspaces are removed. Keep it durable if filesystem removal fails,
+        # and never hold a SQLite write lock across shutil.rmtree().
         for path in [
             *(self.store.root / "jobs" / j for j in ids),
             self.store.root / "projects" / identifier,
@@ -101,13 +102,15 @@ class ProjectDeletion:
             if path.exists():
                 shutil.rmtree(path)
         with self.store.connect(write=True) as db:
-            for job in ids:
-                db.execute("DELETE FROM events WHERE job=?", (job,))
+            for start in range(0, len(ids), 500):
+                batch = ids[start : start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                db.execute(f"DELETE FROM events WHERE job IN ({placeholders})", batch)
                 db.execute(
                     "UPDATE jobs SET hypothesis='',summary='',project=NULL,study_brief=NULL,"
                     "reference_context=NULL,"
-                    "action=NULL,pid=NULL,process_identity=NULL WHERE id=?",
-                    (job,),
+                    f"action=NULL,pid=NULL,process_identity=NULL WHERE id IN ({placeholders})",
+                    batch,
                 )
             db.execute("DELETE FROM messages WHERE project=?", (identifier,))
             db.execute("DELETE FROM projects WHERE id=? AND deleting=1", (identifier,))

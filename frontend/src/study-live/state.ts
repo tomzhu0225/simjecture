@@ -693,19 +693,48 @@ function safeJson(value: unknown): string {
   }
 }
 
+function timeChipKind(live: StudyLiveState | null | undefined, terminal: boolean): string {
+  if (!terminal) {
+    if (live?.remaining === null) return "unlimited";
+    if (typeof live?.remaining === "number") return "remaining";
+    return "none";
+  }
+  return typeof live?.elapsed === "number" && live.elapsed > 0 ? "elapsed" : "none";
+}
+
+function stripVolatileNow(now: StudyLiveState["now"]): Record<string, unknown> | null {
+  if (!now || typeof now !== "object") return null;
+  const { updated_at: _updatedAt, ...rest } = now;
+  return rest;
+}
+
+function stripVolatileBudgetControl(
+  budget: StudyLiveState["budget_control"],
+): Record<string, unknown> | null {
+  if (!budget || typeof budget !== "object") return null;
+  const { remaining_seconds: remaining, ...rest } = budget as Record<string, unknown>;
+  return {
+    ...rest,
+    has_remaining_seconds: typeof remaining === "number" ? remaining > 0 : null,
+  };
+}
+
+function stripVolatileTimelineItem(item: StudyTimelineItem): StudyTimelineItem {
+  if (!item?.data || typeof item.data !== "object" || !("elapsed_seconds" in item.data)) {
+    return item;
+  }
+  const { elapsed_seconds: _elapsed, ...restData } = item.data;
+  return { ...item, data: restData };
+}
+
 export function computeHeaderSig(ctx: StudyLiveContext, status: string): string {
   const live = ctx.data?.live;
   const snap = ctx.data?.snapshot;
-  const remainingBucket =
-    typeof live?.remaining === "number" ? Math.round(live.remaining) : live?.remaining ?? null;
-  const elapsedBucket =
-    typeof live?.elapsed === "number" ? Math.round(live.elapsed) : live?.elapsed ?? null;
   return safeJson([
     ctx.study.campaign,
     status,
     Boolean(ctx.study.external_cli),
-    remainingBucket,
-    elapsedBucket,
+    timeChipKind(live, isTerminalStudyStatus(status)),
     live?.budget_control?.deadline ?? snap?.snapshot?.deadline ?? null,
     live?.usage ?? null,
     live?.usage_details ?? null,
@@ -740,9 +769,8 @@ export function computeStreamSig(
     ctx.study.report_turn ?? "",
     Boolean(ctx.study.explain_on_finish),
     ctx.projectHref ?? "",
-    live?.now ?? null,
+    stripVolatileNow(live?.now),
     live?.activity ?? "",
-    live?.last_activity ?? null,
     live?.provider_attention ?? null,
     live?.recorded_error ?? null,
     Boolean(live?.background_review),
@@ -750,7 +778,7 @@ export function computeStreamSig(
     (live?.swarm?.swarms || []).map((s) => [s.id, s.title, s.status, s.counts, s.members?.length ?? 0]),
     report?.reviews ?? null,
     computeResultsSig(ctx.study.campaign, ctx.data?.results),
-    items,
+    items.map(stripVolatileTimelineItem),
     uiState.openDetails.has(`brief-${ctx.study.campaign}`),
   ]);
 }
@@ -773,14 +801,14 @@ export function computeStudySig(
     ctx.evidenceHref ?? "",
     (ctx.studies || []).map((s) => [s.campaign, s.campaign_id, s.question]),
     live?.round ?? snap?.snapshot?.round ?? null,
-    typeof live?.remaining === "number" ? Math.round(live.remaining) : live?.remaining ?? null,
-    typeof live?.elapsed === "number" ? Math.round(live.elapsed) : live?.elapsed ?? null,
+    timeChipKind(live, isTerminalStudyStatus(status)),
+    snap?.snapshot?.deadline ?? null,
     live?.backend ?? snap?.engine?.name ?? "",
     live?.model ?? snap?.engine?.model ?? "",
     live?.mode ?? "",
     live?.usage ?? null,
     live?.usage_details ?? null,
-    live?.budget_control ?? null,
+    stripVolatileBudgetControl(live?.budget_control),
     snap?.controls ?? null,
     snap?.artifacts ?? null,
     live?.swarm_imports ?? null,

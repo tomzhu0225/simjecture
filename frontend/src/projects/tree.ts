@@ -252,7 +252,8 @@ export function renderHomeAndPicker(
       for (const item of cols) picker.add(new Option(item.name, item.id));
     }
     picker.value = deps.rt.project()?.collection || "";
-    picker.disabled = deps.rt.readonly() || Boolean(deps.rt.project()?.running);
+    picker.disabled =
+      deps.rt.readonly() || !deps.rt.project() || Boolean(deps.rt.project()?.running);
   }
   return nextKey;
 }

@@ -11,9 +11,13 @@ from .store import TERMINAL
 
 
 class HostedKnowledge:
-    def __init__(self, store, owner, workspace="personal"):
+    def __init__(self, store, owner, workspace="personal", *, organization=None):
         self.store, self.owner = store, owner
-        self.organization = Organization(store, owner, workspace)
+        self.organization = (
+            organization
+            if organization is not None and organization.workspace == workspace
+            else Organization(store, owner, workspace)
+        )
         self.organization.require_member()
         tenant = self.organization.tenant
         if tenant is None:
@@ -26,6 +30,48 @@ class HostedKnowledge:
             "p.deleting=0 AND p.workspace=? AND " + self.store.owner_clause("p.owner"),
             (self.workspace, self.owner, self.owner),
         )
+
+    def _needs_sync(self):
+        scope, parameters = self._scope()
+        terminal_states = sorted(TERMINAL)
+        placeholders = ",".join("?" for _ in terminal_states)
+        eligible_cte = (
+            "WITH eligible AS ("
+            "SELECT m.id,m.project,p.name "
+            "FROM messages m JOIN projects p ON p.id=m.project JOIN jobs j ON j.id=m.job "
+            f"WHERE {scope} AND m.role='assistant' AND j.deleted=0 "
+            f"AND j.status IN ({placeholders}) ORDER BY m.id DESC LIMIT 5000)"
+        )
+        eligible_params = (*parameters, *terminal_states)
+        with self.store.connect() as db:
+            e_count, e_max, e_min = db.execute(
+                f"{eligible_cte} "
+                "SELECT COUNT(*),COALESCE(MAX(id),0),COALESCE(MIN(id),0) FROM eligible",
+                eligible_params,
+            ).fetchone()
+            k_count, k_max, k_min = db.execute(
+                "SELECT COUNT(*),COALESCE(MAX(k.message),0),COALESCE(MIN(k.message),0) "
+                "FROM knowledge_passages k JOIN projects p ON p.id=k.project "
+                f"WHERE {scope} AND k.ordinal=0",
+                parameters,
+            ).fetchone()
+            if e_count == 0 and k_count == 0:
+                return False
+            if (e_count, e_max, e_min) != (k_count, k_max, k_min):
+                return True
+            stale = db.execute(
+                f"{eligible_cte} "
+                "SELECT 1 FROM eligible e "
+                "LEFT JOIN knowledge_passages k "
+                "ON k.project=e.project AND k.message=e.id AND k.ordinal=0 "
+                "WHERE k.id IS NULL OR k.title!=e.name LIMIT 1",
+                eligible_params,
+            ).fetchone()
+            return stale is not None
+
+    def sync_if_needed(self):
+        if self._needs_sync():
+            self.sync()
 
     def sync(self):
         scope, parameters = self._scope()
@@ -85,7 +131,7 @@ class HostedKnowledge:
     def status(self):
         enabled = self.organization.require_workspace()["knowledge_enabled"]
         if enabled:
-            self.sync()
+            self.sync_if_needed()
         scope, parameters = self._scope()
         with self.store.connect() as db:
             count, indexed = db.execute(
@@ -178,7 +224,7 @@ class HostedKnowledge:
         result = {"results": [], "query": query, "search_mode": "local_full_text"}
         if not available or kind not in {"all", "conversations"}:
             return result
-        self.sync()
+        self.sync_if_needed()
         scope, parameters = self._scope()
         words = list(dict.fromkeys(t for t in tokens(query) if t not in STOP_WORDS))[:24]
         with self.store.connect() as db:
@@ -236,10 +282,11 @@ class HostedKnowledge:
             "evidence_status": "context_only",
         }
 
-    def read(self, document, *, revision=None, chunk=0, conversation=None):
+    def read(self, document, *, revision=None, chunk=0, conversation=None, _synced=False):
         if not self.allowed(conversation):
             raise ValueError("Knowledge is disabled for this conversation")
-        self.sync()
+        if not _synced:
+            self.sync_if_needed()
         scope, parameters = self._scope()
         with self.store.connect() as db:
             rows = db.execute(
@@ -263,6 +310,8 @@ class HostedKnowledge:
     def references(self, conversation, references):
         if not isinstance(references, list) or len(references) > 8:
             raise ValueError("Choose at most eight reference passages.")
+        if references:
+            self.sync_if_needed()
         passages = []
         for reference in references:
             if (
@@ -281,6 +330,7 @@ class HostedKnowledge:
                     revision=reference["revision"],
                     chunk=reference.get("chunk", 0),
                     conversation=conversation,
+                    _synced=True,
                 )
             )
         return passages
