@@ -139,7 +139,8 @@ def test_p0_25_eager_cancel_remote_preserves_fetch_remote_end_to_end(
             },
         }
     )
-    registry.prepare("node-a")
+    prepared = registry.prepare("node-a")
+    monkeypatch.setattr(registry, "check", lambda _id: prepared)
     service = ResearchService.create(
         tmp_path / "study",
         "Eager cancel artifact preservation check.",

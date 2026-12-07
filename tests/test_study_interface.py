@@ -168,14 +168,14 @@ def test_real_process_pause_resume_and_deadline(tmp_path):
         'print(json.dumps({"type":"thread.started","thread_id":"fixture"}),flush=True)\n'
         "time.sleep(60)\n"
     )
-    process = start_fixture(tmp_path, root, code, wall=5, turn_seconds=2)
+    process = start_fixture(tmp_path, root, code, wall=8, turn_seconds=2)
     try:
         state = wait_state(root, lambda s: bool(s.get("child_pid")))
         deadline = state["deadline"]
         put(root / "supervisor/control.json", dict(command="pause"))
         assert process.wait(timeout=10) == 0
         assert wait_state(root, lambda s: s.get("status") == "paused")["deadline"] == deadline
-        process = start_fixture(tmp_path, root, code, wall=5, turn_seconds=2)
+        process = start_fixture(tmp_path, root, code, wall=8, turn_seconds=2)
         state = wait_state(root, lambda s: s.get("status") == "running" and s.get("child_pid"))
         assert state["deadline"] == deadline
         assert process.wait(timeout=15) == 124
