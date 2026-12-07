@@ -838,6 +838,56 @@
   }
   __name(initAccountUi, "initAccountUi");
 
+  // src/workspace/tools-categories.ts
+  var TOOL_CATEGORY_ORDER = [
+    "Plasma & MHD",
+    "Fluid dynamics",
+    "Materials & radiation",
+    "CAD & simulation",
+    "Analysis & data",
+    "Workflow assistance",
+    "Connected tools"
+  ];
+  function compareToolCategories(a, b) {
+    const indexA = TOOL_CATEGORY_ORDER.indexOf(a);
+    const indexB = TOOL_CATEGORY_ORDER.indexOf(b);
+    if (indexA !== -1 || indexB !== -1) {
+      if (indexA === -1) return 1;
+      if (indexB === -1) return -1;
+      return indexA - indexB;
+    }
+    return a.localeCompare(b);
+  }
+  __name(compareToolCategories, "compareToolCategories");
+  function groupToolsByCategory(items, categoryOf) {
+    const buckets = /* @__PURE__ */ new Map();
+    for (const item of items) {
+      const category = categoryOf(item);
+      let list = buckets.get(category);
+      if (!list) {
+        list = [];
+        buckets.set(category, list);
+      }
+      list.push(item);
+    }
+    return Array.from(buckets.keys()).sort(compareToolCategories).map((category) => ({ category, items: buckets.get(category) }));
+  }
+  __name(groupToolsByCategory, "groupToolsByCategory");
+  function syncCategoryDividers(grid, categoryCounts, setBadgeCount) {
+    let firstVisible = true;
+    for (const divider of grid.querySelectorAll(".tool-category-divider")) {
+      const category = divider.dataset.toolCategoryHeader || "";
+      const visibleCount = categoryCounts.get(category) || 0;
+      const isVisible = visibleCount > 0;
+      divider.hidden = !isVisible;
+      divider.classList.toggle("is-first-visible", isVisible && firstVisible);
+      if (isVisible) firstVisible = false;
+      const badge = divider.querySelector(".tool-category-count");
+      if (badge) setBadgeCount(badge, visibleCount);
+    }
+  }
+  __name(syncCategoryDividers, "syncCategoryDividers");
+
   // src/data/tool-setup-guides.json
   var tool_setup_guides_default = {
     lean: {
@@ -1029,7 +1079,7 @@
         SimjectureI18n.message("ui.cylinder-flow"),
         SimjectureI18n.message("ui.warp-lbm-2d-fluid-dynamics"),
         "LB",
-        "Fluids & MHD"
+        "Fluid dynamics"
       ],
       "iter-pack": [
         SimjectureI18n.message("ui.iter-pack"),
@@ -1037,17 +1087,17 @@
         "IT",
         "Analysis & data"
       ],
-      solps: ["SOLPS-ITER", SimjectureI18n.message("ui.edge-plasma"), "SP", "Plasma & fusion"],
-      jorek: ["JOREK", SimjectureI18n.message("ui.tokamak-mhd"), "JK", "Plasma & fusion"],
-      dina: ["DINA-PS", SimjectureI18n.message("ui.scenario-modelling"), "DN", "Plasma & fusion"],
-      "warpx-cpu": ["WarpX · CPU", SimjectureI18n.message("ui.particle-in-cell"), "WX", "Plasma & fusion"],
+      solps: ["SOLPS-ITER", SimjectureI18n.message("ui.edge-plasma"), "SP", "Plasma & MHD"],
+      jorek: ["JOREK", SimjectureI18n.message("ui.tokamak-mhd"), "JK", "Plasma & MHD"],
+      dina: ["DINA-PS", SimjectureI18n.message("ui.scenario-modelling"), "DN", "Plasma & MHD"],
+      "warpx-cpu": ["WarpX · CPU", SimjectureI18n.message("ui.particle-in-cell"), "WX", "Plasma & MHD"],
       "warpx-cuda": [
         "WarpX · CUDA",
         SimjectureI18n.message("ui.gpu-particle-in-cell"),
         "WX",
-        "Plasma & fusion"
+        "Plasma & MHD"
       ],
-      flash: ["FLASH", SimjectureI18n.message("ui.hydrodynamics-mhd"), "FL", "Fluids & MHD"],
+      flash: ["FLASH", SimjectureI18n.message("ui.hydrodynamics-mhd"), "FL", "Plasma & MHD"],
       atomec: ["atoMEC", SimjectureI18n.message("ui.atomic-physics"), "AT", "Materials & radiation"],
       "singularity-eos": [
         "Singularity-EOS",
@@ -2352,12 +2402,26 @@ ${steps}${diagnostics}`;
       ])
     );
     const counts = { active: 0, installed: 0, available: 0 };
+    const availableCategoryCounts = /* @__PURE__ */ new Map();
     for (const tool of tools) {
       const card = cards.get(tool.id);
       if (!card) continue;
       const matches = (category === "all" || category === toolCategory(tool)) && (hostedMode || currentState.toolFilter === "all" || (currentState.toolFilter === "installed" ? Boolean(tool.installed) : !tool.installed)) && matchesToolSearch(tool, terms);
       card.hidden = !matches;
-      if (matches) counts[toolSection(tool)] += 1;
+      if (matches) {
+        const section = toolSection(tool);
+        counts[section] += 1;
+        if (section === "available") {
+          const cat = toolCategory(tool);
+          availableCategoryCounts.set(cat, (availableCategoryCounts.get(cat) || 0) + 1);
+        }
+      }
+    }
+    const availableGrid = $2("available-tool-grid");
+    if (availableGrid) {
+      syncCategoryDividers(availableGrid, availableCategoryCounts, (badge, count) => {
+        SimjectureI18n.content(badge, count);
+      });
     }
     const total = counts.active + counts.installed + counts.available;
     const activeCount = $2("active-count");
@@ -2434,6 +2498,19 @@ ${steps}${diagnostics}`;
     });
   }
   __name(toolCardSignature, "toolCardSignature");
+  function createToolCategoryDivider(category) {
+    const divider = el2("div", void 0, "tool-category-divider");
+    divider.dataset.toolCategoryHeader = category;
+    divider.dataset.category = category;
+    const accent = el2("span", void 0, "tool-category-accent");
+    accent.setAttribute("aria-hidden", "true");
+    const title = el2("h3", void 0, "tool-category-title");
+    SimjectureI18n.bindText(title, () => SimjectureI18n.label(category, category));
+    const count = el2("span", "0", "count-badge tool-category-count");
+    divider.append(accent, title, count);
+    return divider;
+  }
+  __name(createToolCategoryDivider, "createToolCategoryDivider");
   function renderToolsView() {
     const currentState = ws();
     if (currentState.view !== "tools") return;
@@ -2498,16 +2575,20 @@ ${steps}${diagnostics}`;
       available: $2("available-tool-grid")
     };
     const existingCards = /* @__PURE__ */ new Map();
+    const existingDividers = /* @__PURE__ */ new Map();
     for (const grid of Object.values(grids)) {
       if (!grid) continue;
       for (const child of Array.from(grid.children)) {
         if (child.dataset.tool) existingCards.set(child.dataset.tool, child);
+        else if (grid === grids.available && child.dataset.toolCategoryHeader) {
+          existingDividers.set(child.dataset.toolCategoryHeader, child);
+        }
       }
     }
     const categorySelect = $2("tool-category");
     if (categorySelect) {
       const category = categorySelect.value;
-      const categories = [...new Set(tools.map(toolCategory))].sort();
+      const categories = [...new Set(tools.map(toolCategory))].sort(compareToolCategories);
       categorySelect.replaceChildren(
         SimjectureI18n.bindText(
           new Option("", "all"),
@@ -2522,7 +2603,7 @@ ${steps}${diagnostics}`;
       );
       if (categories.includes(category)) categorySelect.value = category;
     }
-    const desiredByGrid = {
+    const entriesByGrid = {
       active: [],
       installed: [],
       available: []
@@ -2539,8 +2620,24 @@ ${steps}${diagnostics}`;
         card = researchToolCard(tool);
         card.dataset.cardRevision = cardSig;
       }
-      desiredByGrid[toolSection(tool)].push(card);
+      entriesByGrid[toolSection(tool)].push({ tool, card });
     });
+    const desiredByGrid = {
+      active: entriesByGrid.active.map((entry) => entry.card),
+      installed: entriesByGrid.installed.map((entry) => entry.card),
+      available: []
+    };
+    const availableGroups = groupToolsByCategory(
+      entriesByGrid.available,
+      (entry) => toolCategory(entry.tool)
+    );
+    for (const group of availableGroups) {
+      const divider = existingDividers.get(group.category) || createToolCategoryDivider(group.category);
+      desiredByGrid.available.push(divider);
+      for (const entry of group.items) {
+        desiredByGrid.available.push(entry.card);
+      }
+    }
     for (const key of ["active", "installed", "available"]) {
       const grid = grids[key];
       if (!grid) continue;

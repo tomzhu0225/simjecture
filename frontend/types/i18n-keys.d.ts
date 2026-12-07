@@ -147,7 +147,7 @@ export interface I18nKeyParamMap {
   readonly "status.finalization": never;
   readonly "status.finding": never;
   readonly "status.finished": never;
-  readonly "status.fluids_&_mhd": never;
+  readonly "status.fluid_dynamics": never;
   readonly "status.granted": never;
   readonly "status.handoff": never;
   readonly "status.healthy": never;
@@ -189,7 +189,7 @@ export interface I18nKeyParamMap {
   readonly "status.passed": never;
   readonly "status.paused": never;
   readonly "status.pending": never;
-  readonly "status.plasma_&_fusion": never;
+  readonly "status.plasma_&_mhd": never;
   readonly "status.preparing": never;
   readonly "status.proposed": never;
   readonly "status.qualifies": never;
