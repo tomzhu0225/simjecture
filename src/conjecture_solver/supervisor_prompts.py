@@ -36,7 +36,8 @@ def build_worker_files(
     script = directory / "kernel_call.py"
     script.write_text(
         "import subprocess,sys,os\n"
-        "os.environ['PYTHONPATH']=" + repr(package_parent) + "\n"
+        "pkg=" + repr(package_parent) + "\n"
+        "os.environ['PYTHONPATH']=pkg\n"
         "base=" + repr(base) + "\n"
         "if sys.argv[1]=='schema':\n"
         " import json,pathlib\n"
@@ -48,6 +49,10 @@ def build_worker_files(
         "else: extra=[sys.argv[1]]\n"
         "if len(sys.argv)>2 and sys.argv[1]!='handoff': "
         "extra += ['--arguments-file',sys.argv[2]]\n"
+        "if os.path.realpath(sys.executable)==os.path.realpath(base[0]):\n"
+        " if pkg not in sys.path: sys.path.insert(0,pkg)\n"
+        " from conjecture_solver.oneshot import main as _oneshot_main\n"
+        " raise SystemExit(_oneshot_main(base[3:]+extra))\n"
         "raise SystemExit(subprocess.call(base+extra))\n"
     )
     from .mcp_schemas import tool_definitions
