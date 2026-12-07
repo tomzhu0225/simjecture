@@ -1,3 +1,4 @@
+import { safeParseJson } from "../shared/api.ts";
 import {
   $,
   action,
@@ -6,16 +7,19 @@ import {
   bytes,
   el,
   h,
+  hostedStreamHooks,
   isAbortError,
   isHosted,
   md,
   resolveWorkspaceUrl,
+  testOverrides,
   toast,
   workspaceHooks,
   ws,
   type BootstrapPayload,
   type ProjectDetail,
   type ProjectMessage,
+  type WorkspaceState,
 } from "./state.ts";
 import { renderAgentSwitchWarning } from "./agent-picker.ts";
 import { homeExamplePrompts } from "./tools-catalog.ts";
@@ -23,6 +27,260 @@ import { homeExamplePrompts } from "./tools-catalog.ts";
 let refreshProjectController: AbortController | null = null;
 let openProjectController: AbortController | null = null;
 let prewarmTimer: ReturnType<typeof setTimeout> | null = null;
+
+// i18n-technical-start: hosted live SSE stream manager state and visibility lifecycle
+export const HOSTED_STREAM_ERROR_COOLDOWN_MS = 5000;
+const HOSTED_STREAM_MAX_COOLDOWN_MS = 30000;
+
+let hostedStreamSource: EventSource | null = null;
+let hostedStreamProjectId: string | null = null;
+let hostedStreamStateRef: WorkspaceState | null = null;
+let hostedStreamErrorProjectId: string | null = null;
+let hostedStreamRetryAfter = 0;
+let hostedStreamErrorCount = 0;
+let hostedStreamVisibilityDoc: Document | null = null;
+let optimisticSendSeq = 0;
+
+function isDocumentVisible(): boolean {
+  if (typeof document === "undefined") return true;
+  if (document.visibilityState === "hidden") return false;
+  if (document.hidden === true) return false;
+  return true;
+}
+
+function onHostedStreamVisibilityChange(): void {
+  if (!isDocumentVisible()) {
+    closeHostedProjectStream();
+    return;
+  }
+  const currentState = ws();
+  if (currentState.view === "project" && currentState.project?.running) {
+    syncHostedProjectStream(currentState.project);
+  }
+}
+
+function ensureHostedStreamVisibilityListener(): void {
+  if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  if (hostedStreamVisibilityDoc === document) return;
+  if (
+    hostedStreamVisibilityDoc &&
+    typeof hostedStreamVisibilityDoc.removeEventListener === "function"
+  ) {
+    hostedStreamVisibilityDoc.removeEventListener("visibilitychange", onHostedStreamVisibilityChange);
+  }
+  document.addEventListener("visibilitychange", onHostedStreamVisibilityChange);
+  hostedStreamVisibilityDoc = document;
+}
+
+export function closeHostedProjectStream(options?: { resetCooldown?: boolean }): void {
+  if (hostedStreamSource) {
+    const closing = hostedStreamSource;
+    hostedStreamSource = null;
+    hostedStreamProjectId = null;
+    try {
+      closing.close();
+    } catch {
+      // Ignore close errors on already-closed streams.
+    }
+  } else {
+    hostedStreamProjectId = null;
+  }
+  if (hostedStreamStateRef) {
+    hostedStreamStateRef.hostedStreamConnected = false;
+    hostedStreamStateRef = null;
+  }
+  ws().hostedStreamConnected = false;
+  if (options?.resetCooldown) {
+    hostedStreamErrorProjectId = null;
+    hostedStreamRetryAfter = 0;
+    hostedStreamErrorCount = 0;
+  }
+}
+
+export function resetHostedProjectStream(): void {
+  closeHostedProjectStream({ resetCooldown: true });
+  if (
+    hostedStreamVisibilityDoc &&
+    typeof hostedStreamVisibilityDoc.removeEventListener === "function"
+  ) {
+    hostedStreamVisibilityDoc.removeEventListener("visibilitychange", onHostedStreamVisibilityChange);
+  }
+  hostedStreamVisibilityDoc = null;
+}
+
+interface HostedStreamPayload {
+  project_id?: string;
+  running?: boolean;
+  job_id?: string;
+  revision?: string;
+  preview?: string;
+  activity?: ProjectMessage["activity"] | null;
+  events?: ProjectMessage["events"];
+}
+
+function parseHostedStreamPayload(event: Event): HostedStreamPayload | null {
+  const raw = (event as MessageEvent).data;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as HostedStreamPayload;
+  }
+  if (typeof raw !== "string") return null;
+  const parsed = safeParseJson(raw);
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as HostedStreamPayload)
+    : null;
+}
+
+function applyHostedStreamUpdate(payload: HostedStreamPayload): void {
+  const currentState = ws();
+  const project = currentState.project;
+  if (!project || currentState.view !== "project") return;
+  if (payload.project_id && payload.project_id !== project.id) return;
+
+  const messages = Array.isArray(project.messages) ? project.messages : (project.messages = []);
+  let runningMsg: ProjectMessage | undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === "assistant" && messages[i]?.running) {
+      runningMsg = messages[i];
+      break;
+    }
+  }
+  const nowSec = Date.now() / 1000;
+  let created = false;
+  if (!runningMsg) {
+    runningMsg = {
+      role: "assistant",
+      turn: payload.job_id || `live-${Date.now()}`,
+      content: "",
+      preview: typeof payload.preview === "string" ? payload.preview : "",
+      running: true,
+      started_at: nowSec,
+      last_activity_at: nowSec,
+      agent: project.agent,
+      activity: payload.activity ?? undefined,
+      events: Array.isArray(payload.events) ? payload.events : [],
+    };
+    messages.push(runningMsg);
+    created = true;
+  } else {
+    if (typeof payload.preview === "string") runningMsg.preview = payload.preview;
+    if ("activity" in payload) runningMsg.activity = payload.activity ?? undefined;
+    if (Array.isArray(payload.events)) runningMsg.events = payload.events;
+    runningMsg.last_activity_at = nowSec;
+  }
+  if (created || !patchRunningAssistantInPlace(project, runningMsg)) {
+    currentState.messageRevision = "";
+    renderMessages(project, false);
+  }
+}
+
+export async function refreshActiveProject(id = ws().project?.id): Promise<ProjectDetail | null> {
+  if (!id) return null;
+  const updated = testOverrides.hooks?.refreshProject
+    ? await h.refreshProject(id)
+    : await refreshProject(id);
+  if (updated) {
+    const latestState = ws();
+    const existingSummary = latestState.projects?.find((item) => item.id === id);
+    if (existingSummary && existingSummary.running !== Boolean(updated.running)) {
+      existingSummary.running = Boolean(updated.running);
+      h.renderProjects();
+    }
+  }
+  return updated;
+}
+
+export function syncHostedProjectStream(
+  project: ProjectDetail | null | undefined = ws().project,
+): void {
+  const currentState = ws();
+  const EventSourceCtor = (globalThis as unknown as { EventSource?: typeof EventSource })
+    .EventSource;
+  const canStream = Boolean(
+    isHosted() &&
+      typeof EventSourceCtor === "function" &&
+      currentState.view === "project" &&
+      !currentState.pollPausedAuth &&
+      isDocumentVisible() &&
+      project?.id &&
+      project.running === true &&
+      (!currentState.loadingProjectId || currentState.loadingProjectId === project.id) &&
+      currentState.sendingProjectId !== project.id,
+  );
+  if (!canStream || !project?.id) {
+    closeHostedProjectStream();
+    return;
+  }
+  const projectId = project.id;
+  if (hostedStreamSource && hostedStreamProjectId === projectId) {
+    if (hostedStreamSource.readyState !== 2) return;
+    closeHostedProjectStream();
+  }
+  if (hostedStreamSource && hostedStreamProjectId !== projectId) {
+    closeHostedProjectStream({ resetCooldown: true });
+  }
+  if (hostedStreamErrorProjectId === projectId && Date.now() < hostedStreamRetryAfter) {
+    return;
+  }
+
+  ensureHostedStreamVisibilityListener();
+  const streamUrl = resolveWorkspaceUrl(
+    `/api/workspace/project/stream?id=${encodeURIComponent(projectId)}`,
+  );
+  const source = new EventSourceCtor!(streamUrl);
+  hostedStreamSource = source;
+  hostedStreamProjectId = projectId;
+  hostedStreamStateRef = currentState;
+  currentState.hostedStreamConnected = false;
+
+  const markConnected = (): void => {
+    if (source !== hostedStreamSource) return;
+    hostedStreamErrorProjectId = null;
+    hostedStreamRetryAfter = 0;
+    hostedStreamErrorCount = 0;
+    currentState.hostedStreamConnected = true;
+    ws().hostedStreamConnected = true;
+    if (!currentState.lastProjectFetchAt) {
+      currentState.lastProjectFetchAt = Date.now();
+    }
+  };
+
+  source.addEventListener("open", markConnected);
+  source.addEventListener("update", (event) => {
+    if (source !== hostedStreamSource) return;
+    markConnected();
+    const payload = parseHostedStreamPayload(event);
+    if (payload) applyHostedStreamUpdate(payload);
+  });
+  source.addEventListener("done", (event) => {
+    if (source !== hostedStreamSource) return;
+    const payload = parseHostedStreamPayload(event);
+    const finishedId =
+      (typeof payload?.project_id === "string" && payload.project_id) || projectId;
+    closeHostedProjectStream({ resetCooldown: true });
+    if (ws().view === "project" && ws().project?.id === finishedId) {
+      void refreshActiveProject(finishedId).catch((err) => {
+        if (!isAbortError(err)) toast(err instanceof Error ? err.message : String(err), true);
+      });
+    }
+  });
+  source.addEventListener("error", () => {
+    if (source !== hostedStreamSource) return;
+    hostedStreamErrorCount =
+      hostedStreamErrorProjectId === projectId ? hostedStreamErrorCount + 1 : 1;
+    hostedStreamErrorProjectId = projectId;
+    const cooldownMs = Math.min(
+      HOSTED_STREAM_MAX_COOLDOWN_MS,
+      HOSTED_STREAM_ERROR_COOLDOWN_MS * 2 ** Math.min(hostedStreamErrorCount - 1, 3),
+    );
+    hostedStreamRetryAfter = Date.now() + cooldownMs;
+    closeHostedProjectStream();
+  });
+  if (source.readyState === 1) markConnected();
+}
+
+hostedStreamHooks.sync = syncHostedProjectStream;
+hostedStreamHooks.close = closeHostedProjectStream;
+// i18n-technical-end
 
 export const PREWARM_DEBOUNCE_MS = 250;
 
@@ -235,6 +493,7 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
 
   const sameProjectBefore = currentState.project?.id === id;
   if (!sameProjectBefore) {
+    closeHostedProjectStream({ resetCooldown: true });
     currentState.loadingProjectId = id;
     const summary = currentState.projects?.find((item) => item.id === id);
     setProjectLoadingState(true, summary?.name || "");
@@ -317,6 +576,7 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
   }
   const active = request === currentState.projectRequest && currentState.project?.id === id;
   if (active) {
+    syncHostedProjectStream(currentState.project ?? project);
     schedulePrewarm(currentState.project ?? project);
   }
   return active;
@@ -338,7 +598,12 @@ export async function refreshProject(
   if (seq === currentState.projectFetchSeq && currentState.project?.id === id) {
     currentState.project = updated;
     currentState.lastProjectFetchAt = Date.now();
-    h.renderProject(false, signal);
+    if (testOverrides.hooks?.renderProject) {
+      h.renderProject(false, signal);
+    } else {
+      renderProject(false, signal);
+    }
+    syncHostedProjectStream(updated);
   }
   return updated;
 }
@@ -453,17 +718,186 @@ function renderPreparedBrief(p: ProjectDetail): void {
   }
 }
 
-function renderMessages(p: ProjectDetail, force: boolean): void {
-  const currentState = ws();
-  const revision = JSON.stringify([
+// i18n-technical-start: message revision helpers and in-place live streaming DOM patcher
+function projectMessagesRevision(p: ProjectDetail): string {
+  return JSON.stringify([
     p.messages,
     p.files,
     (p.simulations || []).map((j) => [j.id, j.status, j.kind]),
   ]);
+}
+
+function projectFigureRevision(p: ProjectDetail): string {
+  return JSON.stringify([
+    (p.files || []).filter((f) => /\.(png|jpe?g|gif|webp|svg)$/i.test(f.name)),
+    (p.simulations || [])
+      .filter((j) => j.kind === "simulation")
+      .map((j) => [j.id, j.status]),
+  ]);
+}
+
+function messageSignature(message: ProjectMessage, figureRevision: string): string {
+  return messageReferencesFigures(message)
+    ? JSON.stringify([message, figureRevision])
+    : JSON.stringify(message);
+}
+
+function findChildByClass(root: HTMLElement, className: string): HTMLElement | null {
+  if (typeof root.querySelector === "function") {
+    const found = root.querySelector<HTMLElement>(`.${className}`);
+    if (found) return found;
+  }
+  for (const child of Array.from(root.children || []) as HTMLElement[]) {
+    if (child.classList?.contains(className)) return child;
+  }
+  return null;
+}
+
+function findChildByTag(root: HTMLElement, tagName: string): HTMLElement | null {
+  const upper = tagName.toUpperCase();
+  if (typeof root.querySelector === "function") {
+    const found = root.querySelector<HTMLElement>(tagName);
+    if (found) return found;
+  }
+  for (const child of Array.from(root.children || []) as HTMLElement[]) {
+    if (child.tagName?.toUpperCase() === upper) return child;
+  }
+  return null;
+}
+
+function patchRunningAssistantInPlace(project: ProjectDetail, runningMsg: ProjectMessage): boolean {
+  const container = $("messages");
+  if (!container) return true;
+  const key = `${runningMsg.role}-${runningMsg.turn}`;
+  const article = (Array.from(container.children || []) as HTMLElement[]).find(
+    (node) => node.dataset?.messageKey === key,
+  );
+  if (!article) return false;
+  const contentEl = findChildByClass(article, "message-content");
+  const progressEl = findChildByClass(article, "agent-progress");
+  if (!contentEl || !progressEl) return false;
+
+  const nearEnd = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+  if (runningMsg.running && runningMsg.preview && !runningMsg.content) {
+    contentEl.textContent = runningMsg.preview;
+    contentEl.classList.add("live-answer");
+  } else if (!runningMsg.content) {
+    contentEl.textContent = "";
+    contentEl.classList.remove("live-answer");
+  }
+
+  const labelEl = findChildByTag(progressEl, "span");
+  if (labelEl) {
+    const nextLabel = runningMsg.activity?.label;
+    SimjectureI18n.bindText(
+      labelEl,
+      () => activityLabel(nextLabel) || SimjectureI18n.t("ui.waiting-for-agent"),
+    );
+  }
+
+  const detailText = runningMsg.activity?.detail || "";
+  const existingDetail = findChildByClass(article, "agent-current-action");
+  if (detailText) {
+    if (existingDetail) {
+      existingDetail.textContent = detailText;
+    } else {
+      article.insertBefore(el("p", detailText, "agent-current-action"), progressEl.nextSibling ?? null);
+    }
+  } else if (existingDetail) {
+    existingDetail.remove();
+  }
+
+  const metaEl = findChildByClass(article, "agent-activity-meta");
+  const idleTs = runningMsg.last_activity_at ?? runningMsg.started_at;
+  if (metaEl && typeof idleTs === "number" && Number.isFinite(idleTs)) {
+    const sinceEl =
+      metaEl.querySelector?.<HTMLElement>("[data-idle-since]") ??
+      (Array.from(metaEl.children || []) as HTMLElement[]).find(
+        (child) => child.dataset?.idleSince !== undefined,
+      ) ??
+      null;
+    if (sinceEl) {
+      sinceEl.dataset.idleSince = String(idleTs);
+      SimjectureI18n.bindText(sinceEl, () => formatLiveIdleSince(idleTs));
+    }
+  }
+
+  const tools = (runningMsg.events || []).filter(
+    (e) => e.type === "tool" || e.type === "observation",
+  );
+  if (tools.length) {
+    let details = findChildByClass(article, "turn-activity") as HTMLDetailsElement | null;
+    if (!details) {
+      details = el("details", undefined, "turn-activity");
+      details.dataset.turn = runningMsg.turn;
+      article.insertBefore(details, progressEl);
+    }
+    const actionCount = tools.filter((e) => e.type === "tool").length;
+    const countKey =
+      actionCount === 1 ? "workspace.singleActionActivity" : "ui.actions-view-activity";
+    const trace = el("div", undefined, "trace");
+    for (const item of tools) {
+      trace.append(el("p", item.type === "tool" ? item.name : item.text));
+      if (item.arguments) {
+        trace.append(
+          el(
+            "pre",
+            typeof item.arguments === "string"
+              ? item.arguments
+              : JSON.stringify(item.arguments, null, 2),
+          ),
+        );
+      }
+    }
+    details.replaceChildren(
+      el("summary", SimjectureI18n.message(countKey, { count: actionCount })),
+      trace,
+    );
+  }
+
+  const recent = runningMsg.activity?.recent_actions || [];
+  const existingHistory = findChildByClass(article, "agent-activity-history");
+  if (recent.length) {
+    const list = el("ol", undefined, "agent-activity-list");
+    for (const item of recent.slice(-5)) {
+      const row = el("li");
+      row.append(
+        el("strong", SimjectureI18n.live(() => activityLabel(item.label))),
+        el(
+          "small",
+          SimjectureI18n.live(() =>
+            SimjectureI18n.label(item.status, String(item.status || "").replaceAll("_", " ")),
+          ),
+        ),
+      );
+      if (item.detail) row.append(el("span", item.detail));
+      list.append(row);
+    }
+    if (existingHistory) {
+      existingHistory.replaceChildren(list);
+    } else {
+      const history = el("div", undefined, "agent-activity-history");
+      history.append(list);
+      article.append(history);
+    }
+  } else if (existingHistory) {
+    existingHistory.remove();
+  }
+
+  article.dataset.messageSignature = messageSignature(runningMsg, projectFigureRevision(project));
+  ws().messageRevision = projectMessagesRevision(project);
+  if (nearEnd) container.scrollTop = container.scrollHeight;
+  return true;
+}
+// i18n-technical-end
+
+function renderMessages(p: ProjectDetail, force: boolean): void {
+  const currentState = ws();
+  const revision = projectMessagesRevision(p);
   if (revision === currentState.messageRevision) return;
 
   const container = $("messages");
-  if (!container) return;
+  if (!container || typeof container.querySelectorAll !== "function") return;
   const messageScroll = container.scrollTop;
   const nearEnd = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
   const openSteps = new Set(
@@ -478,12 +912,7 @@ function renderMessages(p: ProjectDetail, force: boolean): void {
     ]),
   );
   const desiredArticles: HTMLElement[] = [];
-  const figureRevision = JSON.stringify([
-    (p.files || []).filter((f) => /\.(png|jpe?g|gif|webp|svg)$/i.test(f.name)),
-    (p.simulations || [])
-      .filter((j) => j.kind === "simulation")
-      .map((j) => [j.id, j.status]),
-  ]);
+  const figureRevision = projectFigureRevision(p);
 
   if (!p.messages.length) {
     const welcome = el("div", undefined, "welcome-message");
@@ -501,9 +930,7 @@ function renderMessages(p: ProjectDetail, force: boolean): void {
 
   for (const message of p.messages) {
     const key = `${message.role}-${message.turn}`;
-    const signature = messageReferencesFigures(message)
-      ? JSON.stringify([message, figureRevision])
-      : JSON.stringify(message);
+    const signature = messageSignature(message, figureRevision);
     const old = previousArticles.get(key);
     if (old?.dataset.messageSignature === signature) {
       desiredArticles.push(old);
@@ -796,8 +1223,9 @@ export function renderProject(force = false, signal?: AbortSignal): void {
   window.WorkspaceSteering?.render(p);
   (window as unknown as { WorkspaceSwarm?: { render?: (p: ProjectDetail) => void } }).WorkspaceSwarm?.render?.(p);
   (window as unknown as { WorkspaceWriting?: { onProjectRender?: (p: ProjectDetail) => void } }).WorkspaceWriting?.onProjectRender?.(p);
-  h.syncInspectorMode();
   renderMessages(p, force);
+  h.syncInspectorMode();
+  syncHostedProjectStream(p);
 
   const pathEl = $("project-path");
   if (pathEl) SimjectureI18n.content(pathEl, p.files_directory);
@@ -896,8 +1324,9 @@ export async function send(): Promise<void> {
   if (!input) return;
   const draft = input.value;
   const currentState = ws();
-  const project = currentState.project?.id;
-  if (!project) return;
+  const activeProject = currentState.project;
+  const project = activeProject?.id;
+  if (!project || !activeProject) return;
   const knowledge = (globalThis as unknown as {
     WorkspaceKnowledge?: {
       references?: (id: string) => unknown[];
@@ -916,38 +1345,94 @@ export async function send(): Promise<void> {
   const message =
     draft.trim() || (hasBtwRef ? SimjectureI18n.t("workspace.btw.emptySendFallback") : "");
   if (!message) return;
-  // Navigation and new typing may happen while either request is pending.
-  await h.saveConversationAgent("conversation", { onlyIfChanged: true });
-  cancelScheduledPrewarm();
-  const payload: Record<string, unknown> = { project, message };
-  if (references.length) payload.knowledge_refs = references;
-  if (convRefs.length) payload.conversation_refs = convRefs;
-  await api("message", payload);
-  if (references.length) knowledge?.clear?.(project, references);
-  if (convRefs.length) refsApi?.clear?.(project, convRefs);
-  if (ws().project?.id === project && input.value === draft) {
+
+  // i18n-technical-start: optimistic user/assistant placeholder render and rollback on send failure
+  const optimisticTurn = `optimistic-${Date.now()}-${++optimisticSendSeq}`;
+  const prevRunning = activeProject.running;
+  const nowSec = Date.now() / 1000;
+  const prevMessages = Array.isArray(activeProject.messages) ? activeProject.messages : [];
+  activeProject.messages = [
+    ...prevMessages,
+    { role: "user", turn: optimisticTurn, content: message },
+    {
+      role: "assistant",
+      turn: optimisticTurn,
+      content: "",
+      preview: "",
+      running: true,
+      started_at: nowSec,
+      last_activity_at: nowSec,
+      agent: activeProject.agent,
+    },
+  ];
+  activeProject.running = true;
+  currentState.sendingProjectId = project;
+  ++currentState.projectFetchSeq;
+  if (input.value === draft) {
     input.value = "";
     globalThis.WorkspaceComposer?.update("chat-input");
   }
-  const updated = await api<ProjectDetail>(`project?id=${encodeURIComponent(project)}`);
-  const latestState = ws();
-  if (latestState.project?.id === project) {
-    latestState.project = updated;
-    latestState.lastProjectFetchAt = Date.now();
-    ++latestState.projectFetchSeq;
-    h.renderProject();
+  renderMessages(activeProject, true);
+
+  let accepted = false;
+  try {
+    // Navigation and new typing may happen while either request is pending.
+    await h.saveConversationAgent("conversation", { onlyIfChanged: true });
+    cancelScheduledPrewarm();
+    const payload: Record<string, unknown> = { project, message };
+    if (references.length) payload.knowledge_refs = references;
+    if (convRefs.length) payload.conversation_refs = convRefs;
+    await api("message", payload);
+    accepted = true;
+    if (references.length) knowledge?.clear?.(project, references);
+    if (convRefs.length) refsApi?.clear?.(project, convRefs);
+    if (hostedStreamErrorProjectId === project) {
+      hostedStreamErrorProjectId = null;
+      hostedStreamRetryAfter = 0;
+      hostedStreamErrorCount = 0;
+    }
+    const updated = await api<ProjectDetail>(`project?id=${encodeURIComponent(project)}`);
+    const latestState = ws();
+    if (latestState.sendingProjectId === project) latestState.sendingProjectId = null;
+    if (latestState.project?.id === project) {
+      latestState.project = updated;
+      latestState.lastProjectFetchAt = Date.now();
+      ++latestState.projectFetchSeq;
+      h.renderProject();
+      syncHostedProjectStream(updated);
+    }
+    const existingSummary = latestState.projects?.find((item) => item.id === project);
+    if (existingSummary) {
+      if (updated?.name) existingSummary.name = updated.name;
+      if (updated && "collection" in updated) existingSummary.collection = updated.collection;
+      if (updated && "cli_attached" in updated) existingSummary.cli_attached = updated.cli_attached;
+      if (updated && "running" in updated) existingSummary.running = Boolean(updated.running);
+      if (updated && Array.isArray(updated.studies)) existingSummary.studies = updated.studies;
+      h.renderProjects();
+    } else {
+      await h.reloadProjects();
+    }
+  } catch (error) {
+    if (!accepted) {
+      const latestState = ws();
+      if (latestState.project?.id === project) {
+        latestState.project.messages = (latestState.project.messages || []).filter(
+          (m) => m.turn !== optimisticTurn,
+        );
+        latestState.project.running = prevRunning;
+        ++latestState.projectFetchSeq;
+        renderMessages(latestState.project, false);
+        if (input.value === "") {
+          input.value = draft;
+          globalThis.WorkspaceComposer?.update("chat-input");
+        }
+      }
+    }
+    throw error;
+  } finally {
+    if (ws().sendingProjectId === project) ws().sendingProjectId = null;
   }
-  const existingSummary = latestState.projects?.find((item) => item.id === project);
-  if (existingSummary) {
-    if (updated?.name) existingSummary.name = updated.name;
-    if (updated && "collection" in updated) existingSummary.collection = updated.collection;
-    if (updated && "cli_attached" in updated) existingSummary.cli_attached = updated.cli_attached;
-    if (updated && "running" in updated) existingSummary.running = Boolean(updated.running);
-    if (updated && Array.isArray(updated.studies)) existingSummary.studies = updated.studies;
-    h.renderProjects();
-  } else {
-    await h.reloadProjects();
-  }
+  // i18n-technical-end
 }
 
 export async function uploadProjectFiles(
@@ -1068,6 +1553,7 @@ export function initProjectsUi(): void {
   const newProjectBtn = $("new-project");
   if (newProjectBtn) {
     newProjectBtn.onclick = () => {
+      closeHostedProjectStream({ resetCooldown: true });
       const currentState = ws();
       currentState.project = null;
       (globalThis as unknown as {

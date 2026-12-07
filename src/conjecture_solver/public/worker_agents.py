@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
 import sys
+import threading
 import time
+from collections import Counter
+from collections.abc import Iterator
 from typing import Any
 
 from ..research_audit import strict_json
@@ -13,6 +18,238 @@ from ..research_supervisor import research_review_prompt
 from .store import LimitReached
 from .worker_native import native_agent_tools, native_instructions
 from .worker_pic import compact_review_packet, compact_status
+
+_READ_ONLY_TOOLS = frozenset(
+    {
+        "read_file",
+        "inspect_project",
+        "inspect_study",
+        "list_native_tools",
+        "knowledge_search",
+        "knowledge_read",
+    }
+)
+_FAILED_TOOL_STATUSES = frozenset(
+    {"failed", "command_failed", "cancelled", "timed_out", "incomplete"}
+)
+
+
+class _RWLock:
+    """Shared-read / exclusive-write lock keeping parallel read-only tools safe."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition(threading.Lock())
+        self._readers = 0
+        self._writer = False
+        self._waiting_writers = 0
+
+    @contextlib.contextmanager
+    def read(self) -> Iterator[None]:
+        with self._cond:
+            while self._writer or self._waiting_writers > 0:
+                self._cond.wait()
+            self._readers += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._readers -= 1
+                if self._readers == 0:
+                    self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def write(self) -> Iterator[None]:
+        with self._cond:
+            self._waiting_writers += 1
+            try:
+                while self._writer or self._readers > 0:
+                    self._cond.wait()
+                self._writer = True
+            finally:
+                self._waiting_writers -= 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._writer = False
+                self._cond.notify_all()
+
+
+def _tool_detail(
+    tool_name: str,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    input_names: list[str],
+) -> str:
+    bound: dict[str, Any] = {}
+    for name, value in zip(input_names, args, strict=False):
+        bound[name] = value
+    bound.update(kwargs)
+    if tool_name in {"read_file", "write_file"}:
+        detail = str(bound.get("path") or "")
+    elif tool_name == "run_command":
+        label = str(bound.get("name") or "").strip()
+        detail = (
+            label
+            if label and label != "Scientific command"
+            else str(bound.get("command") or "")
+        )
+    elif tool_name == "simulate_native":
+        detail = str(bound.get("tool_id") or "")
+    elif tool_name == "simulate":
+        drift = bound.get("stream_drift")
+        cells = bound.get("grid_cells")
+        detail = (
+            f"drift={drift}, cells={cells}"
+            if drift is not None or cells is not None
+            else "1D PIC"
+        )
+    elif tool_name == "knowledge_search":
+        detail = str(bound.get("query") or "")
+    elif tool_name == "knowledge_read":
+        detail = str(bound.get("document") or "")
+    elif tool_name == "prepare_study":
+        detail = str(bound.get("question") or "")
+    elif tool_name == "submit_review":
+        runs = bound.get("experiments")
+        count = len(runs) if isinstance(runs, list) else 0
+        detail = f"{bound.get('disposition', 'review')} ({count} runs)"
+    else:
+        detail = ""
+    return " ".join(detail.split())[:160]
+
+
+def _tool_result_ok(result: Any) -> bool:
+    if isinstance(result, str) and result.lstrip().startswith("{"):
+        with contextlib.suppress(ValueError):
+            parsed = json.loads(result)
+            if isinstance(parsed, dict) and parsed.get("status") in _FAILED_TOOL_STATUSES:
+                return False
+    return True
+
+
+def _wrap_tools_with_events(
+    tools: list[Any],
+    store: Any,
+    job_id: str,
+    rwlock: _RWLock,
+    recorded_calls: Counter[str],
+    recorded_lock: threading.Lock,
+) -> list[Any]:
+    """Emit tool_started/tool_finished events and enforce RW locking per tool."""
+    owner_thread = threading.get_ident()
+
+    for tool_obj in tools:
+        orig_forward = getattr(tool_obj, "forward", None)
+        if not callable(orig_forward):
+            continue
+        tool_name = str(getattr(tool_obj, "name", "") or getattr(orig_forward, "__name__", "tool"))
+        inputs = getattr(tool_obj, "inputs", None)
+        input_names = list(inputs.keys()) if isinstance(inputs, dict) else []
+        read_only = tool_name in _READ_ONLY_TOOLS
+
+        @functools.wraps(orig_forward)
+        def _wrapped(
+            *args: Any,
+            _orig: Any = orig_forward,
+            _name: str = tool_name,
+            _inputs: list[str] = input_names,
+            _read_only: bool = read_only,
+            **kwargs: Any,
+        ) -> Any:
+            detail = _tool_detail(_name, args, kwargs, _inputs)
+            guard = rwlock.read() if _read_only else rwlock.write()
+            try:
+                with guard:
+                    with recorded_lock:
+                        recorded_calls[_name] += 1
+                    store.event(job_id, "tool_started", {"tool": _name, "detail": detail})
+                    try:
+                        output = _orig(*args, **kwargs)
+                    except BaseException:
+                        store.event(job_id, "tool_finished", {"tool": _name, "ok": False})
+                        raise
+                    store.event(
+                        job_id, "tool_finished", {"tool": _name, "ok": _tool_result_ok(output)}
+                    )
+                    return output
+            finally:
+                if threading.get_ident() != owner_thread:
+                    close = getattr(store, "close", None)
+                    if callable(close):
+                        with contextlib.suppress(Exception):
+                            close()
+
+        tool_obj.forward = _wrapped
+    return tools
+
+
+def _make_step_callback(
+    store: Any,
+    job_id: str,
+    recorded_calls: Counter[str],
+    recorded_lock: threading.Lock,
+) -> Any:
+    from . import worker as worker_facade
+
+    def _on_step(step: Any, **kwargs: Any) -> None:
+        del kwargs
+        with recorded_lock:
+            seen = Counter(recorded_calls)
+            recorded_calls.clear()
+        for call in getattr(step, "tool_calls", None) or []:
+            name = getattr(call, "name", None)
+            if not name or name == "final_answer":
+                continue
+            if seen[name] > 0:
+                seen[name] -= 1
+                continue
+            raw_args = getattr(call, "arguments", None)
+            arg_dict = raw_args if isinstance(raw_args, dict) else {}
+            detail = _tool_detail(name, (), arg_dict, [])
+            store.event(job_id, "tool_started", {"tool": name, "detail": detail})
+            store.event(job_id, "tool_finished", {"tool": name, "ok": False})
+        if not getattr(step, "is_final_answer", False) and type(step).__name__ != "FinalAnswerStep":
+            worker_facade.check_running(store, job_id)
+
+    return _on_step
+
+
+def _build_conversation_history(
+    messages: list[dict[str, Any]],
+    current_job_id: str,
+    *,
+    max_messages: int = 20,
+    max_chars: int = 4000,
+) -> list[Any]:
+    """Format prior turns as stable structured ChatMessages for KV cache prefix reuse."""
+    from smolagents.models import ChatMessage, MessageRole
+
+    prior: list[tuple[str, str]] = []
+    for entry in messages:
+        if entry.get("job") == current_job_id:
+            continue
+        role = entry.get("role")
+        content = entry.get("content")
+        if role not in {"user", "assistant"} or not isinstance(content, str) or not content:
+            continue
+        prior.append((role, content[:max_chars]))
+    if len(prior) > max_messages:
+        prior = prior[-max_messages:]
+        while prior and prior[0][0] != "user":
+            prior.pop(0)
+    structured: list[Any] = []
+    for role, text in prior:
+        if role == "user":
+            structured.append(
+                ChatMessage(
+                    role=MessageRole.USER,
+                    content=[{"type": "text", "text": "New task:\n" + text}],
+                )
+            )
+        else:
+            structured.append(ChatMessage(role=MessageRole.ASSISTANT, content=text))
+    return structured
 
 
 def research(store: Any, job: str, service: Any, config: dict[str, Any]) -> tuple[str, bool]:
@@ -140,19 +377,32 @@ def research(store: Any, job: str, service: Any, config: dict[str, Any]) -> tupl
         store.event(job, "review", {"verdict": verdict})
         return json.dumps(verdict)
 
-    agent = agent_type(native_tools=True, checkpoint=True)(
-        tools=[
+    current_job = store.job(job)
+    rwlock = _RWLock()
+    recorded_calls: Counter[str] = Counter()
+    recorded_lock = threading.Lock()
+    tools = _wrap_tools_with_events(
+        [
             inspect_study,
             submit_review,
             *native_agent_tools(store, job, service),
-            *general_tools(store, store.job(job), service),
-            *knowledge_tools(store, store.job(job)),
+            *general_tools(store, current_job, service),
+            *knowledge_tools(store, current_job),
         ],
+        store,
+        job,
+        rwlock,
+        recorded_calls,
+        recorded_lock,
+    )
+    agent = agent_type(native_tools=True, checkpoint=True)(
+        tools=tools,
         model=worker,
-        max_steps=sys.maxsize if store.job(job).get("privileged") else 24,
+        max_steps=sys.maxsize if current_job.get("privileged") else 24,
         return_full_result=True,
         verbosity_level=-1,
-        max_tool_threads=1,
+        max_tool_threads=4,
+        step_callbacks=[_make_step_callback(store, job, recorded_calls, recorded_lock)],
         instructions=(
             "You are Simjecture's research agent. Test the supplied hypothesis "
             "using real recorded simulations and submit evidence for independent review. "
@@ -170,7 +420,6 @@ def research(store: Any, job: str, service: Any, config: dict[str, Any]) -> tupl
             "Read the cited passage before relying on it; prior replies are not new evidence."
         ),
     )
-    current_job = store.job(job)
     brief = current_job.get("study_brief")
     result = agent.run(
         service.manifest["hypothesis"]
@@ -294,19 +543,41 @@ def interactive(store: Any, job: dict[str, Any], service: Any, config: dict[str,
         else "You have up to six recorded experiments for this task. "
     )
     worker = worker_facade.budget_model(store, job["id"], config, "researcher")
-    agent = agent_type(native_tools=True, checkpoint=True)(
-        tools=[
+    rwlock = _RWLock()
+    recorded_calls: Counter[str] = Counter()
+    recorded_lock = threading.Lock()
+    tools = _wrap_tools_with_events(
+        [
             inspect_project,
             prepare_study,
             *native_agent_tools(store, job["id"], service),
             *general_tools(store, job, service),
             *knowledge_tools(store, job),
         ],
+        store,
+        job["id"],
+        rwlock,
+        recorded_calls,
+        recorded_lock,
+    )
+    prior_history = _build_conversation_history(p["messages"], job["id"])
+    base_agent_cls: Any = agent_type(native_tools=True, checkpoint=True)
+
+    class HostedInteractiveAgent(base_agent_cls):
+        def write_memory_to_messages(self, summary_mode: bool = False) -> list[Any]:
+            messages = super().write_memory_to_messages(summary_mode=summary_mode)
+            if prior_history and messages:
+                return [messages[0], *prior_history, *messages[1:]]
+            return messages
+
+    agent = HostedInteractiveAgent(
+        tools=tools,
         model=worker,
         max_steps=sys.maxsize if job.get("privileged") else 12,
         return_full_result=True,
         verbosity_level=-1,
-        max_tool_threads=1,
+        max_tool_threads=4,
+        step_callbacks=[_make_step_callback(store, job["id"], recorded_calls, recorded_lock)],
         instructions=(
             "You are Simjecture's interactive research assistant. Answer the user's current "
             "request and use the provided tools when numerical evidence is useful. You can discuss "
@@ -344,19 +615,13 @@ def interactive(store: Any, job: dict[str, Any], service: Any, config: dict[str,
             "Finish this interactive turn with final_answer."
         ),
     )
-    history = [{"role": m["role"], "text": m["content"][:4000]} for m in p["messages"][-8:]]
-    result = agent.run(
-        "Recent conversation:\n"
-        + json.dumps(history)
-        + "\nCurrent request:\n"
-        + job["hypothesis"]
-        + (
-            "\nProject guidance and reference context (not new evidence):\n"
-            + json.dumps(job["reference_context"])
-            if job.get("reference_context")
-            else ""
-        )
+    prompt = job["hypothesis"] + (
+        "\nProject guidance and reference context (not new evidence):\n"
+        + json.dumps(job["reference_context"])
+        if job.get("reference_context")
+        else ""
     )
+    result = agent.run(prompt)
     if result.state != "success":
         raise LimitReached(
             "Step limit reached for this turn. Your files and results are saved—"

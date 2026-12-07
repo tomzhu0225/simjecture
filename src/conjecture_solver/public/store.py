@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import secrets
+import shutil
+import threading
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -31,7 +33,32 @@ __all__ = [
 
 class Store(StoreBase, Identities):
     def capacity_available(self) -> bool:
-        return super().capacity_available()
+        lock = getattr(self, "_capacity_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._capacity_lock = lock
+            self._capacity_cache: tuple[tuple[int, int, int] | None, int] = (None, 1024**3)
+        path = self.root / "settings.json"
+        try:
+            st = path.stat()
+            sig: tuple[int, int, int] | None = (st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        with lock:
+            cached_sig, cached_min = self._capacity_cache
+            if sig is None:
+                self._capacity_cache = (None, 1024**3)
+                minimum = 1024**3
+            elif cached_sig == sig:
+                minimum = cached_min
+            else:
+                minimum = -1
+        if sig is not None and minimum < 0:
+            settings = json.loads(path.read_text())
+            minimum = int(settings.get("minimum_free_bytes", 1024**3))
+            with lock:
+                self._capacity_cache = (sig, minimum)
+        return shutil.disk_usage(self.root).free >= minimum
 
     def enqueue(
         self,
@@ -179,24 +206,79 @@ class Store(StoreBase, Identities):
             by_id = {job["id"]: job for job in hydrate_job_rows(db, rows)}
         return [by_id[jid] for jid in unique_ids if jid in by_id]
 
-    def claim(self, *, max_active=2):
+    def claim(
+        self,
+        max_active: int = 2,
+        *,
+        max_active_interactive: int | None = None,
+        max_active_research: int | None = None,
+    ):
+        if max_active_interactive is None and max_active_research is None:
+            with self.connect() as db:
+                if not db.execute("SELECT 1 FROM jobs WHERE status='queued' LIMIT 1").fetchone():
+                    return None
+                if (
+                    db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
+                    >= max_active
+                ):
+                    return None
+            now = time.time()
+            with self.connect(write=True) as db:
+                if (
+                    db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
+                    >= max_active
+                ):
+                    return None
+                row = db.execute(
+                    "SELECT * FROM jobs WHERE status='queued' ORDER BY created,id LIMIT 1"
+                ).fetchone()
+                if not row:
+                    return None
+                db.execute(
+                    "UPDATE jobs SET status='running',started=?,deadline=? WHERE id=?",
+                    (now, now + row["wall_seconds"] if row["wall_seconds"] else None, row["id"]),
+                )
+            self.event(row["id"], "started", {"message": "Run started"})
+            return self.job(row["id"])
+
+        interactive_cap = (
+            max(2, max_active) if max_active_interactive is None else max_active_interactive
+        )
+        research_cap = max_active if max_active_research is None else max_active_research
+
+        def _eligible_clause(db: Any) -> str | None:
+            counts = db.execute(
+                "SELECT "
+                "COALESCE(SUM(CASE WHEN mode='research' THEN 1 ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN mode!='research' THEN 1 ELSE 0 END), 0) "
+                "FROM jobs WHERE status='running'"
+            ).fetchone()
+            can_research = counts[0] < research_cap
+            can_interactive = counts[1] < interactive_cap
+            if can_interactive and can_research:
+                return "ORDER BY CASE WHEN mode='research' THEN 1 ELSE 0 END, created, id"
+            if can_interactive:
+                return "AND mode!='research' ORDER BY created, id"
+            if can_research:
+                return "AND mode='research' ORDER BY created, id"
+            return None
+
         with self.connect() as db:
-            if not db.execute("SELECT 1 FROM jobs WHERE status='queued' LIMIT 1").fetchone():
+            clause = _eligible_clause(db)
+            if clause is None:
                 return None
-            if (
-                db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
-                >= max_active
-            ):
+            probe_filter = clause.split("ORDER BY", 1)[0]
+            if not db.execute(
+                f"SELECT 1 FROM jobs WHERE status='queued' {probe_filter} LIMIT 1"
+            ).fetchone():
                 return None
         now = time.time()
         with self.connect(write=True) as db:
-            if (
-                db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
-                >= max_active
-            ):
+            clause = _eligible_clause(db)
+            if clause is None:
                 return None
             row = db.execute(
-                "SELECT * FROM jobs WHERE status='queued' ORDER BY created,id LIMIT 1"
+                f"SELECT * FROM jobs WHERE status='queued' {clause} LIMIT 1"
             ).fetchone()
             if not row:
                 return None
@@ -309,7 +391,7 @@ class Store(StoreBase, Identities):
                 raise LimitReached("Time limit reached")
             used = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(input_tokens+output_tokens),0) "
-                "FROM requests WHERE job=?",
+                "FROM requests WHERE job=? AND status!='failed'",
                 (identifier,),
             ).fetchone()
             if not job["privileged"] and (used[0] >= per_job or used[1] >= token_limit):

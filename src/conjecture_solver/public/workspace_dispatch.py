@@ -7,6 +7,7 @@ import hashlib
 import os
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -57,6 +58,13 @@ else:
 
 
 class WorkspaceDispatchMixin(_DispatchBase):
+    _wake_dispatcher: Callable[[], None] | None = None
+
+    def _notify_dispatcher(self) -> None:
+        callback = getattr(self, "_wake_dispatcher", None)
+        if callable(callback):
+            callback()
+
     def _upload_lock(self, project_id: str) -> threading.Lock:
         with self._cache_lock:
             lock = self._upload_locks.get(project_id)
@@ -296,7 +304,10 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 raise ValueError("Confirm the conversation before deleting it")
             if conv is None:
                 self.require_project(values["project"], owner)
-            return ProjectDeletion(self.store).request(values["project"], owner)
+            result = ProjectDeletion(self.store).request(values["project"], owner)
+            if result.get("pending"):
+                self._notify_dispatcher()
+            return result
         if name == "upload":
             if not organization.account:
                 raise self._forbid("Sign in to add files")
@@ -356,6 +367,7 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 organization=organization,
                 project_row=p,
             )
+            self._notify_dispatcher()
             return {"project": p["id"], "job": job["id"]}
         if name == "models":
             if values.get("backend", "builtin") != "builtin":
@@ -463,6 +475,7 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 organization=organization,
                 project_row=p,
             )
+            self._notify_dispatcher()
             return {"id": j["id"], "message": "Your agent is queued"}
         if name == "brief":
             return self.brief(p, values)
@@ -484,6 +497,7 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 organization=organization,
                 project_row=p,
             )
+            self._notify_dispatcher()
             return {"id": j["id"]}
         if name == "new-study":
             self.store.save_brief(p["id"], None)
@@ -533,6 +547,7 @@ class WorkspaceDispatchMixin(_DispatchBase):
             )
             with self.store.connect(write=True) as db:
                 db.execute("UPDATE projects SET brief_launched=1 WHERE id=?", (p["id"],))
+            self._notify_dispatcher()
             return {"campaign": j["id"]}
         if name == "explain-study":
             j = self.require_job(values.get("campaign"), owner)
@@ -546,6 +561,7 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 organization=organization,
                 project_row=p,
             )
+            self._notify_dispatcher()
             return {"message": "Explanation queued"}
         if name == "stop-simulation":
             identifier = values.get("simulation", "")
@@ -561,8 +577,12 @@ class WorkspaceDispatchMixin(_DispatchBase):
             service.cancel(experiment, reason="Stopped by the owner of this investigation")
             return {"message": "Experiment stop requested; the agent can continue its task"}
         if name == "stop":
+            cancelled = False
             for j in p["jobs"]:
                 if j["status"] in {"queued", "running"}:
                     self.store.cancel(j["id"], owner)
+                    cancelled = True
+            if cancelled:
+                self._notify_dispatcher()
             return {"message": "Stop requested; recorded evidence remains available"}
         raise self._forbid("Operation unavailable")

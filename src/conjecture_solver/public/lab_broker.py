@@ -8,6 +8,7 @@ code as root. The gateway should use a private Unix HTTP socket on this profile.
 import argparse
 import base64
 import fnmatch
+import functools
 import hashlib
 import io
 import json
@@ -54,12 +55,59 @@ __all__ = [
     "collect",
     "console_text",
     "execute",
+    "executor_revision",
     "main",
     "processes",
     "safe_name",
     "stop_uid",
     "unpack",
 ]
+
+_LANDLOCK_ABI_CACHE: tuple[object, int] | None = None
+
+
+@functools.lru_cache(maxsize=1)
+def executor_revision() -> str:
+    return hashlib.sha256(
+        b"".join(
+            Path(__file__).with_name(name).read_bytes()
+            for name in (
+                "lab_broker.py",
+                "lab_archive.py",
+                "lab_child.py",
+                "confinement.py",
+            )
+        )
+    ).hexdigest()
+
+
+def _cached_landlock_abi() -> int:
+    global _LANDLOCK_ABI_CACHE
+    fn = landlock_abi
+    if _LANDLOCK_ABI_CACHE is not None and _LANDLOCK_ABI_CACHE[0] is fn:
+        return _LANDLOCK_ABI_CACHE[1]
+    value = fn()
+    _LANDLOCK_ABI_CACHE = (fn, value)
+    return value
+
+
+def _ensure_uid_cache(cache_root: Path, uid: int) -> tuple[Path, Path]:
+    cache_root.mkdir(parents=True, exist_ok=True)
+    cache_root.chmod(0o711)
+    uid_cache = cache_root / f"cache-uid-{uid}"
+    if uid_cache.is_symlink():
+        raise RuntimeError("Refusing symlinked UID cache root")
+    uid_cache.mkdir(exist_ok=True)
+    uid_cache.chmod(0o711)
+    mpl_cache = uid_cache / "matplotlib"
+    warp_cache = uid_cache / "warp"
+    for sub in (mpl_cache, warp_cache):
+        if sub.is_symlink():
+            raise RuntimeError("Refusing symlinked UID cache directory")
+        sub.mkdir(exist_ok=True)
+        os.chown(sub, uid, uid, follow_symlinks=False)
+        sub.chmod(0o700)
+    return mpl_cache, warp_cache
 
 
 def unpack(data, directory, uid):
@@ -122,8 +170,20 @@ def collect(directory, outputs):
     )
 
 
-def execute(request, config, uid, connection=None):
-    if set(request) != {"command", "inputs", "outputs", "timeout"}:
+def execute(
+    request,
+    config,
+    uid,
+    connection=None,
+    *,
+    slot_index=None,
+    skip_pre_stop=False,
+    cached_landlock_abi=None,
+    cached_executor_revision=None,
+    slot_state=None,
+    defer_cleanup=None,
+):
+    if not isinstance(request, dict) or set(request) != {"command", "inputs", "outputs", "timeout"}:
         raise ValueError("Invalid executor request")
     command, timeout, outputs = request["command"], request["timeout"], request["outputs"]
     if not isinstance(command, str) or not 1 <= len(command) <= 12000:
@@ -146,31 +206,43 @@ def execute(request, config, uid, connection=None):
     encoded = request["inputs"]
     if not isinstance(encoded, str) or len(encoded) > MAX_FRAME:
         raise ValueError("Input frame is too large")
-    stop_uid(uid)
+    if not skip_pre_stop:
+        stop_uid(uid)
     parent = Path(config["work_root"])
     parent.mkdir(parents=True, exist_ok=True)
     parent.chmod(0o711)
+    cache_root = Path(config.get("cache_root") or parent)
+    mpl_cache, warp_cache = _ensure_uid_cache(cache_root, uid)
     directory = Path(tempfile.mkdtemp(prefix="lab-", dir=parent))
     trace_dir = None
     trace_path = None
     started = time.time()
     process = None
+    uid_stopped = True
     try:
         unpack(base64.b64decode(encoded, validate=True), directory, uid)
-        for name in ("tmp", ".home", ".cache", ".mpl"):
+        for name in ("tmp", ".home", ".cache"):
             path = directory / name
             path.mkdir(exist_ok=True)
             os.chown(path, uid, uid)
             path.chmod(0o700)
+        resolved_slot = slot_index
+        if resolved_slot is None:
+            uids = config.get("uids")
+            if isinstance(uids, list) and uid in uids:
+                resolved_slot = uids.index(uid)
+        effective_slot_index = 0 if resolved_slot is None else max(0, int(resolved_slot))
         gpu_ids = config.get("gpu_ids") or [""]
-        gpu = gpu_ids[uid % len(gpu_ids)]
+        gpu_selector = effective_slot_index if resolved_slot is not None else uid
+        gpu = gpu_ids[gpu_selector % len(gpu_ids)]
         cpus = max(1, int(config.get("cpus", 4)))
         environment = {
             "PATH": config["path"],
             "HOME": str(directory / ".home"),
             "TMPDIR": str(directory / "tmp"),
             "XDG_CACHE_HOME": str(directory / ".cache"),
-            "MPLCONFIGDIR": str(directory / ".mpl"),
+            "MPLCONFIGDIR": str(mpl_cache),
+            "WARP_CACHE_PATH": str(warp_cache),
             "MPLBACKEND": "Agg",
             "OMP_NUM_THREADS": str(cpus),
             "OPENBLAS_NUM_THREADS": "1",
@@ -188,19 +260,23 @@ def execute(request, config, uid, connection=None):
             "/dev/nvidiactl",
             "/dev/nvidia-uvm",
             "/dev/nvidia-uvm-tools",
-            f"/dev/nvidia{gpu}",
         ]
+        if str(gpu) != "":
+            devices.append(f"/dev/nvidia{gpu}")
         # CUDA enumerates visible devices before applying CUDA_VISIBLE_DEVICES;
         # ordinal IDs need not equal the host's device minor numbers.
-        devices.extend(str(path) for path in Path("/dev").glob("nvidia[0-9]*"))
+        devices.extend(sorted(str(path) for path in Path("/dev").glob("nvidia[0-9]*")))
         devices += ["/dev/nvidia-modeset", "/dev/nvidia-caps"]
+        devices = list(dict.fromkeys(devices))
 
         policy = directory / ".executor-policy.json"
         policy.write_text(
             json.dumps(
                 {
                     "uid": uid,
+                    "slot_index": effective_slot_index,
                     "work": str(directory),
+                    "read_write": [str(mpl_cache), str(warp_cache)],
                     "cpus": cpus,
                     "timeout": timeout,
                     "read_only": config["read_only"],
@@ -233,6 +309,9 @@ def execute(request, config, uid, connection=None):
             (directory / ".executor-stdout").open("w+b") as out,
             (directory / ".executor-stderr").open("w+b") as err,
         ):
+            uid_stopped = False
+            if slot_state is not None:
+                slot_state["clean"] = False
             process = subprocess.Popen(
                 argv,
                 cwd=directory,
@@ -294,7 +373,15 @@ def execute(request, config, uid, connection=None):
                         with suppress(ProcessLookupError, OSError):
                             process.kill()
                     break
-                time.sleep(0.15)
+                wait_slice = min(0.15, max(0.0, timeout - (time.time() - started)))
+                if wait_slice > 0:
+                    try:
+                        if process.wait(timeout=wait_slice) is not None:
+                            break
+                    except subprocess.TimeoutExpired:
+                        pass
+                    else:
+                        time.sleep(min(0.01, wait_slice))
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -304,13 +391,16 @@ def execute(request, config, uid, connection=None):
                     process.kill()
                 process.wait(timeout=5)
             stop_uid(uid)
+            uid_stopped = True
             stdout, stderr = console_text(out), console_text(err)
-        stop_uid(uid)
         with suppress(OSError):
             policy.unlink(missing_ok=True)
         payload = collect(directory, outputs)
-        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-            names = archive.namelist()
+        if outputs:
+            with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+                names = archive.namelist()
+        else:
+            names = []
         missing = [
             pattern
             for pattern in outputs
@@ -331,18 +421,16 @@ def execute(request, config, uid, connection=None):
             "stop_reason": reason,
             "seconds": time.time() - started,
             "uid": uid,
-            "landlock_abi": landlock_abi(),
-            "executor_revision": hashlib.sha256(
-                b"".join(
-                    Path(__file__).with_name(name).read_bytes()
-                    for name in (
-                        "lab_broker.py",
-                        "lab_archive.py",
-                        "lab_child.py",
-                        "confinement.py",
-                    )
-                )
-            ).hexdigest(),
+            "landlock_abi": (
+                cached_landlock_abi
+                if cached_landlock_abi is not None
+                else _cached_landlock_abi()
+            ),
+            "executor_revision": (
+                cached_executor_revision
+                if cached_executor_revision is not None
+                else executor_revision()
+            ),
             "stdout": stdout,
             "stderr": stderr,
             "outputs": base64.b64encode(payload).decode(),
@@ -359,10 +447,12 @@ def execute(request, config, uid, connection=None):
                     process.kill()
             with suppress(Exception):
                 process.wait(timeout=5)
-        try:
-            stop_uid(uid)
-        except Exception as error:
-            cleanup_error = error
+        if not uid_stopped:
+            try:
+                stop_uid(uid)
+                uid_stopped = True
+            except Exception as error:
+                cleanup_error = error
         with suppress(OSError):
             for path in sorted(
                 Path("/dev/shm").rglob("*"), key=lambda p: len(p.parts), reverse=True
@@ -373,11 +463,18 @@ def execute(request, config, uid, connection=None):
                             path.rmdir()
                         else:
                             path.unlink()
-        if trace_dir is not None:
+        if slot_state is not None:
+            slot_state["clean"] = bool(uid_stopped and cleanup_error is None)
+        if defer_cleanup is not None:
+            if trace_dir is not None:
+                defer_cleanup.append(trace_dir)
+            defer_cleanup.append(directory)
+        else:
+            if trace_dir is not None:
+                with suppress(OSError):
+                    shutil.rmtree(trace_dir)
             with suppress(OSError):
-                shutil.rmtree(trace_dir)
-        with suppress(OSError):
-            shutil.rmtree(directory)
+                shutil.rmtree(directory)
         if cleanup_error is not None:
             raise cleanup_error
 
@@ -386,9 +483,13 @@ class Broker(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, config):
+    def __init__(self, config, *, clean_uids=()):
         self.config = config
         self.slots = list(config["uids"])
+        self.uid_slots = {uid: index for index, uid in enumerate(config["uids"])}
+        self.clean_slots = set(clean_uids) & set(self.slots)
+        self.landlock_abi = _cached_landlock_abi()
+        self.executor_revision = executor_revision()
         self.lock = threading.Condition()
         path = Path(config["socket"])
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -417,19 +518,49 @@ class Handler(socketserver.BaseRequestHandler):
             body = stream.readline(MAX_FRAME + 1)
         if not body.endswith(b"\n") or len(body) > MAX_FRAME:
             return
+        try:
+            request = json.loads(body)
+        except Exception as error:
+            with suppress(OSError):
+                payload = {"error": str(error), "error_type": type(error).__name__}
+                self.request.sendall(json.dumps(payload).encode() + b"\n")
+            return
         with self.server.lock:
             while not self.server.slots:
                 self.server.lock.wait(timeout=1)
             uid = self.server.slots.pop()
+            slot_clean = uid in self.server.clean_slots
+            self.server.clean_slots.discard(uid)
+        slot_index = self.server.uid_slots.get(uid, 0)
+        slot_state = {"clean": slot_clean}
+        defer_cleanup: list[Path] = []
         try:
             self.request.settimeout(None)
-            result = execute(json.loads(body), self.server.config, uid, self.request)
+            result = execute(
+                request,
+                self.server.config,
+                uid,
+                self.request,
+                slot_index=slot_index,
+                skip_pre_stop=slot_clean,
+                cached_landlock_abi=self.server.landlock_abi,
+                cached_executor_revision=self.server.executor_revision,
+                slot_state=slot_state,
+                defer_cleanup=defer_cleanup,
+            )
         except Exception as error:
             result = {"error": str(error), "error_type": type(error).__name__}
         finally:
             with self.server.lock:
+                if slot_state["clean"]:
+                    self.server.clean_slots.add(uid)
+                else:
+                    self.server.clean_slots.discard(uid)
                 self.server.slots.append(uid)
                 self.server.lock.notify()
+        for path in defer_cleanup:
+            with suppress(OSError):
+                shutil.rmtree(path)
         with suppress(OSError):
             self.request.sendall(json.dumps(result).encode() + b"\n")
 
@@ -448,10 +579,11 @@ def main():
         for uid in config["uids"]
     ):
         parser.error("Configure dedicated simjecture-lab-* UIDs only")
-    landlock_abi()
+    _cached_landlock_abi()
+    executor_revision()
     for uid in config["uids"]:
         stop_uid(uid)
-    with Broker(config) as server:
+    with Broker(config, clean_uids=config["uids"]) as server:
         server.serve_forever()
 
 

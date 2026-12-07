@@ -203,11 +203,36 @@ class _PublicGuardsMiddleware:
             await self._error(str(error), 429)(scope, next_receive, send)
 
 
+class _SelectiveGZipMiddleware:
+    """Pure ASGI GZip wrapper that bypasses compression/buffering for SSE streams."""
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        minimum_size: int = 500,
+        excluded_paths: frozenset[str] = frozenset({"/api/workspace/project/stream"}),
+    ) -> None:
+        from starlette.middleware.gzip import GZipMiddleware
+
+        self.app = app
+        self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
+        self._excluded_paths = excluded_paths
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            path = scope.get("path", "")
+            full_path = f"{scope.get('root_path', '')}{path}"
+            if path in self._excluded_paths or full_path in self._excluded_paths:
+                await self.app(scope, receive, send)
+                return
+        await self._gzip(scope, receive, send)
+
+
 def create_app(root: str | Path, *, dispatch: bool = True, secure_cookies: bool = True) -> Any:
     try:
         from fastapi import FastAPI, HTTPException
         from fastapi.responses import FileResponse
-        from starlette.middleware.gzip import GZipMiddleware
     except ImportError as error:
         raise RuntimeError(
             "Install the public server extra: pip install 'simjecture[public]'"
@@ -264,23 +289,40 @@ def create_app(root: str | Path, *, dispatch: bool = True, secure_cookies: bool 
             ready_cache["value"] = value
         return value
 
-    dispatcher = Dispatcher(store, settings())
+    dispatcher = Dispatcher(store, settings, standby_enabled=dispatch)
     login = GitHubLogin(store, settings)
     workspace = HostedWorkspace(store, settings, login)
     lifecycle = GuestLifecycle(store, settings)
+    wake_lock = threading.Lock()
+    wake_state: dict[str, Any] = {"loop": None, "event": None}
+
+    def wake_dispatcher() -> None:
+        with wake_lock:
+            loop = wake_state["loop"]
+            event = wake_state["event"]
+        if loop is None or event is None or loop.is_closed():
+            return
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(event.set)
 
     @asynccontextmanager
     async def lifespan(_app: Any):
         lock = (store.root / ".dispatcher.lock").open("a")
         task: asyncio.Task[None] | None = None
         stop = asyncio.Event()
+        wake_event = asyncio.Event()
         try:
             if dispatch:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 login.start_inlet()
+                with wake_lock:
+                    wake_state["loop"] = asyncio.get_running_loop()
+                    wake_state["event"] = wake_event
+                app.state.wake_event = wake_event
 
                 async def poll() -> None:
                     while not stop.is_set():
+                        wake_event.clear()
                         tick_fut = asyncio.ensure_future(asyncio.to_thread(dispatcher.tick))
                         try:
                             await asyncio.shield(tick_fut)
@@ -297,16 +339,24 @@ def create_app(root: str | Path, *, dispatch: bool = True, secure_cookies: bool 
                             )
                         if stop.is_set():
                             break
+                        if wake_event.is_set():
+                            continue
                         with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(stop.wait(), timeout=1.0)
+                            await asyncio.wait_for(wake_event.wait(), timeout=1.0)
 
                 task = asyncio.create_task(poll())
             yield
         finally:
             stop.set()
+            wake_event.set()
+            with wake_lock:
+                wake_state["loop"] = None
+                wake_state["event"] = None
+            app.state.wake_event = None
             if task is not None:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            await asyncio.to_thread(dispatcher.close)
             close_avatar = getattr(app.state, "close_avatar_client", None)
             if close_avatar is not None:
                 await close_avatar()
@@ -325,8 +375,11 @@ def create_app(root: str | Path, *, dispatch: bool = True, secure_cookies: bool 
     app.state.dispatcher = dispatcher
     app.state.login = login
     app.state.workspace = workspace
+    app.state.wake_dispatcher = wake_dispatcher
+    app.state.wake_event = None
+    workspace._wake_dispatcher = lambda: app.state.wake_dispatcher()
 
-    app.add_middleware(GZipMiddleware, minimum_size=500)
+    app.add_middleware(_SelectiveGZipMiddleware, minimum_size=500)
     app.add_middleware(
         _PublicGuardsMiddleware,
         store=store,

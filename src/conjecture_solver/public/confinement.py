@@ -27,7 +27,7 @@ def landlock_abi():
     return value
 
 
-def confine(work, read_only, devices=()):
+def confine(work, read_only, devices=(), read_write=()):
     """Called by a single-threaded child AFTER dropping to its allocated UID."""
     abi = landlock_abi()
     libc = ctypes.CDLL(None, use_errno=True)
@@ -41,11 +41,13 @@ def confine(work, read_only, devices=()):
     if descriptor < 0:
         raise OSError(ctypes.get_errno(), "Unable to construct filesystem policy")
     try:
-        paths = [(str(work), rights & ~((1 << 6) | (1 << 11)))]
+        rw_rights = rights & ~((1 << 6) | (1 << 11))
+        paths = [(str(work), rw_rights)]
+        paths += [(str(path), rw_rights) for path in read_write]
         # MPI/CUDA use POSIX shared memory. Distinct job UIDs and umask 077
         # isolate these objects; the broker removes its UID's objects on exit.
         if Path("/dev/shm").exists():
-            paths.append(("/dev/shm", rights & ~((1 << 6) | (1 << 11))))
+            paths.append(("/dev/shm", rw_rights))
         paths += [(str(path), 1 | 4 | 8) for path in read_only]
         # NVIDIA names its own threads via /proc/<pid>/task/<tid>/comm.
         # Separate job UIDs enforce ownership here; no process-memory syscalls
