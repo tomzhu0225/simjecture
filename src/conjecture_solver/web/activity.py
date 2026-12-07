@@ -2,9 +2,102 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import os
+import stat
+import threading
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
+
+_CACHE_LOCK = threading.Lock()
+_EVENTS_CACHE_MAX_ENTRIES = 64
+_EVENTS_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_EVENTS_CACHE: OrderedDict[
+    tuple[str, int, int, int, int], tuple[int, list[dict[str, Any]]]
+] = OrderedDict()
+_EVENTS_CACHE_BYTES = 0
+
+_NATIVE_CACHE_MAX_ENTRIES = 256
+_NATIVE_CACHE: OrderedDict[
+    tuple[str, int, int, int, str, bool],
+    tuple[dict[str, Any] | None, list[dict[str, Any]]],
+] = OrderedDict()
+
+
+def _clone_json(value: Any) -> Any:
+    value_type = type(value)
+    if (
+        value is None
+        or value_type is str
+        or value_type is int
+        or value_type is float
+        or value_type is bool
+    ):
+        return value
+    if value_type is dict:
+        return {k: _clone_json(v) for k, v in value.items()}
+    if value_type is list:
+        return [_clone_json(item) for item in value]
+    return copy.deepcopy(value)
+
+
+def _clone_native_result(
+    result: tuple[dict[str, Any] | None, list[dict[str, Any]]],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    activity, commands = result
+    return (_clone_json(activity) if activity is not None else None, _clone_json(commands))
+
+
+class _BoundedTextTail:
+    """Amortized O(1) bounded-tail text accumulator avoiding O(K^2) string slicing."""
+
+    __slots__ = ("_chunks", "_length", "_limit")
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._chunks: deque[str] = deque()
+        self._length = 0
+
+    def append(self, text: str) -> None:
+        if not text or self._limit <= 0:
+            return
+        if len(text) >= self._limit:
+            self._chunks.clear()
+            tail = text[-self._limit :]
+            self._chunks.append(tail)
+            self._length = len(tail)
+            return
+        self._chunks.append(text)
+        self._length += len(text)
+        while len(self._chunks) > 1 and self._length - len(self._chunks[0]) >= self._limit:
+            self._length -= len(self._chunks.popleft())
+
+    def reset(self, text: str = "") -> None:
+        self._chunks.clear()
+        self._length = 0
+        if text:
+            self.append(text)
+
+    def render(self) -> str:
+        if not self._chunks or self._limit <= 0:
+            return ""
+        if len(self._chunks) == 1:
+            chunk = self._chunks[0]
+            if len(chunk) > self._limit:
+                chunk = chunk[-self._limit :]
+                self._chunks[0] = chunk
+                self._length = len(chunk)
+            return chunk
+        joined = "".join(self._chunks)
+        if len(joined) > self._limit:
+            joined = joined[-self._limit :]
+        self._chunks.clear()
+        if joined:
+            self._chunks.append(joined)
+        self._length = len(joined)
+        return joined
 
 _ACP_KIND_TO_TOOL: dict[str, str] = {
     "read": "read_file",
@@ -56,14 +149,36 @@ def _format_command(value: Any) -> str:
     return str(value or "")
 
 
-def read_events(path: str | Path, limit: int = 512000) -> list[dict[str, Any]]:
-    path = Path(path)
-    if not path.is_file() or path.is_symlink():
+def _read_events_cached(path: str | Path, limit: int = 512000) -> list[dict[str, Any]]:
+    global _EVENTS_CACHE_BYTES
+    path_obj = Path(path)
+    try:
+        st = os.lstat(path_obj)
+    except OSError:
         return []
-    with path.open("rb") as stream:
-        size = path.stat().st_size
-        stream.seek(max(0, size - limit))
-        raw = stream.read(limit)
+    if not stat.S_ISREG(st.st_mode):
+        return []
+    key = (str(path_obj), st.st_ino, st.st_mtime_ns, st.st_size, limit)
+    with _CACHE_LOCK:
+        cached = _EVENTS_CACHE.get(key)
+        if cached is not None:
+            _EVENTS_CACHE.move_to_end(key)
+            return cached[1]
+    try:
+        with path_obj.open("rb") as stream:
+            try:
+                fd: int | None = stream.fileno()
+            except (AttributeError, OSError):
+                fd = None
+            fstat_before = os.fstat(fd) if fd is not None else os.lstat(path_obj)
+            if not stat.S_ISREG(fstat_before.st_mode):
+                return []
+            size = fstat_before.st_size
+            stream.seek(max(0, size - limit))
+            raw = stream.read(limit)
+            fstat_after = os.fstat(fd) if fd is not None else os.lstat(path_obj)
+    except OSError:
+        return []
     if size > limit:
         raw = raw.partition(b"\n")[2]
     events: list[dict[str, Any]] = []
@@ -74,7 +189,40 @@ def read_events(path: str | Path, limit: int = 512000) -> list[dict[str, Any]]:
                 events.append(event)
         except ValueError:
             continue
+    if (
+        fstat_before.st_ino == fstat_after.st_ino
+        and fstat_before.st_mtime_ns == fstat_after.st_mtime_ns
+        and fstat_before.st_size == fstat_after.st_size
+    ):
+        store_key = (
+            str(path_obj),
+            fstat_before.st_ino,
+            fstat_before.st_mtime_ns,
+            fstat_before.st_size,
+            limit,
+        )
+        raw_bytes = len(raw)
+        if raw_bytes <= _EVENTS_CACHE_MAX_BYTES:
+            with _CACHE_LOCK:
+                if store_key in _EVENTS_CACHE:
+                    old_bytes, _ = _EVENTS_CACHE.pop(store_key)
+                    _EVENTS_CACHE_BYTES -= old_bytes
+                _EVENTS_CACHE[store_key] = (raw_bytes, events)
+                _EVENTS_CACHE_BYTES += raw_bytes
+                while (
+                    len(_EVENTS_CACHE) > _EVENTS_CACHE_MAX_ENTRIES
+                    or _EVENTS_CACHE_BYTES > _EVENTS_CACHE_MAX_BYTES
+                ):
+                    _, (evicted_bytes, _) = _EVENTS_CACHE.popitem(last=False)
+                    _EVENTS_CACHE_BYTES -= evicted_bytes
     return events
+
+
+def read_events(path: str | Path, limit: int = 512000) -> list[dict[str, Any]]:
+    return _clone_json(_read_events_cached(path, limit=limit))
+
+
+_DEFAULT_READ_EVENTS = read_events
 
 
 def describe_tool(name: Any, arguments: Any) -> dict[str, str]:
@@ -222,13 +370,45 @@ class _ActivityState:
         self.activity: dict[str, Any] | None = None
         self.commands: dict[str, dict[str, Any]] = {}
         self.actions: dict[str, dict[str, Any]] = {}
-        self.preview = ""
-        self.block_text = ""
+        self._block_tail = _BoundedTextTail(16000)
+        self._preview_override = ""
+        self._preview_source = "override"
+        self._command_outputs: dict[str, _BoundedTextTail] = {}
+
+    @property
+    def preview(self) -> str:
+        return (
+            self._block_tail.render()
+            if self._preview_source == "block"
+            else self._preview_override
+        )
+
+    @property
+    def block_text(self) -> str:
+        return self._block_tail.render()
+
+    def _set_preview_override(self, text: str) -> None:
+        self._preview_override = text[-16000:]
+        self._preview_source = "override"
+
+    def _reset_block(self, text: str = "") -> None:
+        if not text and self._preview_source == "block":
+            self._preview_override = self._block_tail.render()
+            self._preview_source = "override"
+        self._block_tail.reset(text)
+        if text:
+            self._preview_source = "block"
 
     def append_preview(self, text: str, *, allow_preview: bool = True) -> None:
         if self.live and allow_preview and text:
-            self.block_text = (self.block_text + text)[-16000:]
-            self.preview = self.block_text
+            self._block_tail.append(text)
+            self._preview_source = "block"
+
+    def finalize_outputs(self) -> None:
+        for key, tail in self._command_outputs.items():
+            if key in self.commands:
+                self.commands[key]["output"] = tail.render()
+        self._command_outputs.clear()
 
     def handle_agy(self, event: dict[str, Any]) -> bool:
         evt_name = event.get("event")
@@ -402,7 +582,14 @@ class _ActivityState:
         if item_id is not None and isinstance(delta_out, str):
             key = str(item_id)
             if key in self.commands:
-                self.commands[key]["output"] = (self.commands[key]["output"] + delta_out)[-24000:]
+                tail = self._command_outputs.get(key)
+                if tail is None:
+                    tail = _BoundedTextTail(24000)
+                    existing = self.commands[key].get("output")
+                    if isinstance(existing, str) and existing:
+                        tail.reset(existing)
+                    self._command_outputs[key] = tail
+                tail.append(delta_out)
 
     def _handle_codex_item(
         self, rpc_item: dict[str, Any], *, completed: bool, allow_preview: bool
@@ -416,10 +603,10 @@ class _ActivityState:
             text = rpc_item.get("text")
             if isinstance(text, str) and text:
                 if self.live and allow_preview:
-                    self.block_text = text[-16000:]
-                    self.preview = self.block_text
+                    self._block_tail.reset(text)
+                    self._preview_source = "block"
             elif not completed:
-                self.block_text = ""
+                self._reset_block()
             return
         if item_type == "commandExecution":
             self._handle_codex_command(rpc_item, completed=completed)
@@ -456,11 +643,16 @@ class _ActivityState:
             status = "failed" if failed else "succeeded"
         else:
             status = "running"
-        prev_output = str(existing_cmd["output"]) if existing_cmd else ""
         agg = rpc_item.get("aggregatedOutput")
         if agg is None:
             agg = rpc_item.get("aggregated_output")
-        output_text = str(agg)[-24000:] if isinstance(agg, str) and agg else prev_output
+        if isinstance(agg, str) and agg:
+            self._command_outputs.pop(identifier, None)
+            output_text = agg[-24000:]
+        elif identifier in self._command_outputs:
+            output_text = ""
+        else:
+            output_text = str(existing_cmd["output"]) if existing_cmd else ""
         self.commands[identifier] = dict(
             id="native-" + self.turn + "-" + identifier,
             name=(cmd_str or "CLI command")[:90],
@@ -590,6 +782,7 @@ class _ActivityState:
             self.activity = _thinking()
         elif kind == "command_execution":
             identifier = str(item.get("id") or len(self.commands))
+            self._command_outputs.pop(identifier, None)
             status = (
                 "running"
                 if event.get("type") != "item.completed"
@@ -627,7 +820,7 @@ class _ActivityState:
                 and not event.get("parent_tool_use_id")
                 and isinstance(item.get("text"), str)
             ):
-                self.preview = item["text"][-16000:]
+                self._set_preview_override(item["text"])
         # Anthropic-compatible public stream events (Grok and some CLI adapters).
         raw_stream = event.get("event")
         stream: dict[str, Any] = raw_stream if isinstance(raw_stream, dict) else event
@@ -638,17 +831,17 @@ class _ActivityState:
             raw_block = stream.get("content_block")
             block = raw_block if isinstance(raw_block, dict) else {}
             block_text = block.get("text", "") if block.get("type") == "text" else ""
-            self.block_text = block_text if isinstance(block_text, str) else ""
-            if self.block_text:
-                self.preview = self.block_text[-16000:]
+            initial = block_text if isinstance(block_text, str) else ""
+            self._reset_block(initial)
         if delta.get("type") in {"thinking_delta", "reasoning_delta"}:
             self.activity = _thinking()
         elif delta.get("type") == "text_delta":
             self.activity = _responding()
             if public_message and isinstance(delta.get("text"), str):
-                self.block_text = (self.block_text + delta["text"])[-16000:]
-                self.preview = self.block_text
+                self._block_tail.append(delta["text"])
+                self._preview_source = "block"
         self._handle_legacy_blocks(event, public_message=public_message)
+
     def _handle_legacy_blocks(self, event: dict[str, Any], *, public_message: bool) -> None:
         raw_message = event.get("message")
         raw_blocks = raw_message.get("content", []) if isinstance(raw_message, dict) else []
@@ -662,7 +855,7 @@ class _ActivityState:
                 and isinstance(b.get("text"), str)
             )
             if full_text:
-                self.preview = full_text[-16000:]
+                self._set_preview_override(full_text)
                 self.activity = _responding()
         for block in blocks:
             if not isinstance(block, dict):
@@ -677,6 +870,7 @@ class _ActivityState:
                 self.actions[identifier] = dict(id=identifier, status="running", **descriptor)
                 self.activity = dict(state="working", source="CLI activity", **descriptor)
                 if name in {"run_terminal_command", "bash", "terminal"}:
+                    self._command_outputs.pop(identifier, None)
                     self.commands[identifier] = dict(
                         id="native-" + self.turn + "-" + identifier,
                         name=descriptor["detail"][:90] or "CLI command",
@@ -695,6 +889,7 @@ class _ActivityState:
                 if identifier in self.actions:
                     self.actions[identifier]["status"] = status
                 if identifier in self.commands:
+                    self._command_outputs.pop(identifier, None)
                     self.commands[identifier].update(
                         status="failed" if block.get("is_error") else "succeeded",
                         live=False,
@@ -705,17 +900,54 @@ class _ActivityState:
 def native_activity(
     path: str | Path, turn: str, live: bool
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    use_cache = read_events is _DEFAULT_READ_EVENTS
+    cache_key: tuple[str, int, int, int, str, bool] | None = None
+    path_obj = Path(path)
+    if use_cache:
+        try:
+            st = os.lstat(path_obj)
+        except OSError:
+            return None, []
+        if not stat.S_ISREG(st.st_mode):
+            return None, []
+        cache_key = (str(path_obj), st.st_ino, st.st_mtime_ns, st.st_size, turn, live)
+        with _CACHE_LOCK:
+            cached = _NATIVE_CACHE.get(cache_key)
+            if cached is not None:
+                _NATIVE_CACHE.move_to_end(cache_key)
+                return _clone_native_result(cached)
+        events = _read_events_cached(path_obj)
+    else:
+        events = read_events(path)
     state = _ActivityState(turn, live)
-    for event in read_events(path):
+    for event in events:
         if state.handle_agy(event) or state.handle_acp(event) or state.handle_codex_rpc(event):
             continue
         state.handle_legacy(event)
+    state.finalize_outputs()
     if state.activity is not None:
-        if state.preview:
-            state.activity["preview"] = state.preview
+        preview = state.preview
+        if preview:
+            state.activity["preview"] = preview
         state.activity["recent_actions"] = list(state.actions.values())[-8:]
     if not live:
         for command in state.commands.values():
             if command["status"] == "running":
                 command.update(status="interrupted", live=False)
-    return state.activity, list(state.commands.values())
+    result = (state.activity, list(state.commands.values()))
+    if cache_key is not None:
+        try:
+            st_after = os.lstat(path_obj)
+        except OSError:
+            st_after = None
+        if (
+            st_after is not None
+            and stat.S_ISREG(st_after.st_mode)
+            and (st_after.st_ino, st_after.st_mtime_ns, st_after.st_size) == cache_key[1:4]
+        ):
+            with _CACHE_LOCK:
+                _NATIVE_CACHE[cache_key] = _clone_native_result(result)
+                _NATIVE_CACHE.move_to_end(cache_key)
+                while len(_NATIVE_CACHE) > _NATIVE_CACHE_MAX_ENTRIES:
+                    _NATIVE_CACHE.popitem(last=False)
+    return result

@@ -264,6 +264,7 @@ export function renderGraph(preserveScroll: boolean): void {
   st.currentGraphLayout = layout;
   const keepView = preserveScroll && st.graphHasFitted;
   if (!keepView) {
+    cancelPendingZoom();
     st.graphZoom = fitZoomForLayout(layout);
     st.graphHasFitted = true;
   }
@@ -690,6 +691,25 @@ function bindGraphNode(group: SVGGElement, item: MonitorClaimNode, point: GraphP
   let origin: { x: number; y: number } | null = null;
   let moved = false;
   let suppressClick = false;
+  let dragRaf = 0;
+  let pendingClient: { x: number; y: number } | null = null;
+
+  const flushNodeDrag = () => {
+    dragRaf = 0;
+    if (!pendingClient || !start || !origin) return;
+    const { x, y } = pendingClient;
+    pendingClient = null;
+    const position = graphClientToSvg(x, y);
+    if (!position) return;
+    const dx = position.x - start.x;
+    const dy = position.y - start.y;
+    if (!moved && Math.hypot(dx, dy) < 3) return;
+    moved = true;
+    point.x = Math.max(10, origin.x + dx);
+    point.y = Math.max(10, origin.y + dy);
+    group.setAttribute("transform", `translate(${point.x} ${point.y})`);
+    updateGraphEdges();
+  };
 
   const activate = () => {
     if (isCommissioningStage(item)) selectCommissioningStage(item.id);
@@ -703,26 +723,28 @@ function bindGraphNode(group: SVGGElement, item: MonitorClaimNode, point: GraphP
     start = position;
     origin = { x: point.x, y: point.y };
     moved = false;
+    pendingClient = null;
     st.graphDragging = true;
     group.classList.add("dragging");
     group.setPointerCapture(pointerId);
   });
   group.addEventListener("pointermove", (event) => {
     if (pointerId !== event.pointerId || !start || !origin) return;
-    const position = graphClientToSvg(event.clientX, event.clientY);
-    if (!position) return;
-    const dx = position.x - start.x;
-    const dy = position.y - start.y;
-    if (!moved && Math.hypot(dx, dy) < 3) return;
-    moved = true;
     event.preventDefault();
-    point.x = Math.max(10, origin.x + dx);
-    point.y = Math.max(10, origin.y + dy);
-    group.setAttribute("transform", `translate(${point.x} ${point.y})`);
-    updateGraphEdges();
+    pendingClient = { x: event.clientX, y: event.clientY };
+    if (typeof requestAnimationFrame === "function") {
+      if (!dragRaf) dragRaf = requestAnimationFrame(flushNodeDrag);
+    } else {
+      flushNodeDrag();
+    }
   });
   const finishDrag = (event: PointerEvent) => {
     if (pointerId !== event.pointerId) return;
+    if (dragRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(dragRaf);
+      dragRaf = 0;
+    }
+    if (pendingClient) flushNodeDrag();
     if (group.hasPointerCapture(pointerId)) group.releasePointerCapture(pointerId);
     group.classList.remove("dragging");
     pointerId = null;
@@ -813,6 +835,7 @@ export function resetGraphLayout(): void {
       // In-memory reset is still effective.
     }
   }
+  cancelPendingZoom();
   st.currentGraphLayout = null;
   st.graphHasFitted = false;
   renderGraph(false);
@@ -846,6 +869,14 @@ export function selectCommissioningStage(stageId: string): void {
   inspectorNotify();
 }
 
+interface PendingGraphZoom {
+  targetZoom: number;
+  clientX: number;
+  clientY: number;
+}
+
+let pendingZoom: PendingGraphZoom | null = null;
+
 function applyGraphZoomImmediate(): void {
   const st = activeState();
   if (!st.currentGraphLayout) return;
@@ -855,14 +886,7 @@ function applyGraphZoomImmediate(): void {
   graph.setAttribute("height", String(st.currentGraphLayout.height * st.graphZoom));
 }
 
-const zoomRaf = rafCoalesce(applyGraphZoomImmediate);
-
-export function applyGraphZoom(): void {
-  if (typeof requestAnimationFrame === "function") zoomRaf.schedule();
-  else applyGraphZoomImmediate();
-}
-
-export function zoomGraphAt(nextZoom: number, clientX: number, clientY: number): void {
+function zoomGraphAtImmediate(nextZoom: number, clientX: number, clientY: number): void {
   const st = activeState();
   if (!st.currentGraphLayout) return;
   const viewport = getEl("graph-viewport");
@@ -884,12 +908,45 @@ export function zoomGraphAt(nextZoom: number, clientX: number, clientY: number):
   viewport.scrollTop += projected.y - clientY;
 }
 
+function flushPendingZoom(): void {
+  if (pendingZoom) {
+    const { targetZoom, clientX, clientY } = pendingZoom;
+    pendingZoom = null;
+    zoomGraphAtImmediate(targetZoom, clientX, clientY);
+    return;
+  }
+  applyGraphZoomImmediate();
+}
+
+const zoomRaf = rafCoalesce(flushPendingZoom);
+
+function cancelPendingZoom(): void {
+  pendingZoom = null;
+  zoomRaf.cancel();
+}
+
+export function applyGraphZoom(): void {
+  pendingZoom = null;
+  if (typeof requestAnimationFrame === "function") zoomRaf.schedule();
+  else applyGraphZoomImmediate();
+}
+
+export function zoomGraphAt(nextZoom: number, clientX: number, clientY: number): void {
+  const st = activeState();
+  if (!st.currentGraphLayout) return;
+  const bounded = Math.min(3, Math.max(0.01, nextZoom));
+  pendingZoom = { targetZoom: bounded, clientX, clientY };
+  if (typeof requestAnimationFrame === "function") zoomRaf.schedule();
+  else flushPendingZoom();
+}
+
 export function changeZoom(delta: number): void {
   const viewport = getEl("graph-viewport");
   if (!viewport) return;
   const bounds = viewport.getBoundingClientRect();
+  const baseZoom = pendingZoom ? pendingZoom.targetZoom : activeState().graphZoom;
   zoomGraphAt(
-    activeState().graphZoom + delta,
+    baseZoom + delta,
     bounds.left + bounds.width / 2,
     bounds.top + bounds.height / 2,
   );
@@ -908,13 +965,25 @@ export function handleGraphWheel(event: WheelEvent): void {
         ? viewport.clientHeight
         : 1;
   const factor = Math.exp(-event.deltaY * unit * 0.0015);
-  zoomGraphAt(st.graphZoom * factor, event.clientX, event.clientY);
+  const baseZoom = pendingZoom ? pendingZoom.targetZoom : st.graphZoom;
+  zoomGraphAt(baseZoom * factor, event.clientX, event.clientY);
 }
 
 export function bindGraphCanvasPan(): void {
   const viewport = getEl("graph-viewport");
   if (!viewport) return;
   const st = activeState();
+  let panRaf = 0;
+  let pendingPan: { clientX: number; clientY: number } | null = null;
+  const flushPan = () => {
+    panRaf = 0;
+    const pan = st.graphPan;
+    if (!pan || !pendingPan) return;
+    const { clientX, clientY } = pendingPan;
+    pendingPan = null;
+    viewport.scrollLeft = pan.scrollLeft - (clientX - pan.clientX);
+    viewport.scrollTop = pan.scrollTop - (clientY - pan.clientY);
+  };
   viewport.addEventListener("pointerdown", (event) => {
     const target = event.target as Element | null;
     if (event.button !== 0 || target?.closest?.(".graph-node")) return;
@@ -925,6 +994,7 @@ export function bindGraphCanvasPan(): void {
       scrollLeft: viewport.scrollLeft,
       scrollTop: viewport.scrollTop,
     };
+    pendingPan = null;
     viewport.classList.add("panning");
     viewport.setPointerCapture(event.pointerId);
     event.preventDefault();
@@ -932,12 +1002,21 @@ export function bindGraphCanvasPan(): void {
   viewport.addEventListener("pointermove", (event) => {
     const pan = st.graphPan;
     if (!pan || pan.pointerId !== event.pointerId) return;
-    viewport.scrollLeft = pan.scrollLeft - (event.clientX - pan.clientX);
-    viewport.scrollTop = pan.scrollTop - (event.clientY - pan.clientY);
     event.preventDefault();
+    pendingPan = { clientX: event.clientX, clientY: event.clientY };
+    if (typeof requestAnimationFrame === "function") {
+      if (!panRaf) panRaf = requestAnimationFrame(flushPan);
+    } else {
+      flushPan();
+    }
   });
   const finish = (event: PointerEvent) => {
     if (!st.graphPan || st.graphPan.pointerId !== event.pointerId) return;
+    if (panRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(panRaf);
+      panRaf = 0;
+    }
+    if (pendingPan) flushPan();
     if (viewport.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
     st.graphPan = null;
     viewport.classList.remove("panning");

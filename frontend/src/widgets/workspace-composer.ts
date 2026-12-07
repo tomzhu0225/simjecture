@@ -69,8 +69,27 @@ export function createWorkspaceComposer(): WorkspaceComposerApi {
       }
     }
 
+    let popupRaf = 0;
+    const schedulePositionPopup = () => {
+      if (typeof requestAnimationFrame !== "function") {
+        if (popup.matches(":popover-open")) positionPopup();
+        return;
+      }
+      if (popupRaf) return;
+      popupRaf = requestAnimationFrame(() => {
+        popupRaf = 0;
+        if (popup.matches(":popover-open")) positionPopup();
+      });
+    };
+    const cancelPositionPopup = () => {
+      if (popupRaf && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(popupRaf);
+        popupRaf = 0;
+      }
+    };
+
     const onScroll = () => {
-      if (popup.matches(":popover-open")) positionPopup();
+      if (popup.matches(":popover-open")) schedulePositionPopup();
     };
 
     picker.addEventListener("click", positionPopup, { signal });
@@ -83,6 +102,7 @@ export function createWorkspaceComposer(): WorkspaceComposerApi {
           positionPopup();
           window.addEventListener("scroll", onScroll, { capture: true, passive: true });
         } else {
+          cancelPositionPopup();
           window.removeEventListener("scroll", onScroll, true);
         }
       },
@@ -208,13 +228,14 @@ export function createWorkspaceComposer(): WorkspaceComposerApi {
     window.addEventListener(
       "resize",
       () => {
-        if (popup.matches(":popover-open")) positionPopup();
+        if (popup.matches(":popover-open")) schedulePositionPopup();
       },
       { signal },
     );
 
     const cleanup = () => {
       cancelAnimationFrame(frame);
+      cancelPositionPopup();
       ro.disconnect();
       controller.abort();
       window.removeEventListener("scroll", onScroll, true);

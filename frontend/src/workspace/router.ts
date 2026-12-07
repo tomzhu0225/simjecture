@@ -3,6 +3,38 @@ import { scrollIntoViewSafe } from "../shared/motion.ts";
 import { $, h, isAbortError, isHosted, toast, workspaceHooks, ws } from "./state.ts";
 
 let routeAbortController: AbortController | null = null;
+const viewFetchInFlight = new Map<string, { promise: Promise<void>; signal?: AbortSignal }>();
+
+export function clearViewFetchInFlight(): void {
+  viewFetchInFlight.clear();
+}
+
+function runViewFetch(
+  key: string,
+  task: () => Promise<void>,
+  signal: AbortSignal | undefined,
+  onError: (e: unknown) => void,
+): void {
+  const existing = viewFetchInFlight.get(key);
+  if (existing && !existing.signal?.aborted) return;
+  let raw: Promise<void>;
+  try {
+    raw = Promise.resolve(task());
+  } catch (err) {
+    onError(err);
+    return;
+  }
+  const entry: { promise: Promise<void>; signal?: AbortSignal } = {
+    promise: raw,
+    signal,
+  };
+  viewFetchInFlight.set(key, entry);
+  entry.promise = raw.catch(onError).finally(() => {
+    if (viewFetchInFlight.get(key) === entry) {
+      viewFetchInFlight.delete(key);
+    }
+  });
+}
 
 function setBrowserHash(rawHash: string): void {
   const normalized = rawHash.startsWith("#") ? rawHash : `#${rawHash}`;
@@ -165,10 +197,11 @@ export function view(rawName: string): void {
       history.replaceState(null, "", "#home");
     }
   }
-  if (name === "project" && !currentState.project) {
+  if (name === "project" && !currentState.project && !currentState.loadingProjectId) {
     name = "home";
   }
   if (name !== "project") {
+    currentState.loadingProjectId = null;
     ++currentState.projectRequest;
     currentState.studyLiveActive = false;
     currentState.studyRevision = "";
@@ -199,9 +232,10 @@ export function view(rawName: string): void {
     else item.removeAttribute("aria-current");
   }
   if (!currentState.routing && name !== "collection") {
+    const activeProjectId = currentState.loadingProjectId || currentState.project?.id;
     const targetHash =
-      name === "project" && currentState.project
-        ? h.projectHash(currentState.project.id, { view: currentState.mode })
+      name === "project" && activeProjectId
+        ? h.projectHash(activeProjectId, { view: currentState.mode })
         : name;
     setBrowserHash(targetHash);
   }
@@ -214,20 +248,29 @@ export function view(rawName: string): void {
     if (!isAbortError(e)) toast(e instanceof Error ? e.message : String(e), true);
   };
   if (name === "tools" && (changed || !currentState.tools.length)) {
-    h.refreshTools(signal).catch(ignoreAbort);
+    runViewFetch("tools", () => h.refreshTools(signal), signal, ignoreAbort);
   }
   if (name === "benchmarks" && changed) {
-    h.refreshBenchmarks(signal).catch(ignoreAbort);
+    runViewFetch("benchmarks", () => h.refreshBenchmarks(signal), signal, ignoreAbort);
   }
   if (name === "machines" && changed) {
-    h.refreshMachines(signal).catch(ignoreAbort);
+    runViewFetch("machines", () => h.refreshMachines(signal), signal, ignoreAbort);
   }
   if (name === "knowledge" && changed) {
     const knowledge = (globalThis as unknown as { WorkspaceKnowledge?: { show?: () => Promise<void> } }).WorkspaceKnowledge;
-    knowledge?.show?.().catch(ignoreAbort);
+    if (knowledge?.show) {
+      runViewFetch("knowledge", () => knowledge.show!(), signal, ignoreAbort);
+    }
   }
   if (name === "home" && currentState.token && changed) {
-    h.renderAgent(undefined, "home").catch(ignoreAbort);
+    runViewFetch(
+      "home",
+      async () => {
+        await h.renderAgent(undefined, "home");
+      },
+      signal,
+      ignoreAbort,
+    );
   }
 }
 
@@ -280,7 +323,9 @@ export function mode(
     const ignoreAbort = (e: unknown) => {
       if (!isAbortError(e)) toast(e instanceof Error ? e.message : String(e), true);
     };
-    h.refreshTools().catch(ignoreAbort);
+    if (!isHosted()) {
+      h.refreshTools().catch(ignoreAbort);
+    }
     if (!currentState.routing || !fromRoute) {
       h.renderStudies().catch(ignoreAbort);
     }

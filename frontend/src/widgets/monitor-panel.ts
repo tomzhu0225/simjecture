@@ -30,9 +30,15 @@ export interface WorkspaceMonitorDeps {
 }
 
 export interface WorkspaceMonitorInstance {
-  render(project: MonitorProject | null | undefined): void;
-  open(id: string, options?: { reveal?: boolean }): Promise<void> | undefined;
-  update(options?: { force?: boolean }): Promise<void>;
+  render(
+    project: MonitorProject | null | undefined,
+    options?: { skipUpdate?: boolean; signal?: AbortSignal },
+  ): void;
+  open(
+    id: string,
+    options?: { reveal?: boolean; signal?: AbortSignal },
+  ): Promise<void> | undefined;
+  update(options?: { force?: boolean; signal?: AbortSignal }): Promise<void>;
   destroy(): void;
 }
 
@@ -64,6 +70,7 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
         simulations: "",
         commands: "",
       };
+      const detailCache = new Map<string, { job: MonitorJob; observedSig: string }>();
       let visibleCounts: Record<MonitorPanelKind, number> = {
         simulations: 50,
         commands: 50,
@@ -77,6 +84,38 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
         job.kind === "command" ? "commands" : "simulations";
       const prefixFor = (panel: MonitorPanelKind): string =>
         panel === "commands" ? "command" : "simulation";
+      const isAbortErr = (err: unknown): boolean =>
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError");
+      const observedSigFor = (job: MonitorJob): string =>
+        JSON.stringify([
+          job.status,
+          job.kind,
+          Boolean(job.live),
+          job.elapsed_seconds ?? null,
+          job.output ?? null,
+          job.error ?? null,
+          job.files?.length ?? null,
+          job.console_logs?.length ?? null,
+        ]);
+      const isRightInspectorCollapsed = (): boolean => {
+        const root = typeof document !== "undefined" ? document.documentElement : null;
+        if (!root) return false;
+        if (typeof root.hasAttribute === "function" && root.hasAttribute("data-right-collapsed")) {
+          return root.getAttribute?.("data-right-collapsed") !== "false";
+        }
+        return root.getAttribute?.("data-right-collapsed") === "true";
+      };
+      const isPanelVisible = (panel: MonitorPanelKind, activeTabOverride?: string): boolean => {
+        if (isRightInspectorCollapsed()) return false;
+        const inspector = $("research-inspector");
+        if (inspector?.hidden) return false;
+        if (inspector?.dataset?.inspectorMode === "study") return false;
+        const tabs = $<HTMLElement & { active?: string }>("inspector-tabs");
+        if (!tabs) return false;
+        const active = activeTabOverride ?? tabs.active ?? tabs.getAttribute?.("active") ?? "";
+        return active === panel;
+      };
 
       function clearPanelDetail(panel: MonitorPanelKind): void {
         const container = $(`${prefixFor(panel)}-detail`);
@@ -97,7 +136,7 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
 
       function open(
         id: string,
-        { reveal = true }: { reveal?: boolean } = {},
+        { reveal = true, signal }: { reveal?: boolean; signal?: AbortSignal } = {},
       ): Promise<void> | undefined {
         const p = project();
         const job = p?.simulations?.find((j) => j.id === id && !isSwarmJob(j));
@@ -112,7 +151,7 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
           tabs.active = panel;
         }
         render(p, { skipUpdate: true });
-        return updatePanel(panel, { force: true });
+        return updatePanel(panel, { force: true, signal });
       }
 
       const subagents = $<HTMLDetailsElement>("subagent-panel");
@@ -134,6 +173,45 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
         },
         { signal: listeners.signal },
       );
+      $("inspector-tabs")?.addEventListener(
+        "wa-tab-show",
+        (event) => {
+          const name = (event as CustomEvent<{ name?: string }>).detail?.name;
+          for (const panel of PANELS) {
+            if (name && name !== panel && controllers[panel]) {
+              controllers[panel]?.abort();
+              controllers[panel] = null;
+            }
+          }
+          if (name === "simulations" || name === "commands") {
+            updatePanel(name, { activeTabOverride: name }).catch((e: unknown) => {
+              if (!isAbortErr(e)) notify(e instanceof Error ? e.message : String(e), true);
+            });
+          }
+        },
+        { signal: listeners.signal },
+      );
+      let collapseObserver: MutationObserver | null = null;
+      if (
+        typeof MutationObserver === "function" &&
+        typeof document !== "undefined" &&
+        document.documentElement
+      ) {
+        collapseObserver = new MutationObserver(() => {
+          if (isRightInspectorCollapsed()) return;
+          for (const panel of PANELS) {
+            if (isPanelVisible(panel)) {
+              updatePanel(panel).catch((e: unknown) => {
+                if (!isAbortErr(e)) notify(e instanceof Error ? e.message : String(e), true);
+              });
+            }
+          }
+        });
+        collapseObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-right-collapsed"],
+        });
+      }
 
       function renderSubagents(p: MonitorProject, jobs: MonitorJob[], fresh: boolean): void {
         if (!subagents) return;
@@ -196,12 +274,13 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
 
       function render(
         p: MonitorProject | null | undefined,
-        { skipUpdate = false }: { skipUpdate?: boolean } = {},
+        { skipUpdate = false, signal }: { skipUpdate?: boolean; signal?: AbortSignal } = {},
       ): void {
         if (!p) return;
         const jobs = (p.simulations || []).filter((job) => !isSwarmJob(job));
         if (currentProject !== p.id) {
           currentProject = p.id;
+          detailCache.clear();
           for (const panel of PANELS) {
             controllers[panel]?.abort();
             controllers[panel] = null;
@@ -342,14 +421,17 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
           if (sideList) sideList.scrollTop = sidebarScroll;
         }
         if (!skipUpdate) {
-          update().catch((e: unknown) =>
-            notify(e instanceof Error ? e.message : String(e), true),
-          );
+          update({ signal }).catch((e: unknown) => {
+            if (!isAbortErr(e)) notify(e instanceof Error ? e.message : String(e), true);
+          });
         }
       }
 
-      async function update({ force = false }: { force?: boolean } = {}): Promise<void> {
-        await Promise.all(PANELS.map((panel) => updatePanel(panel, { force })));
+      async function update({
+        force = false,
+        signal,
+      }: { force?: boolean; signal?: AbortSignal } = {}): Promise<void> {
+        await Promise.all(PANELS.map((panel) => updatePanel(panel, { force, signal })));
       }
 
       function renderFiles(
@@ -507,7 +589,11 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
 
       async function updatePanel(
         panel: MonitorPanelKind,
-        { force = false }: { force?: boolean } = {},
+        {
+          force = false,
+          signal,
+          activeTabOverride,
+        }: { force?: boolean; signal?: AbortSignal; activeTabOverride?: string } = {},
       ): Promise<void> {
         const p = project();
         const identifier = selected[panel];
@@ -521,22 +607,42 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
           clearPanelDetail(panel);
           return;
         }
-        if (!force && controllers[panel]) return;
-        if (controllers[panel]) {
+        const panelVisible = isPanelVisible(panel, activeTabOverride);
+        const cacheKey = `${projectId}/${identifier}`;
+        const nextObservedSig = observedSigFor(observed);
+        const cached = detailCache.get(cacheKey);
+        const needsFetch =
+          panelVisible &&
+          !observed.native &&
+          (!cached || Boolean(observed.live) || cached.observedSig !== nextObservedSig);
+
+        if (force && controllers[panel]) {
           controllers[panel]?.abort();
           controllers[panel] = null;
         }
+        if (needsFetch && !force && controllers[panel]) return;
         const controller = new AbortController();
-        controllers[panel] = controller;
+        if (needsFetch) controllers[panel] = controller;
         const seq = ++reqSeq[panel];
+        const onCallerAbort = () => controller.abort();
+        if (signal) {
+          if (signal.aborted) {
+            controller.abort();
+          } else {
+            signal.addEventListener("abort", onCallerAbort, { once: true });
+          }
+        }
         try {
+          if (controller.signal.aborted) return;
           const job = observed.native
             ? observed
-            : await api<MonitorJob>(
-                `simulation?id=${encodeURIComponent(projectId)}&simulation=${encodeURIComponent(identifier)}`,
-                undefined,
-                { signal: controller.signal },
-              );
+            : needsFetch
+              ? await api<MonitorJob>(
+                  `simulation?id=${encodeURIComponent(projectId)}&simulation=${encodeURIComponent(identifier)}`,
+                  undefined,
+                  { signal: controller.signal },
+                )
+              : cached?.job ?? observed;
           if (
             seq !== reqSeq[panel] ||
             controller.signal.aborted ||
@@ -544,6 +650,9 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
             selected[panel] !== identifier
           ) {
             return;
+          }
+          if (needsFetch) {
+            detailCache.set(cacheKey, { job, observedSig: nextObservedSig });
           }
           const revision = JSON.stringify([
             projectId,
@@ -612,6 +721,7 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
                   simulation: identifier,
                 });
                 notify(res.message || "");
+                detailCache.delete(cacheKey);
                 detailRevision[panel] = "";
                 await updatePanel(panel, { force: true });
               } catch (e) {
@@ -651,6 +761,7 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
                     );
                   }
                   selected[panel] = null;
+                  detailCache.delete(cacheKey);
                   render(current, { skipUpdate: true });
                   location.hash = link(projectId, { view: "interactive", [kind]: identifier });
                   await open(identifier);
@@ -755,16 +866,20 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
             identifier,
           );
         } catch (error) {
-          if (!controller.signal.aborted && seq === reqSeq[panel]) {
+          if (!controller.signal.aborted && !signal?.aborted && seq === reqSeq[panel]) {
             throw error;
           }
         } finally {
+          if (signal) signal.removeEventListener("abort", onCallerAbort);
           if (controllers[panel] === controller) controllers[panel] = null;
         }
       }
 
       function destroy(): void {
         listeners.abort();
+        collapseObserver?.disconnect();
+        collapseObserver = null;
+        detailCache.clear();
         for (const panel of PANELS) {
           controllers[panel]?.abort();
           controllers[panel] = null;

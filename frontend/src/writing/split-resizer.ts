@@ -53,6 +53,8 @@ export function attachWritingSplitResizer(grid: HTMLElement): HTMLElement {
 
   let dragging = false;
   let activePointerId: number | null = null;
+  let pendingClientX: number | null = null;
+  let moveRaf = 0;
 
   const ratioFromClientX = (clientX: number): number | null => {
     const rect = grid.getBoundingClientRect();
@@ -60,8 +62,22 @@ export function attachWritingSplitResizer(grid: HTMLElement): HTMLElement {
     return ((clientX - rect.left) / rect.width) * 100;
   };
 
+  const flushMove = (): void => {
+    moveRaf = 0;
+    if (pendingClientX === null) return;
+    const x = pendingClientX;
+    pendingClientX = null;
+    const next = ratioFromClientX(x);
+    if (next !== null) applyRatio(next, false);
+  };
+
   const endDrag = (): void => {
     if (!dragging) return;
+    if (moveRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(moveRaf);
+      moveRaf = 0;
+    }
+    if (pendingClientX !== null) flushMove();
     dragging = false;
     activePointerId = null;
     resizer.classList.remove("is-dragging");
@@ -75,8 +91,12 @@ export function attachWritingSplitResizer(grid: HTMLElement): HTMLElement {
   const onPointerMove = (event: PointerEvent): void => {
     if (!dragging) return;
     if (activePointerId !== null && event.pointerId !== activePointerId) return;
-    const next = ratioFromClientX(event.clientX);
-    if (next !== null) applyRatio(next, false);
+    pendingClientX = event.clientX;
+    if (typeof requestAnimationFrame === "function") {
+      if (!moveRaf) moveRaf = requestAnimationFrame(flushMove);
+    } else {
+      flushMove();
+    }
   };
 
   const onPointerUp = (event: PointerEvent): void => {

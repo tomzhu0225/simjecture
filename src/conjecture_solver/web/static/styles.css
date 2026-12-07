@@ -64,8 +64,7 @@ button, select, summary { cursor: pointer; }
   min-height: 60px;
   padding: 8px clamp(18px, 2.6vw, 44px);
   border-bottom: 1px solid var(--border, var(--line));
-  background: color-mix(in srgb, var(--surface) 93%, transparent);
-  backdrop-filter: blur(16px);
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
 }
 
 .brand { display: inline-flex; gap: 12px; align-items: center; color: var(--text); text-decoration: none; }

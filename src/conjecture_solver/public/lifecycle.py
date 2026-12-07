@@ -6,6 +6,17 @@ import time
 
 from .deletion import quiesce_jobs
 
+_EXPIRED_GUESTS_SQL = (
+    "SELECT v.id,v.retiring FROM visitors v WHERE v.account_id IS NULL "
+    "AND v.expired=0 AND NOT EXISTS(SELECT 1 FROM oauth_states o "
+    "WHERE o.visitor=v.id AND o.expires>?) "
+    "AND ((EXISTS(SELECT 1 FROM visitor_leases l WHERE l.visitor=v.id) "
+    "AND NOT EXISTS(SELECT 1 FROM visitor_leases l "
+    "WHERE l.visitor=v.id AND l.expires>?)) "
+    "OR (NOT EXISTS(SELECT 1 FROM visitor_leases l WHERE l.visitor=v.id) "
+    "AND v.last_seen<?))"
+)
+
 
 class GuestLifecycle:
     def __init__(self, store, settings):
@@ -14,22 +25,29 @@ class GuestLifecycle:
     def lease(self, visitor, identifier, *, leaving=False):
         if not isinstance(identifier, str) or not 16 <= len(identifier) <= 100:
             raise ValueError("Invalid page lease")
-        if self.store.account(visitor):
+        with self.store.connect() as db:
+            row = db.execute(
+                "SELECT account_id,retiring,expired FROM visitors WHERE id=?", (visitor,)
+            ).fetchone()
+        if row and row["account_id"]:
             return {"temporary": False}
+        if not row or row["expired"] or row["retiring"]:
+            raise ValueError("Guest session ended")
         now = time.time()
+        settings = self.settings()
         duration = (
-            self.settings().get("guest_leave_grace_seconds", 30)
+            settings.get("guest_leave_grace_seconds", 30)
             if leaving
-            else self.settings().get("guest_lease_seconds", 180)
+            else settings.get("guest_lease_seconds", 180)
         )
         with self.store.connect(write=True) as db:
             row = db.execute(
                 "SELECT account_id,retiring,expired FROM visitors WHERE id=?", (visitor,)
             ).fetchone()
+            if row and row["account_id"]:
+                return {"temporary": False}
             if not row or row["expired"] or row["retiring"]:
                 raise ValueError("Guest session ended")
-            if row["account_id"]:
-                return {"temporary": False}
             db.execute(
                 "INSERT INTO visitor_leases VALUES(?,?,?) ON CONFLICT(id,visitor) "
                 "DO UPDATE SET expires=excluded.expires",
@@ -39,22 +57,19 @@ class GuestLifecycle:
         return {"temporary": True, "expires_in": duration}
 
     def tick(self):
-        if not self.settings().get("guest_ephemeral", True):
+        settings = self.settings()
+        if not settings.get("guest_ephemeral", True):
+            return
+        lease_seconds = settings.get("guest_lease_seconds", 180)
+        now = time.time()
+        with self.store.connect() as db:
+            candidates = db.execute(_EXPIRED_GUESTS_SQL, (now, now, now - lease_seconds)).fetchall()
+        if not candidates:
             return
         now = time.time()
         with self.store.connect(write=True) as db:
             # An in-progress OAuth transition protects the guest investigation.
-            rows = db.execute(
-                "SELECT v.id,v.retiring FROM visitors v WHERE v.account_id IS NULL "
-                "AND v.expired=0 AND NOT EXISTS(SELECT 1 FROM oauth_states o "
-                "WHERE o.visitor=v.id AND o.expires>?) "
-                "AND ((EXISTS(SELECT 1 FROM visitor_leases l WHERE l.visitor=v.id) "
-                "AND NOT EXISTS(SELECT 1 FROM visitor_leases l "
-                "WHERE l.visitor=v.id AND l.expires>?)) "
-                "OR (NOT EXISTS(SELECT 1 FROM visitor_leases l WHERE l.visitor=v.id) "
-                "AND v.last_seen<?))",
-                (now, now, now - self.settings().get("guest_lease_seconds", 180)),
-            ).fetchall()
+            rows = db.execute(_EXPIRED_GUESTS_SQL, (now, now, now - lease_seconds)).fetchall()
             for row in rows:
                 db.execute(
                     "UPDATE visitors SET retiring=1 WHERE id=? AND account_id IS NULL", (row["id"],)
@@ -63,13 +78,16 @@ class GuestLifecycle:
             self.retire(row["id"])
 
     def retire(self, visitor):
-        if self.store.account(visitor):
-            return
         with self.store.connect() as db:
+            account_row = db.execute(
+                "SELECT account_id FROM visitors WHERE id=?", (visitor,)
+            ).fetchone()
+            if not account_row or account_row["account_id"]:
+                return
             identifiers = [
                 r[0] for r in db.execute("SELECT id FROM jobs WHERE owner=?", (visitor,))
             ]
-        jobs = [self.store.job(identifier) for identifier in identifiers]
+        jobs = self.store.jobs_by_ids(identifiers)
         if quiesce_jobs(self.store, jobs, "Temporary guest session ended"):
             return
         # Reserve final erasure against a concurrent sign-in before deleting paths.

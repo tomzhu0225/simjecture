@@ -11,11 +11,39 @@ import {
   paragraph,
   setBadge,
   showToast,
+  signature,
   type MonitorExecutionItem,
+  type MonitorExecutionsProjection,
 } from "./state.ts";
 
 let consoleAbortController: AbortController | null = null;
 let listboxBound = false;
+
+export function stripVolatileExecutionFields(
+  projection: MonitorExecutionsProjection | null | undefined,
+): unknown {
+  if (!projection || typeof projection !== "object") return {};
+  const items = Array.isArray(projection.items)
+    ? projection.items.map((item) => {
+        if (!item || typeof item !== "object") return item;
+        const {
+          elapsed_wall_seconds: _elapsed,
+          stdout_bytes: _stdout,
+          stderr_bytes: _stderr,
+          workspace_bytes: _workspace,
+          ...stable
+        } = item;
+        return stable;
+      })
+    : projection.items;
+  return { ...projection, items };
+}
+
+export function computeExecutionSignature(
+  projection: MonitorExecutionsProjection | null | undefined,
+): string {
+  return signature(stripVolatileExecutionFields(projection));
+}
 
 export function abortExecutionConsole(): void {
   if (consoleAbortController) {
@@ -97,7 +125,10 @@ export function renderExecutions(): void {
   clear(list);
   clear(consolePanel);
   const st = activeState();
-  if (!st.snapshot) return;
+  if (!st.snapshot) {
+    delete consolePanel.dataset.executionId;
+    return;
+  }
   const projection = st.snapshot.executions || { items: [], total: 0, status_counts: {} };
   const items = projection.items || [];
   const counts = projection.status_counts || {};
@@ -128,6 +159,7 @@ export function renderExecutions(): void {
     consolePanel.append(
       SimjectureI18n.text(element("div", "console-empty"), "monitor.firstExecutionHelp"),
     );
+    delete consolePanel.dataset.executionId;
     st.selectedExecution = null;
     return;
   }
@@ -215,7 +247,15 @@ export async function loadExecutionConsole(
     if (controller.signal.aborted || campaign !== st.selectedCampaign) return;
     evictStaleConsoleEntries(campaign, item.id, cacheKey);
     st.executionConsoleCache.set(cacheKey, payload.execution?.console_excerpt || null);
-    if (st.selectedExecution === item.id) renderExecutions();
+    if (st.selectedExecution === item.id) {
+      const consolePanel = getEl("execution-console");
+      const pre = consolePanel?.querySelector<HTMLElement>("pre.console-output");
+      if (consolePanel?.dataset.executionId === item.id && pre) {
+        patchExecutionLive();
+      } else {
+        renderExecutions();
+      }
+    }
   } catch (error) {
     if (isAbortError(error) || controller.signal.aborted || campaign !== st.selectedCampaign) {
       return;
@@ -242,6 +282,7 @@ function renderExecutionConsole(
   cacheKey: string,
   loadError: string | null,
 ): void {
+  container.dataset.executionId = item.id;
   const heading = element("div", "console-heading");
   const copy = element("div");
   copy.append(element("h3", null, item.label || item.id));
@@ -272,27 +313,33 @@ function renderExecutionConsole(
   container.append(progress);
 
   const stats = element("div", "execution-stats");
-  const values: Array<[unknown, unknown]> = [
+  const values: Array<[string, unknown, unknown]> = [
     [
+      "elapsed",
       SimjectureI18n.message("ui.elapsed"),
       item.elapsed_wall_seconds == null ? "\u2014" : formatDuration(item.elapsed_wall_seconds),
     ],
     [
+      "stdout",
       SimjectureI18n.message("ui.stdout"),
       item.stdout_bytes == null ? "\u2014" : formatBytes(item.stdout_bytes),
     ],
     [
+      "stderr",
       SimjectureI18n.message("ui.stderr"),
       item.stderr_bytes == null ? "\u2014" : formatBytes(item.stderr_bytes),
     ],
     [
+      "workspace",
       SimjectureI18n.message("ui.workspace"),
       item.workspace_bytes == null ? "\u2014" : formatBytes(item.workspace_bytes),
     ],
   ];
-  for (const [label, value] of values) {
+  for (const [statKey, label, value] of values) {
     const stat = element("div");
-    stat.append(element("span", null, label), element("strong", null, value));
+    const strong = element("strong", null, value);
+    strong.dataset.stat = statKey;
+    stat.append(element("span", null, label), strong);
     stats.append(stat);
   }
   container.append(stats);
@@ -343,7 +390,11 @@ function renderExecutionConsole(
     return;
   }
 
-  const output = SimjectureI18n.live(() => {
+  container.append(element("pre", "console-output", buildConsoleOutput(item)));
+}
+
+function buildConsoleOutput(item: MonitorExecutionItem): unknown {
+  return SimjectureI18n.live(() => {
     if (item.console_excerpt) return item.console_excerpt;
     if (item.console_available && item.console_excerpt === undefined) {
       return SimjectureI18n.t("ui.loading-the-bounded-console-record");
@@ -372,5 +423,49 @@ function renderExecutionConsole(
       SimjectureI18n.t("ui.no-console-excerpt-was-retained-for-this-execution")
     );
   });
-  container.append(element("pre", "console-output", output));
+}
+
+export function patchExecutionLive(): void {
+  const consolePanel = getEl("execution-console");
+  const st = activeState();
+  if (!consolePanel || !st.snapshot || !st.selectedExecution) return;
+  const items = st.snapshot.executions?.items || [];
+  const selected = items.find((item) => item.id === st.selectedExecution);
+  if (!selected || consolePanel.dataset.executionId !== selected.id) return;
+
+  const statValues: Record<string, string> = {
+    elapsed:
+      selected.elapsed_wall_seconds == null
+        ? "\u2014"
+        : formatDuration(selected.elapsed_wall_seconds),
+    stdout: selected.stdout_bytes == null ? "\u2014" : formatBytes(selected.stdout_bytes),
+    stderr: selected.stderr_bytes == null ? "\u2014" : formatBytes(selected.stderr_bytes),
+    workspace:
+      selected.workspace_bytes == null ? "\u2014" : formatBytes(selected.workspace_bytes),
+  };
+  for (const [key, val] of Object.entries(statValues)) {
+    const strong = consolePanel.querySelector<HTMLElement>(`strong[data-stat="${key}"]`);
+    if (strong && strong.textContent !== val) {
+      SimjectureI18n.content(strong, val);
+    }
+  }
+
+  const cacheKey = executionCacheKey(selected);
+  const loadError = st.executionConsoleErrors.get(cacheKey) || null;
+  if (loadError) return;
+  const pre = consolePanel.querySelector<HTMLElement>("pre.console-output");
+  if (st.executionConsoleCache.has(cacheKey)) {
+    if (pre) {
+      const rendered = { ...selected, console_excerpt: st.executionConsoleCache.get(cacheKey) };
+      SimjectureI18n.content(pre, buildConsoleOutput(rendered));
+    }
+    return;
+  }
+  if (selected.console_available) {
+    void loadExecutionConsole(selected, cacheKey);
+    return;
+  }
+  if (pre) {
+    SimjectureI18n.content(pre, buildConsoleOutput(selected));
+  }
 }

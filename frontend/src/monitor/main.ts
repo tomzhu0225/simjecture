@@ -14,7 +14,12 @@ import {
   setGraphInspectorCallback,
   toggleClaimKinds,
 } from "./claim-graph.ts";
-import { abortExecutionConsole, renderExecutions } from "./executions.ts";
+import {
+  abortExecutionConsole,
+  computeExecutionSignature,
+  patchExecutionLive,
+  renderExecutions,
+} from "./executions.ts";
 import { renderInspector } from "./inspector.ts";
 import {
   applyBootstrapLaunchDefaults,
@@ -67,9 +72,91 @@ import {
 import { resetStudySwarmHost, setSwarmCallbacks } from "./study-swarm.ts";
 
 let monitorPoller: SmartPoller | null = null;
+let monitorPollerIntervalMs = 0;
+let monitorAuthPaused = false;
+
+const TERMINAL_MONITOR_STATUSES = new Set([
+  "terminal",
+  "completed",
+  "completed_with_issues",
+  "cancelled",
+  "failed",
+  "provider_failed",
+  "budget_exhausted",
+]);
+
+export function isTerminalCampaignSnapshot(
+  payload: MonitorSnapshotPayload | null | undefined,
+): boolean {
+  const snap = payload?.snapshot;
+  if (!snap) return false;
+  if (snap.process_live) return false;
+  const execStatus = String(snap.execution_status || "");
+  const phase = String(snap.phase || "");
+  const engineStatus = String(payload?.engine?.status || "");
+  return (
+    execStatus === "terminal" ||
+    TERMINAL_MONITOR_STATUSES.has(phase) ||
+    TERMINAL_MONITOR_STATUSES.has(engineStatus)
+  );
+}
+
+function isUnauthorizedError(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === "object" &&
+      "status" in error &&
+      Number((error as { status?: unknown }).status) === 401,
+  );
+}
+
+function desiredMonitorPollIntervalMs(): number {
+  const pollOverride = (globalThis as { __SIMJECTURE_TEST_POLL_MS__?: number })
+    .__SIMJECTURE_TEST_POLL_MS__;
+  const activeMs = typeof pollOverride === "number" && pollOverride > 0 ? pollOverride : 1000;
+  const terminalMs =
+    typeof pollOverride === "number" && pollOverride > 0 ? Math.max(pollOverride * 4, 200) : 15000;
+  return isTerminalCampaignSnapshot(activeState().snapshot) ? terminalMs : activeMs;
+}
+
+function createMonitorPoller(intervalMs: number): SmartPoller {
+  monitorPollerIntervalMs = intervalMs;
+  return new SmartPoller({
+    intervalMs,
+    maxBackoffMs: Math.max(15000, intervalMs * 2),
+    shouldPoll: () => !monitorAuthPaused && !activeState().pollInFlight,
+    onTick: (signal) => pollTick(signal),
+    onError: (error) => {
+      if (isUnauthorizedError(error)) {
+        monitorAuthPaused = true;
+        monitorPoller?.stop();
+      }
+    },
+  });
+}
+
+function syncMonitorPoller(): void {
+  if (!monitorPoller) return;
+  if (monitorAuthPaused) {
+    monitorPoller.stop();
+    return;
+  }
+  const nextInterval = desiredMonitorPollIntervalMs();
+  if (nextInterval !== monitorPollerIntervalMs) {
+    monitorPoller.dispose();
+    monitorPoller = createMonitorPoller(nextInterval);
+    monitorPoller.start(false);
+  } else if (!monitorPoller.isRunning) {
+    monitorPoller.start(false);
+  }
+}
 
 export function getMonitorPoller(): SmartPoller | null {
   return monitorPoller;
+}
+
+export function getMonitorPollerIntervalMs(): number {
+  return monitorPollerIntervalMs;
 }
 
 export function applyStoredTheme(): void {
@@ -198,6 +285,7 @@ export async function bootstrapMonitor(
     st.controlToken = bootstrap.control_token ?? null;
     st.allowMutations = Boolean(bootstrap.allow_mutations);
     st.bootstrapped = true;
+    monitorAuthPaused = false;
     const requested = new URLSearchParams(activeLocation().search).get("campaign");
     st.selectedCampaign = st.campaigns.some((c) => c.id === requested)
       ? requested
@@ -219,6 +307,10 @@ export async function bootstrapMonitor(
     return true;
   } catch (error) {
     if (isAbortError(error) || signal?.aborted) return false;
+    if (isUnauthorizedError(error)) {
+      monitorAuthPaused = true;
+      monitorPoller?.stop();
+    }
     showEmptyState();
     setSync("offline", SimjectureI18n.message("ui.disconnected"));
     if (notifyOnError) {
@@ -254,18 +346,13 @@ export async function pollTick(signal?: AbortSignal): Promise<void> {
 }
 
 export async function initialize(): Promise<void> {
+  monitorAuthPaused = false;
   await bootstrapMonitor(undefined, true);
   if (monitorPoller) monitorPoller.dispose();
-  const pollOverride = (globalThis as { __SIMJECTURE_TEST_POLL_MS__?: number })
-    .__SIMJECTURE_TEST_POLL_MS__;
-  const intervalMs = typeof pollOverride === "number" && pollOverride > 0 ? pollOverride : 1000;
-  monitorPoller = new SmartPoller({
-    intervalMs,
-    maxBackoffMs: 15000,
-    shouldPoll: () => !activeState().pollInFlight,
-    onTick: (signal) => pollTick(signal),
-  });
-  monitorPoller.start(false);
+  monitorPoller = createMonitorPoller(desiredMonitorPollIntervalMs());
+  if (!monitorAuthPaused) {
+    monitorPoller.start(false);
+  }
 }
 
 export async function refreshCampaigns(
@@ -282,6 +369,11 @@ export async function refreshCampaigns(
     renderCampaignPicker();
   } catch (error) {
     if (isAbortError(error) || signal?.aborted) return;
+    if (isUnauthorizedError(error)) {
+      monitorAuthPaused = true;
+      monitorPoller?.stop();
+      setSync("offline", SimjectureI18n.message("ui.disconnected"));
+    }
     if (opts.throwOnError) throw error;
   }
 }
@@ -329,14 +421,22 @@ export async function refreshSnapshot(
     if (signal?.aborted || request !== st.snapshotRequest || campaign !== st.selectedCampaign) return;
     st.snapshot = payload;
     st.snapshotError = null;
+    monitorAuthPaused = false;
     setSnapshotErrorBanner(null);
     (testOverrides.renderSnapshot ?? renderSnapshot)(force);
     setSync("online", SimjectureI18n.message("ui.live"));
+    syncMonitorPoller();
   } catch (error) {
     if (isAbortError(error) || signal?.aborted) return;
     if (request !== st.snapshotRequest || campaign !== st.selectedCampaign) return;
     const message = error instanceof Error ? error.message : String(error);
-    setSync("offline", SimjectureI18n.message("ui.retrying"));
+    if (isUnauthorizedError(error)) {
+      monitorAuthPaused = true;
+      monitorPoller?.stop();
+      setSync("offline", SimjectureI18n.message("ui.disconnected"));
+    } else {
+      setSync("offline", SimjectureI18n.message("ui.retrying"));
+    }
     if (force) showToast(message, true);
     if (!st.snapshot) {
       st.snapshotError = message;
@@ -409,10 +509,14 @@ export async function activateCampaign(
   st.swarmBoardPosting = false;
   st.swarmStopInFlight?.clear();
   resetStudySwarmHost();
+  const currentActionEl = getEl("current-action");
+  if (currentActionEl) currentActionMemo.delete(currentActionEl);
+  monitorAuthPaused = false;
   (testOverrides.resetRenderSignatures ?? resetRenderSignatures)();
   if (renderPicker) renderCampaignPicker();
   setSync("connecting", SimjectureI18n.message("ui.loading"));
   await (testOverrides.refreshSnapshot ?? refreshSnapshot)(true);
+  syncMonitorPoller();
 }
 
 export async function selectCampaign(
@@ -422,39 +526,94 @@ export async function selectCampaign(
   await activateCampaign(token, { history: updateHistory });
 }
 
+interface CampaignOptionSpec {
+  value: string;
+  missing: boolean;
+  name: string;
+  status: string;
+  title: string;
+}
+
+const campaignPickerSigs = new WeakMap<HTMLSelectElement, string>();
+
+function applyCampaignOptionSpec(item: HTMLOptionElement, spec: CampaignOptionSpec): void {
+  const label = spec.missing
+    ? SimjectureI18n.live(() => `${spec.value} \u00b7 ${SimjectureI18n.t("ui.unavailable-2")}`)
+    : SimjectureI18n.live(() => `${spec.name} \u00b7 ${SimjectureI18n.label(spec.status)}`);
+  SimjectureI18n.content(item, label);
+  if (spec.missing) {
+    SimjectureI18n.attribute(item, "title", () => null);
+  } else {
+    SimjectureI18n.attribute(item, "title", () => spec.title);
+  }
+}
+
 export function renderCampaignPicker(): void {
   const select = getEl<HTMLSelectElement>("campaign-select");
   if (!select) return;
   const st = activeState();
   const previous = st.selectedCampaign;
-  clear(select);
   if (!st.campaigns.length) {
+    if (
+      campaignPickerSigs.get(select) === "empty" &&
+      select.disabled &&
+      select.options.length === 1 &&
+      select.options[0]?.value === ""
+    ) {
+      return;
+    }
+    clear(select);
     select.append(option("", SimjectureI18n.message("ui.no-campaigns-found")));
     select.disabled = true;
+    campaignPickerSigs.set(select, "empty");
     return;
   }
-  select.disabled = false;
+
+  const desired: CampaignOptionSpec[] = [];
   if (previous && !st.campaigns.some((item) => item.id === previous)) {
-    const missingLabel = SimjectureI18n.live(
-      () => `${previous} \u00b7 ${SimjectureI18n.t("ui.unavailable-2")}`,
-    );
-    select.append(option(previous, missingLabel));
+    desired.push({ value: previous, missing: true, name: previous, status: "", title: "" });
   }
   for (const campaign of st.campaigns) {
-    const label = SimjectureI18n.live(
-      () =>
-        `${campaign.display_name || campaign.campaign_id} \u00b7 ${SimjectureI18n.label(campaign.execution_status)}`,
-    );
-    const item = option(campaign.id, label);
-    SimjectureI18n.attribute(item, "title", () => campaign.hypothesis || campaign.path || "");
-    select.append(item);
+    desired.push({
+      value: campaign.id,
+      missing: false,
+      name: campaign.display_name || campaign.campaign_id || campaign.id,
+      status: campaign.execution_status || "",
+      title: campaign.hypothesis || campaign.path || "",
+    });
   }
-  if (previous) {
-    select.value = previous;
+
+  const selectedValue = previous || st.campaigns[0].id;
+  if (!previous) st.selectedCampaign = selectedValue;
+  const nextSig = signature(desired);
+
+  if (
+    campaignPickerSigs.get(select) === nextSig &&
+    !select.disabled &&
+    select.options.length === desired.length
+  ) {
+    if (select.value !== selectedValue) select.value = selectedValue;
+    return;
+  }
+
+  select.disabled = false;
+  const sameOrder =
+    select.options.length === desired.length &&
+    desired.every((spec, idx) => select.options[idx]?.value === spec.value);
+  if (sameOrder) {
+    for (let i = 0; i < desired.length; i += 1) {
+      applyCampaignOptionSpec(select.options[i], desired[i]);
+    }
   } else {
-    st.selectedCampaign = st.campaigns[0].id;
-    select.value = st.selectedCampaign;
+    clear(select);
+    for (const spec of desired) {
+      const item = option(spec.value, "");
+      applyCampaignOptionSpec(item, spec);
+      select.append(item);
+    }
   }
+  select.value = selectedValue;
+  campaignPickerSigs.set(select, nextSig);
 }
 
 export function renderSnapshot(force: boolean): void {
@@ -512,7 +671,7 @@ export function renderSnapshot(force: boolean): void {
     }
   }
 
-  renderCurrentAction(snapshot);
+  renderCurrentAction(snapshot, force);
   renderLoopProgress(data);
   renderMetrics(data);
   renderControls(data.controls || {});
@@ -550,10 +709,12 @@ export function renderSnapshot(force: boolean): void {
     renderInspector();
   }
 
-  const executionSig = signature(data.executions || {});
+  const executionSig = computeExecutionSignature(data.executions);
   if (force || executionSig !== st.executionSignature) {
     st.executionSignature = executionSig;
     renderExecutions();
+  } else {
+    patchExecutionLive();
   }
 
   const traceSig = computeTraceSignature(snapshot, data.engine);
@@ -576,9 +737,18 @@ export function renderSnapshot(force: boolean): void {
     renderConclusion();
   }
   st.snapshotRevision = data.revision ?? null;
+  syncMonitorPoller();
 }
 
-export function renderCurrentAction(snapshot: MonitorSnapshotInner): void {
+interface CurrentActionMemo {
+  actionKey: string;
+  descriptionKey: string;
+  labelKey: string;
+}
+
+const currentActionMemo = new WeakMap<HTMLElement, CurrentActionMemo>();
+
+export function renderCurrentAction(snapshot: MonitorSnapshotInner, force = false): void {
   const container = getEl("current-action");
   if (!container) return;
   const symbol = container.querySelector<HTMLElement>(".action-symbol");
@@ -586,42 +756,70 @@ export function renderCurrentAction(snapshot: MonitorSnapshotInner): void {
   const value = container.querySelector<HTMLElement>("strong");
   if (!symbol || !label || !value) return;
 
+  const prev = force ? undefined : currentActionMemo.get(container);
+
   if (snapshot.current_action) {
-    symbol.replaceChildren(icon(snapshot.current_action.pending ? "clock" : "play", { size: 20 }));
+    const iconName = snapshot.current_action.pending ? "clock" : "play";
+    const jobId = snapshot.current_action.durable_job_id || "";
+    const iteration = snapshot.current_action.iteration ?? 0;
+    const actionKey = `active:${iconName}:${jobId}:${iteration}`;
     const wait =
       snapshot.current_action.wait_elapsed_seconds == null
         ? ""
         : ` \u00b7 ${formatDuration(snapshot.current_action.wait_elapsed_seconds)}`;
-    const job = snapshot.current_action.durable_job_id
-      ? SimjectureI18n.message("ui.current-job", {
-          p0: snapshot.current_action.durable_job_id.slice(0, 12),
-          p1: wait,
-        })
-      : SimjectureI18n.live(() =>
-          SimjectureI18n.t("ui.iteration-2", { p0: snapshot.current_action!.iteration ?? 0 }),
-        );
-    SimjectureI18n.bindText(label, () => SimjectureI18n.t("ui.current-action", { p0: job }));
+    const labelKey = `${actionKey}:${wait}`;
     const engineStatus = activeState().snapshot?.engine?.status;
     const rawDesc = snapshot.current_action.description || "";
-    const description =
-      rawDesc === engineStatus ? SimjectureI18n.live(() => SimjectureI18n.label(rawDesc)) : rawDesc;
-    renderMarkdown(value, description, { inline: true });
-    SimjectureI18n.attribute(value, "title", () => markdownPlainText(String(description)));
+    const isEngineStatusDesc = rawDesc === engineStatus;
+    const descriptionKey = `active:${isEngineStatusDesc ? "status:" : "raw:"}${rawDesc}`;
+
+    if (prev?.actionKey !== actionKey) {
+      symbol.replaceChildren(icon(iconName, { size: 20 }));
+    }
+    if (prev?.labelKey !== labelKey) {
+      const job = jobId
+        ? SimjectureI18n.message("ui.current-job", {
+            p0: jobId.slice(0, 12),
+            p1: wait,
+          })
+        : SimjectureI18n.live(() => SimjectureI18n.t("ui.iteration-2", { p0: iteration }));
+      SimjectureI18n.bindText(label, () => SimjectureI18n.t("ui.current-action", { p0: job }));
+    }
+    if (prev?.descriptionKey !== descriptionKey) {
+      const description = isEngineStatusDesc
+        ? SimjectureI18n.live(() => SimjectureI18n.label(rawDesc))
+        : rawDesc;
+      renderMarkdown(value, description, { inline: true });
+      SimjectureI18n.attribute(value, "title", () => markdownPlainText(String(description)));
+    }
+    currentActionMemo.set(container, { actionKey, descriptionKey, labelKey });
+    return;
+  }
+
+  const mode = snapshot.report
+    ? "report"
+    : snapshot.process_live
+      ? "live"
+      : snapshot.phase === "paused"
+        ? "paused"
+        : "idle";
+  const idleKey = `idle:${mode}`;
+  if (prev?.actionKey === idleKey && prev?.descriptionKey === idleKey) {
     return;
   }
 
   SimjectureI18n.attribute(value, "title", () => null);
-  if (snapshot.report) {
+  if (mode === "report") {
     symbol.replaceChildren(icon("check", { size: 20 }));
     SimjectureI18n.bindText(label, () => SimjectureI18n.t("ui.campaign-record"));
     SimjectureI18n.bindText(value, () => SimjectureI18n.t("ui.all-model-actions-have-ended"));
-  } else if (snapshot.process_live) {
+  } else if (mode === "live") {
     symbol.replaceChildren(icon("play", { size: 20 }));
     SimjectureI18n.bindText(label, () => SimjectureI18n.t("ui.current-action-2"));
     SimjectureI18n.bindText(value, () =>
       SimjectureI18n.t("ui.waiting-for-the-next-typed-model-action"),
     );
-  } else if (snapshot.phase === "paused") {
+  } else if (mode === "paused") {
     symbol.replaceChildren(icon("pause", { size: 20 }));
     SimjectureI18n.bindText(label, () => SimjectureI18n.t("ui.campaign-paused"));
     SimjectureI18n.bindText(value, () =>
@@ -634,6 +832,11 @@ export function renderCurrentAction(snapshot: MonitorSnapshotInner): void {
       SimjectureI18n.t("ui.the-durable-record-remains-available"),
     );
   }
+  currentActionMemo.set(container, {
+    actionKey: idleKey,
+    descriptionKey: idleKey,
+    labelKey: idleKey,
+  });
 }
 
 export function renderMetrics(data: MonitorSnapshotPayload): void {

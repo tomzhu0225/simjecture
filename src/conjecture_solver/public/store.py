@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 import secrets
 import time
+from collections.abc import Iterable
+from typing import Any
 
 from .identity import Identities
-from .store_db import StoreBase
+from .store_db import JOB_USAGE_SELECT, StoreBase, hydrate_job_rows
 from .store_schema import (
+    SCHEMA_VERSION,
     TERMINAL,
     CapacityUnavailable,
     LimitReached,
@@ -16,6 +19,7 @@ from .store_schema import (
 )
 
 __all__ = [
+    "SCHEMA_VERSION",
     "TERMINAL",
     "CapacityUnavailable",
     "LimitReached",
@@ -52,10 +56,13 @@ class Store(StoreBase, Identities):
             visitor = db.execute("SELECT * FROM visitors WHERE id=?", (owner,)).fetchone()
             if not visitor:
                 raise ValueError("Unknown visitor")
-            if project and not db.execute(
-                "SELECT id FROM projects WHERE id=? AND deleting=0 AND " + self.owner_clause(),
-                (project, owner, owner),
-            ).fetchone():
+            if (
+                project
+                and not db.execute(
+                    "SELECT id FROM projects WHERE id=? AND deleting=0 AND " + self.owner_clause(),
+                    (project, owner, owner),
+                ).fetchone()
+            ):
                 raise ValueError("Conversation is unavailable or being deleted")
             active = db.execute(
                 "SELECT COUNT(*) FROM jobs WHERE "
@@ -126,42 +133,61 @@ class Store(StoreBase, Identities):
     def job(self, identifier, *, owner=None):
         with self.connect() as db:
             row = db.execute(
-                "SELECT * FROM jobs WHERE id=?"
-                + (" AND deleted=0 AND " + self.owner_clause() if owner else ""),
+                JOB_USAGE_SELECT
+                + "WHERE j.id=?"
+                + (" AND j.deleted=0 AND " + self.owner_clause("j.owner") if owner else "")
+                + " GROUP BY j.id",
                 (identifier, owner, owner) if owner else (identifier,),
             ).fetchone()
             if not row:
                 return None
-            job = dict(row)
-            if job["status"] == "queued":
-                job["queue_position"] = db.execute(
-                    "SELECT COUNT(*) FROM jobs WHERE status='queued' AND "
-                    "(created<? OR (created=? AND id<=?))",
-                    (job["created"], job["created"], identifier),
-                ).fetchone()[0]
-            usage = db.execute(
-                "SELECT COUNT(*) requests, COALESCE(SUM(input_tokens),0) input_tokens, "
-                "COALESCE(SUM(output_tokens),0) output_tokens FROM requests WHERE job=?",
-                (identifier,),
-            ).fetchone()
-            job["usage"] = dict(usage)
-            job["study_brief"] = json.loads(job["study_brief"]) if job["study_brief"] else None
-            job["reference_context"] = (
-                json.loads(job["reference_context"]) if job["reference_context"] else None
-            )
-        return job
+            return hydrate_job_rows(db, [row])[0]
 
     def jobs(self, owner):
         with self.connect() as db:
-            ids = db.execute(
-                "SELECT id FROM jobs WHERE "
+            rows = db.execute(
+                "WITH selected_jobs AS ("
+                "SELECT * FROM jobs WHERE "
                 + self.owner_clause()
-                + " AND deleted=0 ORDER BY created DESC LIMIT 100",
+                + " AND deleted=0 ORDER BY created DESC LIMIT 100"
+                ") "
+                "SELECT j.*, "
+                "COUNT(r.id) AS _usage_requests, "
+                "COALESCE(SUM(r.input_tokens), 0) AS _usage_input_tokens, "
+                "COALESCE(SUM(r.output_tokens), 0) AS _usage_output_tokens "
+                "FROM selected_jobs j LEFT JOIN requests r ON r.job = j.id "
+                "GROUP BY j.id ORDER BY j.created DESC",
                 (owner, owner),
             ).fetchall()
-        return [job for row in ids if (job := self.job(row[0], owner=owner))]
+            return hydrate_job_rows(db, rows)
+
+    def jobs_by_ids(self, identifiers: Iterable[str]) -> list[dict[str, Any]]:
+        unique_ids = list(dict.fromkeys(jid for jid in identifiers if jid))
+        if not unique_ids:
+            return []
+        rows: list[Any] = []
+        with self.connect() as db:
+            for start in range(0, len(unique_ids), 500):
+                batch = unique_ids[start : start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows.extend(
+                    db.execute(
+                        JOB_USAGE_SELECT + f"WHERE j.id IN ({placeholders}) GROUP BY j.id",
+                        batch,
+                    ).fetchall()
+                )
+            by_id = {job["id"]: job for job in hydrate_job_rows(db, rows)}
+        return [by_id[jid] for jid in unique_ids if jid in by_id]
 
     def claim(self, *, max_active=2):
+        with self.connect() as db:
+            if not db.execute("SELECT 1 FROM jobs WHERE status='queued' LIMIT 1").fetchone():
+                return None
+            if (
+                db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
+                >= max_active
+            ):
+                return None
         now = time.time()
         with self.connect(write=True) as db:
             if (
@@ -229,9 +255,37 @@ class Store(StoreBase, Identities):
                 (identifier, after),
             ).fetchall()
         return [
-            dict(id=r["id"], created=r["created"], kind=r["kind"], **json.loads(r["body"]))
+            {**json.loads(r["body"]), "id": r["id"], "created": r["created"], "kind": r["kind"]}
             for r in rows
         ]
+
+    def events_for_jobs(
+        self, job_ids: Iterable[str], kind: str | None = None
+    ) -> dict[str, list[dict[str, Any]]]:
+        unique_ids = list(dict.fromkeys(jid for jid in job_ids if jid))
+        result: dict[str, list[dict[str, Any]]] = {jid: [] for jid in unique_ids}
+        if not unique_ids:
+            return result
+        with self.connect() as db:
+            for start in range(0, len(unique_ids), 500):
+                batch = unique_ids[start : start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                sql = f"SELECT id,job,created,kind,body FROM events WHERE job IN ({placeholders})"
+                params: list[Any] = list(batch)
+                if kind is not None:
+                    sql += " AND kind=?"
+                    params.append(kind)
+                sql += " ORDER BY job,id"
+                for r in db.execute(sql, params):
+                    result[r["job"]].append(
+                        {
+                            **json.loads(r["body"]),
+                            "id": r["id"],
+                            "created": r["created"],
+                            "kind": r["kind"],
+                        }
+                    )
+        return result
 
     def reserve_request(
         self,

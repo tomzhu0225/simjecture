@@ -12,7 +12,9 @@
   ]);
   const EVENT_PAGE_SIZE = 200;
   const LEASE_INTERVAL_MS = 20000;
+  const LEASE_VISIBILITY_COOLDOWN_MS = 10000;
   const POLL_INTERVAL_MS = 2500;
+  const POLL_MAX_BACKOFF_MS = 20000;
   const MIN_HYPOTHESIS_LEN = 16;
 
   let csrf = '';
@@ -23,12 +25,15 @@
   let cancelling = false;
   let loadedArtifactsId = '';
   let activeTerminalDrained = false;
+  let lastActiveStatus = '';
   let lastHistorySig = '';
   let refreshGen = 0;
   let refreshInFlight = false;
   let refreshAbort = null;
   let outputsAbort = null;
   let pollTimer = null;
+  let pollRunning = false;
+  let pollConsecutiveErrors = 0;
 
   const leaseId = createLeaseId();
   let leaseTimer = null;
@@ -36,6 +41,7 @@
   let leaseLeaving = false;
   let leaseInFlight = false;
   let leaseAbort = null;
+  let lastLeaseBeatAt = 0;
 
   function createLeaseId() {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -190,8 +196,16 @@
     }
   }
 
-  async function sendHeartbeat() {
+  async function sendHeartbeat(opts) {
+    const fromVisibility = Boolean(opts && opts.fromVisibility);
     if (!csrf || leasePermanent || leaseLeaving || leaseInFlight || document.hidden) return;
+    if (
+      fromVisibility &&
+      lastLeaseBeatAt > 0 &&
+      Date.now() - lastLeaseBeatAt < LEASE_VISIBILITY_COOLDOWN_MS
+    ) {
+      return;
+    }
     leaseInFlight = true;
     leaseAbort = new AbortController();
     const signal = leaseAbort.signal;
@@ -202,6 +216,7 @@
         { signal, allowNewSession: false },
       );
       if (leaseLeaving) return;
+      lastLeaseBeatAt = Date.now();
       if (result && result.temporary === false) {
         leasePermanent = true;
         stopLeaseHeartbeat();
@@ -499,22 +514,40 @@
     renderHistory(data.jobs);
   }
 
-  function stopJobPolling() {
+  function clearPollTimer() {
     if (pollTimer !== null) {
-      clearInterval(pollTimer);
+      clearTimeout(pollTimer);
       pollTimer = null;
     }
   }
 
-  function startJobPolling() {
+  function stopJobPolling() {
+    pollRunning = false;
+    clearPollTimer();
+  }
+
+  function nextPollDelayMs() {
+    if (pollConsecutiveErrors <= 0) return POLL_INTERVAL_MS;
+    const factor = 2 ** Math.min(pollConsecutiveErrors, 4);
+    return Math.min(POLL_MAX_BACKOFF_MS, POLL_INTERVAL_MS * factor);
+  }
+
+  function scheduleNextPoll() {
+    clearPollTimer();
+    if (!pollRunning || !active || activeTerminalDrained || document.hidden) return;
+    pollTimer = setTimeout(async () => {
+      pollTimer = null;
+      if (!pollRunning || !active || activeTerminalDrained || document.hidden) return;
+      await refresh({ force: false });
+      scheduleNextPoll();
+    }, nextPollDelayMs());
+  }
+
+  function startJobPolling({ schedule = true } = {}) {
     if (!active || activeTerminalDrained) return;
-    if (pollTimer === null) {
-      pollTimer = setInterval(() => {
-        if (!document.hidden && active && !activeTerminalDrained) {
-          refresh({ force: false });
-        }
-      }, POLL_INTERVAL_MS);
-    }
+    pollRunning = true;
+    pollConsecutiveErrors = 0;
+    if (schedule) scheduleNextPoll();
   }
 
   function syncHistoryCurrent() {
@@ -534,6 +567,7 @@
     after = 0;
     loadedArtifactsId = '';
     activeTerminalDrained = false;
+    lastActiveStatus = '';
     $('timeline').replaceChildren();
     $('outputs').replaceChildren();
     $('summary').textContent = '';
@@ -550,13 +584,20 @@
     $('cancel').hidden = true;
     $('cancel').disabled = false;
     syncHistoryCurrent();
-    startJobPolling();
-    return refresh({ force: true, skipHistory: Boolean(opts && opts.skipHistory) });
+    startJobPolling({ schedule: false });
+    const req = refresh({
+      force: true,
+      refreshHistory: Boolean(opts && opts.refreshHistory),
+    });
+    req.finally(() => {
+      if (active === id) scheduleNextPoll();
+    });
+    return req;
   }
 
   async function refresh(opts) {
     const force = Boolean(opts && opts.force);
-    const skipHistory = Boolean(opts && opts.skipHistory);
+    const refreshHistory = Boolean(opts && opts.refreshHistory);
     if (!force && refreshInFlight) return;
     if (force && refreshAbort) refreshAbort.abort();
     const gen = ++refreshGen;
@@ -564,14 +605,24 @@
     refreshAbort = controller;
     refreshInFlight = true;
     try {
+      let statusChanged = false;
       if (active) {
         const id = active;
-        const j = await api('/api/jobs/' + encodeURIComponent(id), undefined, {
-          signal: controller.signal,
-        });
+        const [j, evData] = await Promise.all([
+          api('/api/jobs/' + encodeURIComponent(id), undefined, {
+            signal: controller.signal,
+          }),
+          api('/api/jobs/' + encodeURIComponent(id) + '/events?after=' + after, undefined, {
+            signal: controller.signal,
+          }),
+        ]);
         if (gen !== refreshGen || id !== active) return;
+        const prevStatus = lastActiveStatus;
+        const nextStatus = String(j.status || '');
+        lastActiveStatus = nextStatus;
+        statusChanged = Boolean(prevStatus && nextStatus && prevStatus !== nextStatus);
         const isTerminal = terminal.has(j.status);
-        $('state').textContent = eventNames[j.status] || String(j.status || '').replaceAll('_', ' ');
+        $('state').textContent = eventNames[j.status] || nextStatus.replaceAll('_', ' ');
         $('state').className = 'state ' + j.status;
         $('run-title').textContent = jobModeLabel(j.mode);
         if (j.status === 'queued') {
@@ -592,12 +643,6 @@
           (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0)
         ).toLocaleString();
         $('cancel').hidden = isTerminal;
-        const evData = await api(
-          '/api/jobs/' + encodeURIComponent(id) + '/events?after=' + after,
-          undefined,
-          { signal: controller.signal },
-        );
-        if (gen !== refreshGen || id !== active) return;
         const events = Array.isArray(evData.events) ? evData.events : [];
         appendEvents(events);
         if (isTerminal) {
@@ -616,12 +661,19 @@
           }
         }
       }
-      if (!skipHistory) {
+      if (refreshHistory || statusChanged) {
         await fetchHistory(controller.signal);
       }
+      pollConsecutiveErrors = 0;
     } catch (err) {
       if (err && err.name === 'AbortError') return;
       if (gen !== refreshGen) return;
+      if (err && (err.status === 401 || err.status === 403)) {
+        stopJobPolling();
+        stopLeaseHeartbeat();
+      } else {
+        pollConsecutiveErrors += 1;
+      }
       notice(err ? err.message : 'Request failed. Please try again.');
     } finally {
       if (refreshAbort === controller) {
@@ -653,7 +705,7 @@
       const payload =
         mode === 'research' ? { mode, hypothesis: $('hypothesis').value.trim() } : { mode };
       const j = await api('/api/jobs', payload, { allowNewSession: true });
-      await select(j.id);
+      await select(j.id, { refreshHistory: true });
     } catch (err) {
       notice(err ? err.message : 'Request failed. Please try again.');
     } finally {
@@ -671,7 +723,7 @@
     notice('');
     try {
       await api('/api/jobs/' + encodeURIComponent(active) + '/cancel', {}, { allowNewSession: false });
-      await refresh({ force: true });
+      await refresh({ force: true, refreshHistory: true });
     } catch (err) {
       notice(err ? err.message : 'Request failed. Please try again.');
     } finally {
@@ -693,56 +745,69 @@
   });
 
   window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
     leaseLeaving = false;
-    if (event.persisted && csrf && !leasePermanent) {
+    if (csrf && !leasePermanent) {
       startLeaseHeartbeat();
     }
     if (!document.hidden && active && !activeTerminalDrained) {
-      startJobPolling();
-      refresh({ force: false });
+      startJobPolling({ schedule: false });
+      refresh({ force: false }).finally(() => scheduleNextPoll());
     }
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
-    if (csrf && !leasePermanent) sendHeartbeat();
+    if (document.hidden) {
+      clearPollTimer();
+      return;
+    }
+    if (csrf && !leasePermanent) sendHeartbeat({ fromVisibility: true });
     if (active && !activeTerminalDrained) {
-      startJobPolling();
-      refresh({ force: false });
+      startJobPolling({ schedule: false });
+      refresh({ force: false }).finally(() => scheduleNextPoll());
     }
   });
 
   (async () => {
-    try {
-      boot = await api('/api/bootstrap');
-      $('hypothesis').value = boot.default_hypothesis || '';
-      $('allowance').textContent =
-        Math.round((boot.wall_seconds || 600) / 60) +
-        ' minutes · ' +
-        (boot.experiments_per_job || 6) +
-        ' simulation pairs';
-      $('invitation-field').hidden = !boot.invitation_required;
-      $('availability').textContent = boot.research_ready
-        ? 'Up to ' + boot.daily_jobs + ' free investigations per day. Runs may queue during busy periods.'
-        : 'Numerical demos are available now. AI investigations are temporarily offline.';
-      buttons();
-      try {
-        const me = await api('/api/me');
-        csrf = me.csrf_token || '';
-        startLeaseHeartbeat();
-        const jobs = Array.isArray(me.jobs) ? me.jobs : [];
-        renderHistory(jobs);
-        if (jobs.length) {
-          await select(jobs[0].id, { skipHistory: true });
-        }
-      } catch (err) {
-        if (!err || err.status !== 401) {
-          notice(err ? err.message : 'Unable to load existing session.');
-        }
-      }
-    } catch (err) {
+    const [bootResult, meResult] = await Promise.allSettled([
+      api('/api/bootstrap'),
+      api('/api/me'),
+    ]);
+    if (bootResult.status === 'rejected') {
       $('availability').textContent = 'Trial status is temporarily unavailable.';
-      notice(err ? err.message : 'Unable to connect to preview service.');
+      notice(
+        bootResult.reason
+          ? bootResult.reason.message
+          : 'Unable to connect to preview service.',
+      );
+      return;
+    }
+    boot = bootResult.value;
+    $('hypothesis').value = boot.default_hypothesis || '';
+    $('allowance').textContent =
+      Math.round((boot.wall_seconds || 600) / 60) +
+      ' minutes · ' +
+      (boot.experiments_per_job || 6) +
+      ' simulation pairs';
+    $('invitation-field').hidden = !boot.invitation_required;
+    $('availability').textContent = boot.research_ready
+      ? 'Up to ' + boot.daily_jobs + ' free investigations per day. Runs may queue during busy periods.'
+      : 'Numerical demos are available now. AI investigations are temporarily offline.';
+    buttons();
+    if (meResult.status === 'fulfilled') {
+      const me = meResult.value;
+      csrf = me.csrf_token || '';
+      startLeaseHeartbeat();
+      const jobs = Array.isArray(me.jobs) ? me.jobs : [];
+      renderHistory(jobs);
+      if (jobs.length) {
+        await select(jobs[0].id, { refreshHistory: false });
+      }
+    } else {
+      const err = meResult.reason;
+      if (!err || err.status !== 401) {
+        notice(err ? err.message : 'Unable to load existing session.');
+      }
     }
   })();
 })();

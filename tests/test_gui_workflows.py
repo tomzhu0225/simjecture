@@ -213,7 +213,11 @@ def test_shared_assets_dialog_names_and_keyboard_entry(name):
     for tag, attrs in parser.elements:
         if tag == "dialog":
             assert attrs.get("aria-label") or attrs.get("aria-labelledby") in ids
-    assert any(attrs.get("href") == "/assets/interface.css" for _, attrs in parser.elements)
+    expected_css = (
+        "/assets/workspace-bundle.css" if name == "workspace.html" else "/assets/monitor-bundle.css"
+    )
+    assert any(attrs.get("href") == expected_css for _, attrs in parser.elements)
+    assert ".brand-logo" in (STATIC / expected_css.removeprefix("/assets/")).read_text()
     assert any(attrs.get("src") == "/assets/workspace-theme.js" for _, attrs in parser.elements)
     assert any(
         attrs.get("id") == "main-content" and attrs.get("tabindex") == "-1"

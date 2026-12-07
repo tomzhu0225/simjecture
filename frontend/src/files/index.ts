@@ -134,6 +134,7 @@ export function createWorkspaceFiles(): WorkspaceFilesApi {
       lastProjectId = nextId;
       clearSessionAgainst(sessionAgainst);
       resetListStateForProjectSwitch(listState);
+      listState.listSignature = "";
       if (autoWidened) {
         setWide(false, { persist: false });
         autoWidened = false;
@@ -153,8 +154,8 @@ export function createWorkspaceFiles(): WorkspaceFilesApi {
         pane.replaceChildren();
       }
       setViewerOpenState(false);
+      listState.listSignature = "";
     }
-    listState.listSignature = "";
   }
 
   async function loadViewer(

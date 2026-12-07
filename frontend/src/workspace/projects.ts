@@ -134,8 +134,14 @@ export function renderProjects(): void {
   }
   const desiredRows: HTMLElement[] = [];
   for (const project of standalone) {
-    const active = project.id === currentState.project?.id;
-    const rowSig = JSON.stringify([project.id, project.name, Boolean(project.cli_attached), active]);
+    const active = project.id === (currentState.loadingProjectId || currentState.project?.id);
+    const rowSig = JSON.stringify([
+      project.id,
+      project.name,
+      Boolean(project.cli_attached),
+      Boolean(project.running),
+      active,
+    ]);
     const existing = existingRows.get(project.id);
     if (existing && existing.dataset.projectRowSig === rowSig) {
       desiredRows.push(existing);
@@ -185,6 +191,39 @@ export async function reloadProjects(signal?: AbortSignal): Promise<void> {
   h.renderProjects();
 }
 
+function setProjectLoadingState(loading: boolean, title = ""): void {
+  const viewEl = $("view-project");
+  if (viewEl?.dataset) {
+    if (loading) viewEl.dataset.loading = "true";
+    else delete viewEl.dataset.loading;
+  }
+  viewEl?.setAttribute?.("aria-busy", String(loading));
+  if (!loading) return;
+  const titleEl = $("project-title");
+  if (titleEl && title) {
+    if (typeof SimjectureI18n !== "undefined" && typeof SimjectureI18n.content === "function") {
+      SimjectureI18n.content(titleEl, title);
+    } else {
+      titleEl.textContent = title;
+    }
+  }
+  const messagesEl = $("messages");
+  if (
+    typeof document !== "undefined" &&
+    messagesEl &&
+    typeof messagesEl.replaceChildren === "function"
+  ) {
+    const placeholder = el("div", undefined, "project-loading-state");
+    const spinner = el("wa-spinner");
+    const labelText =
+      typeof SimjectureI18n !== "undefined" && typeof SimjectureI18n.message === "function"
+        ? SimjectureI18n.message("ui.loading")
+        : "";
+    placeholder.append?.(spinner, el("span", labelText));
+    messagesEl.replaceChildren(placeholder);
+  }
+}
+
 export async function openProject(id: string, signal?: AbortSignal): Promise<boolean> {
   const currentState = ws();
   const request = ++currentState.projectRequest;
@@ -194,12 +233,37 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
   openProjectController = controller;
   const effectiveSignal = signal ?? controller.signal;
 
-  await h.getAgentWrite();
-  const project = await api<ProjectDetail>(`project?id=${encodeURIComponent(id)}`, undefined, {
-    signal: effectiveSignal,
-  });
+  const sameProjectBefore = currentState.project?.id === id;
+  if (!sameProjectBefore) {
+    currentState.loadingProjectId = id;
+    const summary = currentState.projects?.find((item) => item.id === id);
+    setProjectLoadingState(true, summary?.name || "");
+    h.view("project");
+    h.renderProjects();
+  } else if (currentState.view !== "project") {
+    h.view("project");
+  }
+
+  let project: ProjectDetail;
+  try {
+    await h.getAgentWrite();
+    project = await api<ProjectDetail>(`project?id=${encodeURIComponent(id)}`, undefined, {
+      signal: effectiveSignal,
+    });
+  } catch (error) {
+    if (request === currentState.projectRequest) {
+      currentState.loadingProjectId = null;
+      setProjectLoadingState(false);
+      if (!currentState.project && currentState.view === "project" && !isAbortError(error)) {
+        h.view("home");
+      }
+    }
+    throw error;
+  }
   // A slower earlier click must not replace a newer navigation choice.
   if (request !== currentState.projectRequest) return false;
+  currentState.loadingProjectId = null;
+  setProjectLoadingState(false);
   const switchWarn = $("agent-switch-warning");
   if (switchWarn) switchWarn.hidden = true;
   const sameProject = currentState.project?.id === id;
@@ -216,6 +280,7 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
     h.resetReviewControls();
   }
   currentState.project = project;
+  currentState.lastProjectFetchAt = Date.now();
   ++currentState.projectFetchSeq;
   projectsOrg()?.setSelected?.(project.collection);
   currentState.routeStudy = window.StudyNavigation.selected(
@@ -243,7 +308,7 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
   h.renderProjects();
   await h.renderAgent();
   if (request !== currentState.projectRequest || currentState.project?.id !== id) return false;
-  if (currentState.mode === "autonomous" && !openCliStudy) {
+  if (currentState.mode === "autonomous" && !openCliStudy && !currentState.routing) {
     await h.renderStudies();
   }
   const active = request === currentState.projectRequest && currentState.project?.id === id;
@@ -268,7 +333,8 @@ export async function refreshProject(
   });
   if (seq === currentState.projectFetchSeq && currentState.project?.id === id) {
     currentState.project = updated;
-    h.renderProject();
+    currentState.lastProjectFetchAt = Date.now();
+    h.renderProject(false, signal);
   }
   return updated;
 }
@@ -632,7 +698,7 @@ function renderMessages(p: ProjectDetail, force: boolean): void {
   currentState.messageRevision = revision;
 }
 
-export function renderProject(force = false): void {
+export function renderProject(force = false, signal?: AbortSignal): void {
   const currentState = ws();
   const hostedMode = isHosted();
   const p = currentState.project;
@@ -720,7 +786,7 @@ export function renderProject(force = false): void {
   }
   if (pendingBrief) renderPreparedBrief(p);
 
-  h.getMonitor()?.render(p);
+  h.getMonitor()?.render(p, signal ? { signal } : undefined);
   (window as unknown as { WorkspaceFolders?: { renderConversation?: (p: ProjectDetail) => void } }).WorkspaceFolders?.renderConversation?.(p);
   (window as unknown as { WorkspaceRefs?: { render?: (p: ProjectDetail) => void } }).WorkspaceRefs?.render?.(p);
   window.WorkspaceSteering?.render(p);
@@ -860,12 +926,24 @@ export async function send(): Promise<void> {
     globalThis.WorkspaceComposer?.update("chat-input");
   }
   const updated = await api<ProjectDetail>(`project?id=${encodeURIComponent(project)}`);
-  if (ws().project?.id === project) {
-    ws().project = updated;
-    ++ws().projectFetchSeq;
+  const latestState = ws();
+  if (latestState.project?.id === project) {
+    latestState.project = updated;
+    latestState.lastProjectFetchAt = Date.now();
+    ++latestState.projectFetchSeq;
     h.renderProject();
   }
-  await h.reloadProjects();
+  const existingSummary = latestState.projects?.find((item) => item.id === project);
+  if (existingSummary) {
+    if (updated?.name) existingSummary.name = updated.name;
+    if (updated && "collection" in updated) existingSummary.collection = updated.collection;
+    if (updated && "cli_attached" in updated) existingSummary.cli_attached = updated.cli_attached;
+    if (updated && "running" in updated) existingSummary.running = Boolean(updated.running);
+    if (updated && Array.isArray(updated.studies)) existingSummary.studies = updated.studies;
+    h.renderProjects();
+  } else {
+    await h.reloadProjects();
+  }
 }
 
 export async function uploadProjectFiles(

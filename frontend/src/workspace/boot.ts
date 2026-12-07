@@ -1,30 +1,25 @@
 import type { WaSplitPanelElement } from "../../types/webawesome.d.ts";
 import { SmartPoller } from "../shared/poller.ts";
-import { initAccountUi, renderAccount, renderHosting } from "./account.ts";
+import { initAccountUi } from "./account.ts";
 import {
   agentControls,
   agentPayload,
   getAgentWrite,
   getConversationAgentSelection,
   initAgentPickerUi,
-  renderAgent,
   sameAgentSelection,
   saveConversationAgent,
 } from "./agent-picker.ts";
-import { initBenchmarksHostUi, refreshBenchmarks } from "./benchmarks-host.ts";
-import { initMachinesUi, refreshMachines } from "./machines.ts";
+import { initBenchmarksHostUi } from "./benchmarks-host.ts";
+import { initMachinesUi } from "./machines.ts";
 import {
   formatLiveElapsed,
   formatLiveIdleSince,
   initProjectsUi,
-  openProject,
   reloadProjects,
-  renderProject,
-  renderProjects,
-  send,
 } from "./projects.ts";
-import { followRoute, initRouterUi, mode, projectLink, view } from "./router.ts";
-import { initSettingsUi, renderSettings } from "./settings.ts";
+import { initRouterUi, projectLink, view } from "./router.ts";
+import { initSettingsUi } from "./settings.ts";
 import {
   $,
   action,
@@ -40,8 +35,8 @@ import {
   type ProjectDetail,
   type WorkspaceMonitorInstance,
 } from "./state.ts";
-import { initStudyControllerUi, openResearchAction, renderStudies } from "./study-controller.ts";
-import { initToolsCatalogUi, pollToolProgress, refreshTools } from "./tools-catalog.ts";
+import { initStudyControllerUi, openResearchAction } from "./study-controller.ts";
+import { initToolsCatalogUi } from "./tools-catalog.ts";
 import { tickToolRunTimer, toolRunning } from "./tools-core.ts";
 
 let monitorInstance: WorkspaceMonitorInstance | null = null;
@@ -101,16 +96,15 @@ const READONLY_MUTATING_SELECTOR = [
 ].join(", ");
 
 export async function boot(): Promise<void> {
-  await SimjectureI18n.ready;
-  const data = await api<BootstrapPayload>("bootstrap");
+  const [, data] = await Promise.all([SimjectureI18n.ready, api<BootstrapPayload>("bootstrap")]);
   const currentState = ws();
   const hostedMode = isHosted();
   currentState.token = data.control_token;
   currentState.settings = data.settings;
-  if (!hostedMode) renderAccount();
+  if (!hostedMode) h.renderAccount();
   if (hostedMode && data.hosting) {
     currentState.hosting = data.hosting;
-    renderHosting();
+    h.renderHosting();
     for (const node of document.querySelectorAll<HTMLElement>('[data-view="machines"]')) {
       node.hidden = true;
     }
@@ -186,6 +180,15 @@ export async function boot(): Promise<void> {
           SimjectureI18n.t("ui.managed-experiments"),
         ) as HTMLOptionElement,
       );
+    }
+    const studyToolsEl = $<HTMLSelectElement>("study-tools");
+    if (studyToolsEl) {
+      studyToolsEl.replaceChildren(
+        SimjectureI18n.bindText(new Option("", "hosted-tools"), () =>
+          SimjectureI18n.t("ui.all-verified-hosted-tools"),
+        ) as HTMLOptionElement,
+      );
+      studyToolsEl.disabled = true;
     }
     const reviewModel = $<HTMLInputElement>("review-model");
     if (reviewModel) {
@@ -368,9 +371,9 @@ export async function boot(): Promise<void> {
   });
   const readonlyBanner = $("readonly");
   if (readonlyBanner) readonlyBanner.hidden = !currentState.readonly;
-  renderSettings();
-  renderProjects();
-  await renderAgent(undefined, "home");
+  h.renderSettings();
+  h.renderProjects();
+  await h.renderAgent(undefined, "home");
   if (currentState.readonly) {
     for (const control of document.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
       READONLY_MUTATING_SELECTOR,
@@ -383,32 +386,113 @@ export async function boot(): Promise<void> {
       uploadLabel.classList.add("is-disabled");
     }
   }
-  await followRoute({ reveal: false });
+  await h.followRoute({ reveal: false });
 }
 
-function workspacePollIntervalMs(): number {
+export const ACTIVE_PROJECT_POLL_MS = 2000;
+export const IDLE_PROJECT_POLL_MS = 20000;
+
+function configuredTestPollMs(): number | null {
   const raw = (globalThis as unknown as { __SIMJECTURE_TEST_POLL_MS__?: unknown })
     .__SIMJECTURE_TEST_POLL_MS__;
   if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
     return Math.max(25, Math.min(60000, Math.round(raw)));
   }
-  const st = ws();
-  return st.view === "project" && st.mode === "autonomous" && st.studyLiveActive ? 1500 : 2000;
+  return null;
 }
 
-function initPoller(): void {
+export function workspacePollIntervalMs(): number {
+  const testPoll = configuredTestPollMs();
+  if (testPoll !== null) return testPoll;
+  const st = ws();
+  return st.view === "project" && st.mode === "autonomous" && st.studyLiveActive
+    ? 1500
+    : ACTIVE_PROJECT_POLL_MS;
+}
+
+export function hasActiveProjectWork(st = ws()): boolean {
+  if (st.studyLiveActive) return true;
+  const project = st.project;
+  if (!project) return false;
+  if (project.running) return true;
+  if (
+    project.simulations?.some(
+      (job) => job?.live || job?.status === "running" || job?.status === "queued",
+    )
+  ) {
+    return true;
+  }
+  return Boolean(project.swarms?.some((swarm) => (swarm?.counts?.active || 0) > 0));
+}
+
+export function projectPollCadenceMs(
+  st = ws(),
+  testPollMs: number | null = configuredTestPollMs(),
+): number {
+  if (hasActiveProjectWork(st)) return 0;
+  return testPollMs !== null ? Math.min(IDLE_PROJECT_POLL_MS, testPollMs * 4) : IDLE_PROJECT_POLL_MS;
+}
+
+export function hasPendingKnowledgeSources(): boolean {
+  if (typeof document === "undefined" || typeof document.querySelector !== "function") {
+    return false;
+  }
+  return Boolean(
+    document.querySelector(
+      "#knowledge-sources .knowledge-source-state.pending, #knowledge-sources .knowledge-source-state.indexing",
+    ),
+  );
+}
+
+export function shouldRunWorkspacePollTick(
+  st = ws(),
+  hostedMode = isHosted(),
+  knowledgeIndexing?: boolean,
+): boolean {
+  if (!st.token || st.pollPausedAuth) return false;
+  if (!hostedMode) return true;
+  if (st.view === "project" && st.project) return true;
+  if (st.view === "knowledge") {
+    return knowledgeIndexing ?? hasPendingKnowledgeSources();
+  }
+  return false;
+}
+
+export function getWorkspacePoller(): SmartPoller | null {
+  return workspacePoller;
+}
+
+export function initPoller(): SmartPoller {
   let ticks = 0;
   let organizationTicks = 0;
   let lastMachinesPollAt = 0;
-  const hasTestInterval =
-    typeof (globalThis as unknown as { __SIMJECTURE_TEST_POLL_MS__?: unknown })
-      .__SIMJECTURE_TEST_POLL_MS__ === "number";
+  let lastProjectPollAt = ws().lastProjectFetchAt || 0;
+  let lastPolledProjectId = ws().project?.id || "";
+  const testPollMs = configuredTestPollMs();
+
+  workspaceHooks.pausePoller = () => {
+    ws().pollPausedAuth = true;
+    workspacePoller?.stop();
+  };
+  workspaceHooks.resumePoller = () => {
+    ws().pollPausedAuth = false;
+    if (workspacePoller && !workspacePoller.isRunning) {
+      workspacePoller.start(false);
+    }
+  };
+
+  const isKnowledgeIndexing = (): boolean => {
+    const knowledge = (globalThis as unknown as {
+      WorkspaceKnowledge?: { hasActiveIndexing?: () => boolean };
+    }).WorkspaceKnowledge;
+    return knowledge?.hasActiveIndexing?.() ?? hasPendingKnowledgeSources();
+  };
 
   workspacePoller?.dispose();
   workspacePoller = new SmartPoller({
     intervalMs: workspacePollIntervalMs(),
     maxBackoffMs: 15000,
-    shouldPoll: () => Boolean(ws().token),
+    shouldPoll: () => shouldRunWorkspacePollTick(ws(), isHosted(), isKnowledgeIndexing()),
     onTick: async (signal) => {
       const currentState = ws();
       const hostedMode = isHosted();
@@ -416,56 +500,76 @@ function initPoller(): void {
         WorkspaceProjects?: { isInteracting?: () => boolean; render?: () => void };
       }).WorkspaceProjects;
       const knowledge = (globalThis as unknown as {
-        WorkspaceKnowledge?: { renderComposer?: () => void; refresh?: () => Promise<void> };
+        WorkspaceKnowledge?: {
+          renderComposer?: () => void;
+          refresh?: () => Promise<void>;
+          hasActiveIndexing?: () => boolean;
+        };
       }).WorkspaceKnowledge;
 
       if (!hostedMode && ++organizationTicks % 5 === 0 && !org?.isInteracting?.()) {
-        await reloadProjects(signal);
+        await h.reloadProjects(signal);
       }
       if (currentState.view === "project" && currentState.project) {
         const id = currentState.project.id;
-        const projectReq = currentState.projectRequest;
-        const fetchSeq = currentState.projectFetchSeq;
-        const pendingAgentWrite = getAgentWrite();
-        await pendingAgentWrite;
-        const project = await api<ProjectDetail>(`project?id=${encodeURIComponent(id)}`, undefined, {
-          signal,
-        });
-        if (
-          ws().view === "project" &&
-          ws().project?.id === id &&
-          ws().projectRequest === projectReq &&
-          ws().projectFetchSeq === fetchSeq
-        ) {
-          ws().project = project;
-          renderProject();
-          const convSelection = getConversationAgentSelection();
+        const now = Date.now();
+        if (lastPolledProjectId !== id) {
+          lastPolledProjectId = id;
+          lastProjectPollAt = 0;
+        }
+        const lastKnownFetch = currentState.lastProjectFetchAt || lastProjectPollAt;
+        const cadenceMs = projectPollCadenceMs(currentState, testPollMs);
+        if (cadenceMs === 0 || now - lastKnownFetch >= cadenceMs) {
+          lastProjectPollAt = now;
+          const projectReq = currentState.projectRequest;
+          const fetchSeq = currentState.projectFetchSeq;
+          const pendingAgentWrite = getAgentWrite();
+          await pendingAgentWrite;
+          const project = await api<ProjectDetail>(`project?id=${encodeURIComponent(id)}`, undefined, {
+            signal,
+          });
           if (
-            !hostedMode &&
-            pendingAgentWrite === getAgentWrite() &&
-            project.agent?.model &&
-            !agentControls().model?.disabled &&
-            sameAgentSelection(convSelection, agentPayload()) &&
-            !sameAgentSelection(convSelection, {
-              project: id,
-              ...project.agent,
-              swarm_mode: project.swarm_mode || "off",
-            })
+            ws().view === "project" &&
+            ws().project?.id === id &&
+            ws().projectRequest === projectReq &&
+            ws().projectFetchSeq === fetchSeq
           ) {
-            await renderAgent();
-          }
-          org?.render?.();
-          knowledge?.renderComposer?.();
-          if (ws().mode === "autonomous") {
-            await renderStudies({ background: true, signal });
+            ws().project = project;
+            ws().lastProjectFetchAt = Date.now();
+            lastProjectPollAt = ws().lastProjectFetchAt!;
+            h.renderProject(false, signal);
+            const convSelection = getConversationAgentSelection();
+            if (
+              !hostedMode &&
+              pendingAgentWrite === getAgentWrite() &&
+              project.agent?.model &&
+              !agentControls().model?.disabled &&
+              sameAgentSelection(convSelection, agentPayload()) &&
+              !sameAgentSelection(convSelection, {
+                project: id,
+                ...project.agent,
+                swarm_mode: project.swarm_mode || "off",
+              })
+            ) {
+              await h.renderAgent();
+            }
+            org?.render?.();
+            knowledge?.renderComposer?.();
+            if (ws().mode === "autonomous") {
+              await h.renderStudies({ background: true, signal });
+            }
           }
         }
       }
       if (!hostedMode && currentState.toolWatch.size) {
-        await pollToolProgress(signal);
+        await h.pollToolProgress(signal);
       }
-      if (currentState.view === "tools" && ++ticks % (currentState.toolWatch.size ? 8 : 3) === 0) {
-        await refreshTools(signal);
+      if (
+        !hostedMode &&
+        currentState.view === "tools" &&
+        ++ticks % (currentState.toolWatch.size ? 8 : 3) === 0
+      ) {
+        await h.refreshTools(signal);
       }
       if (currentState.view === "machines") {
         const anyPreparing = currentState.machines.some(
@@ -473,20 +577,32 @@ function initPoller(): void {
         );
         const cadenceMs = anyPreparing
           ? 0
-          : hasTestInterval
-            ? Math.min(30000, workspacePollIntervalMs() * 2)
+          : testPollMs !== null
+            ? Math.min(30000, testPollMs * 2)
             : 30000;
         const now = Date.now();
         if (now - lastMachinesPollAt >= cadenceMs) {
           lastMachinesPollAt = now;
-          await refreshMachines(signal);
+          await h.refreshMachines(signal);
         }
       }
-      if (currentState.view === "benchmarks") await refreshBenchmarks(signal);
-      if (currentState.view === "knowledge") await knowledge?.refresh?.();
+      if (!hostedMode && currentState.view === "benchmarks") await h.refreshBenchmarks(signal);
+      if (currentState.view === "knowledge" && isKnowledgeIndexing()) {
+        await knowledge?.refresh?.();
+      }
     },
     onError: (error, consecutiveErrors) => {
       if (isAbortError(error)) return;
+      const status =
+        error && typeof error === "object" && "status" in error
+          ? Number((error as { status?: unknown }).status)
+          : 0;
+      if (status === 401) {
+        h.pausePoller();
+        const msg = error instanceof Error ? error.message : String(error);
+        toast(msg, true);
+        return;
+      }
       if (consecutiveErrors === 1 || consecutiveErrors % 3 === 0) {
         const msg = error instanceof Error ? error.message : String(error);
         toast(
@@ -499,6 +615,7 @@ function initPoller(): void {
     },
   });
   workspacePoller.start(false);
+  return workspacePoller;
 }
 
 function initClockTicker(): void {
@@ -614,7 +731,10 @@ function initDeleteDialog(): void {
   }
 }
 
-function initNavigation(): void {
+export function initNavigation(options?: { signal?: AbortSignal }): void {
+  let lastRouteHash = location.hash;
+  let suppressedHash = "";
+
   for (const item of document.querySelectorAll<HTMLElement>("[data-view]")) {
     item.onclick = () => {
       const targetView = item.dataset.view || "home";
@@ -624,8 +744,17 @@ function initNavigation(): void {
         }).WorkspaceProjects?.setSelected?.(null);
       }
       // User navigation supersedes an unfinished route, including its pending fetches.
-      location.hash = targetView;
-      view(targetView);
+      const normalizedHash = `#${targetView}`;
+      if (location.hash !== normalizedHash) {
+        if (typeof history !== "undefined" && typeof history.pushState === "function") {
+          history.pushState(null, "", normalizedHash);
+        } else {
+          suppressedHash = normalizedHash;
+          location.hash = normalizedHash;
+        }
+      }
+      lastRouteHash = location.hash;
+      h.view(targetView);
     };
   }
   const railToggle = $("rail-toggle");
@@ -633,7 +762,6 @@ function initNavigation(): void {
   const railNew = $("rail-new-project");
   if (railNew) railNew.onclick = () => $("new-project")?.click();
 
-  let lastRouteHash = location.hash;
   const dispatchRoute = () => {
     const nextHash = location.hash;
     if (nextHash === lastRouteHash && !ws().routing) {
@@ -641,17 +769,29 @@ function initNavigation(): void {
       return;
     }
     lastRouteHash = nextHash;
-    followRoute().catch((e) => {
+    h.followRoute().catch((e) => {
       if (!isAbortError(e)) toast(e instanceof Error ? e.message : String(e), true);
     });
   };
-  window.addEventListener("hashchange", () => {
-    lastRouteHash = location.hash;
-    followRoute().catch((e) => {
-      if (!isAbortError(e)) toast(e instanceof Error ? e.message : String(e), true);
-    });
-  });
-  window.addEventListener("popstate", dispatchRoute);
+  const listenerOpts = options?.signal ? { signal: options.signal } : undefined;
+  window.addEventListener(
+    "hashchange",
+    () => {
+      const nextHash = location.hash;
+      if (suppressedHash && nextHash === suppressedHash) {
+        suppressedHash = "";
+        lastRouteHash = nextHash;
+        return;
+      }
+      suppressedHash = "";
+      lastRouteHash = nextHash;
+      h.followRoute().catch((e) => {
+        if (!isAbortError(e)) toast(e instanceof Error ? e.message : String(e), true);
+      });
+    },
+    listenerOpts,
+  );
+  window.addEventListener("popstate", dispatchRoute, listenerOpts);
 }
 
 export function startWorkspace(): void {
@@ -701,19 +841,19 @@ export function startWorkspace(): void {
   initClockTicker();
   initInspectorResize();
   initDeleteDialog();
-  initPoller();
 
   boot()
     .then(async () => {
       window.WorkspaceTour?.maybeStart();
       if (!isHosted()) {
-        await refreshMachines().catch((e) => {
+        await h.refreshMachines().catch((e) => {
           if (!isAbortError(e)) toast(e instanceof Error ? e.message : String(e), true);
         });
+        if (ws().view !== "tools") {
+          h.refreshTools().catch(() => {});
+        }
       }
-      if (ws().view !== "tools") {
-        refreshTools().catch(() => {});
-      }
+      initPoller();
       const query = new URLSearchParams(location.search);
       const campaign = query.get("continue-study") || query.get("steer-study");
       if (campaign) {

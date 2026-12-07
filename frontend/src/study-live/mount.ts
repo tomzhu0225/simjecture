@@ -23,7 +23,11 @@ import {
   ensureGlobalListeners,
   fetchExperimentConsole,
   formatBytes,
+  formatClock,
+  formatShortTime,
+  formatStudyDuration,
   getCampaignState,
+  isTerminalStudyStatus,
   mountedContainers,
   openRightTab,
   pruneDisconnectedContainers,
@@ -152,6 +156,113 @@ function mountRightSlot(
   }
 }
 
+function patchHeaderTimers(
+  slotHeader: HTMLElement,
+  ctx: StudyLiveContext,
+  status: string,
+): void {
+  const timeEl = slotHeader.querySelector<HTMLElement>(".study-live-time");
+  if (!timeEl) return;
+  const live = ctx.data?.live || {};
+  const snap = ctx.data?.snapshot || {};
+  const terminal = isTerminalStudyStatus(status);
+  if (!terminal) {
+    if (live.remaining === null) {
+      SimjectureI18n.content(timeEl, SimjectureI18n.message("ui.unlimited-2"));
+      SimjectureI18n.attribute(timeEl, "title", () => null);
+      return;
+    }
+    if (typeof live.remaining === "number") {
+      const remaining = formatStudyDuration(live.remaining);
+      SimjectureI18n.content(
+        timeEl,
+        SimjectureI18n.message("workspace.studyLive.timeRemaining", { remaining }),
+      );
+      const deadline =
+        live.budget_control?.deadline ||
+        snap.snapshot?.deadline ||
+        (live.remaining > 0 ? Date.now() / 1000 + live.remaining : null);
+      SimjectureI18n.attribute(timeEl, "title", () =>
+        deadline
+          ? SimjectureI18n.t("workspace.studyLive.timeRemainingEnds", {
+              remaining,
+              ends: formatClock(deadline),
+            })
+          : null,
+      );
+    }
+    return;
+  }
+  if (typeof live.elapsed === "number" && live.elapsed > 0) {
+    SimjectureI18n.content(
+      timeEl,
+      SimjectureI18n.message("workspace.studyLive.elapsedLabel", {
+        elapsed: formatStudyDuration(live.elapsed),
+      }),
+    );
+    SimjectureI18n.attribute(timeEl, "title", () => null);
+  }
+}
+
+function patchStreamTimers(slotStream: HTMLElement, ctx: StudyLiveContext): void {
+  const nowBar = slotStream.querySelector<HTMLElement>(".study-live-now");
+  if (!nowBar) return;
+  const live = ctx.data?.live || {};
+  const updated = live.now?.updated_at || live.last_activity || live.heartbeat;
+  const formatted = formatShortTime(updated);
+  const existing = nowBar.querySelector<HTMLElement>("time.study-live-now-time");
+  if (!formatted) {
+    existing?.remove();
+    return;
+  }
+  if (existing) {
+    SimjectureI18n.content(existing, SimjectureI18n.live(() => formatShortTime(updated)));
+  } else {
+    nowBar.append(
+      el("time", SimjectureI18n.live(() => formatShortTime(updated)), "study-live-now-time"),
+    );
+  }
+}
+
+function patchStudySlotTimers(
+  root: HTMLElement,
+  ctx: StudyLiveContext,
+  status: string,
+): void {
+  const timeEl = root.querySelector<HTMLElement>(".study-kv-value.is-tabular");
+  if (!timeEl) return;
+  const live = ctx.data?.live || {};
+  const snap = ctx.data?.snapshot || {};
+  const terminal = isTerminalStudyStatus(status);
+  let timeText: unknown = null;
+  if (!terminal) {
+    if (live.remaining === null) {
+      timeText = SimjectureI18n.message("ui.unlimited-2");
+    } else if (typeof live.remaining === "number") {
+      const remaining = formatStudyDuration(live.remaining);
+      const deadline =
+        live.budget_control?.deadline ||
+        snap.snapshot?.deadline ||
+        (live.remaining > 0 ? Date.now() / 1000 + live.remaining : null);
+      timeText = deadline
+        ? SimjectureI18n.live(() =>
+            SimjectureI18n.t("workspace.studyLive.timeRemainingEnds", {
+              remaining,
+              ends: formatClock(deadline),
+            }),
+          )
+        : SimjectureI18n.message("workspace.studyLive.timeRemaining", { remaining });
+    }
+  } else if (typeof live.elapsed === "number" && live.elapsed > 0) {
+    timeText = SimjectureI18n.message("workspace.studyLive.elapsedLabel", {
+      elapsed: formatStudyDuration(live.elapsed),
+    });
+  }
+  if (timeText) {
+    SimjectureI18n.content(timeEl, timeText);
+  }
+}
+
 const deferredSelectListeners = new WeakSet<HTMLElement>();
 
 function renderSingleRightSlot(
@@ -194,7 +305,11 @@ function renderSingleRightSlot(
     uiState.dirtySlots.has(slotName),
   );
   if (decision.skip) {
-    if (decision.markDirty) uiState.dirtySlots.add(slotName);
+    if (decision.markDirty) {
+      uiState.dirtySlots.add(slotName);
+    } else if (slotName === "study" && active && existingRoot) {
+      patchStudySlotTimers(existingRoot, ctx, status);
+    }
     return;
   }
 
@@ -300,6 +415,10 @@ function renderStreamForCampaign(campaign: string): void {
     const status = resolveStudyStatus(rec.ctx);
     const items = collectTimelineItems(rec.ctx.data, uiState, Boolean(rec.ctx.hosted));
     const nextStreamSig = computeStreamSig(rec.ctx, uiState, status, items);
+    if (slotStream.childElementCount && uiState.slotSigs.streamSig === nextStreamSig) {
+      patchStreamTimers(slotStream, rec.ctx);
+      continue;
+    }
     const prevScrollTop = slotStream.scrollTop;
     const distFromBottom = slotStream.scrollHeight - (slotStream.scrollTop + slotStream.clientHeight);
     const shouldStickBottom =
@@ -456,6 +575,8 @@ export function render(
   if (rootNewlyCreated || !slotHeader.childElementCount || uiState.slotSigs.headerSig !== nextHeaderSig) {
     slotHeader.replaceChildren(renderSlimBar(ctx, status));
     uiState.slotSigs.headerSig = nextHeaderSig;
+  } else {
+    patchHeaderTimers(slotHeader, ctx, status);
   }
 
   const nextStreamSig = computeStreamSig(ctx, uiState, status, items);
@@ -483,6 +604,8 @@ export function render(
     } else {
       slotStream.scrollTop = prevScrollTop;
     }
+  } else {
+    patchStreamTimers(slotStream, ctx);
   }
 
   syncComposerSlot(slotComposer, ctx, uiState, status);

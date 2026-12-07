@@ -151,13 +151,18 @@ def test_translation_catalog_and_static_routes(language_site):
 
 
 @pytest.mark.parametrize("route", ["/workspace", "/monitor"])
-def test_language_manifest_loads_before_startup_and_supplies_new_options(
+def test_language_manifest_loads_without_blocking_english_and_supplies_new_options(
     language_site, language_page, route
 ):
     base, _, _ = language_site
     page, expect = language_page
     held = []
+    zh_requests = []
     page.route("**/assets/language/manifest.json", lambda request: held.append(request))
+    page.route(
+        "**/assets/language/zh-CN.json",
+        lambda request: (zh_requests.append(request.url), request.continue_()),
+    )
     page.route(
         "**/assets/language/fr.json",
         lambda request: request.fulfill(
@@ -166,19 +171,21 @@ def test_language_manifest_loads_before_startup_and_supplies_new_options(
     )
     page.goto(base + route, wait_until="domcontentloaded")
     picker = page.locator("[data-language-select]")
-    expect(picker).to_be_disabled()
-    assert held
-    held[0].fulfill(json={"en": "English", "zh-CN": "简体中文", "fr": "Français"})
+    # English startup resolves immediately without waiting for manifest.json or zh-CN.json.
     expect(picker).to_be_enabled()
-    expect(picker.locator('option[value="fr"]')).to_have_text("Français")
     expect(page.locator("html")).to_have_attribute("lang", "en")
+    assert held
+    assert zh_requests == []
+    held[0].fulfill(json={"en": "English", "zh-CN": "简体中文", "fr": "Français"})
+    expect(picker.locator('option[value="fr"]')).to_have_text("Français")
     assert page.evaluate("localStorage.getItem('simjecture-language')") is None
-    page.evaluate("SimjectureI18n.setLanguage('fr')")
+    page.evaluate("() => SimjectureI18n.setLanguage('fr')")
+    expect(picker).to_have_value("fr")
+    expect(page.locator("html")).to_have_attribute("lang", "fr")
     assert page.evaluate("SimjectureI18n.t('ui.reason')") == "Raison"
     assert page.evaluate("SimjectureI18n.label('pending')") == "En attente"
     assert page.evaluate("SimjectureI18n.t('workspace.homeIntro')") == "What are we investigating?"
-    expect(picker).to_have_value("fr")
-    expect(page.locator("html")).to_have_attribute("lang", "fr")
+    assert zh_requests == []
 
 
 def _override_language_asset(monkeypatch, matcher, status: int, body: bytes) -> None:

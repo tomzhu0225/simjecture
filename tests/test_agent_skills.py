@@ -77,7 +77,8 @@ def test_all_catalogue_tools_have_setup_guides_referencing_real_skill_files(tmp_
     workspace_js = (repo_root / "src/conjecture_solver/web/static/workspace.js").read_text(
         encoding="utf-8"
     )
-    assert "if (tool.skill)" in workspace_js
+    assert "Start by reading the " in workspace_js
+    assert ".skill" in workspace_js
 
     workspace = Workspace(tmp_path / ".workspace")
     runtime = tmp_path / "custom-runtime"

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import math
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .native import registry
 from .store import TERMINAL
+
+_MAX_PROJECTION_CACHE = 32
 
 if TYPE_CHECKING:
     from .workspace_policy import HostedWorkspaceHost
@@ -20,11 +25,23 @@ else:
 
 
 class WorkspaceStudiesMixin(_StudiesBase):
-    def bootstrap(self, owner: str, csrf: str, space: str = "personal") -> dict[str, Any]:
+    def bootstrap(
+        self,
+        owner: str,
+        csrf: str,
+        space: str = "personal",
+        *,
+        organization: Any = None,
+    ) -> dict[str, Any]:
         from .organization import Organization
 
-        organization = Organization(self.store, owner, space)
-        projects = [p for p in self.store.projects(owner) if p["workspace"] == space]
+        if organization is None:
+            organization = Organization(self.store, owner, space)
+        use_summaries = hasattr(self.store, "project_summaries")
+        if use_summaries:
+            projects = self.store.project_summaries(owner, workspace=space)
+        else:
+            projects = [p for p in self.store.projects(owner) if p["workspace"] == space]
         if not projects and space == "personal":
             legacy = [j for j in self.store.jobs(owner) if not j.get("project")]
             if legacy:
@@ -36,11 +53,31 @@ class WorkspaceStudiesMixin(_StudiesBase):
                     j["project"] = p["id"]
                     if j["status"] in TERMINAL:
                         self.store.finish_project_job(j, j["summary"])
-                projects = [p for p in self.store.projects(owner) if p["workspace"] == space]
+                if use_summaries:
+                    projects = self.store.project_summaries(owner, workspace=space)
+                else:
+                    projects = [p for p in self.store.projects(owner) if p["workspace"] == space]
+        agent = self.agent()
+        project_rows = [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "running": bool(p["running"])
+                if "running" in p
+                else any(j["status"] in {"queued", "running"} for j in p.get("jobs", ())),
+                "agent": dict(agent),
+                "collection": p["collection"],
+                "created_at": p["created_at"] if "created_at" in p else p["created"],
+                "studies": list(p["studies"])
+                if "studies" in p
+                else [{"campaign": j["id"]} for j in p.get("jobs", ()) if j["mode"] == "research"],
+            }
+            for p in projects
+        ]
         return {
             "control_token": csrf,
             "allow_mutations": True,
-            "hosting": self.hosting(owner),
+            "hosting": self.hosting(owner, account=organization.account),
             "knowledge_available": bool(organization.account),
             "knowledge_capabilities": {
                 "connect_folders": False,
@@ -57,7 +94,7 @@ class WorkspaceStudiesMixin(_StudiesBase):
                 else {}
             ),
             "settings": {
-                "default_agent": self.agent(),
+                "default_agent": dict(agent),
                 "api_configured": True,
                 "has_key": True,
                 "runtime_installed": True,
@@ -66,20 +103,7 @@ class WorkspaceStudiesMixin(_StudiesBase):
                 "clis": [],
                 "execution": {"backend": "trusted-template", "available": True},
             },
-            "projects": [
-                {
-                    "id": p["id"],
-                    "name": p["name"],
-                    "running": any(j["status"] in {"queued", "running"} for j in p["jobs"]),
-                    "agent": self.agent(),
-                    "collection": p["collection"],
-                    "created_at": p["created"],
-                    "studies": [
-                        {"campaign": j["id"]} for j in p["jobs"] if j["mode"] == "research"
-                    ],
-                }
-                for p in projects
-            ],
+            "projects": project_rows,
         }
 
     def tools(self) -> list[dict[str, Any]]:
@@ -173,22 +197,29 @@ class WorkspaceStudiesMixin(_StudiesBase):
         project: str,
         action: Any = None,
         references: Any = None,
+        *,
+        organization: Any = None,
+        project_row: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        p = self.require_project(project, owner)
+        if project_row is not None and "jobs" in project_row and "brief" in project_row:
+            p = project_row
+        else:
+            p = self.require_project(project, owner)
         from .organization import Organization
 
-        organization = Organization(self.store, owner, p["workspace"])
+        if organization is None or organization.workspace != p["workspace"]:
+            organization = Organization(self.store, owner, p["workspace"])
         context = {"project": organization.context(p), "knowledge": []}
         if references:
             from .knowledge import HostedKnowledge
 
             context["knowledge"] = HostedKnowledge(
-                self.store, owner, p["workspace"]
+                self.store, owner, p["workspace"], organization=organization
             ).references(project, references)
         if any(j["status"] in {"queued", "running"} for j in p["jobs"]):
             raise ValueError("Wait for your current task or stop it first")
         settings = self.settings()
-        owner_tier = self.is_owner(owner)
+        owner_tier = self.is_owner(owner, account=organization.account, settings=settings)
         requested = (
             math.ceil(
                 (p.get("brief") or {}).get(
@@ -207,7 +238,9 @@ class WorkspaceStudiesMixin(_StudiesBase):
             text,
             project=project,
             action=action,
-            limits=self.limits(owner),
+            limits=self.limits(
+                owner, account=organization.account, is_owner=owner_tier, settings=settings
+            ),
             max_queue=settings.get("max_queue", 20),
             wall_seconds=requested
             if owner_tier
@@ -231,8 +264,10 @@ class WorkspaceStudiesMixin(_StudiesBase):
         ).strip()
         if not 16 <= len(question) <= 4000:
             raise ValueError("Question must be 16–4000 characters")
-        owner = self.is_owner(p["owner"])
-        hours = values.get("hours", 0 if owner else self.settings().get("wall_seconds", 600) / 3600)
+        settings = self.settings()
+        owner = self.is_owner(p["owner"], settings=settings)
+        max_seconds = settings.get("wall_seconds", 600)
+        hours = values.get("hours", 0 if owner else max_seconds / 3600)
         if (
             isinstance(hours, bool)
             or not isinstance(hours, (int, float))
@@ -243,7 +278,6 @@ class WorkspaceStudiesMixin(_StudiesBase):
             or (hours == 0 and not owner)
         ):
             raise ValueError("Choose a positive time budget")
-        max_seconds = self.settings().get("wall_seconds", 600)
         if not owner and hours * 3600 > max_seconds + 0.001:
             max_minutes = max(1, round(max_seconds / 60))
             raise ValueError(f"Hosted studies are limited to {max_minutes} minutes")
@@ -274,28 +308,92 @@ class WorkspaceStudiesMixin(_StudiesBase):
         self.store.save_brief(p["id"], brief)
         return brief
 
-    def projection(self, job: dict[str, Any]) -> dict[str, Any] | None:
-        from ..web.application import SimjectureWebApplication
+    @staticmethod
+    def _study_root_revision(root: Path) -> str:
+        from ..web.revisions import compute_revision
 
-        service = self.service(job)
-        if not service:
+        pieces = [compute_revision(None, root=root)]
+        for name in ("transcript.jsonl", "STUDY_LEDGER.md", "RESULTS_INDEX.md"):
+            path = root / name
+            if path.is_symlink():
+                pieces.append("-")
+                continue
+            try:
+                st = path.stat()
+                pieces.append(f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}")
+            except OSError:
+                pieces.append("-")
+        return hashlib.sha256("|".join(pieces).encode()).hexdigest()[:20]
+
+    @staticmethod
+    def _study_revision(job: dict[str, Any], root_revision: str) -> str:
+        usage = job.get("usage") or {}
+        pieces = [
+            root_revision,
+            str(job.get("status") or ""),
+            str(job.get("finished") or ""),
+            str(job.get("cancel_requested") or ""),
+            str(job.get("deadline") or ""),
+            str(usage.get("requests") or 0),
+            str(usage.get("input_tokens") or 0),
+            str(usage.get("output_tokens") or 0),
+            str(job.get("summary") or ""),
+        ]
+        return hashlib.sha256("|".join(pieces).encode()).hexdigest()[:20]
+
+    def _workspace_context(self, project_id: str) -> dict[str, Any] | None:
+        if hasattr(self.store, "connect"):
+            with self.store.connect() as db:
+                row = db.execute(
+                    "SELECT id,name FROM projects WHERE id=? AND deleting=0", (project_id,)
+                ).fetchone()
+            if not row:
+                return None
+            return {"project_id": row["id"], "project_name": row["name"]}
+        project = self.store.project(project_id)
+        if not project:
             return None
-        app = SimjectureWebApplication(
-            initial_run=service.root,
-            scan_roots=(service.root / ".no-discovery",),
-            runs_root=service.root / ".public-view",
-            allow_mutations=False,
-        )
-        campaign_id = app.initial_campaign
-        if campaign_id is None:
+        return {"project_id": project["id"], "project_name": project["name"]}
+
+    def projection(
+        self, job: dict[str, Any], *, root_revision: str | None = None
+    ) -> dict[str, Any] | None:
+        root = self.store.root / "jobs" / job["id"] / "study"
+        if not (root / "research.json").exists():
             return None
-        snapshot = app.campaign_snapshot(campaign_id)
+        revision = root_revision if root_revision is not None else self._study_root_revision(root)
+        cache_key = (str(root), revision)
+        with self._cache_lock:
+            cached = self._projection_cache.get(cache_key)
+            if cached is not None:
+                self._projection_cache.move_to_end(cache_key)
+                snapshot = copy.deepcopy(cached)
+            else:
+                snapshot = None
+        if snapshot is None:
+            from ..web.application import SimjectureWebApplication
+
+            app = SimjectureWebApplication(
+                initial_run=root,
+                scan_roots=(root / ".no-discovery",),
+                runs_root=root / ".public-view",
+                allow_mutations=False,
+            )
+            campaign_id = app.initial_campaign
+            if campaign_id is None:
+                return None
+            raw_snapshot = app.campaign_snapshot(campaign_id)
+            stored = copy.deepcopy(raw_snapshot)
+            with self._cache_lock:
+                self._projection_cache[cache_key] = stored
+                self._projection_cache.move_to_end(cache_key)
+                while len(self._projection_cache) > _MAX_PROJECTION_CACHE:
+                    self._projection_cache.popitem(last=False)
+            snapshot = raw_snapshot
         if job.get("project"):
-            project = self.store.project(job["project"])
-            snapshot["workspace_context"] = {
-                "project_id": project["id"],
-                "project_name": project["name"],
-            }
+            context = self._workspace_context(job["project"])
+            if context is not None:
+                snapshot["workspace_context"] = context
         return snapshot
 
     def campaigns(self, owner: str) -> list[dict[str, Any]]:
@@ -312,7 +410,7 @@ class WorkspaceStudiesMixin(_StudiesBase):
             if j["mode"] == "research"
         ]
 
-    def study(self, identifier: str, owner: str) -> dict[str, Any]:
+    def study(self, identifier: str, owner: str, *, since: str | None = None) -> dict[str, Any]:
         import time
 
         from ..study_status import (
@@ -322,8 +420,18 @@ class WorkspaceStudiesMixin(_StudiesBase):
         )
 
         j = self.require_job(identifier, owner)
-        service = self.service(j)
-        snapshot = self.projection(j) or {"snapshot": {}, "executions": [], "artifacts": []}
+        root = self.store.root / "jobs" / j["id"] / "study"
+        has_study = (root / "research.json").exists()
+        root_revision = self._study_root_revision(root) if has_study else "no-study"
+        revision = self._study_revision(j, root_revision)
+        if since and since == revision:
+            return {"unchanged": True, "revision": revision}
+        service = self.service(j) if has_study else None
+        snapshot = (self.projection(j, root_revision=root_revision) if has_study else None) or {
+            "snapshot": {},
+            "executions": [],
+            "artifacts": [],
+        }
         snapshot["controls"] = {
             "can_pause": False,
             "can_resume": False,
@@ -365,6 +473,7 @@ class WorkspaceStudiesMixin(_StudiesBase):
         }
         live["now"] = build_live_now(live, experiments=live_experiments, steering_records=[])
         return {
+            "revision": revision,
             "snapshot": snapshot,
             "report": {
                 "status": j["status"],

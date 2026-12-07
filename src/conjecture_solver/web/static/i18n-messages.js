@@ -5,6 +5,11 @@
   var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
   // src/widgets/i18n-messages.ts
+  var STORAGE_KEY = "simjecture-language";
+  var DEFAULT_LANGUAGES = {
+    en: "English",
+    "zh-CN": "简体中文"
+  };
   function filterValidEntries(source) {
     if (!source || typeof source !== "object" || Array.isArray(source)) {
       return [];
@@ -14,52 +19,156 @@
     );
   }
   __name(filterValidEntries, "filterValidEntries");
+  function readPreferredLanguage() {
+    try {
+      const saved = typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
+      return typeof saved === "string" && saved.length > 0 ? saved : "en";
+    } catch {
+      return "en";
+    }
+  }
+  __name(readPreferredLanguage, "readPreferredLanguage");
+  function replaceLanguages(next) {
+    for (const key of Object.keys(window.SimjectureLanguages)) {
+      if (!Object.hasOwn(next, key)) {
+        delete window.SimjectureLanguages[key];
+      }
+    }
+    Object.assign(window.SimjectureLanguages, next);
+  }
+  __name(replaceLanguages, "replaceLanguages");
   function initI18nMessages(english) {
     window.SimjectureMessages = /* @__PURE__ */ Object.create(null);
-    window.SimjectureLanguages = { en: "English" };
-    window.SimjectureMessagesReady = (async () => {
-      async function load(name) {
+    window.SimjectureLanguages = { ...DEFAULT_LANGUAGES };
+    const loadedLocales = /* @__PURE__ */ new Set();
+    const inflightLocales = /* @__PURE__ */ new Map();
+    let manifestEntries = null;
+    let manifestPromise = null;
+    async function load(name) {
+      try {
+        const response = await fetch(`/assets/language/${encodeURIComponent(name)}.json`);
+        if (!response.ok) {
+          throw new Error(`Unable to load interface language: ${name}`);
+        }
+        const copy = await response.json();
+        if (!copy || typeof copy !== "object" || Array.isArray(copy)) {
+          throw new TypeError(`Expected an interface language dictionary: ${name}`);
+        }
+        return filterValidEntries(copy);
+      } catch (error) {
+        console.warn(error);
+        return [];
+      }
+    }
+    __name(load, "load");
+    function add(locale, entries) {
+      for (const [key, value] of entries) {
+        (window.SimjectureMessages[key] ??= /* @__PURE__ */ Object.create(null))[locale] = value;
+      }
+    }
+    __name(add, "add");
+    function notifyLanguagesUpdated() {
+      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
         try {
-          const response = await fetch(`/assets/language/${encodeURIComponent(name)}.json`);
-          if (!response.ok) {
-            throw new Error(`Unable to load interface language: ${name}`);
-          }
-          const copy = await response.json();
-          if (!copy || typeof copy !== "object" || Array.isArray(copy)) {
-            throw new TypeError(`Expected an interface language dictionary: ${name}`);
-          }
-          return filterValidEntries(copy);
-        } catch (error) {
-          console.warn(error);
-          return [];
+          window.dispatchEvent(new Event("simjecture-languages-updated"));
+        } catch {
         }
       }
-      __name(load, "load");
-      function add(locale, entries) {
-        for (const [key, value] of entries) {
-          (window.SimjectureMessages[key] ??= /* @__PURE__ */ Object.create(null))[locale] = value;
+    }
+    __name(notifyLanguagesUpdated, "notifyLanguagesUpdated");
+    function ensureManifest() {
+      if (manifestEntries !== null) return Promise.resolve(manifestEntries);
+      if (manifestPromise) return manifestPromise;
+      manifestPromise = load("manifest").then((entries) => {
+        if (!entries.length) {
+          replaceLanguages({ en: "English" });
+          manifestPromise = null;
+          notifyLanguagesUpdated();
+          return null;
         }
-      }
-      __name(add, "add");
-      const seeded = filterValidEntries(english);
-      if (seeded.length) {
-        add("en", seeded);
-      } else {
-        add("en", await load("en"));
-      }
-      const languages = await load("manifest");
-      const available = await Promise.all(
-        languages.map(async ([locale, name]) => {
-          if (locale !== "en") {
-            const entries = await load(locale);
-            if (!entries.length) return null;
-            add(locale, entries);
-          }
-          return [locale, name];
-        })
-      );
-      const valid = available.filter((item) => item !== null);
-      Object.assign(window.SimjectureLanguages, Object.fromEntries(valid));
+        const next = { en: "English" };
+        for (const [locale, label] of entries) {
+          next[locale] = label;
+        }
+        replaceLanguages(next);
+        manifestEntries = entries;
+        notifyLanguagesUpdated();
+        return entries;
+      }).catch(() => {
+        replaceLanguages({ en: "English" });
+        manifestPromise = null;
+        notifyLanguagesUpdated();
+        return null;
+      });
+      return manifestPromise;
+    }
+    __name(ensureManifest, "ensureManifest");
+    function ensureEnglish() {
+      if (loadedLocales.has("en")) return Promise.resolve(true);
+      const existing = inflightLocales.get("en");
+      if (existing) return existing;
+      const task = load("en").then((entries) => {
+        if (!entries.length) return false;
+        add("en", entries);
+        loadedLocales.add("en");
+        return true;
+      }).finally(() => {
+        inflightLocales.delete("en");
+      });
+      inflightLocales.set("en", task);
+      return task;
+    }
+    __name(ensureEnglish, "ensureEnglish");
+    function ensureLanguage(locale) {
+      if (typeof locale !== "string" || !locale) return Promise.resolve(false);
+      if (locale === "en") return ensureEnglish();
+      if (loadedLocales.has(locale)) return Promise.resolve(true);
+      const existing = inflightLocales.get(locale);
+      if (existing) return existing;
+      const known = Object.hasOwn(window.SimjectureLanguages, locale);
+      const task = (async () => {
+        let manifest;
+        let entries;
+        if (known) {
+          [manifest, entries] = await Promise.all([ensureManifest(), load(locale)]);
+          if (!manifest || !Object.hasOwn(window.SimjectureLanguages, locale)) return false;
+        } else {
+          manifest = await ensureManifest();
+          if (!manifest || !Object.hasOwn(window.SimjectureLanguages, locale)) return false;
+          entries = await load(locale);
+        }
+        if (!entries.length) {
+          delete window.SimjectureLanguages[locale];
+          return false;
+        }
+        add(locale, entries);
+        loadedLocales.add(locale);
+        return true;
+      })().finally(() => {
+        inflightLocales.delete(locale);
+      });
+      inflightLocales.set(locale, task);
+      return task;
+    }
+    __name(ensureLanguage, "ensureLanguage");
+    window.SimjectureLoadLocale = ensureLanguage;
+    window.SimjectureLocaleLoaded = (locale) => loadedLocales.has(locale);
+    const seeded = filterValidEntries(english);
+    if (seeded.length) {
+      add("en", seeded);
+      loadedLocales.add("en");
+    }
+    const preferred = readPreferredLanguage();
+    if (seeded.length > 0 && preferred === "en") {
+      window.SimjectureMessagesReady = Promise.resolve();
+      void ensureManifest();
+      return;
+    }
+    window.SimjectureMessagesReady = (async () => {
+      const tasks = [];
+      if (!seeded.length) tasks.push(ensureEnglish());
+      if (preferred !== "en") tasks.push(ensureLanguage(preferred));
+      await Promise.all(tasks);
     })();
   }
   __name(initI18nMessages, "initI18nMessages");

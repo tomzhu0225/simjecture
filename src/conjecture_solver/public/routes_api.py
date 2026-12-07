@@ -2,15 +2,64 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hmac
 import shutil
 import time
+from collections import OrderedDict
+from collections.abc import Callable
 from typing import Any
 
 from .. import __version__
 from .native import OUTPUTS
 from .store import LimitReached
 from .worker import DEFAULT_HYPOTHESIS
+
+AVATAR_CACHE_MAX_ENTRIES = 256
+AVATAR_CACHE_TTL_SECONDS = 3600.0
+
+
+class _BoundedAvatarCache:
+    def __init__(
+        self,
+        *,
+        max_entries: int = AVATAR_CACHE_MAX_ENTRIES,
+        ttl_seconds: float = AVATAR_CACHE_TTL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_entries = max(1, max_entries)
+        self.ttl_seconds = ttl_seconds
+        self._clock = clock
+        self._entries: OrderedDict[str, tuple[float, bytes, str]] = OrderedDict()
+
+    def get(self, key: str) -> tuple[bytes, str] | None:
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        ts, body, media_type = entry
+        if self._clock() - ts > self.ttl_seconds:
+            self._entries.pop(key, None)
+            return None
+        self._entries.move_to_end(key)
+        return body, media_type
+
+    def set(self, key: str, body: bytes, media_type: str) -> None:
+        now = self._clock()
+        self._entries[key] = (now, body, media_type)
+        self._entries.move_to_end(key)
+        if len(self._entries) >= self.max_entries:
+            expired = [k for k, (ts, _, _) in self._entries.items() if now - ts > self.ttl_seconds]
+            for k in expired:
+                self._entries.pop(k, None)
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._entries
 
 
 def register_api_routes(
@@ -48,7 +97,9 @@ def register_api_routes(
         mode: str = Field(pattern="^(research|reproduce)$")
         hypothesis: str = Field(default=DEFAULT_HYPOTHESIS, min_length=16, max_length=4000)
 
-    async def health() -> dict[str, Any]:
+    api_headers = {**headers, "Cache-Control": "no-store"}
+
+    def health() -> dict[str, Any]:
         return {
             "status": "ok",
             "service": "simjecture-public",
@@ -56,7 +107,7 @@ def register_api_routes(
             "execution_policy": "trusted-templates",
         }
 
-    async def bootstrap(request: Any) -> dict[str, Any]:
+    def bootstrap(request: Any) -> dict[str, Any]:
         p = settings()
         row = store.visitor(request.cookies.get(cookie_name))
         rows = workspace.campaigns(row["id"]) if row else []
@@ -75,7 +126,7 @@ def register_api_routes(
             "campaigns": rows,
         }
 
-    async def new_session(request: Any, payload: Any) -> Any:
+    def new_session(request: Any, payload: Any) -> Any:
         p = settings()
         if p.get("invitation") and not hmac.compare_digest(payload.invitation, p["invitation"]):
             raise HTTPException(403, "A valid preview invitation is required")
@@ -87,7 +138,7 @@ def register_api_routes(
         set_session_cookie(response, token)
         return response
 
-    async def me(request: Any) -> dict[str, Any]:
+    def me(request: Any) -> dict[str, Any]:
         row = visitor(request)
         return {
             "csrf_token": row["csrf"],
@@ -95,7 +146,7 @@ def register_api_routes(
             "hosting": workspace.hosting(row["id"]),
         }
 
-    async def enqueue(request: Any, payload: Any) -> dict[str, Any]:
+    def enqueue(request: Any, payload: Any) -> dict[str, Any]:
         row = visitor(request, mutation=True)
         if payload.mode == "research" and not ready():
             raise HTTPException(
@@ -121,28 +172,28 @@ def register_api_routes(
         )
         return public_job(job)
 
-    async def detail(request: Any, identifier: str) -> dict[str, Any]:
+    def detail(request: Any, identifier: str) -> dict[str, Any]:
         job = owned(request, identifier)
         return public_job(job)
 
-    async def events(request: Any, identifier: str, after: int = 0) -> dict[str, Any]:
+    def events(request: Any, identifier: str, after: int = 0) -> dict[str, Any]:
         owned(request, identifier)
         return {"events": store.events(identifier, after=max(0, after))}
 
-    async def cancel(request: Any, identifier: str) -> dict[str, Any]:
+    def cancel(request: Any, identifier: str) -> dict[str, Any]:
         row = visitor(request, mutation=True)
         job = store.cancel(identifier, row["id"])
         if not job:
             raise HTTPException(404, "Investigation not found")
         return public_job(job)
 
-    async def heartbeat(request: Any, payload: dict[str, Any]) -> Any:
+    def heartbeat(request: Any, payload: dict[str, Any]) -> Any:
         row = visitor(request, mutation=True)
         if set(payload) != {"lease"}:
             raise HTTPException(400, "Invalid page lease")
         return lifecycle.lease(row["id"], payload["lease"])
 
-    async def leave(request: Any, payload: dict[str, Any]) -> Any:
+    def leave(request: Any, payload: dict[str, Any]) -> Any:
         row = visitor(request)
         if (
             set(payload) != {"lease", "csrf"}
@@ -152,7 +203,7 @@ def register_api_routes(
             raise HTTPException(403, "Session expired; reload the page and try again")
         return lifecycle.lease(row["id"], payload["lease"], leaving=True)
 
-    async def artifacts(request: Any, identifier: str) -> dict[str, Any]:
+    def artifacts(request: Any, identifier: str) -> dict[str, Any]:
         owned(request, identifier)
         from ..research_service import ResearchService
 
@@ -168,22 +219,14 @@ def register_api_routes(
                 files.append({"experiment": experiment["id"], "name": name, **meta})
         return {"artifacts": files}
 
-    async def download(request: Any, identifier: str, experiment: str, name: str) -> Any:
+    def download(request: Any, identifier: str, experiment: str, name: str) -> Any:
         job = owned(request, identifier)
-        from ..research_service import ResearchService, sha
-
-        directory = store.root / "jobs" / identifier / "study"
         if name not in OUTPUTS and not name.startswith("generated/"):
             raise HTTPException(404, "Artifact not found")
         try:
-            service = ResearchService(directory)
-            record = service._read("experiments", experiment)
             path = workspace.artifact(
                 identifier, f"experiments/{experiment}/workspace/{name}", job["owner"]
             )
-            meta = record.get("artifacts", {}).get(name)
-            if not meta or path.is_symlink() or not path.is_file() or sha(path) != meta["sha256"]:
-                raise ValueError()
         except (ValueError, OSError, LookupError):
             raise HTTPException(404, "Artifact not found") from None
         return FileResponse(
@@ -194,10 +237,10 @@ def register_api_routes(
             else "application/zip"
             if name.endswith(".zip")
             else "application/json",
-            headers=headers,
+            headers=api_headers,
         )
 
-    async def workspace_get(request: Any, name: str) -> Any:
+    def workspace_get(request: Any, name: str) -> Any:
         row = visitor(request)
         try:
             query = dict(request.query_params)
@@ -224,7 +267,7 @@ def register_api_routes(
         except Exception as error:
             raise map_workspace_error(error) from None
 
-    async def workspace_post(request: Any, name: str, payload: dict[str, Any]) -> Any:
+    def workspace_post(request: Any, name: str, payload: dict[str, Any]) -> Any:
         row = visitor(request, mutation=True)
         if name in {"message", "prepare", "launch", "explain-study"} and not ready():
             raise HTTPException(503, "The shared agent connection is unavailable")
@@ -237,7 +280,7 @@ def register_api_routes(
         except Exception as error:
             raise map_workspace_error(error) from None
 
-    async def campaign_control(request: Any, identifier: str, action: str) -> dict[str, str]:
+    def campaign_control(request: Any, identifier: str, action: str) -> dict[str, str]:
         row = visitor(request, mutation=True)
         if action != "cancel":
             raise HTTPException(403, "Only stopping a study is supported in hosted workspaces.")
@@ -245,11 +288,11 @@ def register_api_routes(
             raise HTTPException(404, "Study not found")
         return {"message": "Stop requested"}
 
-    async def campaigns(request: Any) -> dict[str, Any]:
+    def campaigns(request: Any) -> dict[str, Any]:
         row = visitor(request)
         return {"campaigns": workspace.campaigns(row["id"])}
 
-    async def snapshot(request: Any, campaign: str) -> Any:
+    def snapshot(request: Any, campaign: str) -> Any:
         row = visitor(request)
         try:
             job = workspace.require_job(campaign, row["id"])
@@ -261,7 +304,7 @@ def register_api_routes(
         except LookupError as error:
             raise HTTPException(404, str(error)) from None
 
-    async def artifact(request: Any, campaign: str, path: str) -> Any:
+    def artifact(request: Any, campaign: str, path: str) -> Any:
         row = visitor(request)
         try:
             return artifact_response(
@@ -271,7 +314,7 @@ def register_api_routes(
         except (LookupError, ValueError, OSError):
             raise HTTPException(404, "Artifact not found") from None
 
-    async def auth_start(request: Any) -> Any:
+    def auth_start(request: Any) -> Any:
         row = visitor(request)
         try:
             state, url = login.authorization(row["id"])
@@ -293,31 +336,79 @@ def register_api_routes(
         clear_session_cookies(response, include_session=False)
         return response
 
-    async def logout(request: Any) -> Any:
+    def logout(request: Any) -> Any:
         row = visitor(request, mutation=True)
         store.revoke_visitor(row["id"])
         response = JSONResponse({"message": "Signed out"})
         clear_session_cookies(response, include_session=True)
         return response
 
-    avatar_cache: dict[str, tuple[float, bytes, str]] = {}
+    avatar_cache = _BoundedAvatarCache()
+    avatar_http: dict[str, Any] = {"client": None, "loop": None, "factory": None}
+
+    async def get_avatar_client() -> Any:
+        import httpx
+
+        loop = asyncio.get_running_loop()
+        factory = httpx.AsyncClient
+        client = avatar_http["client"]
+        if (
+            client is not None
+            and not getattr(client, "is_closed", False)
+            and avatar_http["loop"] is loop
+            and avatar_http["factory"] is factory
+        ):
+            return client
+        if (
+            client is not None
+            and not getattr(client, "is_closed", False)
+            and avatar_http["loop"] is loop
+        ):
+            with contextlib.suppress(Exception):
+                await client.aclose()
+        client = factory(timeout=10, trust_env=False)
+        avatar_http["client"] = client
+        avatar_http["loop"] = loop
+        avatar_http["factory"] = factory
+        return client
+
+    async def close_avatar_client() -> None:
+        client = avatar_http["client"]
+        old_loop = avatar_http["loop"]
+        avatar_http["client"] = None
+        avatar_http["loop"] = None
+        avatar_http["factory"] = None
+        if client is not None and not getattr(client, "is_closed", False):
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if old_loop is None or old_loop is running:
+                with contextlib.suppress(Exception):
+                    await client.aclose()
+
+    app.state.avatar_cache = avatar_cache
+    app.state.close_avatar_client = close_avatar_client
 
     async def avatar(request: Any) -> Any:
         import httpx
 
-        row = visitor(request)
-        account = store.account(row["id"])
+        def _load_account() -> dict[str, Any] | None:
+            row = visitor(request)
+            return store.account(row["id"])
+
+        account = await asyncio.to_thread(_load_account)
         if not account:
             raise HTTPException(404, "No account image")
         identifier = str(int(account["github_id"]))
         cached = avatar_cache.get(identifier)
-        if not cached or time.time() - cached[0] > 3600:
+        if cached is None:
             try:
-                async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
-                    response = await client.get(
-                        f"https://avatars.githubusercontent.com/u/{identifier}?s=80",
-                        headers={"User-Agent": "Simjecture"},
-                    )
+                client = await get_avatar_client()
+                response = await client.get(
+                    f"https://avatars.githubusercontent.com/u/{identifier}?s=80",
+                    headers={"User-Agent": "Simjecture"},
+                )
                 kind = response.headers.get("content-type", "").split(";", 1)[0]
                 if (
                     response.status_code != 200
@@ -325,11 +416,11 @@ def register_api_routes(
                     or len(response.content) > 256000
                 ):
                     raise ValueError()
-                cached = (time.time(), response.content, kind)
-                avatar_cache[identifier] = cached
+                cached = (response.content, kind)
+                avatar_cache.set(identifier, response.content, kind)
             except (httpx.HTTPError, ValueError):
                 raise HTTPException(404, "Account image unavailable") from None
-        return Response(cached[1], media_type=cached[2], headers=headers)
+        return Response(cached[0], media_type=cached[1], headers=api_headers)
 
     # Register after annotating to avoid resolving postponed annotations against missing globals.
     for endpoint in (

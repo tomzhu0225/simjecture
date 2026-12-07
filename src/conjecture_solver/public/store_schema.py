@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 TERMINAL = {"completed", "failed", "cancelled", "budget_exhausted", "interrupted", "unresolved"}
+SCHEMA_VERSION = 1
 
 _SCHEMA_STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS accounts (
@@ -116,6 +117,33 @@ _MIGRATIONS: dict[str, dict[str, str]] = {
 }
 
 
+_INDEX_STATEMENTS = (
+    "CREATE INDEX IF NOT EXISTS idx_visitors_account ON visitors(account_id) "
+    "WHERE account_id IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_visitors_guest_idle ON visitors(last_seen) "
+    "WHERE account_id IS NULL AND expired = 0",
+    "CREATE INDEX IF NOT EXISTS idx_visitors_ip_created ON visitors(ip_hash, created)",
+    "CREATE INDEX IF NOT EXISTS idx_projects_owner_active ON projects(owner, deleting, created)",
+    "CREATE INDEX IF NOT EXISTS idx_projects_deleting ON projects(id) WHERE deleting = 1",
+    "CREATE INDEX IF NOT EXISTS idx_projects_workspace_collection "
+    "ON projects(workspace, collection)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_project_created ON jobs(project, created)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_status_created_id ON jobs(status, created, id)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_quota_started ON jobs(quota_key, started)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_quota_status ON jobs(quota_key, status)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_project_id ON messages(project, id)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_job_role ON messages(job, role)",
+    "CREATE INDEX IF NOT EXISTS idx_requests_job ON requests(job)",
+    "CREATE INDEX IF NOT EXISTS idx_requests_created ON requests(created)",
+    "CREATE INDEX IF NOT EXISTS idx_oauth_states_visitor_expires ON oauth_states(visitor, expires)",
+    "CREATE INDEX IF NOT EXISTS idx_oauth_states_expires ON oauth_states(expires)",
+    "CREATE INDEX IF NOT EXISTS idx_visitor_leases_visitor_expires "
+    "ON visitor_leases(visitor, expires)",
+    "CREATE INDEX IF NOT EXISTS idx_hosted_collections_tenant_ws "
+    "ON hosted_collections(tenant, workspace, created, id)",
+)
+
+
 class LimitReached(ValueError):
     pass
 
@@ -131,10 +159,15 @@ class RateLimited(LimitReached):
 
 
 def initialize_schema(db: sqlite3.Connection) -> None:
+    if db.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+        return
     if db.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
         db.execute("PRAGMA journal_mode=WAL")
     db.execute("BEGIN IMMEDIATE")
     try:
+        if db.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+            db.rollback()
+            return
         for statement in _SCHEMA_STATEMENTS:
             db.execute(statement)
         for table, additions in _MIGRATIONS.items():
@@ -147,6 +180,9 @@ def initialize_schema(db: sqlite3.Connection) -> None:
             "WHERE visitors.id=jobs.owner) WHERE quota_key IS NULL"
         )
         db.execute("UPDATE visitors SET last_seen=created WHERE last_seen IS NULL")
+        for statement in _INDEX_STATEMENTS:
+            db.execute(statement)
+        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         db.commit()
     except BaseException:
         db.rollback()

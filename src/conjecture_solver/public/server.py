@@ -9,6 +9,8 @@ import fcntl
 import hmac
 import json
 import os
+import stat
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,8 @@ from .workspace import HostedWorkspace
 STATIC = Path(__file__).with_name("static")
 WORKSPACE_STATIC = Path(__file__).resolve().parents[1] / "web/static"
 COOKIE = "simjecture_visitor"
+UVICORN_TIMEOUT_KEEP_ALIVE = 65
+UVICORN_LIMIT_CONCURRENCY = 256
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
@@ -48,32 +52,217 @@ __all__ = [
 ]
 
 
+class _PublicGuardsMiddleware:
+    """Pure ASGI security/origin/body-limit/header guard without BaseHTTPMiddleware overhead."""
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        store: Store,
+        settings: Any,
+        headers: dict[str, str],
+        cookie_name: str,
+    ) -> None:
+        from fastapi.responses import JSONResponse, RedirectResponse
+        from starlette.datastructures import URL, Headers
+        from starlette.requests import HTTPConnection, cookie_parser
+
+        self.app = app
+        self.store = store
+        self.settings = settings
+        self.headers = headers
+        self.cookie_name = cookie_name
+        self._json_response = JSONResponse
+        self._redirect_response = RedirectResponse
+        self._headers_cls = Headers
+        self._url_cls = URL
+        self._http_connection_cls = HTTPConnection
+        self._cookie_parser = cookie_parser
+        self._default_headers = tuple(
+            (name.lower().encode("latin-1"), value.encode("latin-1"))
+            for name, value in headers.items()
+        )
+
+    def _error(self, detail: str, status_code: int) -> Any:
+        return self._json_response(
+            {"detail": detail}, status_code=status_code, headers=self.headers
+        )
+
+    async def _prepare_post(
+        self, scope: Any, receive: Any, configured: str | None
+    ) -> tuple[Any, Any]:
+        req_headers = self._headers_cls(scope=scope)
+        if "application/json" not in req_headers.get("content-type", ""):
+            return self._error("JSON required", 415), receive
+        origin = req_headers.get("origin")
+        expected = configured or str(self._http_connection_cls(scope).base_url).rstrip("/")
+        if not origin or not hmac.compare_digest(origin, expected):
+            return self._error("Same-origin request required", 403), receive
+        maximum = 16384
+        full_path = f"{scope.get('root_path', '')}{scope.get('path', '')}"
+        if full_path == "/api/workspace/upload":
+            cookie_val = self._cookie_parser(req_headers.get("cookie", "")).get(self.cookie_name)
+
+            def _upload_auth() -> tuple[dict[str, Any] | None, Any]:
+                row = self.store.visitor(cookie_val)
+                account = self.store.account(row["id"]) if row else None
+                return row, account
+
+            row, account = await asyncio.to_thread(_upload_auth)
+            if not row or not account:
+                return self._error("Sign in to add files", 403), receive
+            if not hmac.compare_digest(req_headers.get("x-csrf-token", ""), row["csrf"]):
+                return self._error("Session expired; reload the page and try again", 403), receive
+            maximum = 90 * 1024**2
+        try:
+            if int(req_headers.get("content-length", "0")) > maximum:
+                raise ValueError()
+        except ValueError:
+            return self._error("Request too large", 413), receive
+        # Bound chunked bodies too, before FastAPI/Pydantic parses them.
+        body = bytearray()
+        disconnected = False
+        while True:
+            message = await receive()
+            msg_type = message.get("type")
+            if msg_type == "http.disconnect":
+                disconnected = True
+                break
+            if msg_type == "http.request":
+                chunk = message.get("body", b"")
+                if chunk:
+                    body.extend(chunk)
+                    if len(body) > maximum:
+                        return self._error("Request too large", 413), receive
+                if not message.get("more_body", False):
+                    break
+        raw_body = bytes(body)
+        body_sent = False
+
+        async def replay_receive() -> dict[str, Any]:
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                if disconnected:
+                    return {"type": "http.disconnect"}
+                return {"type": "http.request", "body": raw_body, "more_body": False}
+            return await receive()
+
+        return None, replay_receive
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        method = scope["method"]
+        if method not in {"GET", "HEAD", "POST"}:
+            await self._error("Method not allowed", 405)(scope, receive, send)
+            return
+        configured = self.settings().get("public_origin")
+        if configured and method in {"GET", "HEAD"}:
+            canonical = urlsplit(configured)
+            url = self._url_cls(scope=scope)
+            if canonical.hostname and url.hostname == "www." + canonical.hostname:
+                target = configured.rstrip("/") + url.path
+                if url.query:
+                    target += "?" + url.query
+                response = self._redirect_response(target, status_code=308, headers=self.headers)
+                await response(scope, receive, send)
+                return
+        next_receive = receive
+        if method == "POST":
+            error_response, next_receive = await self._prepare_post(scope, receive, configured)
+            if error_response is not None:
+                await error_response(scope, receive, send)
+                return
+
+        response_started = False
+
+        async def send_with_headers(message: dict[str, Any]) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+                raw_headers: list[tuple[bytes, bytes]] = list(message.get("headers") or ())
+                present = {name.lower() for name, _ in raw_headers}
+                for name_bytes, value_bytes in self._default_headers:
+                    if name_bytes not in present:
+                        raw_headers.append((name_bytes, value_bytes))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        try:
+            await self.app(scope, next_receive, send_with_headers)
+        except CapacityUnavailable as error:
+            if response_started:
+                raise
+            await self._error(str(error), 503)(scope, next_receive, send)
+        except LimitReached as error:
+            if response_started:
+                raise
+            await self._error(str(error), 429)(scope, next_receive, send)
+
+
 def create_app(root: str | Path, *, dispatch: bool = True, secure_cookies: bool = True) -> Any:
     try:
         from fastapi import FastAPI, HTTPException
-        from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+        from fastapi.responses import FileResponse
+        from starlette.middleware.gzip import GZipMiddleware
     except ImportError as error:
         raise RuntimeError(
             "Install the public server extra: pip install 'simjecture[public]'"
         ) from error
 
     store = Store(Path(root))
+    cache_lock = threading.Lock()
+    settings_cache: dict[str, Any] = {"key": None, "data": {}}
+    ready_cache: dict[str, Any] = {"key": None, "value": False}
 
     def settings() -> dict[str, Any]:
         path = store.root / "settings.json"
-        return json.loads(path.read_text()) if path.exists() else {}
+        try:
+            st = path.stat()
+        except OSError:
+            with cache_lock:
+                settings_cache["key"] = None
+                settings_cache["data"] = {}
+            return {}
+        key = (st.st_ino, st.st_mtime_ns, st.st_size)
+        with cache_lock:
+            if settings_cache["key"] == key:
+                return dict(settings_cache["data"])
+        loaded = json.loads(path.read_text())
+        with cache_lock:
+            settings_cache["key"] = key
+            settings_cache["data"] = loaded
+        return dict(loaded)
 
     def ready() -> bool:
         path = store.root / "provider.json"
-        if not path.is_file() or path.is_symlink():
+        try:
+            st = os.lstat(path)
+        except OSError:
+            with cache_lock:
+                ready_cache["key"] = None
+                ready_cache["value"] = False
             return False
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        key = (st.st_ino, st.st_mtime_ns, st.st_size)
+        with cache_lock:
+            if ready_cache["key"] == key:
+                return bool(ready_cache["value"])
         p = json.loads(path.read_text())
-        return bool(
+        value = bool(
             p.get("api_key")
             and p.get("model")
             and p.get("base_url")
             and p.get("public_enabled") is True
         )
+        with cache_lock:
+            ready_cache["key"] = key
+            ready_cache["value"] = value
+        return value
 
     dispatcher = Dispatcher(store, settings())
     login = GitHubLogin(store, settings)
@@ -83,16 +272,22 @@ def create_app(root: str | Path, *, dispatch: bool = True, secure_cookies: bool 
     @asynccontextmanager
     async def lifespan(_app: Any):
         lock = (store.root / ".dispatcher.lock").open("a")
-        task = None
+        task: asyncio.Task[None] | None = None
+        stop = asyncio.Event()
         try:
             if dispatch:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 login.start_inlet()
 
                 async def poll() -> None:
-                    while True:
+                    while not stop.is_set():
+                        tick_fut = asyncio.ensure_future(asyncio.to_thread(dispatcher.tick))
                         try:
-                            await asyncio.to_thread(dispatcher.tick)
+                            await asyncio.shield(tick_fut)
+                        except asyncio.CancelledError:
+                            with contextlib.suppress(Exception):
+                                await tick_fut
+                            raise
                         except Exception:
                             # A failed poll must not kill the durable admission service.
                             import logging
@@ -100,15 +295,22 @@ def create_app(root: str | Path, *, dispatch: bool = True, secure_cookies: bool 
                             logging.getLogger("simjecture.public").exception(
                                 "Admission poll failed"
                             )
-                        await asyncio.sleep(1)
+                        if stop.is_set():
+                            break
+                        with contextlib.suppress(TimeoutError):
+                            await asyncio.wait_for(stop.wait(), timeout=1.0)
 
                 task = asyncio.create_task(poll())
             yield
         finally:
-            if task:
-                task.cancel()
+            stop.set()
+            if task is not None:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            close_avatar = getattr(app.state, "close_avatar_client", None)
+            if close_avatar is not None:
+                await close_avatar()
+            await login.aclose()
             lock.close()
             login.close()
 
@@ -124,70 +326,14 @@ def create_app(root: str | Path, *, dispatch: bool = True, secure_cookies: bool 
     app.state.login = login
     app.state.workspace = workspace
 
-    @app.middleware("http")
-    async def guards(request: Any, call_next: Any) -> Any:
-        if request.method not in {"GET", "HEAD", "POST"}:
-            return JSONResponse({"detail": "Method not allowed"}, status_code=405, headers=HEADERS)
-        configured = settings().get("public_origin")
-        canonical = urlsplit(configured or "")
-        if (
-            configured
-            and canonical.hostname
-            and request.url.hostname == "www." + canonical.hostname
-            and request.method in {"GET", "HEAD"}
-        ):
-            target = configured.rstrip("/") + request.url.path
-            if request.url.query:
-                target += "?" + request.url.query
-            return RedirectResponse(target, status_code=308, headers=HEADERS)
-        if request.method == "POST":
-            if "application/json" not in request.headers.get("content-type", ""):
-                return JSONResponse({"detail": "JSON required"}, status_code=415, headers=HEADERS)
-            origin = request.headers.get("origin")
-            expected = configured or str(request.base_url).rstrip("/")
-            if not origin or not hmac.compare_digest(origin, expected):
-                return JSONResponse(
-                    {"detail": "Same-origin request required"}, status_code=403, headers=HEADERS
-                )
-            maximum = 16384
-            if request.url.path == "/api/workspace/upload":
-                row = store.visitor(request.cookies.get(COOKIE))
-                if not row or not store.account(row["id"]):
-                    return JSONResponse(
-                        {"detail": "Sign in to add files"}, status_code=403, headers=HEADERS
-                    )
-                if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), row["csrf"]):
-                    return JSONResponse(
-                        {"detail": "Session expired; reload the page and try again"},
-                        status_code=403,
-                        headers=HEADERS,
-                    )
-                maximum = 90 * 1024**2
-            try:
-                if int(request.headers.get("content-length", "0")) > maximum:
-                    raise ValueError()
-            except ValueError:
-                return JSONResponse(
-                    {"detail": "Request too large"}, status_code=413, headers=HEADERS
-                )
-            # Bound chunked bodies too, before FastAPI/Pydantic parses them.
-            body = bytearray()
-            async for chunk in request.stream():
-                body.extend(chunk)
-                if len(body) > maximum:
-                    return JSONResponse(
-                        {"detail": "Request too large"}, status_code=413, headers=HEADERS
-                    )
-            request._body = bytes(body)
-        try:
-            response = await call_next(request)
-        except CapacityUnavailable as error:
-            response = JSONResponse({"detail": str(error)}, status_code=503)
-        except LimitReached as error:
-            response = JSONResponse({"detail": str(error)}, status_code=429)
-        for name, value in HEADERS.items():
-            response.headers.setdefault(name, value)
-        return response
+    app.add_middleware(GZipMiddleware, minimum_size=500)
+    app.add_middleware(
+        _PublicGuardsMiddleware,
+        store=store,
+        settings=settings,
+        headers=HEADERS,
+        cookie_name=COOKIE,
+    )
 
     def visitor(request: Any, *, mutation: bool = False) -> dict[str, Any]:
         row = store.visitor(request.cookies.get(COOKIE))
@@ -332,8 +478,8 @@ def serve(args: Any) -> int:
                 uds=str(target_socket),
                 proxy_headers=False,
                 access_log=False,
-                timeout_keep_alive=5,
-                limit_concurrency=100,
+                timeout_keep_alive=UVICORN_TIMEOUT_KEEP_ALIVE,
+                limit_concurrency=UVICORN_LIMIT_CONCURRENCY,
             )
         ).run()
     else:
@@ -344,8 +490,8 @@ def serve(args: Any) -> int:
             uds=None,
             proxy_headers=False,
             access_log=False,
-            timeout_keep_alive=5,
-            limit_concurrency=100,
+            timeout_keep_alive=UVICORN_TIMEOUT_KEEP_ALIVE,
+            limit_concurrency=UVICORN_LIMIT_CONCURRENCY,
         )
     return 0
 
