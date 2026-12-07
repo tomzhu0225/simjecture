@@ -144,10 +144,10 @@ for mode in ("UNDERLINE", "CFONT"):
     if proc.returncode != 0 or not proc.stdout.strip():
         last_err = (proc.stderr or "latexdiff failed").strip()[-300:]
         continue
-    diff_tex = Path(cfg["tex_dir"]) / ".simjecture_diff_tmp.tex"
+    diff_tex = Path(cfg["tex_dir"]) / "simjecture_diff_tmp.tex"
     diff_tex.parent.mkdir(parents=True, exist_ok=True)
     diff_tex.write_text(proc.stdout, encoding="utf-8")
-    build_dir = Path(".simjecture-diff-build")
+    build_dir = Path("simjecture_diff_build")
     build_dir.mkdir(exist_ok=True)
     cmd = [
         cfg["engine_bin"], "-no-shell-escape", "-interaction=nonstopmode",
@@ -158,7 +158,7 @@ for mode in ("UNDERLINE", "CFONT"):
         cmd, cwd=str(diff_tex.parent), env=env,
         capture_output=True, text=True, timeout=45, check=False,
     )
-    pdf = build_dir / ".simjecture_diff_tmp.pdf"
+    pdf = build_dir / "simjecture_diff_tmp.pdf"
     if tp.returncode == 0 and pdf.is_file():
         shutil.copy2(pdf, out_dir / "diff.pdf")
         compiled_mode = mode

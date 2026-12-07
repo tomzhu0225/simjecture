@@ -278,3 +278,7 @@ def test_hosted_writing_compile_routes_through_lab_broker_and_lean_card_is_expos
         assert data["ok"] is True and data["pdf_relpath"] == "main.pdf"
         assert received and "python .simjecture-tex-driver.py" in received[0]["command"]
         assert (app.state.workspace.files_root(pid) / "main.pdf").read_bytes() == _MINIMAL_PDF
+        from conjecture_solver.public.workspace_writing import _LATEXDIFF_BROKER_DRIVER
+
+        assert '".simjecture_diff_tmp.tex"' not in _LATEXDIFF_BROKER_DRIVER
+        assert '"simjecture_diff_tmp.tex"' in _LATEXDIFF_BROKER_DRIVER
