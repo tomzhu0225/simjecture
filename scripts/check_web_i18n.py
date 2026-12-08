@@ -77,6 +77,8 @@ FIXED = {
     "Frankfurt FEOS",
     "Optab",
     "FAC",
+    "Optics PRT",
+    "Mitsuba Polarized",
     "Lean",
     "LN",  # Lean tool-card monogram.
     "Math",
@@ -135,6 +137,8 @@ FIXED = {
     "ES",
     "OP",
     "FA",
+    "PR",
+    "MP",
     "RS",
     "C1",
     "noopener noreferrer",

@@ -110,6 +110,18 @@ export function getToolLabels(): Record<string, [unknown, unknown, string, strin
   ],
   optab: ["Optab", SimjectureI18n.message("ui.opacity-tables"), "OP", "Materials & radiation"],
   fac: ["FAC", SimjectureI18n.message("ui.atomic-structure-rates"), "FA", "Materials & radiation"],
+  "optics-prt": [
+    "Optics PRT",
+    SimjectureI18n.message("ui.polarization-ray-tracing"),
+    "PR",
+    "Materials & radiation",
+  ],
+  "mitsuba-polarized": [
+    "Mitsuba Polarized",
+    SimjectureI18n.message("ui.polarized-spectral-ray-tracing"),
+    "MP",
+    "Materials & radiation",
+  ],
   cst: [CST_TITLE, SimjectureI18n.message("ui.connected-tool"), CST_MONOGRAM, "Connected tools"],
   };
   return cachedToolLabels;

@@ -1,0 +1,7 @@
+numpy>=2.0,<3
+scipy>=1.14,<2
+matplotlib>=3.9,<4
+pillow>=10.0
+optiland>=0.6.3,<0.8
+scikit-fem>=10.0,<13
+trimesh>=4.4,<6

@@ -73,6 +73,8 @@ RUNTIME_PACKAGES = {
     "gmsh": ["python=3.12", "pip", "libglu=9.0.3"],
     "warp-lbm": ["python=3.12", "pip"],
     "iter-pack": ["python=3.12", "pip", "git"],
+    "optics-prt": ["python=3.12", "pip"],
+    "mitsuba-polarized": ["python=3.12", "pip"],
     "cuda-toolkit": [
         "cuda-nvcc=12.4",
         "cuda-cudart-dev=12.4",
