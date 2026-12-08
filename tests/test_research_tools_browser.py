@@ -225,9 +225,17 @@ def test_catalog_search_filters_keyboard_and_setup_permissions(
                 "freecad", "gmsh", "elmer"
             }
             category.select_option("Materials & radiation")
-            expect(visible).to_have_count(7)
+            expect(visible).to_have_count(9)
             assert set(visible.evaluate_all("nodes => nodes.map(n => n.dataset.tool)")) == {
-                "atomec", "singularity-eos", "m-aneos", "feos", "material-eos", "optab", "fac"
+                "atomec",
+                "singularity-eos",
+                "m-aneos",
+                "feos",
+                "material-eos",
+                "optab",
+                "fac",
+                "optics-prt",
+                "mitsuba-polarized",
             }
             search.fill("fac")
             expect(visible).to_have_count(1)
