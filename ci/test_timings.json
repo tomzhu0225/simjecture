@@ -124,6 +124,7 @@
     "tests/test_mvp_status_watch.py": 0.73,
     "tests/test_onboarding_tour_browser.py": 7.36,
     "tests/test_oneshot.py": 0.71,
+    "tests/test_optics_capabilities.py": 0.25,
     "tests/test_orchestration.py": 2.25,
     "tests/test_outbox.py": 0.07,
     "tests/test_parameters.py": 0.0,

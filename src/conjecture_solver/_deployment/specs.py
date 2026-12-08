@@ -25,6 +25,8 @@ QE_CAPABILITY: Final[str] = "quantum-espresso-7.4"
 FAC_CAPABILITY: Final[str] = "fac-1.1.5"
 ITER_PACK_CAPABILITY: Final[str] = "iter-pack-1.0"
 WARP_LBM_CAPABILITY: Final[str] = "warp-lbm-cylinder-1.0"
+OPTICS_PRT_CAPABILITY: Final[str] = "optics-prt-1.0"
+MITSUBA_POLARIZED_CAPABILITY: Final[str] = "mitsuba-polarized-1.0"
 
 PINNED_WARPX_REVISION: Final[str] = "312d507407a1bf6f01ae43fb41b5c3a3700d053c"
 PINNED_ATOMEC_REVISION: Final[str] = "4b05849a1bcf6a9d682673c360ec2ebfb4eceab3"
@@ -68,6 +70,8 @@ class DeploymentProfile(StrEnum):
     MATERIAL_EOS = "material-eos"
     OPTAB = "optab"
     FAC = "fac"
+    OPTICS_PRT = "optics-prt"
+    MITSUBA_POLARIZED = "mitsuba-polarized"
     QUANTUM_ESPRESSO = "quantum-espresso"
 
 
@@ -353,6 +357,44 @@ _CAPABILITY_SPEC_ROWS: Final[tuple[CapabilitySpec, ...]] = (
             managed_marker="share/build-record.json",
             pinned_revision=PINNED_FAC_REVISION,
             source_label="FAC",
+        ),
+    ),
+    CapabilitySpec(
+        capability=OPTICS_PRT_CAPABILITY,
+        profile=DeploymentProfile.OPTICS_PRT,
+        config_filename="optics-prt-1.0.json",
+        missing_runtime_remedy="Run `simjecture install optics-prt`.",
+        preflight_remedy=(
+            "Inspect the Optics PRT preflight report and rerun "
+            "`simjecture install optics-prt --repair`."
+        ),
+        bootstrap=_BootstrapSpec(
+            capability=OPTICS_PRT_CAPABILITY,
+            script="skills/optics-prt/scripts/bootstrap.sh",
+            managed_marker="share/build-record.json",
+            pinned_revision="1.0",
+            source_label="Optics PRT (Optiland + scikit-fem + trimesh)",
+            verify_revision=False,
+            supports_source=False,
+        ),
+    ),
+    CapabilitySpec(
+        capability=MITSUBA_POLARIZED_CAPABILITY,
+        profile=DeploymentProfile.MITSUBA_POLARIZED,
+        config_filename="mitsuba-polarized-1.0.json",
+        missing_runtime_remedy="Run `simjecture install mitsuba-polarized`.",
+        preflight_remedy=(
+            "Inspect the Mitsuba Polarized preflight report and rerun "
+            "`simjecture install mitsuba-polarized --repair`."
+        ),
+        bootstrap=_BootstrapSpec(
+            capability=MITSUBA_POLARIZED_CAPABILITY,
+            script="skills/mitsuba-polarized/scripts/bootstrap.sh",
+            managed_marker="share/build-record.json",
+            pinned_revision="1.0",
+            source_label="Mitsuba 3 polarized spectral ray tracing",
+            verify_revision=False,
+            supports_source=False,
         ),
     ),
 )

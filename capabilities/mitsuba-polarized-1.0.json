@@ -1,0 +1,31 @@
+{
+  "environment": {
+    "MPLBACKEND": "Agg",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "executable": "bin/python",
+  "identity_files": [
+    "share/build-record.json",
+    "share/installed-requirements.txt"
+  ],
+  "manifest": {
+    "description": "Differentiable 3D polarized spectral path tracing and microfacet radiometry (Mitsuba 3 + Dr.Jit)",
+    "executable_kind": "python-mitsuba-polarized",
+    "name": "mitsuba-polarized-1.0",
+    "preflight_checks": [
+      "checks.completed",
+      "checks.cpu_polarized_init",
+      "checks.stokes_physicality",
+      "checks.ad_gradient_finite",
+      "checks.gpu_consistency"
+    ],
+    "preflight_resource": "examples/preflight_mitsuba_polarized.py",
+    "preflight_result": "mitsuba_polarized_preflight.json",
+    "schema_version": "0.1.0",
+    "skill": "mitsuba-polarized",
+    "version": "1.0"
+  },
+  "runtime_root": "../.runtime/mitsuba-polarized-1.0"
+}

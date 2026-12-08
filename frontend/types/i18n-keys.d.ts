@@ -1127,6 +1127,8 @@ export interface I18nKeyParamMap {
   readonly "ui.plot-both-paths-and-check-energy-drift-python": never;
   readonly "ui.plot-the-field-lines-and-track-magnetic-and-kinetic-energy-flash": never;
   readonly "ui.plus-hours": "p0";
+  readonly "ui.polarization-ray-tracing": never;
+  readonly "ui.polarized-spectral-ray-tracing": never;
   readonly "ui.prepare": never;
   readonly "ui.prepare-a-linked-phase-with-a-new-budget-the-previous-study-stays-un": never;
   readonly "ui.prepare-a-task-below-or-import-final-host-grades-from-fresh-timed-tr": never;
@@ -1539,7 +1541,9 @@ export interface I18nKeyParamMap {
   readonly "ui.tool-description.lean": never;
   readonly "ui.tool-description.m-aneos": never;
   readonly "ui.tool-description.material-eos": never;
+  readonly "ui.tool-description.mitsuba-polarized": never;
   readonly "ui.tool-description.optab": never;
+  readonly "ui.tool-description.optics-prt": never;
   readonly "ui.tool-description.singularity-eos": never;
   readonly "ui.tool-description.solps": never;
   readonly "ui.tool-description.warp-lbm": never;

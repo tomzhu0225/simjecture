@@ -97,6 +97,16 @@
     "read": ["references/local-deployment.md"],
     "focus": "Use the documented FAC installer and its pinned source revision, then run the hydrogen readiness check."
   },
+  "optics-prt": {
+    "skill": "optics-prt",
+    "read": ["references/numerical-hazards.md"],
+    "focus": "Use its managed installer (`simjecture install optics-prt`) and run the polarization/Fresnel preflight (`simjecture doctor --profile optics-prt`)."
+  },
+  "mitsuba-polarized": {
+    "skill": "mitsuba-polarized",
+    "read": ["references/polarized-rendering.md"],
+    "focus": "Use its managed installer (`simjecture install mitsuba-polarized`) and check CPU/GPU polarized Stokes rendering (`simjecture doctor --profile mitsuba-polarized`)."
+  },
   "cst": {
     "skill": "cst",
     "read": [],

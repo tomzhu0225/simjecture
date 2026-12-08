@@ -1,0 +1,8 @@
+{
+  "schema_version": "0.1.0",
+  "name": "optics-prt",
+  "version": "1.0.0",
+  "entrypoint": "SKILL.md",
+  "description": "3D polarization ray tracing, Abeles thin-film transfer matrices, and thermo-optical coupling with Optiland and scikit-fem",
+  "capability_names": ["optics-prt-1.0"]
+}

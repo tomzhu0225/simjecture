@@ -66,6 +66,18 @@ CATALOGUE: list[tuple[str, str, str, str]] = [
     ),
     ("optab", "Optab", "Opacity tables", "install"),
     ("fac", "FAC", "Relativistic atomic structure and rates", "install"),
+    (
+        "optics-prt",
+        "Optics PRT",
+        "3D polarization ray tracing, thin films, and thermo-optical coupling",
+        "install",
+    ),
+    (
+        "mitsuba-polarized",
+        "Mitsuba Polarized",
+        "Differentiable 3D polarized spectral path tracing and radiometry",
+        "install",
+    ),
 ]
 
 _TERMINAL_CONTROL = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*\x07|[@-Z\\-_])")

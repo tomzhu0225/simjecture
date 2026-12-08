@@ -1,0 +1,8 @@
+{
+  "schema_version": "0.1.0",
+  "name": "mitsuba-polarized",
+  "version": "1.0.0",
+  "entrypoint": "SKILL.md",
+  "description": "Differentiable 3D polarized spectral path tracing, microfacet depolarization, and stray-light radiometry with Mitsuba 3",
+  "capability_names": ["mitsuba-polarized-1.0"]
+}
