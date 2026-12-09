@@ -240,7 +240,11 @@ def test_hosted_writing_compile_routes_through_lab_broker_and_lean_card_is_expos
                 "can_render_pdf": False,
                 "can_latexdiff": False,
                 "preferred_engine": "pdflatex",
-                "engines": {"pdflatex": {"available": True, "path": "/usr/bin/pdflatex"}},
+                "engines": {
+                    "pdflatex": {"available": True, "path": "/usr/bin/pdflatex"},
+                    "bibtex": {"available": True, "path": "/usr/bin/bibtex"},
+                    "biber": {"available": True, "path": "/usr/bin/biber"},
+                },
                 "aux_tools": {},
                 "diff_tools": {},
             },
@@ -275,6 +279,10 @@ def test_hosted_writing_compile_routes_through_lab_broker_and_lean_card_is_expos
         data = comp.json()
         assert data["ok"] is True and data["pdf_relpath"] == "main.pdf"
         assert received and "python .simjecture-tex-driver.py" in received[0]["command"]
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(received[0]["inputs"]))) as zf:
+            job_cfg = json.loads(zf.read(".simjecture-tex-job.json").decode("utf-8"))
+        assert job_cfg["bibtex_bin"] == "/usr/bin/bibtex"
+        assert job_cfg["biber_bin"] == "/usr/bin/biber"
         assert (app.state.workspace.files_root(pid) / "main.pdf").read_bytes() == _MINIMAL_PDF
         from conjecture_solver.public.workspace_writing import (
             _LATEXDIFF_BROKER_DRIVER,

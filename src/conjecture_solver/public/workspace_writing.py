@@ -277,6 +277,8 @@ def _compile_tex_via_broker(
             "pages": [],
             "compiled_at": time.time(),
         }
+    engines_map = tc.get("engines") or {}
+    aux_map = tc.get("aux_tools") or {}
     files = _collect_project_inputs(files_root)
     files[".simjecture-tex-driver.py"] = _TEX_BROKER_DRIVER.encode("utf-8")
     files[".simjecture-tex-job.json"] = json.dumps(
@@ -284,8 +286,8 @@ def _compile_tex_via_broker(
             "tex_relpath": clean_tex,
             "engine_name": chosen_name,
             "engine_bin": chosen_bin,
-            "bibtex_bin": (tc.get("aux_tools", {}).get("bibtex") or {}).get("path"),
-            "biber_bin": (tc.get("aux_tools", {}).get("biber") or {}).get("path"),
+            "bibtex_bin": (engines_map.get("bibtex") or aux_map.get("bibtex") or {}).get("path"),
+            "biber_bin": (engines_map.get("biber") or aux_map.get("biber") or {}).get("path"),
             "timeout_seconds": timeout_seconds,
         }
     ).encode("utf-8")
