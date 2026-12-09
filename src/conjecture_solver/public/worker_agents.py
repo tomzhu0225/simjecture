@@ -16,6 +16,12 @@ from ..research_audit import strict_json
 from ..research_service import ResearchService, ResearchVerdict, fingerprint, put
 from ..research_supervisor import research_review_prompt
 from .store import LimitReached
+from .worker_history import (
+    build_text_history,
+    load_interactive_history,
+    save_interactive_history,
+    visible_project_files,
+)
 from .worker_native import native_agent_tools, native_instructions
 from .worker_pic import compact_review_packet, compact_status
 
@@ -90,9 +96,7 @@ def _tool_detail(
     elif tool_name == "run_command":
         label = str(bound.get("name") or "").strip()
         detail = (
-            label
-            if label and label != "Scientific command"
-            else str(bound.get("command") or "")
+            label if label and label != "Scientific command" else str(bound.get("command") or "")
         )
     elif tool_name == "simulate_native":
         detail = str(bound.get("tool_id") or "")
@@ -100,9 +104,7 @@ def _tool_detail(
         drift = bound.get("stream_drift")
         cells = bound.get("grid_cells")
         detail = (
-            f"drift={drift}, cells={cells}"
-            if drift is not None or cells is not None
-            else "1D PIC"
+            f"drift={drift}, cells={cells}" if drift is not None or cells is not None else "1D PIC"
         )
     elif tool_name == "knowledge_search":
         detail = str(bound.get("query") or "")
@@ -219,37 +221,16 @@ def _build_conversation_history(
     messages: list[dict[str, Any]],
     current_job_id: str,
     *,
-    max_messages: int = 20,
-    max_chars: int = 4000,
-) -> list[Any]:
-    """Format prior turns as stable structured ChatMessages for KV cache prefix reuse."""
-    from smolagents.models import ChatMessage, MessageRole
-
-    prior: list[tuple[str, str]] = []
-    for entry in messages:
-        if entry.get("job") == current_job_id:
-            continue
-        role = entry.get("role")
-        content = entry.get("content")
-        if role not in {"user", "assistant"} or not isinstance(content, str) or not content:
-            continue
-        prior.append((role, content[:max_chars]))
-    if len(prior) > max_messages:
-        prior = prior[-max_messages:]
-        while prior and prior[0][0] != "user":
-            prior.pop(0)
-    structured: list[Any] = []
-    for role, text in prior:
-        if role == "user":
-            structured.append(
-                ChatMessage(
-                    role=MessageRole.USER,
-                    content=[{"type": "text", "text": "New task:\n" + text}],
-                )
-            )
-        else:
-            structured.append(ChatMessage(role=MessageRole.ASSISTANT, content=text))
-    return structured
+    max_messages: int | None = None,
+    max_chars: int | None = None,
+) -> list[dict[str, Any]]:
+    """Format prior turns as stable native messages without silent 4k truncation."""
+    return build_text_history(
+        messages,
+        current_job_id,
+        max_messages=max_messages,
+        max_chars=max_chars,
+    )
 
 
 def research(store: Any, job: str, service: Any, config: dict[str, Any]) -> tuple[str, bool]:
@@ -396,7 +377,7 @@ def research(store: Any, job: str, service: Any, config: dict[str, Any]) -> tupl
     agent = agent_type(native_tools=True, checkpoint=True)(
         tools=tools,
         model=worker,
-        max_steps=sys.maxsize if current_job.get("privileged") else 24,
+        max_steps=sys.maxsize if current_job.get("privileged") else 64,
         return_full_result=True,
         verbosity_level=-1,
         max_tool_threads=4,
@@ -558,7 +539,18 @@ def interactive(store: Any, job: dict[str, Any], service: Any, config: dict[str,
         recorded_calls,
         recorded_lock,
     )
-    prior_history = _build_conversation_history(p["messages"], job["id"])
+    project_dir = store.root / "projects" / job["project"]
+    context_limit = (
+        int(config.get("privileged_max_context_bytes", 4_000_000))
+        if job.get("privileged")
+        else int(config.get("max_context_bytes", 2_000_000))
+    )
+    prior_history = load_interactive_history(
+        project_dir,
+        p["messages"],
+        job["id"],
+        max_bytes=int(context_limit * 0.75),
+    )
     base_agent_cls: Any = agent_type(native_tools=True, checkpoint=True)
 
     class HostedInteractiveAgent(base_agent_cls):
@@ -571,7 +563,7 @@ def interactive(store: Any, job: dict[str, Any], service: Any, config: dict[str,
     agent = HostedInteractiveAgent(
         tools=tools,
         model=worker,
-        max_steps=sys.maxsize if job.get("privileged") else 12,
+        max_steps=sys.maxsize if job.get("privileged") else 40,
         return_full_result=True,
         verbosity_level=-1,
         max_tool_threads=4,
@@ -613,13 +605,28 @@ def interactive(store: Any, job: dict[str, Any], service: Any, config: dict[str,
             "Finish this interactive turn with final_answer."
         ),
     )
-    prompt = job["hypothesis"] + (
-        "\nProject guidance and reference context (not new evidence):\n"
-        + json.dumps(job["reference_context"])
-        if job.get("reference_context")
-        else ""
+    files_list = visible_project_files(project_dir)
+    prompt = (
+        job["hypothesis"]
+        + (
+            "\nProject guidance and reference context (not new evidence):\n"
+            + json.dumps(job["reference_context"])
+            if job.get("reference_context")
+            else ""
+        )
+        + ("\nProject files available in files/: " + ", ".join(files_list) if files_list else "")
     )
-    result = agent.run(prompt)
+    result: Any = None
+    try:
+        result = agent.run(prompt)
+    finally:
+        save_interactive_history(
+            project_dir,
+            prior_history,
+            list(agent.memory.steps),
+            job_id=job["id"],
+            succeeded=bool(result is not None and result.state == "success"),
+        )
     if result.state != "success":
         raise LimitReached(
             "Step limit reached for this turn. Your files and results are saved—"

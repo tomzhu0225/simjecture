@@ -696,9 +696,79 @@ def test_interactive_emits_tool_events_and_preserves_kv_prefix(tmp_path, monkeyp
     # Byte-exact prefix stability: system prompt + Turn 1 user message are identical!
     assert turn2_msgs[0] == turn1_msgs[0]
     assert turn2_msgs[1] == turn1_msgs[1]
-    assert turn2_msgs[2] == {"role": "assistant", "content": "Turn 1 complete."}
-    assert "Second question" in json.dumps(turn2_msgs[3])
-    assert len(turn2_msgs) == 4
+    # Native tool calls and observations from Turn 1 persist verbatim into Turn 2!
+    turn2_dump = json.dumps(turn2_msgs)
+    assert "secret-payload-not-in-detail" in turn2_dump
+    assert any(m.get("role") == "tool" and m.get("tool_call_id") == "c2" for m in turn2_msgs)
+    assert any(
+        m.get("role") == "tool" and m.get("content") == "Turn 1 complete." for m in turn2_msgs
+    )
+    assert "Second question" in json.dumps(turn2_msgs[-1])
+    assert "notes.txt" in json.dumps(turn2_msgs[-1])
+    session_file = tmp_path / "projects" / proj["id"] / "interactive-session.json"
+    assert session_file.is_file()
+    assert session_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_hosted_history_preserves_long_replies_and_trims_cleanly_at_turn_boundaries(tmp_path):
+    from conjecture_solver.public.lab_archive import CONSOLE_MAX_BYTES, console_text
+    from conjecture_solver.public.worker_history import (
+        build_text_history,
+        fit_history_to_budget,
+        load_interactive_history,
+    )
+
+    long_review = "A" * 8500 + " FIVE_RESULTS_MARKER"
+    db_msgs = [
+        {"job": "j1", "role": "user", "content": "Review main.pdf"},
+        {"job": "j1", "role": "assistant", "content": long_review},
+        {"job": "j2", "role": "user", "content": "List all 5 Results titles"},
+    ]
+    # Legacy fallback must NOT silently chop at 4,000 chars.
+    loaded = load_interactive_history(tmp_path / "proj", db_msgs, "j2", max_bytes=1_500_000)
+    assert len(loaded) == 2
+    assert "FIVE_RESULTS_MARKER" in loaded[1]["content"]
+
+    # Budget trimming drops oldest whole turns without splitting assistant(tool_calls)/tool pairs.
+    turns = [
+        {"role": "user", "content": [{"type": "text", "text": "New task:\nTurn 1"}]},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "t1", "content": "X" * 3000},
+        {"role": "assistant", "content": "Turn 1 done"},
+        {"role": "user", "content": [{"type": "text", "text": "New task:\nTurn 2"}]},
+        {"role": "assistant", "content": "Turn 2 kept intact"},
+    ]
+    fitted = fit_history_to_budget(turns, max_bytes=600)
+    assert "Earlier turns were omitted" in json.dumps(fitted[0])
+    assert any("Turn 2 kept intact" in json.dumps(m) for m in fitted)
+    assert not any(m.get("tool_call_id") == "t1" for m in fitted)
+
+    # Console capture preserves >4 KB (up to 64 KiB) and marks truncation explicitly when exceeded.
+    medium = tmp_path / "medium.log"
+    with medium.open("w+b") as stream:
+        stream.write(b"line\n" * 4000)  # 20 KB
+        stream.flush()
+        text = console_text(stream)
+        assert len(text) == 20_000
+        assert "omitted earlier" not in text
+
+    huge = tmp_path / "huge.log"
+    with huge.open("w+b") as stream:
+        stream.write(b"B" * (CONSOLE_MAX_BYTES + 1234))
+        stream.flush()
+        text = console_text(stream)
+        assert "omitted earlier 1234 bytes" in text
+        assert text.endswith("B" * 100)
+
+    # Explicit max_chars still annotates truncation instead of silently slicing.
+    explicit = build_text_history(db_msgs, "j2", max_chars=50)
+    assert "truncated" in explicit[1]["content"]
 
 
 def test_rwlock_parallel_reads_and_serialized_writes():

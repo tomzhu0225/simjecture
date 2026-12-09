@@ -77,16 +77,16 @@ class HostedLab:
         return path
 
     def write(self, name, content):
-        if not isinstance(content, str) or len(content.encode()) > 128 * 1024:
-            raise ValueError("Write at most 128 KiB of text per file")
+        if not isinstance(content, str) or len(content.encode()) > 512 * 1024:
+            raise ValueError("Write at most 512 KiB of text per file")
         path = self.path(name)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
         return {"path": name, "bytes": path.stat().st_size, "sha256": sha(path)}
 
     def read(self, name, start_line=1, lines=200):
-        if not start_line >= 1 or not 1 <= lines <= 400:
-            raise ValueError("start_line must be >= 1 and lines must be 1–400")
+        if not start_line >= 1 or not 1 <= lines <= 2000:
+            raise ValueError("start_line must be >= 1 and lines must be 1–2000")
         if Path(name).is_absolute():
             path = Path(name).resolve()
             roots = [Path(r).resolve() for r in self.settings.get("source_roots", [])]
@@ -101,7 +101,7 @@ class HostedLab:
             "path": name,
             "start_line": start_line,
             "total_lines": len(content),
-            "text": "\n".join(content[start_line - 1 : start_line - 1 + lines])[:40000],
+            "text": "\n".join(content[start_line - 1 : start_line - 1 + lines])[:120000],
         }
 
     def run(
@@ -117,8 +117,8 @@ class HostedLab:
             self.service._all("experiments")
         ) >= self.settings.get("experiments_per_job", 6):
             return {"status": "simulation_allowance_reached", "remaining_experiments": 0}
-        if not isinstance(command, str) or not 1 <= len(command) <= 12000:
-            raise ValueError("Command must be 1–12,000 characters")
+        if not isinstance(command, str) or not 1 <= len(command) <= 32000:
+            raise ValueError("Command must be 1–32,000 characters")
         if (
             not isinstance(timeout, (int, float))
             or isinstance(timeout, bool)
@@ -244,7 +244,7 @@ def agent_tools(store, job, service):
 
         Args:
             path: Project-relative filename.
-            content: UTF-8 text, at most 128 KiB.
+            content: UTF-8 text, at most 512 KiB.
         """
         return json.dumps(lab.write(path, content))
 
@@ -255,7 +255,7 @@ def agent_tools(store, job, service):
         Args:
             path: Project-relative filename or an installed scientific source path.
             start_line: First line, starting at 1.
-            lines: Up to 400 lines.
+            lines: Up to 2000 lines.
         """
         return json.dumps(lab.read(path, start_line, lines))
 

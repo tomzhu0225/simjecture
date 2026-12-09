@@ -99,7 +99,7 @@ class _PublicGuardsMiddleware:
         expected = configured or str(self._http_connection_cls(scope).base_url).rstrip("/")
         if not origin or not hmac.compare_digest(origin, expected):
             return self._error("Same-origin request required", 403), receive
-        maximum = 16384
+        maximum = 256 * 1024
         full_path = f"{scope.get('root_path', '')}{scope.get('path', '')}"
         if full_path == "/api/workspace/upload":
             cookie_val = self._cookie_parser(req_headers.get("cookie", "")).get(self.cookie_name)

@@ -186,8 +186,8 @@ def execute(
     if not isinstance(request, dict) or set(request) != {"command", "inputs", "outputs", "timeout"}:
         raise ValueError("Invalid executor request")
     command, timeout, outputs = request["command"], request["timeout"], request["outputs"]
-    if not isinstance(command, str) or not 1 <= len(command) <= 12000:
-        raise ValueError("Command must be 1–12,000 characters")
+    if not isinstance(command, str) or not 1 <= len(command) <= 32000:
+        raise ValueError("Command must be 1–32,000 characters")
     if (
         isinstance(timeout, bool)
         or not isinstance(timeout, (int, float))
@@ -331,11 +331,7 @@ def execute(
             last_storage_check = 0
             while process.poll() is None:
                 rows = processes(uid)
-                rss = sum(
-                    mem.rss
-                    for p in rows
-                    if (mem := p.info.get("memory_info")) is not None
-                )
+                rss = sum(mem.rss for p in rows if (mem := p.info.get("memory_info")) is not None)
                 if time.time() - started > timeout:
                     reason = "time_limit"
                 elif rss > config.get("memory_bytes", 4 * 1024**3):
@@ -422,9 +418,7 @@ def execute(
             "seconds": time.time() - started,
             "uid": uid,
             "landlock_abi": (
-                cached_landlock_abi
-                if cached_landlock_abi is not None
-                else _cached_landlock_abi()
+                cached_landlock_abi if cached_landlock_abi is not None else _cached_landlock_abi()
             ),
             "executor_revision": (
                 cached_executor_revision
