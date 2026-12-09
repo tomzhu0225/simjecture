@@ -79,9 +79,7 @@ def test_hosted_writing_crud_snapshots_diff_comments_and_tenant_isolation(tmp_pa
     )
     assert file_res.status_code == 200
     orig = file_res.json()
-    snap = alice.post(
-        "/api/workspace/writing/snapshot", json={"project_id": pid, "name": "v1"}
-    )
+    snap = alice.post("/api/workspace/writing/snapshot", json={"project_id": pid, "name": "v1"})
     assert snap.status_code == 200
     updated = orig["content"] + "\n% Revised paragraph\n"
     save = alice.post(
@@ -278,7 +276,78 @@ def test_hosted_writing_compile_routes_through_lab_broker_and_lean_card_is_expos
         assert data["ok"] is True and data["pdf_relpath"] == "main.pdf"
         assert received and "python .simjecture-tex-driver.py" in received[0]["command"]
         assert (app.state.workspace.files_root(pid) / "main.pdf").read_bytes() == _MINIMAL_PDF
-        from conjecture_solver.public.workspace_writing import _LATEXDIFF_BROKER_DRIVER
+        from conjecture_solver.public.workspace_writing import (
+            _LATEXDIFF_BROKER_DRIVER,
+            _TEX_BROKER_DRIVER,
+        )
 
         assert '".simjecture_diff_tmp.tex"' not in _LATEXDIFF_BROKER_DRIVER
         assert '"simjecture_diff_tmp.tex"' in _LATEXDIFF_BROKER_DRIVER
+        assert ".simjecture-tex-build" not in _TEX_BROKER_DRIVER
+        assert '"simjecture_tex_build"' in _TEX_BROKER_DRIVER
+
+
+def test_hosted_pdf_file_content_renders_pages_when_writing_enabled(tmp_path, monkeypatch):
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"public_origin": "http://testserver", "writing_enabled": True})
+    )
+    app = create_app(tmp_path, dispatch=False, secure_cookies=False)
+    client = _new_session(app)
+    proj = client.post("/api/workspace/projects", json={"name": "PDF preview"}).json()
+    pid = proj["id"]
+    pdf_path = app.state.workspace.files_root(pid) / "generated" / "paper.pdf"
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.write_bytes(_MINIMAL_PDF)
+
+    monkeypatch.setattr(
+        "conjecture_solver.writing.pdf_render._render_pdf_file_cached",
+        lambda files_root, path, dpi=150: {
+            "ok": True,
+            "sha256": "abc123def456",
+            "page_count": 1,
+            "pages": [{"page": 1, "width": 800, "height": 1000, "bytes": 1234}],
+        },
+    )
+    res = client.get(
+        "/api/workspace/file-content", params={"id": pid, "path": "generated/paper.pdf"}
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["kind"] == "pdf"
+    assert body["total_pages"] == 1
+    assert len(body["pages"]) == 1
+    assert "/api/workspace/writing/pdf-page?" in body["pages"][0]["url"]
+    assert "render_key=abc123def456" in body["pages"][0]["url"]
+
+
+def test_choose_engine_selects_xelatex_for_ctex_documentclass_and_cjk():
+    from conjecture_solver.writing.compiler import _choose_engine
+
+    tc = {
+        "engines": {
+            "tectonic": {"available": False, "path": None},
+            "pdflatex": {"available": True, "path": "/usr/bin/pdflatex"},
+            "xelatex": {"available": True, "path": "/usr/bin/xelatex"},
+            "lualatex": {"available": True, "path": "/usr/bin/lualatex"},
+        }
+    }
+    assert (
+        _choose_engine(r"\documentclass{ctexart}\begin{document}你好\end{document}", "auto", tc)[0]
+        == "xelatex"
+    )
+    assert (
+        _choose_engine(r"\documentclass{article}\begin{document}中文\end{document}", "auto", tc)[0]
+        == "xelatex"
+    )
+    assert (
+        _choose_engine(r"\documentclass{article}\begin{document}Hello\end{document}", "auto", tc)[0]
+        == "pdflatex"
+    )
+    assert (
+        _choose_engine(
+            r"\documentclass{article}\usepackage{CJKutf8}\begin{document}中文\end{document}",
+            "auto",
+            tc,
+        )[0]
+        == "pdflatex"
+    )

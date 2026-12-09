@@ -173,7 +173,14 @@ class WorkspaceDispatchMixin(_DispatchBase):
                         "truncated": False,
                     }
                 if suffix == ".pdf":
-                    return base | {"kind": "binary", "truncated": False}
+                    return self._hosted_pdf_view(
+                        p["id"],
+                        path,
+                        space,
+                        base=base,
+                        source="simulation",
+                        simulation=sim_id,
+                    )
                 with path.open("rb") as fh:
                     raw = fh.read(MAX_INLINE_BYTES + 1)
                 truncated = len(raw) > MAX_INLINE_BYTES
@@ -212,6 +219,63 @@ class WorkspaceDispatchMixin(_DispatchBase):
             return self.study_experiment(identifier, query.get("experiment", ""), owner)
         raise self._forbid("This action is not available in hosted workspaces.")
 
+    def _hosted_pdf_view(
+        self,
+        project_id: str,
+        path: Path,
+        space: str,
+        *,
+        base: dict[str, Any],
+        source: str = "files",
+        simulation: str | None = None,
+    ) -> dict[str, Any]:
+        fallback = base | {"kind": "binary", "truncated": False}
+        if not self.writing_enabled():
+            return fallback
+        from urllib.parse import urlencode
+
+        from ..writing.pdf_render import _render_pdf_file_cached
+        from ..writing.types import DEFAULT_RENDER_DPI
+
+        files_root = self.files_root(project_id)
+        try:
+            with self._upload_lock(project_id):
+                rendered = _render_pdf_file_cached(files_root, path, dpi=DEFAULT_RENDER_DPI)
+        except Exception:
+            return fallback
+        if not rendered.get("ok") or not rendered.get("pages"):
+            return fallback
+        sha = str(rendered.get("sha256") or "")
+        pages: list[dict[str, Any]] = []
+        for entry in rendered["pages"]:
+            q: dict[str, str] = {
+                "project_id": project_id,
+                "page": str(entry["page"]),
+                "render_key": str(entry.get("render_key") or sha),
+            }
+            if space and space != "personal":
+                q["workspace"] = space
+            if source == "simulation" and simulation:
+                q["source"] = "simulation"
+                q["simulation"] = simulation
+            pages.append(
+                {
+                    "page": entry["page"],
+                    "width": entry.get("width"),
+                    "height": entry.get("height"),
+                    "bytes": entry.get("bytes"),
+                    "render_key": str(entry.get("render_key") or sha),
+                    "url": f"/api/workspace/writing/pdf-page?{urlencode(q)}",
+                }
+            )
+        return base | {
+            "kind": "pdf",
+            "pages": pages,
+            "total_pages": int(rendered.get("page_count") or len(pages)),
+            "sha256": sha or base.get("sha256"),
+            "truncated": False,
+        }
+
     def _hosted_pdf_metadata(self, project_id: str, path: Path, space: str) -> dict[str, Any]:
         from urllib.parse import urlencode
 
@@ -223,7 +287,7 @@ class WorkspaceDispatchMixin(_DispatchBase):
         params: dict[str, str] = {"id": project_id, "path": clean_path}
         if space and space != "personal":
             params["workspace"] = space
-        return {
+        base = {
             "path": clean_path,
             "name": path.name,
             "root": "conversation",
@@ -245,10 +309,9 @@ class WorkspaceDispatchMixin(_DispatchBase):
             "download_url": f"/api/workspace/file?{urlencode(params)}",
             "change": "unchanged",
             "diff": {"has_diff": False, "added_lines": 0, "removed_lines": 0, "lines": []},
-            "kind": "binary",
             "sha256": self._file_sha256(path) if stat.st_size <= 32 * 1024 * 1024 else None,
-            "truncated": False,
         }
+        return self._hosted_pdf_view(project_id, path, space, base=base, source="files")
 
     def post(
         self, name: str, values: dict[str, Any], owner: str, space: str = "personal"

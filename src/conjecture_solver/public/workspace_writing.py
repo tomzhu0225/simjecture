@@ -51,17 +51,20 @@ engine_bin = cfg["engine_bin"]
 engine_name = cfg["engine_name"]
 timeout = int(cfg["timeout_seconds"])
 tex_path = Path(tex_rel)
-build_dir = Path(".simjecture-tex-build")
+rel_build = "simjecture_tex_build"
+build_dir = tex_path.parent / rel_build
 build_dir.mkdir(parents=True, exist_ok=True)
 env = os.environ.copy()
 env.update({"openin_any": "p", "openout_any": "p", "shell_escape": "f"})
+env["BIBINPUTS"] = ".:" + env.get("BIBINPUTS", "")
+env["BSTINPUTS"] = ".:" + env.get("BSTINPUTS", "")
 base_cmd = [
     engine_bin,
     "-no-shell-escape",
     "-interaction=nonstopmode",
     "-halt-on-error",
     "-file-line-error",
-    f"-output-directory={build_dir.resolve()}",
+    f"-output-directory={rel_build}",
     tex_path.name,
 ]
 out_parts, err_parts = [], []
@@ -82,8 +85,8 @@ for pass_idx in range(3):
     if pass_idx == 0 and not ran_bib:
         if bcf.is_file() and cfg.get("biber_bin"):
             bp = subprocess.run(
-                [cfg["biber_bin"], "--input-directory", str(build_dir),
-                 "--output-directory", str(build_dir), tex_path.stem],
+                [cfg["biber_bin"], "--input-directory", rel_build,
+                 "--output-directory", rel_build, tex_path.stem],
                 cwd=str(tex_path.parent), env=env,
                 capture_output=True, text=True, timeout=min(timeout, 30), check=False,
             )
@@ -94,7 +97,7 @@ for pass_idx in range(3):
             aux_txt = aux.read_text(encoding="utf-8", errors="replace")
             if "\\\\bibdata{" in aux_txt:
                 bp = subprocess.run(
-                    [cfg["bibtex_bin"], str(build_dir / tex_path.stem)],
+                    [cfg["bibtex_bin"], f"{rel_build}/{tex_path.stem}"],
                     cwd=str(tex_path.parent), env=env,
                     capture_output=True, text=True, timeout=min(timeout, 30), check=False,
                 )
@@ -345,9 +348,7 @@ def _compile_tex_via_broker(
             "compiled_at": time.time(),
         }
     pdf_rel = str(Path(clean_tex).with_suffix(".pdf").as_posix())
-    pdf_dest, clean_pdf = writing_engine.resolve_writing_path(
-        files_root, pdf_rel, must_exist=False
-    )
+    pdf_dest, clean_pdf = writing_engine.resolve_writing_path(files_root, pdf_rel, must_exist=False)
     _atomic_write_bytes(pdf_dest, pdf_bytes)
     pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
     rendered = (
@@ -496,9 +497,7 @@ def _resolve_hosted_target(
 
 def _check_storage_budget(files_root: Path, added_bytes: int = 0) -> None:
     used = sum(
-        p.stat().st_size
-        for p in files_root.rglob("*")
-        if p.is_file() and not p.is_symlink()
+        p.stat().st_size for p in files_root.rglob("*") if p.is_file() and not p.is_symlink()
     )
     if used + added_bytes > _MAX_PROJECT_STORAGE_BYTES:
         raise ValueError("Project storage limit reached (512 MiB max)")
@@ -762,9 +761,7 @@ def _insert_hosted_artifact(
         job = workspace.require_job(job_id, owner)
         if job["project"] != target.target_id:
             raise LookupError("Simulation not found")
-        src_path = workspace.artifact(
-            job_id, f"experiments/{exp_id}/workspace/{rel_path}", owner
-        )
+        src_path = workspace.artifact(job_id, f"experiments/{exp_id}/workspace/{rel_path}", owner)
     else:
         src_path, _ = writing_engine.resolve_writing_path(
             target.files_root, rel_path, must_exist=True
@@ -894,10 +891,7 @@ def hosted_writing_post(
     if endpoint == "diff":
         tex_path = payload.get("path") or payload.get("tex_relpath") or ""
         snapshot = (
-            payload.get("snapshot")
-            or payload.get("snapshot_name")
-            or payload.get("against")
-            or ""
+            payload.get("snapshot") or payload.get("snapshot_name") or payload.get("against") or ""
         )
         if not isinstance(tex_path, str) or not tex_path.strip():
             raise ValueError("Specify path to diff")
