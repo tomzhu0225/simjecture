@@ -227,7 +227,11 @@ export function renderHomeAndPicker(
   if (!current && deps.selected() !== null) {
     deps.setSelectedSilent(null);
   }
+  const homeColBar = $("home-collection-bar");
   const homeCol = $("home-collection");
+  const homeColClear = $("home-collection-clear");
+  if (homeColBar) homeColBar.hidden = !current;
+  if (homeColClear) homeColClear.hidden = !current;
   if (homeCol) {
     homeCol.hidden = !current;
     if (current) {

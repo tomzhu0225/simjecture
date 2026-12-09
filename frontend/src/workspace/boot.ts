@@ -66,6 +66,8 @@ function buildExtensionContext(): Record<string, unknown> {
     workspaceURL: resolveWorkspaceUrl,
     refreshProject: (id?: string, signal?: AbortSignal) => h.refreshProject(id, signal),
     openProject: (id: string, signal?: AbortSignal) => h.openProject(id, signal),
+    newConversation: (collectionId?: string | null) =>
+      h.newConversation({ collection: collectionId ?? null }),
     reloadProjects: (signal?: AbortSignal) => h.reloadProjects(signal),
     renderProject: (force?: boolean) => h.renderProject(force),
     view: (name: string) => h.view(name),
@@ -93,6 +95,7 @@ const READONLY_MUTATING_SELECTOR = [
   "#custom-tool-form button[type=submit]",
   "#delete-form button[type=submit]",
   "#file-input",
+  "#home-file-input",
   "#new-project",
   "#rail-new-project",
   "#check-machine",
@@ -387,10 +390,12 @@ export async function boot(): Promise<void> {
     )) {
       control.disabled = true;
     }
-    const uploadLabel = document.querySelector<HTMLElement>('label[for="file-input"]');
-    if (uploadLabel) {
-      uploadLabel.setAttribute("aria-disabled", "true");
-      uploadLabel.classList.add("is-disabled");
+    for (const inputId of ["file-input", "home-file-input"] as const) {
+      const uploadLabel = document.querySelector<HTMLElement>(`label[for="${inputId}"]`);
+      if (uploadLabel) {
+        uploadLabel.setAttribute("aria-disabled", "true");
+        uploadLabel.classList.add("is-disabled");
+      }
     }
   }
   await h.followRoute({ reveal: false });

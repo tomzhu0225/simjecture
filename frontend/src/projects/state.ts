@@ -104,6 +104,7 @@ export interface ProjectsContext {
     fn: () => Promise<void>,
   ) => Promise<void> | void;
   openProject?: (id: string) => Promise<unknown>;
+  newConversation?: (collectionId?: string | null) => void;
   refreshProject?: (id?: string) => Promise<unknown>;
   reloadProjects?: () => Promise<unknown>;
   renderProject?: (force?: boolean) => void;
@@ -132,6 +133,7 @@ export interface ProjectsRuntime {
     fn: () => Promise<void>,
   ) => Promise<void>;
   openProject: (id: string) => Promise<unknown>;
+  newConversation: (collectionId?: string | null) => void;
   refreshProject: (id?: string) => Promise<unknown>;
   reloadProjects: () => Promise<unknown>;
   renderProject: (force?: boolean) => void;
@@ -241,6 +243,23 @@ export function resolveProjectsRuntime(getCtx: () => ProjectsContext | null): Pr
       if (typeof fn === "function") return fn(id);
       return null;
     },
+    newConversation: (collectionId) => {
+      const ctx = getCtx();
+      if (typeof ctx?.newConversation === "function") {
+        ctx.newConversation(collectionId);
+        return;
+      }
+      const fn = g().startNewConversation as
+        | ((options?: { collection?: string | null }) => void)
+        | undefined;
+      if (typeof fn === "function") {
+        fn({ collection: collectionId ?? null });
+        return;
+      }
+      if (typeof document !== "undefined") {
+        document.getElementById("new-project")?.click();
+      }
+    },
     refreshProject: async (id) => {
       const ctx = getCtx();
       const fn =
@@ -317,6 +336,7 @@ export function extractContextFromInit(
     "toast",
     "action",
     "openProject",
+    "newConversation",
     "refreshProject",
     "reloadProjects",
     "renderProject",

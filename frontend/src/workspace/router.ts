@@ -351,7 +351,10 @@ export async function followRoute({ reveal = true }: { reveal?: boolean } = {}):
       WorkspaceKnowledge?: { openRoute?: (p: URLSearchParams) => Promise<void> };
     }).WorkspaceKnowledge;
     const projectsOrg = (globalThis as unknown as {
-      WorkspaceProjects?: { select?: (id: string, navigate: boolean) => boolean };
+      WorkspaceProjects?: {
+        select?: (id: string, navigate: boolean) => boolean;
+        setSelected?: (id: string | null) => void;
+      };
     }).WorkspaceProjects;
 
     if (params.get("knowledge") && (!hostedMode || currentState.hosting?.permissions?.knowledge)) {
@@ -414,11 +417,11 @@ export async function followRoute({ reveal = true }: { reveal?: boolean } = {}):
       }
     } else {
       const target = location.hash.slice(1);
-      h.view(
-        ["settings", "tools", "benchmarks", "machines", "knowledge"].includes(target)
-          ? target
-          : "home",
-      );
+      const nextView = ["settings", "tools", "benchmarks", "machines", "knowledge"].includes(target)
+        ? target
+        : "home";
+      if (nextView === "home") projectsOrg?.setSelected?.(null);
+      h.view(nextView);
     }
   } finally {
     currentState.routing = false;

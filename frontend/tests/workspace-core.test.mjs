@@ -30,6 +30,16 @@ class StubElement {
   append(...nodes) {
     this.children.push(...nodes);
   }
+  appendChild(node) {
+    this.children.push(node);
+    return node;
+  }
+  cloneNode() {
+    const copy = new StubElement(this.tagName);
+    copy.attributes = { ...this.attributes };
+    copy.children = this.children.map((c) => (typeof c?.cloneNode === "function" ? c.cloneNode(true) : c));
+    return copy;
+  }
   replaceChildren(...nodes) {
     this.children = nodes;
   }
@@ -90,6 +100,7 @@ before(() => {
   globalThis.SimjectureI18n = makeI18n();
   globalThis.document = {
     createElement: (tag) => new StubElement(tag),
+    createElementNS: (_ns, tag) => new StubElement(tag),
     createTextNode: (text) => text,
     body: new StubElement("body"),
     querySelector: () => null,
@@ -371,5 +382,188 @@ describe("figureRevision scoping and setupGuideText", () => {
     assert.match(customText, /elmer skill \(SKILL\.md\)/);
     const catalogText = testBridge.setupGuideText({ id: "elmer", name: "Elmer" });
     assert.match(catalogText, /references\/installation\.md/);
+  });
+});
+
+describe("initial-screen file attachments and standalone conversation creation", () => {
+  function makeReaderFactory(b64 = "ZGF0YQ==") {
+    return () => {
+      const reader = { result: `data:application/octet-stream;base64,${b64}` };
+      reader.readAsDataURL = () => {
+        queueMicrotask(() => reader.onload?.());
+      };
+      return reader;
+    };
+  }
+
+  it("stages files on home composer, uploads before open/send, and supports files-only start", async () => {
+    const dom = new Map();
+    for (const id of ["quick-start", "first-request", "home-attachments", "chat-input", "send-message"]) {
+      const el = new StubElement(id === "first-request" || id === "chat-input" ? "textarea" : "div");
+      el.classList = {
+        set: new Set(),
+        toggle(name, force) {
+          if (force) this.set.add(name);
+          else this.set.delete(name);
+        },
+      };
+      dom.set(id, el);
+    }
+    let chatFocused = 0;
+    dom.get("chat-input").focus = () => {
+      chatFocused += 1;
+    };
+
+    const calls = [];
+    const toasts = [];
+    let pending;
+    const state = { readonly: false, project: null, projectRequest: 0, projectFetchSeq: 0 };
+    testBridge.configure({
+      state,
+      hosted: false,
+      $: (id) => dom.get(id) ?? null,
+      el: (tag, text, cls) => {
+        const node = new StubElement(tag);
+        if (text !== undefined) globalThis.SimjectureI18n.content(node, text);
+        node.className = cls || "";
+        return node;
+      },
+      bytes: (n) => `${n} B`,
+      toast: (msg, err) => toasts.push([String(msg), Boolean(err)]),
+      action: (_btn, fn) => {
+        pending = fn();
+      },
+      api: async (path, payload) => {
+        calls.push([path, payload]);
+        if (path === "projects") return { id: `proj-${calls.length}` };
+        return { ok: true };
+      },
+      hooks: {
+        saveConversationAgent: async () => ({ backend: "builtin", model: "step-5" }),
+        reloadProjects: async () => {
+          calls.push(["reloadProjects", null]);
+        },
+        mode: () => {},
+        openProject: async (id) => {
+          calls.push(["openProject", id]);
+          return true;
+        },
+        send: async () => {
+          calls.push(["send", dom.get("chat-input").value]);
+        },
+      },
+    });
+
+    // Reject oversized file (>64 MiB), keep valid file, deduplicate by name.
+    const added = testBridge.stageHomeFiles([
+      { name: "huge.bin", size: 65 * 1024 ** 2 },
+      { name: "shot.csv", size: 120 },
+      { name: "shot.csv", size: 140 },
+    ]);
+    assert.equal(added.length, 2);
+    assert.equal(testBridge.getHomePendingFiles().length, 1);
+    assert.equal(testBridge.getHomePendingFiles()[0].size, 140);
+    assert.equal(dom.get("first-request").required, false);
+    assert.equal(dom.get("home-attachments").hidden, false);
+    assert.equal(dom.get("home-attachments").children.length, 1);
+    assert.equal(toasts[0][1], true);
+
+    // Text + file start: creates project -> uploads file -> reloads -> opens -> sends.
+    dom.get("first-request").value = "Analyze shot.csv";
+    testBridge.submitQuickStart({ preventDefault() {}, submitter: {} }, makeReaderFactory("Y3N2"));
+    await pending;
+    assert.deepEqual(
+      calls.map(([k]) => k),
+      ["projects", "upload", "reloadProjects", "openProject", "send"],
+    );
+    assert.equal(calls[1][1].name, "shot.csv");
+    assert.equal(calls[1][1].data, "Y3N2");
+    assert.equal(calls[1][1].project, calls[0][1] ? calls[3][1] : null);
+    assert.equal(testBridge.getHomePendingFiles().length, 0);
+    assert.equal(dom.get("first-request").required, true);
+
+    // Files-only start (empty text): creates project named after file, uploads, opens, skips send.
+    calls.length = 0;
+    dom.get("first-request").value = "";
+    testBridge.stageHomeFiles([{ name: "spectrum.dat", size: 64 }]);
+    testBridge.submitQuickStart({ preventDefault() {}, submitter: {} }, makeReaderFactory("ZGF0"));
+    await pending;
+    assert.deepEqual(
+      calls.map(([k]) => k),
+      ["projects", "upload", "reloadProjects", "openProject"],
+    );
+    assert.equal(calls[0][1].name, "spectrum.dat");
+    assert.equal(calls[1][1].name, "spectrum.dat");
+    assert.equal(chatFocused, 1);
+  });
+
+  it("gates both chat and home file inputs for hosted guests and clears selected project for standalone chat", () => {
+    const chatInput = new StubElement("input");
+    const homeInput = new StubElement("input");
+    const chatLabel = new StubElement("label");
+    const homeLabel = new StubElement("label");
+    const origQuerySelector = globalThis.document.querySelector;
+    const origWorkspaceProjects = globalThis.WorkspaceProjects;
+    const origHistory = globalThis.history;
+    const toasts = [];
+    const selectedHistory = [];
+    let currentSelected = "col-alpha";
+    const replacedHashes = [];
+
+    try {
+      globalThis.document.querySelector = (sel) => {
+        if (sel === 'label[for="file-input"]') return chatLabel;
+        if (sel === 'label[for="home-file-input"]') return homeLabel;
+        return null;
+      };
+      globalThis.WorkspaceProjects = {
+        selected: () => currentSelected,
+        setSelected: (id) => {
+          currentSelected = id ?? null;
+          selectedHistory.push(currentSelected);
+        },
+      };
+      globalThis.history = {
+        replaceState: (_s, _t, url) => replacedHashes.push(url),
+      };
+
+      const state = {
+        readonly: false,
+        project: { id: "p-1" },
+        projects: [],
+        hosting: { permissions: { upload_files: false } },
+      };
+      testBridge.configure({
+        state,
+        hosted: true,
+        $: (id) =>
+          id === "file-input" ? chatInput : id === "home-file-input" ? homeInput : null,
+        toast: (msg, err) => toasts.push([String(msg), Boolean(err)]),
+        hooks: { renderProjects: () => {}, view: () => {} },
+      });
+
+      testBridge.renderAccount();
+      assert.equal(chatInput.disabled, true);
+      assert.equal(homeInput.disabled, true);
+      assert.equal(chatLabel.getAttribute("aria-disabled"), "true");
+      assert.equal(homeLabel.getAttribute("aria-disabled"), "true");
+      assert.equal(testBridge.stageHomeFiles([{ name: "blocked.csv", size: 10 }]).length, 0);
+      assert.match(toasts.at(-1)[0], /Sign in to add files/);
+
+      // Standalone new conversation clears previously selected project.
+      testBridge.startNewConversation({ collection: null });
+      assert.equal(currentSelected, null);
+      assert.equal(state.project, null);
+      assert.equal(replacedHashes.length, 0);
+
+      // Project-scoped new conversation keeps that project and updates hash.
+      testBridge.startNewConversation({ collection: "col-alpha" });
+      assert.equal(currentSelected, "col-alpha");
+      assert.deepEqual(replacedHashes, ["#collection=col-alpha&view=new"]);
+    } finally {
+      globalThis.document.querySelector = origQuerySelector;
+      globalThis.WorkspaceProjects = origWorkspaceProjects;
+      globalThis.history = origHistory;
+    }
   });
 });

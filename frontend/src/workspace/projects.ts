@@ -1,4 +1,5 @@
 import { safeParseJson } from "../shared/api.ts";
+import { icon } from "../shared/icons.ts";
 import {
   $,
   action,
@@ -1435,21 +1436,120 @@ export async function send(): Promise<void> {
   // i18n-technical-end
 }
 
-export async function uploadProjectFiles(
-  input: { files: ArrayLike<File> | null; value: string } | null,
-  fileReaderFactory: () => FileReader = () => new FileReader(),
-): Promise<void> {
-  if (!input) return;
-  const currentState = ws();
-  const projectId = currentState.project?.id;
-  const files = Array.from(input.files || []);
-  input.value = "";
-  if (currentState.readonly || !projectId || !files.length) return;
+const MAX_UPLOAD_BYTES = 64 * 1024 ** 2;
+let pendingHomeFiles: File[] = [];
 
-  let uploadedAny = false;
+function canUploadFiles(): boolean {
+  const currentState = ws();
+  if (currentState.readonly) return false;
+  if (isHosted() && !currentState.hosting?.permissions?.upload_files) return false;
+  return true;
+}
+
+export function getHomePendingFiles(): File[] {
+  return [...pendingHomeFiles];
+}
+
+export function renderHomePendingFiles(): void {
+  const host = $("home-attachments");
+  const quickStart = $<HTMLFormElement>("quick-start");
+  const firstInput = $<HTMLTextAreaElement>("first-request");
+  const hasFiles = pendingHomeFiles.length > 0;
+  if (firstInput) firstInput.required = !hasFiles;
+  quickStart?.classList?.toggle?.("has-pending-files", hasFiles);
+  if (host && typeof host.replaceChildren === "function") {
+    host.hidden = !hasFiles;
+    if (!hasFiles) {
+      host.replaceChildren();
+    } else {
+      const chips: HTMLElement[] = [];
+      for (const file of pendingHomeFiles) {
+        const chip = el("div", undefined, "composer-attachment-chip");
+        chip.setAttribute("role", "listitem");
+        const nameEl = el("span", undefined, "composer-attachment-name");
+        SimjectureI18n.content(nameEl, file.name);
+        SimjectureI18n.attribute(nameEl, "title", () => file.name);
+        const sizeEl = el("small", bytes(file.size), "composer-attachment-size");
+        const removeBtn = el("button", undefined, "composer-attachment-remove");
+        removeBtn.type = "button";
+        removeBtn.append(icon("close", { size: 12 }));
+        SimjectureI18n.attribute(removeBtn, "aria-label", () =>
+          `${SimjectureI18n.t("ui.remove")} ${file.name}`,
+        );
+        SimjectureI18n.attribute(removeBtn, "title", () => SimjectureI18n.t("ui.remove"));
+        removeBtn.onclick = () => {
+          pendingHomeFiles = pendingHomeFiles.filter((item) => item !== file);
+          renderHomePendingFiles();
+        };
+        chip.append(
+          icon("file", { size: 14, className: "composer-attachment-icon" }),
+          nameEl,
+          sizeEl,
+          removeBtn,
+        );
+        chips.push(chip);
+      }
+      host.replaceChildren(...chips);
+    }
+  }
+  globalThis.WorkspaceComposer?.update("first-request");
+}
+
+export function clearHomePendingFiles(onlyFiles?: File[]): void {
+  if (!pendingHomeFiles.length) return;
+  if (onlyFiles) {
+    const targets = new Set(onlyFiles);
+    pendingHomeFiles = pendingHomeFiles.filter((file) => !targets.has(file));
+  } else {
+    pendingHomeFiles = [];
+  }
+  renderHomePendingFiles();
+}
+
+export function stageHomeFiles(fileList: ArrayLike<File> | null | undefined): File[] {
+  const incoming = Array.from(fileList || []);
+  if (!incoming.length) return [];
+  if (!canUploadFiles()) {
+    if (isHosted() && !ws().readonly && !ws().hosting?.permissions?.upload_files) {
+      toast(SimjectureI18n.message("ui.sign-in-to-add-files"), true);
+    }
+    return [];
+  }
+  const added: File[] = [];
+  for (const file of incoming) {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast(
+        SimjectureI18n.t("ui.exceeds-64-mb-copy-it-to-the-project-folder-directly", {
+          p0: file.name,
+        }),
+        true,
+      );
+      continue;
+    }
+    const existingIndex = pendingHomeFiles.findIndex((item) => item.name === file.name);
+    if (existingIndex >= 0) pendingHomeFiles[existingIndex] = file;
+    else pendingHomeFiles.push(file);
+    added.push(file);
+  }
+  renderHomePendingFiles();
+  return added;
+}
+
+export async function uploadFilesList(
+  projectId: string,
+  files: File[],
+  options: {
+    fileReaderFactory?: () => FileReader;
+    refresh?: boolean;
+  } = {},
+): Promise<{ uploaded: number; failed: number }> {
+  const fileReaderFactory = options.fileReaderFactory ?? (() => new FileReader());
+  const shouldRefresh = options.refresh !== false;
+  let uploaded = 0;
+  let failed = 0;
   for (const file of files) {
     try {
-      if (file.size > 64 * 1024 ** 2) {
+      if (file.size > MAX_UPLOAD_BYTES) {
         throw new Error(
           SimjectureI18n.t("ui.exceeds-64-mb-copy-it-to-the-project-folder-directly", {
             p0: file.name,
@@ -1468,29 +1568,48 @@ export async function uploadProjectFiles(
         reader.readAsDataURL(file);
       });
       await api("upload", { project: projectId, name: file.name, data });
-      uploadedAny = true;
+      uploaded += 1;
       toast(SimjectureI18n.live(() => SimjectureI18n.t("ui.saved", { p0: file.name })));
     } catch (error) {
+      failed += 1;
       const msg = error instanceof Error ? error.message : String(error);
       toast(msg, true);
     }
   }
-  if (!uploadedAny) return;
-  try {
-    const updated = await api<ProjectDetail>(`project?id=${encodeURIComponent(projectId)}`);
-    if (ws().project?.id === projectId) {
-      ws().project = updated;
-      ++ws().projectFetchSeq;
-      h.renderProject();
-    }
-  } catch (error) {
-    if (!isAbortError(error)) {
-      toast(error instanceof Error ? error.message : String(error), true);
+  if (uploaded > 0 && shouldRefresh) {
+    try {
+      const updated = await api<ProjectDetail>(`project?id=${encodeURIComponent(projectId)}`);
+      if (ws().project?.id === projectId) {
+        ws().project = updated;
+        ++ws().projectFetchSeq;
+        h.renderProject();
+      }
+    } catch (error) {
+      if (!isAbortError(error)) {
+        toast(error instanceof Error ? error.message : String(error), true);
+      }
     }
   }
+  return { uploaded, failed };
 }
 
-export function submitQuickStart(e: { preventDefault(): void; submitter?: HTMLElement | null }): void {
+export async function uploadProjectFiles(
+  input: { files: ArrayLike<File> | null; value: string } | null,
+  fileReaderFactory: () => FileReader = () => new FileReader(),
+): Promise<void> {
+  if (!input) return;
+  const currentState = ws();
+  const projectId = currentState.project?.id;
+  const files = Array.from(input.files || []);
+  input.value = "";
+  if (currentState.readonly || !projectId || !files.length) return;
+  await uploadFilesList(projectId, files, { fileReaderFactory, refresh: true });
+}
+
+export function submitQuickStart(
+  e: { preventDefault(): void; submitter?: HTMLElement | null },
+  fileReaderFactory?: () => FileReader,
+): void {
   e.preventDefault();
   const form = $<HTMLFormElement>("quick-start");
   const button =
@@ -1502,9 +1621,10 @@ export function submitQuickStart(e: { preventDefault(): void; submitter?: HTMLEl
     if (!firstInput) return;
     const draft = firstInput.value;
     const message = draft.trim();
+    const stagedFiles = [...pendingHomeFiles];
     const currentState = ws();
     const request = currentState.projectRequest;
-    if (!message) return;
+    if (!message && !stagedFiles.length) return;
     const agent = await h.saveConversationAgent("home");
     if (request !== currentState.projectRequest) return;
     const knowledge = (globalThis as unknown as {
@@ -1513,22 +1633,35 @@ export function submitQuickStart(e: { preventDefault(): void; submitter?: HTMLEl
         transferHome?: (id: string) => void;
       };
     }).WorkspaceKnowledge;
+    const projectName = message
+      ? message.split("\n")[0].slice(0, 80)
+      : stagedFiles.length === 1
+        ? stagedFiles[0].name.slice(0, 80)
+        : `${stagedFiles[0].name} (+${stagedFiles.length - 1})`.slice(0, 80);
     const p = await api<{ id: string }>("projects", {
-      name: message.split("\n")[0].slice(0, 80),
+      name: projectName,
       agent,
       ...(!isHosted() ? { swarm_mode: $<HTMLSelectElement>("home-swarm")?.value || "off" } : {}),
       collection: projectsOrg()?.selected?.(),
       knowledge_sources: knowledge?.selection?.(),
     });
+    if (stagedFiles.length) {
+      await uploadFilesList(p.id, stagedFiles, { fileReaderFactory, refresh: false });
+      clearHomePendingFiles(stagedFiles);
+    }
     await h.reloadProjects();
     if (request !== currentState.projectRequest) return;
     h.mode("interactive");
     if (!(await h.openProject(p.id))) return;
     knowledge?.transferHome?.(p.id);
-    const chatInput = $<HTMLTextAreaElement>("chat-input");
-    if (chatInput) chatInput.value = message;
     if (firstInput.value === draft) firstInput.value = "";
     globalThis.WorkspaceComposer?.update("first-request");
+    const chatInput = $<HTMLTextAreaElement>("chat-input");
+    if (!message) {
+      chatInput?.focus?.();
+      return;
+    }
+    if (chatInput) chatInput.value = message;
     globalThis.WorkspaceComposer?.update("chat-input");
     const sendBtn = $<HTMLButtonElement>("send-message");
     if (sendBtn) sendBtn.disabled = true;
@@ -1542,46 +1675,80 @@ export function submitQuickStart(e: { preventDefault(): void; submitter?: HTMLEl
   });
 }
 
+export function startNewConversation(options?: { collection?: string | null }): void {
+  closeHostedProjectStream({ resetCooldown: true });
+  const currentState = ws();
+  currentState.project = null;
+  (globalThis as unknown as {
+    WorkspaceKnowledge?: { newConversation?: () => void };
+  }).WorkspaceKnowledge?.newConversation?.();
+  clearHomePendingFiles();
+  const collection = options?.collection ?? null;
+  projectsOrg()?.setSelected?.(collection);
+  renderProjects();
+  h.view("home");
+  if (collection) {
+    const nextHash = `#${new URLSearchParams({ collection, view: "new" }).toString()}`;
+    if (typeof history !== "undefined" && typeof history.replaceState === "function") {
+      history.replaceState(null, "", nextHash);
+    } else {
+      location.hash = nextHash;
+    }
+  }
+  const firstInput = $<HTMLTextAreaElement>("first-request");
+  if (firstInput) {
+    firstInput.value = "";
+    globalThis.WorkspaceComposer?.update("first-request");
+    firstInput.focus?.();
+  }
+}
+
 export function initProjectsUi(): void {
   workspaceHooks.renderProjects = renderProjects;
   workspaceHooks.reloadProjects = reloadProjects;
   workspaceHooks.openProject = openProject;
+  workspaceHooks.newConversation = startNewConversation;
   workspaceHooks.refreshProject = refreshProject;
   workspaceHooks.renderProject = renderProject;
   workspaceHooks.send = send;
 
   const newProjectBtn = $("new-project");
   if (newProjectBtn) {
-    newProjectBtn.onclick = () => {
-      closeHostedProjectStream({ resetCooldown: true });
-      const currentState = ws();
-      currentState.project = null;
-      (globalThis as unknown as {
-        WorkspaceKnowledge?: { newConversation?: () => void };
-      }).WorkspaceKnowledge?.newConversation?.();
-      renderProjects();
-      h.view("home");
-      const collection = projectsOrg()?.selected?.();
-      if (collection) {
-        const nextHash = `#${new URLSearchParams({ collection, view: "new" }).toString()}`;
-        if (typeof history !== "undefined" && typeof history.pushState === "function") {
-          history.pushState(null, "", nextHash);
-        } else {
-          location.hash = nextHash;
-        }
-      }
-      const firstInput = $<HTMLTextAreaElement>("first-request");
-      if (firstInput) {
-        firstInput.value = "";
-        globalThis.WorkspaceComposer?.update("first-request");
-        firstInput.focus();
-      }
-    };
+    newProjectBtn.onclick = () => startNewConversation({ collection: null });
   }
 
   const quickStart = $<HTMLFormElement>("quick-start");
   if (quickStart) {
     quickStart.onsubmit = (e) => submitQuickStart(e);
+    // i18n-technical-start: HTML5 DataTransfer.types token for dragged files
+    quickStart.addEventListener("dragover", (e) => {
+      if (!canUploadFiles() || !e.dataTransfer?.types?.includes("Files")) return;
+      e.preventDefault();
+      quickStart.classList.add("is-dragover");
+    });
+    // i18n-technical-end
+    quickStart.addEventListener("dragleave", (e) => {
+      if (!quickStart.contains(e.relatedTarget as Node | null)) {
+        quickStart.classList.remove("is-dragover");
+      }
+    });
+    quickStart.addEventListener("drop", (e) => {
+      quickStart.classList.remove("is-dragover");
+      const files = e.dataTransfer?.files;
+      if (!files?.length) return;
+      e.preventDefault();
+      stageHomeFiles(files);
+    });
+  }
+
+  const firstInput = $<HTMLTextAreaElement>("first-request");
+  if (firstInput) {
+    firstInput.addEventListener("paste", (e) => {
+      const files = e.clipboardData?.files;
+      if (!files?.length) return;
+      if (!e.clipboardData?.getData("text/plain")) e.preventDefault();
+      stageHomeFiles(files);
+    });
   }
 
   for (const b of document.querySelectorAll<HTMLElement>("[data-example]")) {
@@ -1648,5 +1815,26 @@ export function initProjectsUi(): void {
     fileInput.onchange = () => {
       void uploadProjectFiles(fileInput);
     };
+  }
+
+  const homeFileInput = $<HTMLInputElement>("home-file-input");
+  if (homeFileInput) {
+    homeFileInput.onchange = () => {
+      stageHomeFiles(homeFileInput.files);
+      homeFileInput.value = "";
+    };
+  }
+
+  for (const inputId of ["file-input", "home-file-input"] as const) {
+    const label = document.querySelector<HTMLElement>(`label[for="${inputId}"]`);
+    if (label) {
+      label.addEventListener("click", (e) => {
+        if (label.getAttribute("aria-disabled") !== "true") return;
+        e.preventDefault();
+        if (isHosted() && !ws().readonly && !ws().hosting?.permissions?.upload_files) {
+          toast(SimjectureI18n.message("ui.sign-in-to-add-files"), true);
+        }
+      });
+    }
   }
 }

@@ -73,3 +73,90 @@ def test_projects_spaces_and_default_chat(tmp_path, chromium_browser):
         finally:
             for ctx in reversed(contexts):
                 ctx.close()
+
+
+def test_standalone_conversation_and_initial_screen_file_upload(
+    tmp_path, monkeypatch, chromium_browser
+):
+    from playwright.sync_api import expect
+
+    app = SimjectureWebApplication(runs_root=tmp_path, scan_roots=(tmp_path,))
+    monkeypatch.setattr(
+        app.workspace, "default_agent", lambda: {"backend": "builtin", "model": "fixture"}
+    )
+    monkeypatch.setattr(
+        app.workspace,
+        "models",
+        lambda _backend: {
+            "models": [{"id": "fixture", "name": "Fixture Model"}],
+            "default": "fixture",
+            "note": "",
+        },
+    )
+    group = app.workspace.save_collection({"name": "Plasma Diagnostics"})
+    errors: list[str] = []
+    with serve_http(app) as base:
+        context = chromium_browser.new_context(viewport={"width": 1440, "height": 1000})
+        try:
+            context.on("page", lambda p: p.on("pageerror", lambda error: errors.append(str(error))))
+            page = context.new_page()
+            page.goto(f"{base}/workspace", wait_until="domcontentloaded")
+            page.locator("#workspace-switcher").wait_for()
+            expect(page.locator("#home-agent-picker")).to_be_enabled()
+            expect(page.locator('#quick-start label[for="home-file-input"]')).to_be_visible()
+
+            # Enter the project, start a project-scoped draft, then clear it via the pill × button.
+            page.locator("#collection-list .collection-link").filter(
+                has_text="Plasma Diagnostics"
+            ).click()
+            page.locator("#collection-new-chat").click()
+            expect(page.locator("#home-collection")).to_be_visible()
+            expect(page.locator("#home-collection-clear")).to_be_visible()
+            page.locator("#home-collection-clear").click()
+            expect(page.locator("#home-collection-bar")).to_be_hidden()
+            assert "#collection=" not in page.url
+
+            # Re-select the project, then click the global sidebar + New conversation button:
+            # it must clear the selected project so users can always start a standalone chat.
+            page.locator("#collection-list .collection-link").filter(
+                has_text="Plasma Diagnostics"
+            ).click()
+            page.locator("#new-project").click()
+            expect(page.locator("#home-collection-bar")).to_be_hidden()
+
+            # Attach files directly on the initial screen, remove one, and submit files-only.
+            page.locator("#home-file-input").set_input_files(
+                [
+                    {
+                        "name": "spectra.csv",
+                        "mimeType": "text/csv",
+                        "buffer": b"wl,intensity\n532,1.0\n",
+                    },
+                    {
+                        "name": "discard.txt",
+                        "mimeType": "text/plain",
+                        "buffer": b"remove me",
+                    },
+                ]
+            )
+            expect(page.locator("#home-attachments")).to_be_visible()
+            expect(page.locator("#home-attachments .composer-attachment-chip")).to_have_count(2)
+            page.locator("#home-attachments .composer-attachment-chip").filter(
+                has_text="discard.txt"
+            ).locator(".composer-attachment-remove").click()
+            expect(page.locator("#home-attachments .composer-attachment-chip")).to_have_count(1)
+            page.locator('#quick-start button[type="submit"]').click()
+
+            expect(page.locator("#project-title")).to_have_text("spectra.csv")
+            expect(page.locator("#conversation-collection")).to_have_value("")
+            projects = app.workspace.projects()
+            assert len(projects) == 1
+            assert projects[0].get("collection") is None
+            assert projects[0].get("collection") != group["id"]
+            uploaded = app.workspace.directory(projects[0]["id"]) / "files" / "spectra.csv"
+            assert uploaded.read_text(encoding="utf-8") == "wl,intensity\n532,1.0\n"
+            discarded = app.workspace.directory(projects[0]["id"]) / "files" / "discard.txt"
+            assert not discarded.exists()
+            assert not errors
+        finally:
+            context.close()

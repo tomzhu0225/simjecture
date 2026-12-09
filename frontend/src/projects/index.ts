@@ -296,7 +296,7 @@ export function createWorkspaceProjects(
     const newColBtn = $("new-collection");
     if (newColBtn) newColBtn.onclick = () => openCollectionEditor(rt, (id) => { editing = id; });
     const colNewChat = $("collection-new-chat");
-    if (colNewChat) colNewChat.onclick = () => $("new-project")?.click();
+    if (colNewChat) colNewChat.onclick = () => rt.newConversation(selected);
     const editCol = $("edit-collection");
     if (editCol) {
       editCol.onclick = () => {
@@ -307,6 +307,21 @@ export function createWorkspaceProjects(
     }
     const homeCol = $("home-collection");
     if (homeCol) homeCol.onclick = () => select(selected);
+    const homeColClear = $("home-collection-clear");
+    if (homeColClear) {
+      homeColClear.onclick = () => {
+        selected = null;
+        render();
+        if (typeof location !== "undefined" && location.hash !== "#home") {
+          if (typeof history !== "undefined" && typeof history.replaceState === "function") {
+            history.replaceState(null, "", "#home");
+          } else {
+            location.hash = "#home";
+          }
+        }
+        $<HTMLTextAreaElement>("first-request")?.focus();
+      };
+    }
     for (const button of document.querySelectorAll<HTMLElement>("[data-close-organization]")) {
       button.onclick = () => {
         const targetId = button.dataset.closeOrganization;

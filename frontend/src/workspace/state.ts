@@ -429,6 +429,7 @@ export interface WorkspaceRuntimeHooks {
   renderProjects: () => void;
   reloadProjects: (signal?: AbortSignal) => Promise<void>;
   openProject: (id: string, signal?: AbortSignal) => Promise<boolean>;
+  newConversation: (options?: { collection?: string | null }) => void;
   refreshProject: (id?: string, signal?: AbortSignal) => Promise<ProjectDetail | null>;
   renderProject: (force?: boolean, signal?: AbortSignal) => void;
   send: () => Promise<void>;
@@ -475,6 +476,7 @@ export const workspaceHooks: WorkspaceRuntimeHooks = {
   renderProjects: noop,
   reloadProjects: asyncNoop,
   openProject: async () => false,
+  newConversation: noop,
   refreshProject: async () => null,
   renderProject: noop,
   send: asyncNoop,
