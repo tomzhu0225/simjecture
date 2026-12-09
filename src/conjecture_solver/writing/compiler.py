@@ -100,8 +100,17 @@ def _choose_engine(
         if not info or not info.get("available"):
             return None, None
         return requested, info["path"]
-    unicode_pat = r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\b(?:xeCJK|fontspec|ctex|unicode-math)\b"
-    needs_unicode = bool(re.search(unicode_pat, tex_source))
+    unicode_pat = (
+        r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\b(?:xeCJK|fontspec|ctex|unicode-math)\b"
+        r"|\\documentclass(?:\[[^\]]*\])?\{[^}]*\bctex(?:art|rep|book|beamer)\b"
+    )
+    has_cjk_chars = bool(re.search(r"[\u3400-\u9fff\uf900-\ufaff]", tex_source))
+    explicit_pdftex_cjk = bool(
+        re.search(r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\bCJK(?:utf8)?\b", tex_source)
+    )
+    needs_unicode = bool(re.search(unicode_pat, tex_source)) or (
+        has_cjk_chars and not explicit_pdftex_cjk
+    )
     order = (
         ("tectonic", "xelatex", "lualatex", "pdflatex")
         if needs_unicode
