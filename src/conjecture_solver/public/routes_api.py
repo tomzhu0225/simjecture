@@ -145,7 +145,7 @@ def register_api_routes(
     class JobInput(BaseModel):
         model_config = ConfigDict(extra="forbid")
         mode: str = Field(pattern="^(research|reproduce)$")
-        hypothesis: str = Field(default=DEFAULT_HYPOTHESIS, min_length=16, max_length=4000)
+        hypothesis: str = Field(default=DEFAULT_HYPOTHESIS, min_length=16, max_length=32000)
 
     api_headers = {**headers, "Cache-Control": "no-store"}
 
@@ -436,9 +436,7 @@ def register_api_routes(
         except Exception as error:
             raise map_workspace_error(error) from None
 
-        poll_interval = float(
-            getattr(app.state, "sse_poll_interval", SSE_POLL_INTERVAL_SECONDS)
-        )
+        poll_interval = float(getattr(app.state, "sse_poll_interval", SSE_POLL_INTERVAL_SECONDS))
         keepalive_interval = float(
             getattr(app.state, "sse_keepalive_interval", SSE_KEEPALIVE_INTERVAL_SECONDS)
         )
@@ -674,13 +672,9 @@ def register_api_routes(
     app.add_api_route(
         "/api/jobs/{identifier}/artifacts/{experiment}/{name:path}", download, methods=["GET"]
     )
-    app.add_api_route(
-        "/api/workspace/project/stream", workspace_project_stream, methods=["GET"]
-    )
+    app.add_api_route("/api/workspace/project/stream", workspace_project_stream, methods=["GET"])
     app.add_api_route("/api/workspace/writing/{endpoint}", workspace_writing_get, methods=["GET"])
-    app.add_api_route(
-        "/api/workspace/writing/{endpoint}", workspace_writing_post, methods=["POST"]
-    )
+    app.add_api_route("/api/workspace/writing/{endpoint}", workspace_writing_post, methods=["POST"])
     app.add_api_route("/api/workspace/{name}", workspace_get, methods=["GET"])
     app.add_api_route("/api/workspace/{name}", workspace_post, methods=["POST"])
     app.add_api_route(

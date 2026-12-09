@@ -145,13 +145,17 @@ def collect_outputs(
     return stream.getvalue()
 
 
-def console_text(stream: Any) -> str:
+CONSOLE_MAX_BYTES = 65_536
+
+
+def console_text(stream: Any, *, max_bytes: int = CONSOLE_MAX_BYTES) -> str:
     # Read the original root-owned descriptor. The job owns its working
     # directory and can replace pathnames, including the console filename.
     # Reopening that path as root would cross the filesystem boundary.
     stream.seek(0, os.SEEK_END)
     length = stream.tell()
-    stream.seek(max(0, length - 4000))
+    omitted = max(0, length - max_bytes)
+    stream.seek(omitted)
     tail = stream.read()
     try:
         text = tail.decode("utf-8")
@@ -167,4 +171,6 @@ def console_text(stream: Any) -> str:
             f"Binary console output omitted ({length} bytes). "
             "Redirect it to a declared output file."
         )
+    if omitted > 0:
+        return f"[... omitted earlier {omitted} bytes of console output ...]\n{text}"
     return text

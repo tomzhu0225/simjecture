@@ -80,12 +80,14 @@ def test_input_and_body_limits(app):
     for payload in (
         {"mode": "shell"},
         {"mode": "reproduce", "command": "id"},
-        {"mode": "research", "hypothesis": "x" * 4001},
+        {"mode": "research", "hypothesis": "x" * 32001},
     ):
         assert client.post("/api/jobs", json=payload).status_code == 422
     assert (
         client.post(
-            "/api/jobs", content=b"x" * 16385, headers={"Content-Type": "application/json"}
+            "/api/jobs",
+            content=b"x" * (256 * 1024 + 1),
+            headers={"Content-Type": "application/json"},
         ).status_code
         == 413
     )
@@ -325,7 +327,7 @@ def test_local_context_rejection_does_not_spend_provider_allowance(tmp_path):
         "reviewer",
     )
     with pytest.raises(LimitReached, match="context"):
-        model.generate([{"role": "user", "content": "x" * 240001}])
+        model.generate([{"role": "user", "content": "x" * 2_000_001}])
     assert store.job(job["id"])["usage"]["requests"] == 0
 
 

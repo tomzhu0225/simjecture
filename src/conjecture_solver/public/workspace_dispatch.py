@@ -571,8 +571,8 @@ class WorkspaceDispatchMixin(_DispatchBase):
             p = self.require_project(values.get("project"), owner)
         if name == "message":
             message = values.get("message", "")
-            if not isinstance(message, str) or not 1 <= len(message) <= 4000:
-                raise ValueError("Message must be 1–4000 characters")
+            if not isinstance(message, str) or not 1 <= len(message) <= 32000:
+                raise ValueError("Message must be 1–32,000 characters")
             references = values.get("knowledge_refs", [])
             if not isinstance(references, list):
                 raise ValueError("Knowledge references must be a list")

@@ -410,7 +410,7 @@ def test_pure_asgi_middleware_guards_chunked_bodies_methods_and_domain_errors(
 
         def chunked_too_large():
             yield b'{"hypothesis":"'
-            yield b"a" * 16385
+            yield b"a" * (256 * 1024 + 1)
             yield b'"}'
 
         chunked = client.post(

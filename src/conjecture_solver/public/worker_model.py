@@ -353,8 +353,12 @@ def budget_model(
             if extra:
                 request["extra_body"] = dict(request.get("extra_body", {})) | extra
             encoded_bytes = len(json.dumps(request).encode())
-            limit = 4000000 if store.job(job).get("privileged") else 240000
-            if encoded_bytes > limit:
+            default_limit = (
+                int(config.get("privileged_max_context_bytes", 4_000_000))
+                if store.job(job).get("privileged")
+                else int(config.get("max_context_bytes", 2_000_000))
+            )
+            if encoded_bytes > default_limit:
                 raise LimitReached("Request context limit reached.")
             self._last_context_bytes = encoded_bytes
             return request
@@ -425,8 +429,8 @@ def budget_model(
                         role,
                         daily=config.get("daily_requests", 50),
                         rpm=config.get("requests_per_minute", 20),
-                        per_job=config.get("requests_per_job", 24),
-                        token_limit=config.get("tokens_per_job", 200000),
+                        per_job=config.get("requests_per_job", 64),
+                        token_limit=config.get("tokens_per_job", 2_000_000),
                         context_bytes=context_bytes,
                     )
                 except RateLimited as error:
@@ -574,7 +578,7 @@ def budget_model(
                 # interactive answer. Avoid paying to repeat it as a tool call.
                 result.tool_calls = [
                     ChatMessageToolCall(
-                        id="host-terminal-answer",
+                        id=f"host-terminal-answer-{request}",
                         type="function",
                         function=ChatMessageToolCallFunction(
                             name="final_answer", arguments={"answer": result.content}

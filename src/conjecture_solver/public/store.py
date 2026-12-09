@@ -381,8 +381,8 @@ class Store(StoreBase, Identities):
         *,
         daily=50,
         rpm=20,
-        per_job=24,
-        token_limit=200000,
+        per_job=64,
+        token_limit=2_000_000,
         context_bytes=0,
     ):
         now = time.time()
