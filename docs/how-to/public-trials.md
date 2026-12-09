@@ -58,7 +58,9 @@ keyed to client IP, and signed-in members share account quotas across browsers
 on a rolling 24-hour window (canceling a queued task refunds its reservation;
 signing in does not clear prior guest usage). When running behind a local
 Cloudflare connector, Cloudflare's client-IP header supplies connection identity
-(keep the loopback port restricted to the trusted connector).
+(keep the loopback port restricted to the trusted connector), and `CF-IPCountry`
+selects the initial interface language (`zh-CN` for `CN`/`HK`/`MO`/`TW`, `en`
+elsewhere) until a visitor chooses a language explicitly.
 
 Admission and queuing run through a singleton SQLite-backed dispatcher; detached
 job processes survive web-server restarts with PID identity verification, and

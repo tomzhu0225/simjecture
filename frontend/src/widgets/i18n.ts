@@ -43,13 +43,29 @@ export function createSimjectureI18n(): SimjectureI18nApi {
   const messages = window.SimjectureMessages;
   const bindings = new WeakMap<Element, Map<string, BindingEntry>>();
 
-  function storedLanguage(): string {
+  function defaultLanguage(): string {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      return supported(saved) ? saved : "en";
+      if (typeof document === "undefined" || typeof document.querySelector !== "function") {
+        return "en";
+      }
+      const meta = document.querySelector('meta[name="simjecture-default-language"]');
+      const value = meta?.getAttribute?.("content")?.trim();
+      return supported(value) ? value : "en";
     } catch {
       return "en";
     }
+  }
+
+  function storedLanguage(): string {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (typeof saved === "string" && saved.length > 0) {
+        return supported(saved) ? saved : defaultLanguage();
+      }
+    } catch {
+      // Storage may be unavailable.
+    }
+    return defaultLanguage();
   }
 
   let language = storedLanguage();
@@ -262,10 +278,11 @@ export function createSimjectureI18n(): SimjectureI18nApi {
   function readStoredPreference(): string {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      return typeof saved === "string" && saved.length > 0 ? saved : "en";
+      if (typeof saved === "string" && saved.length > 0) return saved;
     } catch {
-      return "en";
+      // Storage may be unavailable.
     }
+    return defaultLanguage();
   }
 
   function persistLanguage(value: string): void {

@@ -433,3 +433,34 @@ def test_unit_helpers_etag_and_url_versioning(tmp_path):
     assert "/assets/app.js?v=keepme" in rewritten
     assert f"/public-assets/app.js?v={pub_ver}" in rewritten
     assert 'src="/assets/missing.js"' in rewritten
+
+
+@pytest.mark.parametrize(
+    ("country", "expected_lang"),
+    [
+        (None, "en"),
+        ("US", "en"),
+        ("SG", "en"),
+        ("XX", "en"),
+        ("CN", "zh-CN"),
+        ("cn", "zh-CN"),
+        ("HK", "zh-CN"),
+        ("MO", "zh-CN"),
+        ("TW", "zh-CN"),
+        ("cn<script>", "en"),
+    ],
+)
+@pytest.mark.parametrize("route", ["/", "/workspace", "/monitor"])
+def test_ip_country_selects_default_html_language(static_app, route, country, expected_lang):
+    client = TestClient(static_app)
+    headers = {"CF-IPCountry": country} if country is not None else {}
+    response = client.get(route, headers=headers)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == CACHE_CONTROL_NO_STORE
+    assert response.headers["vary"] == "CF-IPCountry"
+    assert f'<meta name="simjecture-default-language" content="{expected_lang}" />' in response.text
+    if route in {"/", "/workspace"}:
+        assert f'<html lang="{expected_lang}" data-hosted>' in response.text
+    else:
+        assert f'<html lang="{expected_lang}"' in response.text
+    assert "<script>" not in response.text.split("</head>", 1)[0]

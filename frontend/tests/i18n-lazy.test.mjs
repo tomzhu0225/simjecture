@@ -90,7 +90,10 @@ class FakeOption extends FakeElement {
   }
 }
 
-async function withDomEnv({ savedLanguage = null, responses = {}, fetchImpl } = {}, fn) {
+async function withDomEnv(
+  { savedLanguage = null, defaultLanguage = null, responses = {}, fetchImpl } = {},
+  fn,
+) {
   const prev = {
     window: globalThis.window,
     document: globalThis.document,
@@ -120,11 +123,21 @@ async function withDomEnv({ savedLanguage = null, responses = {}, fetchImpl } = 
     return el;
   };
 
+  const metaDefaultLang =
+    defaultLanguage !== null
+      ? Object.assign(new FakeElement("meta"), {
+          getAttribute: (name) =>
+            name === "content" ? String(defaultLanguage) : name === "name" ? "simjecture-default-language" : null,
+        })
+      : null;
+
   const doc = {
     readyState: "complete",
     documentElement: { lang: "en" },
     createElement: (tag) => new FakeElement(tag),
     createTextNode: (text) => new FakeText(text),
+    querySelector: (selector) =>
+      selector === 'meta[name="simjecture-default-language"]' ? metaDefaultLang : null,
     querySelectorAll: (selector) => elements.filter((el) => el.matches(selector)),
     addEventListener(type, listener) {
       const list = docListeners.get(type) || [];
@@ -468,6 +481,56 @@ describe("lazy non-English i18n loading", () => {
 
         assert.equal(i18n.getLanguage(), "en");
         assert.equal(doc.documentElement.lang, "en");
+      },
+    );
+  });
+
+  it("uses server IP default language meta tag when no saved preference exists, and respects saved override", async () => {
+    await withDomEnv(
+      {
+        defaultLanguage: "zh-CN",
+        responses: {
+          "/assets/language/manifest.json": MANIFEST,
+          "/assets/language/zh-CN.json": ZH_CATALOG,
+        },
+      },
+      async ({ doc, picker, addNode, fetchCalls, storage, eventsFired }) => {
+        const heading = addNode(new FakeElement("h1"));
+        heading.dataset.i18n = "ui.greeting";
+        heading.textContent = "What are we investigating?";
+
+        initI18nMessages(EN_CATALOG);
+        const i18n = createSimjectureI18n();
+        await i18n.ready;
+
+        assert.equal(i18n.getLanguage(), "zh-CN");
+        assert.equal(doc.documentElement.lang, "zh-CN");
+        assert.equal(picker.value, "zh-CN");
+        assert.equal(heading.textContent, "我们要研究什么？");
+        assert.ok(fetchCalls.includes("/assets/language/zh-CN.json"));
+        assert.equal(storage.has("simjecture-language"), false);
+        assert.ok(eventsFired.includes("simjecture-language"));
+      },
+    );
+
+    await withDomEnv(
+      {
+        defaultLanguage: "zh-CN",
+        savedLanguage: "en",
+        responses: {
+          "/assets/language/manifest.json": MANIFEST,
+          "/assets/language/zh-CN.json": ZH_CATALOG,
+        },
+      },
+      async ({ doc, picker, fetchCalls }) => {
+        initI18nMessages(EN_CATALOG);
+        const i18n = createSimjectureI18n();
+        await i18n.ready;
+
+        assert.equal(i18n.getLanguage(), "en");
+        assert.equal(doc.documentElement.lang, "en");
+        assert.equal(picker.value, "en");
+        assert.equal(fetchCalls.includes("/assets/language/zh-CN.json"), false);
       },
     );
   });
