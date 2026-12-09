@@ -230,10 +230,22 @@
         </div>
         <section id="view-home" class="view home-view">
           <div class="page-intro">
-            <button id="home-collection" class="context-pill" type="button" hidden></button>
+            <div id="home-collection-bar" class="context-pill-bar" hidden>
+              <button id="home-collection" class="context-pill" type="button" hidden></button>
+              <button
+                id="home-collection-clear"
+                class="context-pill-clear"
+                type="button"
+                aria-label="No project"
+                title="No project"
+                data-i18n-aria-label="ui.no-project"
+                data-i18n-title="ui.no-project"
+                hidden
+              ><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg></button>
+            </div>
             <h1 data-i18n="workspace.homeIntro">What are we investigating?</h1>
           </div>
-          <form id="quick-start" class="start-box prompt-composer">
+          <form id="quick-start" class="start-box prompt-composer has-attachments">
             <label for="first-request" class="sr-only" data-i18n="ui.your-research-request">Your research request</label
             ><textarea
               id="first-request"
@@ -242,6 +254,9 @@
               data-i18n-placeholder="workspace.requestPlaceholder" placeholder="Ask a question or describe your research…"
               required
             ></textarea>
+            <label class="attach-button composer-attach" for="home-file-input" title="Add project files" data-i18n-title="ui.add-project-files"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3v10"/><path d="M3 8h10"/></svg><span class="sr-only" data-i18n="ui.attach-files">Attach files</span></label>
+            <input id="home-file-input" class="sr-only" type="file" multiple />
+            <div id="home-attachments" class="composer-attachments" role="list" aria-label="Attach files" data-i18n-aria-label="ui.attach-files" hidden></div>
             <div class="start-bottom">
               <div id="home-agent-host"><button id="home-agent-picker" class="agent-picker-button" type="button" aria-label="Choose agent and model" aria-haspopup="dialog" aria-expanded="false" disabled data-i18n-aria-label="ui.choose-agent-and-model"><span class="agent-picker-summary" data-i18n="ui.loading-agent">Loading agent…</span><span class="agent-swarm-badge" hidden aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3l4.5 8.5h-9z"/><path d="M8 7.5v4"/></svg></span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M3.5 6L8 10.5 12.5 6"/></svg></button></div>
               <button type="submit" class="primary composer-send" aria-label="Send request" title="Send request" data-i18n-title="ui.send-request" data-i18n-aria-label="ui.send-request"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 12.5V3.5"/><path d="M4.5 7L8 3.5 11.5 7"/></svg></button>

@@ -68,7 +68,7 @@
   min-width: 0;
 }
 
-.prompt-composer.has-attachments .composer-bottom {
+.prompt-composer.has-attachments :is(.composer-bottom, .start-bottom) {
   grid-column: 3;
 }
 
@@ -122,6 +122,97 @@
 .prompt-composer .composer-attach:hover {
   color: var(--text, var(--ink));
   background: var(--surface-hover, var(--soft));
+}
+
+.prompt-composer .composer-attach.is-disabled,
+.prompt-composer .composer-attach[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.prompt-composer .composer-attach.is-disabled:hover,
+.prompt-composer .composer-attach[aria-disabled="true"]:hover {
+  color: var(--text-muted, var(--muted));
+  background: transparent;
+}
+
+:is(.composer, .start-box).prompt-composer.is-dragover {
+  border-color: var(--focus-ring, var(--accent, #6658d9));
+  background: color-mix(in srgb, var(--accent, #6658d9) 5%, var(--surface-raised, var(--surface, #fff)));
+}
+
+:is(.composer, .start-box).prompt-composer.has-pending-files {
+  border-radius: 24px;
+}
+
+.prompt-composer .composer-attachments {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, var(--line));
+}
+
+.prompt-composer .composer-attachments[hidden] {
+  display: none;
+}
+
+.prompt-composer.is-multiline .composer-attachments {
+  grid-row: 3;
+}
+
+.composer-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 3px 6px 3px 9px;
+  border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-soft, var(--soft));
+  color: var(--text, var(--ink));
+  font-size: var(--text-xs, 12px);
+  line-height: 1.4;
+}
+
+.composer-attachment-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.composer-attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.composer-attachment-size {
+  flex: none;
+  font-size: var(--text-2xs, 11px);
+  color: var(--text-muted, var(--muted));
+}
+
+.composer-attachment-remove {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted, var(--muted));
+  cursor: pointer;
+}
+
+.composer-attachment-remove:hover {
+  background: var(--surface-hover, var(--soft));
+  color: var(--text, var(--ink));
 }
 
 .prompt-composer.is-multiline {

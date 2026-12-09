@@ -172,11 +172,39 @@
 }
 #collection-files a:hover { background: var(--surface-hover, var(--soft)); border-color: var(--accent); }
 #collection-instructions { white-space: pre-wrap; color: var(--text-muted, var(--muted)); }
+.context-pill-bar {
+  display: inline-flex; align-items: center; max-width: 100%;
+  margin-bottom: 15px; border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius-sm, 6px); background: var(--accent-soft, var(--soft));
+  color: var(--accent); overflow: hidden;
+}
+.context-pill-bar[hidden] { display: none; }
 .context-pill {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
   border: 1px solid var(--border, var(--line)); border-radius: var(--radius-sm, 6px);
   background: var(--accent-soft, var(--soft)); color: var(--accent);
   font-size: var(--text-sm, 13px); padding: 5px 10px; margin-bottom: 15px;
 }
+.context-pill-bar .context-pill {
+  border: 0; border-radius: 0; background: transparent; margin-bottom: 0;
+  padding: 5px 8px 5px 10px;
+}
+.context-pill-bar .context-pill span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.context-pill-bar .context-pill:hover {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.context-pill-clear {
+  display: inline-grid; place-items: center; flex: none;
+  width: 26px; align-self: stretch; padding: 0; border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border, var(--line)));
+  border-radius: 0; background: transparent; color: var(--accent); cursor: pointer;
+}
+.context-pill-clear:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.context-pill-clear[hidden] { display: none; }
 .conversation-collection {
   display: inline-flex; flex: 0 0 auto; white-space: nowrap; gap: 7px;
   align-items: center; color: var(--text-muted, var(--muted)); font-size: var(--text-xs, 12px);

@@ -1,4 +1,5 @@
 import { icon } from "../shared/icons.ts";
+import { clearHomePendingFiles } from "./projects.ts";
 import { $, action, api, el, h as hooks, isHosted, workspaceHooks, ws } from "./state.ts";
 
 let fallbackLoginAvailable = true;
@@ -31,18 +32,21 @@ export function renderAccount(): void {
   const h = currentState.hosting;
   if (isHostedMode && h) {
     const allowed = Boolean(h.permissions?.upload_files) && !currentState.readonly;
-    const fileInput = $<HTMLInputElement>("file-input");
-    if (fileInput) fileInput.disabled = !allowed;
-    const label = document.querySelector<HTMLElement>('label[for="file-input"]');
-    if (label) {
-      label.hidden = false;
-      label.setAttribute("aria-disabled", String(!allowed));
-      label.classList.toggle("is-disabled", !allowed);
-      SimjectureI18n.attribute(label, "title", () =>
-        allowed
-          ? SimjectureI18n.t("ui.add-project-files")
-          : SimjectureI18n.t("ui.sign-in-to-add-files"),
-      );
+    if (!allowed) clearHomePendingFiles();
+    for (const inputId of ["file-input", "home-file-input"] as const) {
+      const fileInput = $<HTMLInputElement>(inputId);
+      if (fileInput) fileInput.disabled = !allowed;
+      const label = document.querySelector<HTMLElement>(`label[for="${inputId}"]`);
+      if (label) {
+        label.hidden = false;
+        label.setAttribute("aria-disabled", String(!allowed));
+        label.classList.toggle("is-disabled", !allowed);
+        SimjectureI18n.attribute(label, "title", () =>
+          allowed
+            ? SimjectureI18n.t("ui.add-project-files")
+            : SimjectureI18n.t("ui.sign-in-to-add-files"),
+        );
+      }
     }
   }
   const box = $("hosting-account");

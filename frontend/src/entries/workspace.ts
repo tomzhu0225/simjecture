@@ -13,6 +13,8 @@ import {
   renderMachineSelection,
 } from "../workspace/machines.ts";
 import {
+  clearHomePendingFiles,
+  getHomePendingFiles,
   messageReferencesFigures,
   openProject,
   refreshProject,
@@ -20,6 +22,8 @@ import {
   renderProject,
   renderProjects,
   send,
+  stageHomeFiles,
+  startNewConversation,
   submitQuickStart,
   uploadProjectFiles,
 } from "../workspace/projects.ts";
@@ -74,6 +78,7 @@ function bindDefaultHooks(): void {
   workspaceHooks.renderProjects = renderProjects;
   workspaceHooks.reloadProjects = reloadProjects;
   workspaceHooks.openProject = openProject;
+  workspaceHooks.newConversation = startNewConversation;
   workspaceHooks.refreshProject = refreshProject;
   workspaceHooks.renderProject = renderProject;
   workspaceHooks.send = send;
@@ -114,6 +119,7 @@ const testBridge = {
     }
   },
   reset(): void {
+    clearHomePendingFiles();
     for (const key of Object.keys(testOverrides) as Array<keyof WorkspaceTestOverrides>) {
       delete testOverrides[key];
     }
@@ -141,6 +147,11 @@ const testBridge = {
   submitSettingsForm,
   submitQuickStart,
   uploadProjectFiles,
+  stageHomeFiles,
+  getHomePendingFiles,
+  clearHomePendingFiles,
+  startNewConversation,
+  renderAccount,
   messageReferencesFigures,
   setupGuideText,
   localizeModelNote,
@@ -163,6 +174,7 @@ Object.assign(globalThis, {
   reloadProjects,
   refreshProject,
   openProject,
+  startNewConversation,
   send,
   mode,
   projectHash,
