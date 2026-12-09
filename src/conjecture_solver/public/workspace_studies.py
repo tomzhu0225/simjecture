@@ -58,6 +58,13 @@ class WorkspaceStudiesMixin(_StudiesBase):
                 else:
                     projects = [p for p in self.store.projects(owner) if p["workspace"] == space]
         agent = self.agent()
+        raw_provider = (
+            self.provider()
+            if any(p.get("agent_model") or p.get("reasoning_effort") for p in projects)
+            else None
+        )
+        from .provider_config import resolve_project_agent
+
         project_rows = [
             {
                 "id": p["id"],
@@ -65,7 +72,12 @@ class WorkspaceStudiesMixin(_StudiesBase):
                 "running": bool(p["running"])
                 if "running" in p
                 else any(j["status"] in {"queued", "running"} for j in p.get("jobs", ())),
-                "agent": self.agent(p),
+                "agent": (
+                    resolve_project_agent(raw_provider, p)
+                    if raw_provider is not None
+                    and (p.get("agent_model") or p.get("reasoning_effort"))
+                    else dict(agent)
+                ),
                 "collection": p["collection"],
                 "created_at": p["created_at"] if "created_at" in p else p["created"],
                 "studies": list(p["studies"])
@@ -273,7 +285,9 @@ class WorkspaceStudiesMixin(_StudiesBase):
             if owner_tier
             else 180
         )
-        selected_agent = self.agent(p)
+        from .provider_config import resolve_project_agent
+
+        selected_agent = resolve_project_agent(self.provider(), p)
         return self.store.enqueue(
             owner,
             mode,

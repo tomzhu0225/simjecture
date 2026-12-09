@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
         def provider(self) -> dict[str, Any]: ...
         def model_catalog(self) -> dict[str, Any]: ...
-        def agent(self, project_row: dict[str, Any] | None = None) -> dict[str, Any]: ...
+        def agent(self) -> dict[str, Any]: ...
         def limits(
             self,
             owner: str,
@@ -159,10 +159,10 @@ class WorkspacePolicyMixin(_PolicyBase):
 
         return public_model_catalog(self.provider())
 
-    def agent(self, project_row: dict[str, Any] | None = None) -> dict[str, Any]:
-        from .provider_config import resolve_project_agent
+    def agent(self) -> dict[str, Any]:
+        from .provider_config import default_hosted_agent
 
-        return resolve_project_agent(self.provider(), project_row)
+        return default_hosted_agent(self.provider())
 
     def limits(
         self,

@@ -278,9 +278,17 @@ class Identities(_IdentitiesBase):
                 "collection": r["collection"],
                 "workspace": r["workspace"],
                 "created_at": r["created"],
-                "agent_model": r["agent_model"],
-                "reasoning_effort": r["reasoning_effort"],
                 "studies": studies_by_project[r["id"]],
+                **(
+                    {"agent_model": r["agent_model"]}
+                    if r["agent_model"] is not None
+                    else {}
+                ),
+                **(
+                    {"reasoning_effort": r["reasoning_effort"]}
+                    if r["reasoning_effort"] is not None
+                    else {}
+                ),
             }
             for r in project_rows
         ]
