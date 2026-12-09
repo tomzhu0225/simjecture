@@ -19,13 +19,26 @@
     );
   }
   __name(filterValidEntries, "filterValidEntries");
-  function readPreferredLanguage() {
+  function readDefaultLanguage() {
     try {
-      const saved = typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
-      return typeof saved === "string" && saved.length > 0 ? saved : "en";
+      if (typeof document === "undefined" || typeof document.querySelector !== "function") {
+        return "en";
+      }
+      const meta = document.querySelector('meta[name="simjecture-default-language"]');
+      const value = meta?.getAttribute?.("content")?.trim();
+      return typeof value === "string" && value.length > 0 ? value : "en";
     } catch {
       return "en";
     }
+  }
+  __name(readDefaultLanguage, "readDefaultLanguage");
+  function readPreferredLanguage() {
+    try {
+      const saved = typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
+      if (typeof saved === "string" && saved.length > 0) return saved;
+    } catch {
+    }
+    return readDefaultLanguage();
   }
   __name(readPreferredLanguage, "readPreferredLanguage");
   function replaceLanguages(next) {

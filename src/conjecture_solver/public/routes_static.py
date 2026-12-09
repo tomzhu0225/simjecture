@@ -20,22 +20,46 @@ from ..web.assets import (
 
 _PUBLIC_ASSET_NAMES = frozenset({"app.js", "styles.css", "logo.svg"})
 _ALLOWED_ASSET_SUFFIXES = frozenset({".js", ".css", ".svg", ".woff", ".woff2", ".png", ".ico"})
+_SUPPORTED_DEFAULT_LANGUAGES = frozenset({"en", "zh-CN"})
+_ZH_CN_COUNTRIES = frozenset({"CN", "HK", "MO", "TW"})
+_TRUSTED_PROXY_HOSTS = frozenset({"", "127.0.0.1", "::1", "unix-connector", "testclient"})
 
 
-def _transform_workspace_html(html: str) -> str:
-    html = html.replace('<html lang="en">', '<html lang="en" data-hosted>')
+def default_language_for_request(request: Any) -> str:
+    """Resolve the default UI locale from Cloudflare's edge IP country header."""
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", None) if client is not None else "unix-connector"
+    if host not in _TRUSTED_PROXY_HOSTS:
+        return "en"
+    headers = getattr(request, "headers", None)
+    raw_country = headers.get("cf-ipcountry", "") if headers is not None else ""
+    country = str(raw_country).strip().upper()
+    if country in _ZH_CN_COUNTRIES:
+        return "zh-CN"
+    return "en"
+
+
+def _transform_workspace_html(html: str, *, default_language: str = "en") -> str:
+    lang = default_language if default_language in _SUPPORTED_DEFAULT_LANGUAGES else "en"
+    html = html.replace('<html lang="en">', f'<html lang="{lang}" data-hosted>', 1)
     return html.replace(
         "<head>",
         '<head><meta name="simjecture-hosted" content="true" />'
+        f'<meta name="simjecture-default-language" content="{lang}" />'
         '<script src="/assets/hosted-session.js" defer></script>',
+        1,
     )
 
 
-def _transform_monitor_html(html: str) -> str:
+def _transform_monitor_html(html: str, *, default_language: str = "en") -> str:
+    lang = default_language if default_language in _SUPPORTED_DEFAULT_LANGUAGES else "en"
+    html = html.replace('<html lang="en"', f'<html lang="{lang}"', 1)
     return html.replace(
         "<head>",
         '<head><meta name="simjecture-hosted" content="true" />'
+        f'<meta name="simjecture-default-language" content="{lang}" />'
         '<script src="/assets/hosted-session.js" defer></script>',
+        1,
     )
 
 
@@ -89,25 +113,27 @@ def register_static_routes(app: Any, *, headers: dict[str, str]) -> None:
             raise HTTPException(404, "Not found")
         return _serve_static_file(request, resolved[0], resolved[2])
 
-    def workspace_index() -> Any:
+    def workspace_index(request: Any) -> Any:
+        lang = default_language_for_request(request)
         html = render_hosted_html(
             public_server.WORKSPACE_STATIC / "workspace.html",
             workspace_static=public_server.WORKSPACE_STATIC,
             public_static=public_server.STATIC,
-            transform_key="hosted-workspace",
-            transform=_transform_workspace_html,
+            transform_key=f"hosted-workspace:{lang}",
+            transform=lambda source: _transform_workspace_html(source, default_language=lang),
         )
-        return HTMLResponse(html, headers=html_headers)
+        return HTMLResponse(html, headers={**html_headers, "Vary": "CF-IPCountry"})
 
-    def monitor_index() -> Any:
+    def monitor_index(request: Any) -> Any:
+        lang = default_language_for_request(request)
         html = render_hosted_html(
             public_server.WORKSPACE_STATIC / "index.html",
             workspace_static=public_server.WORKSPACE_STATIC,
             public_static=public_server.STATIC,
-            transform_key="hosted-monitor",
-            transform=_transform_monitor_html,
+            transform_key=f"hosted-monitor:{lang}",
+            transform=lambda source: _transform_monitor_html(source, default_language=lang),
         )
-        return HTMLResponse(html, headers=html_headers)
+        return HTMLResponse(html, headers={**html_headers, "Vary": "CF-IPCountry"})
 
     def asset(request: Any, name: str) -> Any:
         if name == "hosted.css":
@@ -157,7 +183,7 @@ def register_static_routes(app: Any, *, headers: dict[str, str]) -> None:
         return _serve_static_file(request, resolved[0], resolved[2])
 
     # Register after annotating so FastAPI resolves Request with postponed annotations.
-    for endpoint in (public_asset, asset, favicon, favicon_ico):
+    for endpoint in (workspace_index, monitor_index, public_asset, asset, favicon, favicon_ico):
         endpoint.__annotations__["request"] = Request
 
     app.add_api_route("/", workspace_index, methods=["GET"])
