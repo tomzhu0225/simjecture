@@ -1,10 +1,19 @@
 export interface HostingPermissions {
   upload_files?: boolean;
   change_model?: boolean;
+  change_effort?: boolean;
   install_tools?: boolean;
   knowledge?: boolean;
   writing?: boolean;
   [key: string]: boolean | undefined;
+}
+
+export interface HostingModelChoice {
+  id: string;
+  name: string;
+  reasoning_efforts?: string[];
+  default_reasoning_effort?: string;
+  role?: "primary" | "backup" | string;
 }
 
 export interface HostingQuotaBucket {
@@ -19,6 +28,7 @@ export interface HostingState {
     avatar_url?: string;
   } | null;
   login_available?: boolean;
+  models?: HostingModelChoice[];
   permissions?: HostingPermissions;
   quota?: {
     tier?: string;

@@ -166,7 +166,15 @@ class Identities(_IdentitiesBase):
         return dict(row)
 
     def create_project(
-        self, owner, name, *, workspace="personal", collection=None, knowledge_sources=None
+        self,
+        owner,
+        name,
+        *,
+        workspace="personal",
+        collection=None,
+        knowledge_sources=None,
+        agent_model=None,
+        reasoning_effort=None,
     ):
         from .organization import Organization
 
@@ -181,8 +189,9 @@ class Identities(_IdentitiesBase):
             if count >= 100:
                 raise ValueError("Conversation limit reached (100 max)")
             db.execute(
-                "INSERT INTO projects(id,owner,name,created,workspace,collection,knowledge_sources)"
-                " VALUES(?,?,?,?,?,?,?)",
+                "INSERT INTO projects(id,owner,name,created,workspace,collection,"
+                "knowledge_sources,agent_model,reasoning_effort)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
                 (
                     identifier,
                     owner,
@@ -191,9 +200,21 @@ class Identities(_IdentitiesBase):
                     workspace,
                     collection,
                     json.dumps(knowledge_sources) if knowledge_sources is not None else None,
+                    agent_model,
+                    reasoning_effort,
                 ),
             )
         return self.project(identifier, owner)
+
+    def save_project_agent(self, identifier, owner, *, model=None, reasoning_effort=None):
+        with self.connect(write=True) as db:
+            result = db.execute(
+                "UPDATE projects SET agent_model=?,reasoning_effort=? "
+                "WHERE id=? AND deleting=0 AND " + self.owner_clause(),
+                (model, reasoning_effort, identifier, owner, owner),
+            )
+            if result.rowcount == 0:
+                raise LookupError("Project not found")
 
     def project_header(self, identifier, owner=None, *, workspace=None):
         clauses = ["id=?", "deleting=0"]
@@ -223,7 +244,8 @@ class Identities(_IdentitiesBase):
             params.append(workspace)
         with self.connect() as db:
             project_rows = db.execute(
-                "SELECT id,name,collection,workspace,created FROM projects WHERE "
+                "SELECT id,name,collection,workspace,created,agent_model,reasoning_effort "
+                "FROM projects WHERE "
                 + " AND ".join(clauses)
                 + " ORDER BY created DESC",
                 params,
@@ -257,6 +279,16 @@ class Identities(_IdentitiesBase):
                 "workspace": r["workspace"],
                 "created_at": r["created"],
                 "studies": studies_by_project[r["id"]],
+                **(
+                    {"agent_model": r["agent_model"]}
+                    if r["agent_model"] is not None
+                    else {}
+                ),
+                **(
+                    {"reasoning_effort": r["reasoning_effort"]}
+                    if r["reasoning_effort"] is not None
+                    else {}
+                ),
             }
             for r in project_rows
         ]

@@ -64,6 +64,7 @@ _STATIC_EVENT_LABELS: dict[str, str] = {
     "preview": "Writing a response",
     "provider_wait": "Waiting for model capacity",
     "provider_error": "Reconnecting to the model",
+    "provider_fallback": "Switched to backup model",
     "review": "Independent review",
     "review_incomplete": "Independent review",
     "usage": "Response received",
@@ -636,6 +637,10 @@ class WorkspaceFilesMixin(_FilesBase):
         else:
             p = self.require_project(identifier, owner)
         agent = self.agent()
+        if p.get("agent_model") or p.get("reasoning_effort"):
+            from .provider_config import resolve_project_agent
+
+            agent = resolve_project_agent(self.provider(), p)
         resolved_account = self.store.account(owner) if account is _UNSET else account
         jobs_by_id = {j["id"]: j for j in p["jobs"]}
         assistant_turn_by_job: dict[str, Any] = {}

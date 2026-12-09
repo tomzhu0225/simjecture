@@ -75,6 +75,8 @@ class Store(StoreBase, Identities):
         privileged=False,
         study_brief=None,
         reference_context=None,
+        agent_model=None,
+        reasoning_effort=None,
     ):
         if not self.capacity_available():
             raise CapacityUnavailable("Hosted storage is temporarily full")
@@ -132,8 +134,9 @@ class Store(StoreBase, Identities):
                 raise LimitReached("The queue is full; please try again later")
             db.execute(
                 "INSERT INTO jobs(id,owner,mode,hypothesis,status,created,wall_seconds"
-                ",project,quota_key,action,privileged,study_brief,reference_context) "
-                "VALUES(?,?,?,?,'queued',?,?,?,?,?,?,?,?)",
+                ",project,quota_key,action,privileged,study_brief,reference_context"
+                ",agent_model,reasoning_effort) "
+                "VALUES(?,?,?,?,'queued',?,?,?,?,?,?,?,?,?,?)",
                 (
                     identifier,
                     owner,
@@ -147,6 +150,8 @@ class Store(StoreBase, Identities):
                     int(privileged),
                     json.dumps(study_brief, allow_nan=False) if study_brief else None,
                     json.dumps(reference_context, allow_nan=False) if reference_context else None,
+                    agent_model,
+                    reasoning_effort,
                 ),
             )
             if project and mode == "interactive":

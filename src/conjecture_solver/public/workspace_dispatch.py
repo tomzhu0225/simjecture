@@ -372,20 +372,51 @@ class WorkspaceDispatchMixin(_DispatchBase):
         if name == "models":
             if values.get("backend", "builtin") != "builtin":
                 raise self._forbid("Agent and model settings are fixed in hosted workspaces.")
-            model = self.agent()["model"]
+            catalog = self.model_catalog()
             return {
-                "models": [{"id": model, "name": model}],
-                "default": model,
-                "note": "Hosted by Simjecture · model settings fixed",
+                "models": [
+                    {
+                        "id": m["id"],
+                        "name": m["name"],
+                        "reasoning_efforts": m["reasoning_efforts"],
+                        "default_reasoning_effort": m["default_reasoning_effort"],
+                        "role": m["role"],
+                    }
+                    for m in catalog["models"]
+                ],
+                "default": catalog["default_model"],
+                "note": "Hosted by Simjecture",
             }
         if name == "agent":
-            current = self.agent()
-            if any(values.get(k, v) != v for k, v in current.items()):
+            from .provider_config import validate_hosted_selection
+
+            if values.get("update_all_models") or values.get("swarm_mode") not in (
+                None,
+                "",
+                "off",
+            ):
                 raise self._forbid("Agent and model settings are fixed in hosted workspaces.")
-            return current
+            selected = validate_hosted_selection(
+                self.provider(),
+                backend=values.get("backend"),
+                model=values.get("model"),
+                reasoning_effort=values.get("reasoning_effort"),
+            )
+            if conv is not None:
+                self.store.save_project_agent(
+                    conv["id"],
+                    owner,
+                    model=selected["model"],
+                    reasoning_effort=selected["reasoning_effort"],
+                )
+            return selected
         if name == "projects":
-            if set(values) - {"name", "agent", "collection", "knowledge_sources"}:
+            if set(values) - {"name", "agent", "collection", "knowledge_sources", "swarm_mode"}:
                 raise ValueError("Unsupported project field")
+            if values.get("swarm_mode") not in (None, "", "off"):
+                raise self._forbid(
+                    "Autonomous swarm workers are not available in hosted workspaces."
+                )
             project_name = values.get("name", "New investigation")
             if not isinstance(project_name, str) or not 1 <= len(project_name) <= 100:
                 raise ValueError("Choose a short project name")
@@ -396,12 +427,28 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 HostedKnowledge(self.store, owner, space, organization=organization).allowed(
                     selection=selection
                 )
+            agent_model: str | None = None
+            reasoning_effort: str | None = None
+            raw_agent = values.get("agent")
+            if isinstance(raw_agent, dict):
+                from .provider_config import validate_hosted_selection
+
+                validated = validate_hosted_selection(
+                    self.provider(),
+                    backend=raw_agent.get("backend"),
+                    model=raw_agent.get("model"),
+                    reasoning_effort=raw_agent.get("reasoning_effort"),
+                )
+                agent_model = validated["model"]
+                reasoning_effort = validated["reasoning_effort"]
             p = self.store.create_project(
                 owner,
                 project_name,
                 workspace=space,
                 collection=values.get("collection"),
                 knowledge_sources=selection,
+                agent_model=agent_model,
+                reasoning_effort=reasoning_effort,
             )
             return self.project(p["id"], owner, project=p, account=organization.account)
         return self._post_project_action(

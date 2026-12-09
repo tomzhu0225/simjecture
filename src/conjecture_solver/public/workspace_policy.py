@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         _upload_locks: dict[str, threading.Lock]
 
         def provider(self) -> dict[str, Any]: ...
+        def model_catalog(self) -> dict[str, Any]: ...
         def agent(self) -> dict[str, Any]: ...
         def limits(
             self,
@@ -153,12 +154,15 @@ class WorkspacePolicyMixin(_PolicyBase):
             self._provider_cache = (sig, data)
         return dict(data)
 
+    def model_catalog(self) -> dict[str, Any]:
+        from .provider_config import public_model_catalog
+
+        return public_model_catalog(self.provider())
+
     def agent(self) -> dict[str, Any]:
-        return {
-            "backend": "builtin",
-            "model": self.provider().get("model", ""),
-            "reasoning_effort": "",
-        }
+        from .provider_config import default_hosted_agent
+
+        return default_hosted_agent(self.provider())
 
     def limits(
         self,
@@ -200,13 +204,16 @@ class WorkspacePolicyMixin(_PolicyBase):
         quota.pop("key")
         if owner_tier:
             quota["tier"] = "owner"
+        catalog = self.model_catalog()
         return {
             "account": resolved,
             "quota": quota,
             "login_available": self.login.ready(),
             "wall_seconds": None if owner_tier else cfg.get("wall_seconds", 600),
+            "models": catalog["models"],
             "permissions": {
-                "change_model": False,
+                "change_model": bool(catalog["can_change_model"]),
+                "change_effort": bool(catalog["can_change_effort"]),
                 "install_tools": False,
                 "manage_machines": False,
                 "upload_files": member,

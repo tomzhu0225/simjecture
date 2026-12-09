@@ -278,12 +278,9 @@ def create_app(root: str | Path, *, dispatch: bool = True, secure_cookies: bool 
             if ready_cache["key"] == key:
                 return bool(ready_cache["value"])
         p = json.loads(path.read_text())
-        value = bool(
-            p.get("api_key")
-            and p.get("model")
-            and p.get("base_url")
-            and p.get("public_enabled") is True
-        )
+        from .provider_config import provider_ready
+
+        value = provider_ready(p)
         with cache_lock:
             ready_cache["key"] = key
             ready_cache["value"] = value

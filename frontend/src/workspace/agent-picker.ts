@@ -105,6 +105,42 @@ export function localizeModelNote(note: unknown): unknown {
   });
 }
 
+const EFFORT_OPTION_KEYS: ReadonlyArray<readonly [string, string]> = [
+  ["", "ui.default"],
+  ["low", "ui.low"],
+  ["medium", "ui.medium"],
+  ["high", "ui.high"],
+  ["xhigh", "ui.extra-high"],
+  ["max", "ui.max"],
+  ["ultra", "ui.ultra"],
+];
+
+function syncEffortOptions(
+  effortSelect: HTMLSelectElement,
+  allowedValues: string[] | null,
+  desiredValue: string,
+  fallbackDefault = "",
+): void {
+  const allowedSet = allowedValues ? new Set(["", ...allowedValues]) : null;
+  effortSelect.replaceChildren();
+  for (const [val, i18nKey] of EFFORT_OPTION_KEYS) {
+    if (allowedSet && !allowedSet.has(val)) continue;
+    effortSelect.add(
+      SimjectureI18n.bindText(new Option("", val), () =>
+        SimjectureI18n.t(i18nKey),
+      ) as HTMLOptionElement,
+    );
+  }
+  const normalized = desiredValue || "";
+  if (!allowedSet || allowedSet.has(normalized)) {
+    effortSelect.value = normalized;
+  } else if (fallbackDefault && allowedSet.has(fallbackDefault)) {
+    effortSelect.value = fallbackDefault;
+  } else {
+    effortSelect.value = "";
+  }
+}
+
 interface ModelsResponse {
   models: Array<{ id: string; name: string }>;
   default?: string;
@@ -181,14 +217,35 @@ export async function renderAgent(
   controls.custom.disabled = currentState.readonly;
   controls.refresh.disabled = currentState.readonly;
 
+  const hostedModels = hostedMode ? currentState.hosting?.models || [] : [];
+  const hostedCanChangeModel = Boolean(
+    hostedMode && currentState.hosting?.permissions?.change_model && hostedModels.length > 1,
+  );
+  const hostedCanChangeEffort = Boolean(
+    hostedMode && currentState.hosting?.permissions?.change_effort,
+  );
+
   let choices: ModelsResponse;
   if (currentState.readonly || hostedMode) {
+    const modelsList =
+      hostedMode && hostedModels.length > 0
+        ? hostedModels.map((m) => ({ id: m.id, name: m.name || m.id }))
+        : p.agent?.model
+          ? [{ id: p.agent.model, name: p.agent.model }]
+          : [];
+    const defaultModelId =
+      p.agent?.model ||
+      currentState.settings.default_agent?.model ||
+      modelsList[0]?.id ||
+      "";
     choices = {
-      models: p.agent?.model ? [{ id: p.agent.model, name: p.agent.model }] : [],
-      default: p.agent?.model || "",
+      models: modelsList,
+      default: defaultModelId,
       note: SimjectureI18n.live(() =>
         hostedMode
-          ? SimjectureI18n.t("ui.provided-by-simjecture-model-settings-managed-by-the-host")
+          ? hostedCanChangeModel || hostedCanChangeEffort
+            ? SimjectureI18n.t("ui.hosted-model-choices-note")
+            : SimjectureI18n.t("ui.provided-by-simjecture-model-settings-managed-by-the-host")
           : SimjectureI18n.t("ui.recorded-conversation-agent-read-only-session"),
       ),
     };
@@ -238,12 +295,25 @@ export async function renderAgent(
         ]),
   );
   const known = choices.models.some((m) => m.id === model);
-  controls.model.value = known ? model : "__custom__";
-  controls.customBox.hidden = known;
-  controls.custom.value = known ? "" : model;
-  controls.effort.value = current?.reasoning_effort || "";
-  controls.effort.disabled = selected === "agy" || currentState.readonly || hostedMode;
-  if (selected === "agy") controls.effort.value = "";
+  controls.model.value = known ? model : hostedMode ? choices.models[0]?.id || "" : "__custom__";
+  controls.customBox.hidden = known || hostedMode;
+  controls.custom.value = known || hostedMode ? "" : model;
+  if (hostedMode) {
+    const selectedMeta = hostedModels.find((m) => m.id === controls.model!.value);
+    const allowedEfforts = selectedMeta?.reasoning_efforts || [];
+    syncEffortOptions(
+      controls.effort,
+      allowedEfforts,
+      current?.reasoning_effort ?? selectedMeta?.default_reasoning_effort ?? "",
+      selectedMeta?.default_reasoning_effort || "",
+    );
+    controls.effort.disabled =
+      currentState.readonly || !hostedCanChangeEffort || allowedEfforts.length === 0;
+  } else {
+    syncEffortOptions(controls.effort, null, current?.reasoning_effort || "");
+    controls.effort.disabled = selected === "agy" || currentState.readonly;
+    if (selected === "agy") controls.effort.value = "";
+  }
   if (controls.swarm) {
     controls.swarm.value = home
       ? currentState.homeAgent?.swarm_mode || controls.swarm.value || "off"
@@ -251,14 +321,14 @@ export async function renderAgent(
     controls.swarm.disabled = currentState.readonly || hostedMode;
   }
   if (controls.swarmBox) controls.swarmBox.hidden = hostedMode;
-  controls.model.disabled = currentState.readonly || hostedMode;
+  controls.model.disabled = currentState.readonly || (hostedMode && !hostedCanChangeModel);
   if (!home) {
     if (!backend || backend === p.agent?.backend) {
       conversationAgentSelection = agentPayload();
     }
     const bulkBox = $("bulk-model-controls");
-    if (bulkBox) bulkBox.hidden = controls.model.disabled;
-    if (applyBulkBtn) applyBulkBtn.disabled = controls.model.disabled || bulkAgentPending;
+    if (bulkBox) bulkBox.hidden = hostedMode || controls.model.disabled;
+    if (applyBulkBtn) applyBulkBtn.disabled = hostedMode || controls.model.disabled || bulkAgentPending;
   }
   if (hostedMode) {
     controls.refresh.hidden = true;
@@ -303,9 +373,14 @@ export async function saveConversationAgent(
   { updateAll = false, onlyIfChanged = false }: { updateAll?: boolean; onlyIfChanged?: boolean } = {},
 ): Promise<AgentConfig | undefined> {
   const currentState = ws();
-  if (isHosted()) return currentState.settings.default_agent;
+  if (isHosted()) {
+    const perms = currentState.hosting?.permissions;
+    if (!perms?.change_model && !perms?.change_effort) {
+      return currentState.settings.default_agent;
+    }
+  }
   const c = agentControls(scope);
-  if (c.model?.disabled && !currentState.readonly) {
+  if (c.model?.disabled && !currentState.readonly && !isHosted()) {
     throw new Error(
       SimjectureI18n.t("ui.model-choices-are-still-loading-please-try-again-in-a-moment"),
     );
@@ -442,8 +517,22 @@ export function initAgentPickerUi(): void {
     }
     if (c.model) {
       c.model.onchange = () => {
+        if (isHosted() && c.effort) {
+          const activeState = ws();
+          const hostedModels = activeState.hosting?.models || [];
+          const meta = hostedModels.find((m) => m.id === c.model!.value);
+          const allowedEfforts = meta?.reasoning_efforts || [];
+          const canEffort = Boolean(activeState.hosting?.permissions?.change_effort);
+          syncEffortOptions(
+            c.effort,
+            allowedEfforts,
+            c.effort.value,
+            meta?.default_reasoning_effort || "",
+          );
+          c.effort.disabled = activeState.readonly || !canEffort || allowedEfforts.length === 0;
+        }
         globalThis.WorkspaceComposer?.refresh(scope);
-        if (c.customBox) c.customBox.hidden = c.model!.value !== "__custom__";
+        if (c.customBox) c.customBox.hidden = isHosted() || c.model!.value !== "__custom__";
         if (c.customBox && !c.customBox.hidden) {
           c.custom?.focus();
           return;
