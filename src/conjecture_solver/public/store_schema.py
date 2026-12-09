@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 TERMINAL = {"completed", "failed", "cancelled", "budget_exhausted", "interrupted", "unresolved"}
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA_STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS accounts (
@@ -22,7 +22,8 @@ _SCHEMA_STATEMENTS = (
         brief_launched INTEGER NOT NULL DEFAULT 0,
         deleting INTEGER NOT NULL DEFAULT 0,
         workspace TEXT NOT NULL DEFAULT 'personal',
-        collection TEXT, knowledge_sources TEXT)""",
+        collection TEXT, knowledge_sources TEXT,
+        agent_model TEXT, reasoning_effort TEXT)""",
     """CREATE TABLE IF NOT EXISTS jobs (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES visitors(id),
         mode TEXT NOT NULL, hypothesis TEXT NOT NULL, status TEXT NOT NULL,
@@ -31,7 +32,8 @@ _SCHEMA_STATEMENTS = (
         cancel_requested INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '',
         project TEXT REFERENCES projects(id), quota_key TEXT, action TEXT,
         privileged INTEGER NOT NULL DEFAULT 0, study_brief TEXT,
-        deleted INTEGER NOT NULL DEFAULT 0, reference_context TEXT)""",
+        deleted INTEGER NOT NULL DEFAULT 0, reference_context TEXT,
+        agent_model TEXT, reasoning_effort TEXT)""",
     "CREATE INDEX IF NOT EXISTS job_owner ON jobs(owner,created)",
     """CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id),
@@ -110,12 +112,16 @@ _MIGRATIONS: dict[str, dict[str, str]] = {
         "study_brief": "TEXT",
         "deleted": "INTEGER NOT NULL DEFAULT 0",
         "reference_context": "TEXT",
+        "agent_model": "TEXT",
+        "reasoning_effort": "TEXT",
     },
     "projects": {
         "deleting": "INTEGER NOT NULL DEFAULT 0",
         "workspace": "TEXT NOT NULL DEFAULT 'personal'",
         "collection": "TEXT",
         "knowledge_sources": "TEXT",
+        "agent_model": "TEXT",
+        "reasoning_effort": "TEXT",
     },
 }
 

@@ -120,9 +120,34 @@ private mode-0600 `provider.json` outside visitor project directories:
 ```json
 {
   "public_enabled": true,
-  "base_url": "https://openrouter.ai/api/v1",
-  "api_key": "YOUR_APPLICATION_API_KEY",
-  "model": "YOUR_TESTED_FREE_MODEL_ID",
+  "model": "step-5",
+  "base_url": "https://api.stepfun.com/v1",
+  "api_key": "YOUR_STEPFUN_API_KEY",
+  "default_reasoning_effort": "medium",
+  "reasoning_efforts": ["low", "medium", "high"],
+  "auto_fallback": true,
+  "models": [
+    {
+      "id": "step-5",
+      "name": "Step 5 (Primary)",
+      "base_url": "https://api.stepfun.com/v1",
+      "api_key": "YOUR_STEPFUN_API_KEY",
+      "reasoning_efforts": ["low", "medium", "high"],
+      "default_reasoning_effort": "medium",
+      "effort_mode": "reasoning_effort",
+      "primary": true
+    },
+    {
+      "id": "deepseek-flash",
+      "name": "DeepSeek V4.1 Flash (Backup)",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key": "YOUR_DEEPSEEK_API_KEY",
+      "reasoning_efforts": ["low", "medium", "high"],
+      "default_reasoning_effort": "medium",
+      "effort_mode": "deepseek_thinking",
+      "backup": true
+    }
+  ],
   "daily_requests": 50,
   "requests_per_minute": 20,
   "requests_per_job": 24,
@@ -130,17 +155,25 @@ private mode-0600 `provider.json` outside visitor project directories:
 }
 ```
 
-Choose a provider plan that permits application-backend use, and pin a tested
-model. Set spending limits on your provider account when using paid inference;
+A legacy single-model `provider.json` (with only `base_url`, `api_key`, and `model`)
+remains fully supported and keeps model and thinking-effort selectors locked. When `models`
+and `reasoning_efforts` are configured, visitors can choose among the host-approved models
+and thinking-effort levels in the workspace picker without ever seeing provider URLs or
+API keys. With `"auto_fallback": true`, if the primary model fails on an exhausted quota or
+unrecoverable provider error, the worker automatically switches to the backup model and
+records a sanitized `provider_fallback` event.
+
+Choose a provider plan that permits application-backend use, and pin tested
+models. Set spending limits on your provider account when using paid inference;
 application token limits stop subsequent calls once reported usage reaches the
 allowance.
 
 Worker and reviewer calls share the job's allowance. The host retries transient
 network or server failures within the deadline (SDK retries are disabled), and
-stops cleanly on authentication errors or exhausted quotas without switching to
-a paid model. Usage counters, context sizes, finish reasons, and request IDs are
-logged privately, while API keys and raw provider error bodies are never exposed
-through the public API.
+stops cleanly on authentication errors or exhausted quotas unless an explicit
+backup model is configured via `models` with `auto_fallback`. Usage counters,
+context sizes, finish reasons, and request IDs are logged privately, while API
+keys and raw provider error bodies are never exposed through the public API.
 
 Optional `researcher_request_parameters` and `reviewer_request_parameters` in
 `provider.json` pass operator-controlled provider options (for example,

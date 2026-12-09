@@ -65,7 +65,7 @@ class WorkspaceStudiesMixin(_StudiesBase):
                 "running": bool(p["running"])
                 if "running" in p
                 else any(j["status"] in {"queued", "running"} for j in p.get("jobs", ())),
-                "agent": dict(agent),
+                "agent": self.agent(p),
                 "collection": p["collection"],
                 "created_at": p["created_at"] if "created_at" in p else p["created"],
                 "studies": list(p["studies"])
@@ -273,6 +273,7 @@ class WorkspaceStudiesMixin(_StudiesBase):
             if owner_tier
             else 180
         )
+        selected_agent = self.agent(p)
         return self.store.enqueue(
             owner,
             mode,
@@ -289,6 +290,8 @@ class WorkspaceStudiesMixin(_StudiesBase):
             privileged=owner_tier,
             study_brief=p.get("brief") if mode == "research" else None,
             reference_context=context if context["project"] or context["knowledge"] else None,
+            agent_model=selected_agent["model"] or None,
+            reasoning_effort=selected_agent["reasoning_effort"],
         )
 
     def brief(self, p: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:

@@ -90,6 +90,7 @@
     "tests/test_gpu_memory.py": 0.45,
     "tests/test_gui_workflows.py": 0.49,
     "tests/test_home_mode_cards_browser.py": 1.65,
+    "tests/test_hosted_model_selection.py": 0.45,
     "tests/test_initial_study_budgets.py": 2.98,
     "tests/test_interactive_agents_browser.py": 2.94,
     "tests/test_interactive_micro_study.py": 0.65,

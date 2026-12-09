@@ -270,9 +270,7 @@ def research(store: Any, job: str, service: Any, config: dict[str, Any]) -> tupl
         else f"The free public trial allows {allowance} recorded experiments total. "
     )
     worker = worker_facade.budget_model(store, job, config, "researcher")
-    reviewer = worker_facade.budget_model(
-        store, job, config | {"model": config.get("reviewer_model", config["model"])}, "reviewer"
-    )
+    reviewer = worker_facade.budget_model(store, job, config, "reviewer")
 
     @tool
     def simulate(

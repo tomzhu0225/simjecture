@@ -252,6 +252,9 @@ export function createWorkspaceComposer(): WorkspaceComposerApi {
     const selects = editor.controls.querySelectorAll<HTMLSelectElement>("select");
     const backend = selects[0];
     const model = selects[1];
+    const effort = document.getElementById(
+      scope === "home" ? "home-effort" : "conversation-effort",
+    ) as HTMLSelectElement | null;
     const swarm = document.getElementById(
       scope === "home" ? "home-swarm" : "conversation-swarm",
     ) as HTMLSelectElement | null;
@@ -263,18 +266,24 @@ export function createWorkspaceComposer(): WorkspaceComposerApi {
       model?.value === "__custom__"
         ? custom?.value.trim()
         : model?.selectedOptions[0]?.textContent;
+    const effortLabel = () =>
+      effort && !effort.disabled && effort.value
+        ? effort.selectedOptions[0]?.textContent?.trim() || effort.value
+        : "";
     const backendName = () => backend?.selectedOptions[0]?.textContent || backend?.value;
     const swarmActive = Boolean(swarm && swarm.value && swarm.value !== "off");
     editor.picker.disabled = !backend?.options.length;
     editor.picker.classList.toggle("is-swarm", swarmActive);
     if (swarmBadge) swarmBadge.hidden = !swarmActive;
-    SimjectureI18n.bindText(editor.summary, () =>
-      editor.picker.disabled
-        ? SimjectureI18n.t("ui.loading-agent")
-        : name() || backendName() || SimjectureI18n.t("ui.choose-agent-2"),
-    );
+    SimjectureI18n.bindText(editor.summary, () => {
+      if (editor.picker.disabled) return SimjectureI18n.t("ui.loading-agent");
+      const base = name() || backendName() || SimjectureI18n.t("ui.choose-agent-2");
+      const eff = effortLabel();
+      return eff ? `${base} \u00b7 ${eff}` : base;
+    });
     SimjectureI18n.attribute(editor.picker, "title", () => {
-      const base = `${backendName() || SimjectureI18n.t("ui.agent-2")} \u00b7 ${name() || SimjectureI18n.t("ui.choose-model-2")}`;
+      const eff = effortLabel();
+      const base = `${backendName() || SimjectureI18n.t("ui.agent-2")} \u00b7 ${name() || SimjectureI18n.t("ui.choose-model-2")}${eff ? ` \u00b7 ${eff}` : ""}`;
       return swarmActive ? `${base} \u00b7 ${SimjectureI18n.t("workspace.swarm.tab")}` : base;
     });
     editor.update();

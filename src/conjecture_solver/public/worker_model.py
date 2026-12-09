@@ -266,10 +266,21 @@ def budget_model(
 
     from ..workspace_protocol import native_messages
     from . import worker as worker_facade
+    from .provider_config import resolve_worker_model_configs
 
-    req_timeout = _resolve_request_timeout(config)
-    max_attempts = _resolve_max_attempts(config)
-    raw_preview_interval = config.get("preview_interval_seconds", 0.2)
+    job_row = store.job(job) or {}
+    resolved_configs = resolve_worker_model_configs(
+        config,
+        selected_model=job_row.get("agent_model"),
+        reasoning_effort=job_row.get("reasoning_effort"),
+        role=role,
+    )
+    active_cfg = resolved_configs[0]
+    fallback_queue = list(resolved_configs[1:])
+
+    req_timeout = _resolve_request_timeout(active_cfg)
+    max_attempts = _resolve_max_attempts(active_cfg)
+    raw_preview_interval = active_cfg.get("preview_interval_seconds", 0.2)
     preview_interval = (
         float(raw_preview_interval)
         if isinstance(raw_preview_interval, (int, float))
@@ -284,6 +295,8 @@ def budget_model(
         _streaming_supported: bool
         _stream_options_supported: bool
         _last_context_bytes: int | None
+        _active_config: dict[str, Any]
+        _fallback_configs: list[dict[str, Any]]
 
         def __init__(
             self,
@@ -293,9 +306,40 @@ def budget_model(
         ) -> None:
             super().__init__(*args, **kwargs)
             self.on_preview = preview_callback
-            self._streaming_supported = bool(config.get("stream", True))
+            self._active_config = dict(active_cfg)
+            self._fallback_configs = list(fallback_queue)
+            self._streaming_supported = bool(self._active_config.get("stream", True))
             self._stream_options_supported = True
             self._last_context_bytes = None
+
+        def _switch_to_fallback(self) -> bool:
+            if not self._fallback_configs:
+                return False
+            from openai import OpenAI
+
+            previous_model = self._active_config.get("display_model") or self.model_id
+            next_cfg = self._fallback_configs.pop(0)
+            self._active_config = dict(next_cfg)
+            self.model_id = next_cfg["model"]
+            self.client = OpenAI(
+                api_key=next_cfg["api_key"],
+                base_url=next_cfg["base_url"],
+                max_retries=0,
+                timeout=req_timeout,
+            )
+            self._streaming_supported = bool(next_cfg.get("stream", True))
+            self._stream_options_supported = True
+            store.event(
+                job,
+                "provider_fallback",
+                {
+                    "role": role,
+                    "from_model": previous_model,
+                    "to_model": next_cfg.get("display_model") or next_cfg["model"],
+                    "message": "Primary model unavailable; switched to backup model",
+                },
+            )
+            return True
 
         def _prepare_completion_kwargs(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
             original = kwargs.get("messages")
@@ -303,7 +347,9 @@ def budget_model(
             request = super()._prepare_completion_kwargs(*args, **kwargs)
             request["messages"] = native_messages(original)
             request.pop("stop", None)
-            extra = config.get(role + "_request_parameters", config.get("request_parameters", {}))
+            extra = self._active_config.get(
+                role + "_request_parameters", self._active_config.get("request_parameters", {})
+            )
             if extra:
                 request["extra_body"] = dict(request.get("extra_body", {})) | extra
             encoded_bytes = len(json.dumps(request).encode())
@@ -478,6 +524,21 @@ def budget_model(
                         },
                     )
                     if not can_retry:
+                        if self._switch_to_fallback():
+                            parameters = self._prepare_completion_kwargs(
+                                messages=messages,
+                                model=self.model_id,
+                                custom_role_conversions=self.custom_role_conversions,
+                                convert_images_to_image_urls=True,
+                                **kwargs,
+                            )
+                            context_bytes = (
+                                self._last_context_bytes
+                                if self._last_context_bytes is not None
+                                else len(json.dumps(parameters).encode())
+                            )
+                            attempt = 0
+                            continue
                         raise
                     delay = _retry_backoff_seconds(attempt)
                     attempt += 1
@@ -550,16 +611,16 @@ def budget_model(
             )
             return result
 
-    output_limit = config.get(role + "_max_tokens", config.get("max_tokens"))
+    output_limit = active_cfg.get(role + "_max_tokens", active_cfg.get("max_tokens"))
     if output_limit is not None and (type(output_limit) is not int or output_limit < 1):
         raise ValueError("max_tokens must be a positive integer or omitted for provider defaults")
     output_options: dict[str, Any] = (
         {"max_tokens": output_limit} if output_limit is not None else {}
     )
     return BudgetModel(
-        model_id=config["model"],
-        api_base=config["base_url"],
-        api_key=config["api_key"],
+        model_id=active_cfg["model"],
+        api_base=active_cfg["base_url"],
+        api_key=active_cfg["api_key"],
         client_kwargs={"max_retries": 0, "timeout": req_timeout},
         retry=False,
         preview_callback=on_preview,

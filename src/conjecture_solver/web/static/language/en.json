@@ -798,6 +798,7 @@
   "ui.home-example-lorenz-prompt": "Run a Lorenz attractor sensitivity sweep in Python and estimate the largest Lyapunov exponent.",
   "ui.home-example-pendulum-prompt": "Run a quick Python simulation of a damped nonlinear pendulum and plot phase portraits across three damping regimes.",
   "ui.home-example-study-prompt": "Design a 10-minute autonomous research study testing whether a second-order integrator preserves energy better than RK4 on a stiff oscillator.",
+  "ui.hosted-model-choices-note": "Hosted by Simjecture · choose a model or thinking effort",
   "ui.hours": "{p0} hours",
   "ui.hydrodynamics-mhd": "Hydrodynamics & MHD",
   "ui.hypothesis-not-yet-recorded": "Hypothesis not yet recorded",

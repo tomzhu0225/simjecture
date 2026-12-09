@@ -1516,7 +1516,7 @@ export function submitQuickStart(e: { preventDefault(): void; submitter?: HTMLEl
     const p = await api<{ id: string }>("projects", {
       name: message.split("\n")[0].slice(0, 80),
       agent,
-      swarm_mode: $<HTMLSelectElement>("home-swarm")?.value || "off",
+      ...(!isHosted() ? { swarm_mode: $<HTMLSelectElement>("home-swarm")?.value || "off" } : {}),
       collection: projectsOrg()?.selected?.(),
       knowledge_sources: knowledge?.selection?.(),
     });

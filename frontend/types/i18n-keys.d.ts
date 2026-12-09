@@ -805,6 +805,7 @@ export interface I18nKeyParamMap {
   readonly "ui.home-example-lorenz-prompt": never;
   readonly "ui.home-example-pendulum-prompt": never;
   readonly "ui.home-example-study-prompt": never;
+  readonly "ui.hosted-model-choices-note": never;
   readonly "ui.hours": "p0";
   readonly "ui.hydrodynamics-mhd": never;
   readonly "ui.hypothesis-not-yet-recorded": never;

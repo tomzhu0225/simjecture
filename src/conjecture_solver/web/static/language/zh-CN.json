@@ -798,6 +798,7 @@
   "ui.home-example-lorenz-prompt": "在 Python 中运行 Lorenz 吸引子敏感性扫描，并估算最大 Lyapunov 指数。",
   "ui.home-example-pendulum-prompt": "用 Python 快速仿真阻尼非线性单摆，并绘制三种阻尼状态下的相图。",
   "ui.home-example-study-prompt": "设计一项 10 分钟自主研究，检验在刚性振子问题上二阶辛积分器是否比 RK4 更好地保持能量守恒。",
+  "ui.hosted-model-choices-note": "由 Simjecture 托管 · 可切换模型或思考强度",
   "ui.hours": "{p0} 小时",
   "ui.hydrodynamics-mhd": "流体动力学与磁流体力学",
   "ui.hypothesis-not-yet-recorded": "尚未记录假设",
