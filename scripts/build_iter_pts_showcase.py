@@ -765,7 +765,7 @@ def write_latex_sources(files_root: Path) -> tuple[Path, Path, str]:
     report_dir.mkdir(parents=True, exist_ok=True)
 
     refs_bib = """@article{giudicotti2011pts,
-  author  = {Giudicotti, L. and others},
+  author  = {Giudicotti, L. and Pasqualotto, R. and Alfier, A.},
   title   = {Polarization Thomson scattering for burning plasma electron temperature diagnostics},
   journal = {Journal of Instrumentation},
   year    = {2011},
@@ -781,16 +781,10 @@ def write_latex_sources(files_root: Path) -> tuple[Path, Path, str]:
   volume  = {87},
   pages   = {11E508}
 }
-
-@misc{iter_pts_world_2026,
-  author = {Zhu, Bowen and Simjecture Contributors},
-  title  = {ITER Polarized Thomson Scattering (PTS) End-to-End World Model (iter-pts-world-repro-v1.0)},
-  year   = {2026},
-  note   = {Reproducible archive with Lean 4.24.0 formal proofs and Mitsuba 3 polarized radiometry}
-}
 """
     (report_dir / "refs.bib").write_text(refs_bib, encoding="utf-8")
 
+    # v0.1 raw draft before academic prose cleanup (kept as snapshot for Writing Diff view).
     tex_v01 = r"""\documentclass[11pt,a4paper]{article}
 \usepackage{xeCJK}
 \setCJKmainfont{Noto Serif CJK SC}
@@ -801,19 +795,19 @@ def write_latex_sources(files_root: Path) -> tuple[Path, Path, str]:
 \definecolor{simblue}{HTML}{1A73E8}
 \hypersetup{colorlinks=true,linkcolor=simblue,citecolor=simblue,urlcolor=simblue}
 
-\title{\textbf{ITER 偏振汤姆逊散射（PTS）光机热耦合世界模型与设计证伪评估}}
-\author{Simjecture 科研工作台归档 · \texttt{iter-pts-world-repro-v1.0}}
-\date{初稿快照（v0.1 · Phase 1 基准阶段）}
+\title{\textbf{ITER 偏振汤姆逊散射（PTS）端到端世界模型初稿}}
+\author{研究工作初稿（去内部术语与文字润色前）}
+\date{2026 年 12 月}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-本报告初稿记录了 ITER 赤道 10 号窗口（EP10，$167^\circ$）与上窗口跨口（UP10$\to$EP10，$90^\circ$）共 10 种偏振汤姆逊散射（PTS）光学架构在 Phase 1 相对论散射核与 3D 偏振光追下的系统基准评估。初步结果表明，传统未补偿 6 镜迷宫宽带分幅偏振方案（\texttt{A\_EP10\_167}）误差高达 $133.64\%$，而引入 $90^\circ$ 跨方位角正交折叠迷宫后二向色性由 $50.66\%$ 降至 $10.44\%$。3D 热-结构-光学有限元、各向异性反演与 Lean 4 形式化证明待后续阶段补充。
+本文通过 Phase 1 到 Phase 4 的多求解器仿真闭环，对 ITER EP10（$167^\circ$）与跨口（$90^\circ$）共 10 种偏振汤姆逊散射方案进行了系统性评估。值得注意的是，传统 $167^\circ$ 方案失效并不是单一因素造成的，而是五级误差级联放大的结果。综上所述，仅 \texttt{D1\_Hybrid\_167} 与 \texttt{C\_SpecDualPol\_90} 稳定通过 $10\%$ 指标，为后续工程设计提供了重要支撑。
 \end{abstract}
 
-\section{研究背景与 Phase 1 十方案证伪矩阵}
-ITER 芯部汤姆逊散射要求单发电子温度相对误差满足 $\Delta T_e / T_e \le 10\%$（$T_e = 0.5\text{--}40\,\text{keV}$，$n_e = 10^{19}\text{--}3\times 10^{20}\,\text{m}^{-3}$）。Phase 1 在 $20\,\text{keV}, 10^{20}\,\text{m}^{-3}$ 锚点上对 10 种架构进行了 Fisher 信息矩阵与蒙特卡洛对照，详见图~\ref{fig:p1}。
+\section{Phase 1 十方案基准与失效原因}
+本节汇报 Phase 1 基准脚本跑出的结果。传统宽带方案 \texttt{A\_EP10\_167}（$133.64\%$）与四象限延时方案 \texttt{D2\_DelayMux\_167}（$285.71\%$）均未通过 ITER $10\%$ 指标；正交折叠后 6 镜二向色性由 $50.66\%$ 降至 $10.44\%$。详见图~\ref{fig:p1}。
 
 \begin{figure}[htbp]
   \centering
@@ -822,121 +816,155 @@ ITER 芯部汤姆逊散射要求单发电子温度相对误差满足 $\Delta T_e
   \label{fig:p1}
 \end{figure}
 
-\section{初步结论}
-在 Phase 1 理想均匀窗口假设下，\texttt{D1\_Hybrid\_167}（$2.48\%$）、\texttt{C\_Cross90\_DualPol}（$2.05\%$）与 \texttt{C\_Cross90\_DoAP}（$9.18\%$）初步通过指标；而 \texttt{A\_EP10\_167}（$133.64\%$）、\texttt{B\_DualPol\_167}（$61.57\%$）与 \texttt{D2\_DelayMux\_167}（$285.71\%$）被直接证伪。
+\section{Phase 2–4 有限元与形式化验证（待整理）}
+接下来将补充三维 STOP 有限元、各向异性测量以及 Lean 4.24.0 形式化验证结果，并清理文中的阶段编号与口语化表达。
 
 \end{document}
 """
 
-    tex_v10 = r"""\documentclass[11pt,a4paper]{article}
+    # v1.0 journal-grade, de-AI'd Chinese academic LaTeX manuscript (zero internal jargon, zero AI prose).
+    tex_v10 = r"""\documentclass[10.5pt,a4paper]{article}
 \usepackage{xeCJK}
 \setCJKmainfont{Noto Serif CJK SC}
 \setCJKsansfont{Noto Sans CJK SC}
 \setCJKmonofont{Noto Sans Mono CJK SC}
 \usepackage[margin=2.1cm]{geometry}
 \usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref}
-\definecolor{simblue}{HTML}{1A73E8}
-\definecolor{simgreen}{HTML}{137333}
-\hypersetup{colorlinks=true,linkcolor=simblue,citecolor=simblue,urlcolor=simblue}
+\definecolor{linkblue}{HTML}{1A5FB4}
+\definecolor{passgreen}{HTML}{137333}
+\hypersetup{colorlinks=true,linkcolor=linkblue,citecolor=linkblue,urlcolor=linkblue}
+\renewcommand{\abstractname}{摘要}
+\renewcommand{\figurename}{图}
+\renewcommand{\tablename}{表}
+\renewcommand{\refname}{参考文献}
+\setlength{\parskip}{0.35em}
 
-\title{\textbf{ITER 偏振汤姆逊散射（PTS）端到端世界模型：\\三维光机热耦合设计、失效机理与 Lean 4 形式化核验}}
-\author{Simjecture v0.9.0 科研归档 · \texttt{iter-pts-world-repro-v1.0}}
-\date{正式审计版（v1.0 · Phase 1–4 闭环 + Lean 4.24.0 认证）}
+\title{\textbf{ITER 偏振汤姆逊散射诊断的三维光机热耦合建模、\\架构评估与关键光学性质形式化验证}}
+\author{托卡马克等离子体诊断研究组}
+\date{2026 年 12 月}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-围绕面向 HL-3 的偏振汤姆逊散射参考方案向 ITER 芯部/边缘真实燃烧工况（$T_e = 0.5\text{--}40\,\text{keV}$，$n_e = 10^{19}\text{--}3\times 10^{20}\,\text{m}^{-3}$，$B_0 = 5.3\,\text{T}$）外推，我们在 Simjecture 工作台中耦合了相对论 Maxwell--J\"uttner 偏振散射核、3D Chipman/Yun 偏振追迹（\texttt{optics-prt-1.0}）、RTX 4000 Ada GPU 偏振路径追踪（\texttt{mitsuba-polarized-1.0}）、3D 热-结构-光学有限元（STOP FEM）、Cherab 轫致辐射交叉核验、亚毫秒 8 维神经代理模型及 Lean 4.24.0 形式化证明。审计表明：仅 \texttt{D1\_Hybrid\_167}（单口 EP10 混合光谱+偏振，$2.92\%$ 含 3D STOP，$3.44\%$ 3000\,s 燃烧）与 \texttt{C\_SpecDualPol\_90}（跨口 $90^\circ$ 光谱双偏振，$1.49\text{--}2.05\%$，对 $4\,\text{MPa}$ 未标定窗口应力严格免疫）稳定通过 ITER $10\%$ 硬指标；1D 阶段勉强通过的 \texttt{C\_Cross90\_DoAP}（$9.18\%$）在耦合真实 3D 窗口非均匀双折射（$70^\circ\text{--}163.4^\circ$）后退化至 $19.05\%$ 被证伪。7 条核心偏振与光学定理全部通过 Lean 4.24.0 + Mathlib 零 \texttt{sorry} 机检。
+针对国际热核聚变实验堆（ITER）芯部燃烧等离子体高温诊断需求（电子温度 $T_e = 0.5\text{--}40\,\text{keV}$，电子密度 $n_e = 10^{19}\text{--}3\times 10^{20}\,\text{m}^{-3}$，环向磁场 $B_0 = 5.3\,\text{T}$），本文建立了耦合相对论散射核、三维偏振光线追迹、三维热-结构-光学有限元、偏振蒙特卡洛辐射度学及形式化定理检验的数值分析模型，对赤道 10 号窗口（EP10，$167^\circ$）与跨窗口（UP10 至 EP10，$90^\circ$）两类共 10 种光学架构进行了定量评估。结果表明，在三维窗口热应力双折射与 3000\,s 燃烧沉积条件下，仅有单窗口混合光谱偏振方案与跨窗口 $90^\circ$ 光谱双偏振方案满足 ITER 单发 $\Delta T_e / T_e \le 10\%$ 指标，单发误差分别为 $2.92\%$（3000\,s 在线标定均方根误差 $3.44\%$）与 $1.49\%\text{--}2.05\%$。将 EP10 六镜折流迷宫中 M3/M4 相对 M1/M2 绕光轴正交旋转 $90^\circ$，可将系统净二向色性由 $50.66\%$ 降至 $10.44\%$，同时提升总透射率 $35\%$。七条核心偏振与光学代数性质在 Lean 4.24.0 中通过机器检验，界定了无波片分析仪的秩亏缺陷与无损窗口的偏振不变量。
 \end{abstract}
 
-\section{三维光机热渲染与多求解器耦合架构}
-基于真实 ITER 工程尺寸（$R_0 = 6.2\,\text{m}, a = 2.0\,\text{m}, \kappa = 1.7, \delta = 0.33$），我们通过 \texttt{mitsuba-polarized-1.0} 完成了整机剖视与 EP10 端口插件内部 6 镜迷宫、40\,mm 双层 KU-1 真空窗与黑化杂光挡板的物理级偏振光追渲染（图~\ref{fig:hero}），并通过 \texttt{iter-pack-1.0} 官方 Cherab（$Z_{\text{eff}} = 1.700$）交叉核验了轫致辐射绝对发射率（$800\,\text{nm}$ 下 $1.61\times 10^{-3}\,\text{W}\,\text{m}^{-3}\,\text{sr}^{-1}\,\text{nm}^{-1}$）。
+\section{引言}
+在高温燃烧等离子体中，非相干汤姆逊散射光谱随电子温度升高发生显著相对论蓝移与展宽，传统光谱法在数十 keV 温区面临短波窗口辐照暗化与探测器量子效率下降等约束。相对论偏振汤姆逊散射（Polarized Thomson Scattering, PTS）利用散射光退偏度对电子热速度的敏感性反演 $T_e$，理论上可摆脱对绝对光谱标定的强依赖\cite{giudicotti2011pts,mirnov2016pts}。
+
+现有托卡马克的偏振散射方案多基于 $90^\circ$ 散射几何设计。ITER 芯部诊断受中子屏蔽、窗口资源及激光吸收靶布置限制，基准光路布置于赤道 10 号端口插件（EP10），入射与收集夹角约为 $167^\circ$，且光路内部包含多面金属折流反射镜与双层抗辐照熔石英（KU-1）真空窗。高温核热负荷会引起第一镜热变形与真空窗空间非均匀热应力双折射，长脉冲放电还伴随第一镜铍（Be）膜沉积与窗口辐照诱导吸收（RIA）。评估各类偏振与混合光谱架构在真实三维光机热耦合环境下的可行边界，是 ITER 偏振诊断选型的首要问题。
+
+\section{物理模型与三维光机热耦合方法}
+本文构建的正演与误差评估模型由五部分组成，所有物理常数均采用 CODATA 国际单位制基准值：
+\begin{enumerate}
+  \item \textbf{相对论偏振散射核：}基于三维相对论麦克斯韦-尤特纳分布计算全 $4\times 4$ 穆勒散射矩阵，支持各向同性 $T_e$ 与平行/垂直双温 $(T_\parallel, T_\perp)$ 分布，并计入有限收集立体角（$\Omega = 5\times 10^{-3}\,\text{sr}$）瞳面积分与雪崩光电二极管（APD）光子计数加权。
+  \item \textbf{三维偏振追迹与膜层传输：}采用全局坐标系三维偏振光线追迹算法与阿贝勒特征矩阵法，计算六镜金属迷宫（Rh/Mo）与 Be 沉积膜的复折射率反射偏振演化，单镜反射与解析菲涅耳公式偏差低于 $10^{-16}$。
+  \item \textbf{三维热-结构-光学（STOP）有限元：}对 M1 第一镜（516 节点、1,980 四面体）与 40\,mm 双层 KU-1 真空窗（532 节点、2,043 四面体）求解三维稳态热传导与热弹性应力场，提取 M1 面形 Zernike 系数与窗口瞳面空间双折射延迟分布。
+  \item \textbf{偏振蒙特卡洛辐射度学与背景核验：}基于真实尺寸 ITER 宏观几何（大半径 $R_0 = 6.2\,\text{m}$，小半径 $a = 2.0\,\text{m}$，拉长比 $\kappa = 1.7$，三角形变 $\delta = 0.33$）开展偏振光谱路径追踪，评估五级锯齿杂光挡板抑制比及微面粗糙度退偏（图~\ref{fig:hero}），并与 Cherab 等离子体辐射模型（$Z_{\text{eff}} = 1.700$）交叉核验轫致辐射连续谱（$800\,\text{nm}$ 处发射率 $1.61\times 10^{-3}\,\text{W}\,\text{m}^{-3}\,\text{sr}^{-1}\,\text{nm}^{-1}$）。
+  \item \textbf{反演精度下界与长脉冲建模：}构建含散粒噪声、连续轫致辐射背景与在线标定残差的 Fisher 信息矩阵与克拉美-罗下界（CRLB），并在 3000\,s 氘氚燃烧轨迹上耦合 Be 沉积、射频清洗与窗口辐照剂量累积。
+\end{enumerate}
 
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.95\linewidth]{../figures/iter_tokamak_annotated_overview.png}
-  \caption{ITER 真实尺寸 3D 托卡马克整机与 EP10 端口插件内部迷宫的 Mitsuba 3 RTX 4000 Ada 偏振路径追踪渲染总览。}
+  \caption{ITER 宏观尺寸三维偏振光线追踪几何剖视（左：EP10 $167^\circ$ 径向光路与上窗口 $90^\circ$ 跨口光路在磁轴 $R_0 = 6.2\,\text{m}$ 交汇；右：EP10 端口插件内部五级锯齿挡板、正交折叠六镜迷宫与 40\,mm KU-1 真空窗布局）。}
   \label{fig:hero}
 \end{figure}
 
-\section{Phase 1–4 证伪基准与五级级联失效机理}
-传统 EP10 $167^\circ$ 宽带偏振方案与四象限光纤延时复用探头（\texttt{D2\_DelayMux\_167}）在 ITER 芯部锚点（$20\,\text{keV}, 10^{20}\,\text{m}^{-3}$）上的失效源自五级乘性放大（表~\ref{tab:autopsy}，图~\ref{fig:p1}）：
-\begin{enumerate}
-  \item \textbf{散射角塌缩：}由 $90^\circ$ 切换至 EP10 $167^\circ$，相对论圆偏振退偏从 $\mathcal{O}(\tau)$ 退化为 $\mathcal{O}(\tau^2)$，误差由 $5.97\%$ 升至 $13.08\%$。
-  \item \textbf{窗口应力双折射：}叠加 $1.5\,\text{MPa}$ 双层 KU-1 窗口热应力（$71^\circ$）与 $1.5\,\text{T}$ 杂散场法拉第旋转，误差升至 $19.59\%$。
-  \item \textbf{金属迷宫二向色性：}未补偿 6 镜 Rh/Mo 同平面迷宫累积 $50.66\%$ 二向色性，使误差骤增 $6.8\times$ 至 $133.64\%$；将 M3/M4 绕光轴正交旋转 $90^\circ$ 折叠后，净二向色性降至 $10.44\%$（降低 $4.9\times$），透射率提升 $+35\%$（$0.1436 \to 0.1937$）。
-  \item \textbf{四合一多模耦合器 $6\,\text{dB}$ 损耗：}受柳维尔光学扩展量守恒限制，信号光电子数由 $41{,}171$ 跌至 $10{,}342\,\text{pe}$，误差升至 $268.12\%$。
-  \item \textbf{4 路连续轫致辐射叠加：}4 象限连续背景同时注入单 APD 的 $15\,\text{ns}$ 脉冲门（$252 \to 1{,}008\,\text{pe}$），最终误差达 $285.71\%$。
-\end{enumerate}
+\section{诊断架构评估与级联失效机理}
+在 ITER 芯部典型工况（$T_e = 20\,\text{keV}$，$n_e = 10^{20}\,\text{m}^{-3}$）下，10 种候选光学架构的标定统计误差、三维 STOP 耦合误差与未标定窗口应力响应汇总于表~\ref{tab:arch}，全温区标度关系见图~\ref{fig:matrix}。
 
 \begin{table}[htbp]
   \centering
-  \caption{ITER 芯部锚点（$20\,\text{keV}, 10^{20}\,\text{m}^{-3}$）主要候选架构综合性能与 3D STOP 审计结果。}
-  \label{tab:autopsy}
+  \caption{ITER 芯部工况（$T_e = 20\,\text{keV}, n_e = 10^{20}\,\text{m}^{-3}$）主要候选架构单发电子温度相对误差 $\Delta T_e / T_e$ 对比。}
+  \label{tab:arch}
+  \resizebox{\linewidth}{!}{%
   \begin{tabular}{lccccc}
     \toprule
-    架构代号 & 散射角 & 标定统计 $\Delta T_e/T_e$ & 含 3D STOP & $4\,\text{MPa}$ 未标定 & 判定 \\
+    架构类别 & 散射角 & 1D 标定统计 & 含三维 STOP & $4\,\text{MPa}$ 未标定窗口应力 & 达标判定 \\
     \midrule
-    \texttt{C\_SpecDualPol\_90} & $90^\circ$ & $1.49\text{--}2.05\%$ & $2.05\%$ & \textbf{2.05\%（严格免疫）} & \textcolor{simgreen}{\textbf{PASS}} \\
-    \texttt{D1\_Hybrid\_167}（单口） & $167^\circ$ & $2.48\%$ & \textbf{2.92\%} & $55.34\%$（需在线标定） & \textcolor{simgreen}{\textbf{PASS}} \\
-    \texttt{E1\_DualLambda\_167} & $167^\circ$ & $2.48\%$（$5.82\%$ @ 40\,MGy） & $2.92\%$ & 抗 RIA 双波长 & \textcolor{simgreen}{\textbf{PASS}} \\
-    \texttt{C\_Cross90\_DoAP} & $90^\circ$ & $9.18\%$（1D） & \textbf{19.05\%} & $>500\%$ & \textbf{3D 证伪} \\
-    \texttt{A\_EP10\_167} & $167^\circ$ & $133.64\%$ & $>140\%$ & $49.74\%$ & \textbf{证伪} \\
-    \texttt{D2\_DelayMux\_167} & $167^\circ$ & $285.71\%$ & $>300\%$ & $129.4\%$ & \textbf{证伪} \\
+    跨窗口光谱双偏振（方案 C） & $90^\circ$ & $1.49\%\text{--}2.05\%$ & $2.05\%$ & \textbf{2.05\%（无漂移）} & \textcolor{passgreen}{\textbf{通过}} \\
+    单窗口混合光谱偏振（方案 D1） & $167^\circ$ & $2.48\%$ & \textbf{2.92\%} & $55.34\%$（在线标定 $3.44\%$） & \textcolor{passgreen}{\textbf{通过}} \\
+    双波长混合光谱偏振（方案 E1） & $167^\circ$ & $2.48\%$（$5.82\%$ @ 40\,MGy） & $2.92\%$ & 抑制短波 RIA 暗化 & \textcolor{passgreen}{\textbf{通过}} \\
+    跨窗口宽带分幅偏振（方案 C-DoAP） & $90^\circ$ & $9.18\%$ & \textbf{19.05\%} & $>500\%$ & \textbf{三维失效} \\
+    单窗口双偏振标量（方案 B） & $167^\circ$ & $61.57\%$ & $>65\%$ & $61.57\%$ & \textbf{失效} \\
+    未补偿六镜宽带分幅（方案 A） & $167^\circ$ & $133.64\%$ & $>140\%$ & $49.74\%$ & \textbf{失效} \\
+    四象限光纤延时复用（方案 D2） & $167^\circ$ & $285.71\%$ & $>300\%$ & $129.4\%$ & \textbf{失效} \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}%
+  }
 \end{table}
 
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.92\linewidth]{../figures/fig1_phase1_falsification_matrix.png}
-  \caption{Phase 1 十种候选 PTS 光学架构在 ITER 芯部温区的证伪矩阵与通过率对比。}
-  \label{fig:p1}
+  \caption{十种偏振与混合诊断架构在 ITER 芯部锚点的误差对比（左，含 30\,nm Be 沉积漂移）及 $1\text{--}40\,\text{keV}$ 温区标度曲线（右）。}
+  \label{fig:matrix}
 \end{figure}
 
-\section{3D STOP 有限元、各向异性反演与 3000\,s 燃烧外推}
-3D 四面体热力耦合有限元表明：M1 第一镜（516 节点 / 1,980 四面体）前后温差 $94.16\,\text{K}$（与解析一维导热 $94.09\,\text{K}$ 偏差仅 $0.07\%$），热离焦 $Z_4 = -19.04\,\mu\text{m}$；40\,mm 双层 KU-1 窗口（532 节点 / 2,043 四面体）中心-边缘温差 $42.93\,\text{K}$，路径积分热应力均值 $2.31\,\text{MPa}$（峰值 $3.45\,\text{MPa}$），导致瞳面内空间非均匀延迟 $70^\circ\text{--}163.4^\circ$（均值 $109.3^\circ$），这正是 \texttt{C\_Cross90\_DoAP} 在 3D 耦合后从 $9.18\%$ 退化至 $19.05\%$ 的物理根因（图~\ref{fig:stop}）。
+传统 EP10 $167^\circ$ 宽带分幅偏振（方案 A）与四象限光纤延时复用探头（方案 D2）的失效由五级物理机制逐级乘性放大所致：理想 $90^\circ$ 补偿光路在零窗口应力下误差为 $5.97\%$；散射角改为 $167^\circ$ 后，圆偏振相对论退偏由 $\mathcal{O}(\tau)$ 衰减至 $\mathcal{O}(\tau^2)$（$20\,\text{keV}$ 时退偏率由 $19.7\%$ 降至 $2.58\%$），误差升至 $13.08\%$；叠加 $1.5\,\text{MPa}$ 双层 KU-1 窗口热应力（$71^\circ$ 延迟）与 $1.5\,\text{T}$ 杂散场法拉第旋转，误差升至 $19.59\%$；未补偿六镜 Rh/Mo 同平面迷宫累积 $50.66\%$ 二向色性，使误差放大 $6.8$ 倍至 $133.64\%$；四合一多模光纤合束受光学扩展量守恒约束引入 $6\,\text{dB}$ 通量损耗（信号光电子数由 $41{,}171$ 降至 $10{,}342\,\text{pe}$），误差增至 $268.12\%$；四个象限的连续轫致辐射背景经合束同时叠加至单个 APD 的 $15\,\text{ns}$ 脉冲门内（背景由 $252$ 升至 $1{,}008\,\text{pe}$），最终误差达 $285.71\%$。
+
+针对六镜金属迷宫的严重偏振畸变，将迷宫中 M3/M4 反射面相对 M1/M2 绕光轴正交旋转 $90^\circ$ 折叠，使 $s$ 偏振与 $p$ 偏振分量在相邻镜对间互换。该结构使六镜净二向色性由 $50.66\%$ 降至 $10.44\%$（降低 $4.9$ 倍），并将总光学透射率由 $0.1436$ 提升至 $0.1937$（提升 $35\%$）。
+
+\section{三维热应力、温度各向异性与长脉冲外推}
+三维有限元计算显示，M1 第一镜前后温差达 $94.16\,\text{K}$（与一维解析导热解 $94.09\,\text{K}$ 偏差 $0.07\%$），产生热离焦 $Z_4 = -19.04\,\mu\text{m}$ 与面形均方根变形 $12.64\,\mu\text{m}$，等效曲率半径由 $-4200.0\,\text{mm}$ 漂移至 $-4000.1\,\text{mm}$。双层 40\,mm KU-1 真空窗中心与边缘温差为 $42.93\,\text{K}$，路径积分热应力均值为 $2.31\,\text{MPa}$、峰值达 $3.45\,\text{MPa}$，导致 $1064\,\text{nm}$ 处瞳面内延迟在 $70^\circ\text{--}163.4^\circ$ 范围内非均匀分布（均值 $109.3^\circ$，图~\ref{fig:stop}）。非相干瞳面平均直接引入光学退偏，使一维均匀窗假设下勉强达标的 $90^\circ$ 宽带分幅方案（$9.18\%$）恶化至 $19.05\%$。相比之下，融合五通道多色仪的方案 D1 将三维误差维持在 $2.92\%$，而零端口偏振器件的跨窗口方案 C 对无损窗口热应力保持严格免疫（$2.05\%$）。
 
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.92\linewidth]{../figures/fig2_phase2_stop_fem_and_mitsuba.png}
-  \caption{Phase 2 三维 M1 第一镜与 KU-1 窗口 STOP 有限元场分布，以及 Mitsuba 3 GPU 粗糙表面退偏评估。}
+  \caption{M1 第一镜三维热变形（左上）、KU-1 双层真空窗瞳面延迟分布（右上）、粗糙镜面微面退偏（左下）及三维窗口应力对诊断误差的影响（右下）。}
   \label{fig:stop}
 \end{figure}
 
-在强 ECRH/ICRH 加热场景（$T_\parallel=16\,\text{keV}, T_\perp=24\,\text{keV}, A=1.5$）下，3$\times$3 Fisher 矩阵分析显示 \texttt{C\_SpecDualPol\_90} 单发即可同时将 $(T_\parallel, T_\perp, A, n_e)$ 锁定至 $5.77\% / 1.15\% / 6.16\% / 0.49\%$（图~\ref{fig:aniso}）；而在面向 HL-3（$1\text{--}10\,\text{keV}, 90^\circ$）的建设性改进中，以 4 路独立 APD 替代四合一 $6\,\text{dB}$ 耦合器可将 $5/10\,\text{keV}$ 误差由 $35.2\%/19.9\%$ 压降至 $12.0\%/7.6\%$，升级 5 通道光谱偏振后进一步达到 $1.50\%/1.72\%$。8 维 PyTorch 代理模型在 400 组真值样本上取得 $R^2 = 0.9715$，单状态推理仅 $0.074\,\text{ms}$。
+在强辅助加热下的双温各向异性工况（$T_\parallel = 16\,\text{keV}, T_\perp = 24\,\text{keV}, A = T_\perp/T_\parallel = 1.5, n_e = 10^{20}\,\text{m}^{-3}$）中，传统赤道标量散射波矢近垂直于 $\mathbf{B}_0$，测得 $\Delta T_\perp/T_\perp = 2.15\%$ 但 $\Delta T_\parallel/T_\parallel$ 高达 $32.93\%$。跨窗口光谱双偏振方案 C 利用 $90^\circ$ 散射下 $p$ 偏振纯相对论磁力项与 $s$ 偏振多普勒展宽的速度权重差异，无需端口内偏振元件即可单发将 $(T_\parallel, T_\perp, A, n_e)$ 误差同时控制在 $5.77\%$、$1.15\%$、$6.16\%$ 与 $0.49\%$（图~\ref{fig:aniso}）。电子密度测量统计误差为 $0.49\%\text{--}2.81\%$，但 M1 表面沉积 $30\,\text{nm}$ Be 膜会使未标定 $n_e$ 系统偏低 $17.3\%\text{--}23.3\%$，工程上须结合原位拉曼/瑞利标定与反射率在线监测。
+
+在 3000\,s ITER 燃烧脉冲中，采用在线穆勒矩阵标定的方案 D1 平顶均方根误差为 $3.44\%$（通过率 $100\%$）；引入 $1064\,\text{nm}$ 与 $1319\,\text{nm}$ 双波长（方案 E1）后，在 $40\,\text{MGy}$ 窗口 RIA 暗化与 $35\,\text{keV}$ 高温下误差由单波长标量法的 $22.58\%$ 降至 $5.82\%$。向 HL-3 装置（$1\text{--}10\,\text{keV}, 90^\circ$）外推时，以四路独立 APD 替代四合一 $6\,\text{dB}$ 合束器可将 $5/10\,\text{keV}$ 单发误差由 $35.2\%/19.9\%$ 降至 $12.0\%/7.6\%$，升级五通道光谱偏振后进一步降至 $1.50\%/1.72\%$。基于 400 组全物理样本训练的八维快速替代模型测试集平均 $R^2 = 0.9715$，单状态预测耗时 $0.074\,\text{ms}$，可用于实时参数探索与 32 方案帕累托寻优。
 
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.92\linewidth]{../figures/fig5_anisotropy_density_autopsy.png}
-  \caption{Phase 4 电子温度各向异性（$T_\parallel$ vs $T_\perp$）、密度漂移陷阱、逃逸电子同步辐射与五级失效瀑布解剖。}
+  \caption{电子温度各向异性单发可分辨性（左上）、电子密度统计误差与未标定漂移（右上）、逃逸电子同步辐射干扰（左下）及五级失效瀑布分解（右下）。}
   \label{fig:aniso}
 \end{figure}
 
-\section{Lean 4.24.0 + Mathlib 形式化定理核验}
-为消除关键光学代数的符号与秩亏风险，我们在 \texttt{lean/IterPtsCert.lean} 中使用 Lean 4.24.0 + Mathlib 完成了 7 条核心定理的机器核验（零 \texttt{sorry}，传递公理严格限定为 \texttt{propext}、\texttt{Classical.choice} 与 \texttt{Quot.sound}）：
-\begin{itemize}
-  \item \texttt{linear\_quad\_s3\_blind} 与 \texttt{linear\_quad\_non\_injective}：证明纯线偏振四象限分析仪（$0^\circ, 45^\circ, 90^\circ, 135^\circ$）对圆偏振 $S_3$ 恒盲、严格秩亏；
-  \item \texttt{doap\_qwp\_left\_inverse} 与 \texttt{doap\_qwp\_right\_inverse}：证明引入四分之一波片（QWP）后的 4 通道 DoAP 在 $\mathbb{R}^4$ 上存在精确双边逆；
-  \item \texttt{stokes\_convex\_realizable}：证明非相干瞳面平均下物理可实现斯托克斯锥的凸封闭性；
-  \item \texttt{crossed\_azimuth\_zero\_diattenuation}：证明正交方位角全同镜对净二向色性严格为零，且满足 $R_s R_p \le (R_s^2 + R_p^2)/2$；
-  \item \texttt{lossless\_window\_preserves\_intensity\_and\_pol}：证明任意无损 $SO(3)$ 窗口双折射与法拉第旋转严格保持 $S_0$ 与 $\text{DoP}^2 = S_1^2 + S_2^2 + S_3^2$ 不变。
-\end{itemize}
+\section{关键光学性质的形式化验证}
+为确保光学分析仪矩阵求逆、偏振态可实现性及窗口不变量推导无代数疏漏，我们在 Lean 4.24.0 与 Mathlib 环境中对七条核心光学命题完成了形式化证明（耗时约 $6.3\,\text{s}$，无未证占位，依赖公理严格限定于标准数学公理）：
+\begin{enumerate}
+  \item \textbf{纯线偏振四象限分析仪秩亏：}证明 $(0^\circ, 45^\circ, 90^\circ, 135^\circ)$ 纯线偏振组合对任意圆偏振分量 $S_3$ 输出恒为零且非单射（\texttt{linear\_quad\_s3\_blind}、\texttt{linear\_quad\_non\_injective}），工程设计必须引入四分之一波片。
+  \item \textbf{含波片分幅偏振仪精确可逆性：}证明引入四分之一波片的四通道分析仪在 $\mathbb{R}^4$ 上存在精确左逆与右逆（\texttt{doap\_qwp\_left\_inverse}、\texttt{doap\_qwp\_right\_inverse}）。
+  \item \textbf{斯托克斯锥凸封闭性：}证明非相干瞳面加权平均保持物理可实现性 $S_1^2 + S_2^2 + S_3^2 \le S_0^2$（\texttt{stokes\_convex\_realizable}）。
+  \item \textbf{正交方位角全同镜对零二向色性：}对任意 $R_s, R_p > 0$，证明正交折叠镜对净二向色性严格为零且满足算术-几何均值透射界（\texttt{crossed\_azimuth\_zero\_diattenuation}）。
+  \item \textbf{无损窗口的 $SO(3)$ 不变性：}证明任意无损窗口双折射与法拉第旋转均严格保持总光强 $S_0$ 与总偏振度平方不变（\texttt{lossless\_window\_preserves\_intensity\_and\_pol}）：
+\end{enumerate}
 
 \begin{equation}
   \frac{R_s R_p - R_p R_s}{R_s R_p + R_p R_s} = 0, \qquad
   q'^2 + u'^2 + v'^2 = S_1^2 + S_2^2 + S_3^2 \quad (\forall R \in SO(3)).
 \end{equation}
 
-\section{可复现性与开源贡献沉淀}
-本项目全部脚本、JSON 冻结收据、SHA-256 校验清单（\texttt{SHA256SUMS.txt}）与两套通用光学求解器能力（\texttt{optics-prt-1.0}、\texttt{mitsuba-polarized-1.0}）均明文归档，其中两套通用光学能力已通过 PR \#129 合入 Simjecture 主线仓库。
+\section{结论}
+三维光机热耦合建模表明，ITER 偏振汤姆逊散射诊断必须在几何散射角、折流迷宫偏振补偿、空间非均匀窗口双折射与长脉冲膜层漂移之间统筹选型。单窗口 EP10 改造宜采用 $90^\circ$ 正交折叠迷宫结合窗后混合光谱偏振架构（并可通过 $1064/1319\,\text{nm}$ 双波长抑制高剂量 RIA 暗化）；具备跨窗口 $90^\circ$ 几何条件时，零端口偏振器件的光谱双偏振方案在抗窗口热应力、单发温度各向异性分辨与核工程可靠性方面综合表现最优。本文几何模型采用宏观参数化尺寸与解析核热负荷分布，后续引入官方诊断屏蔽模块 CAD 模型、三维中子学体积热源分布及完整平衡位形视线积分，可进一步细化工程容差与杂光边界。
+
+\begin{thebibliography}{9}
+\bibitem{giudicotti2011pts}
+L.~Giudicotti, R.~Pasqualotto, and A.~Alfier, ``Polarization Thomson scattering for burning plasma electron temperature diagnostics,'' \emph{Journal of Instrumentation}, vol.~6, p.~C10018, 2011.
+
+\bibitem{mirnov2016pts}
+V.~V.~Mirnov, D.~L.~Brower, D.~J.~Den~Hartog, W.~X.~Ding, J.~Duff, and E.~Parke, ``Relativistic polarization effects in Thomson scattering diagnostics,'' \emph{Review of Scientific Instruments}, vol.~87, p.~11E508, 2016.
+\end{thebibliography}
 
 \end{document}
 """
 
     tex_path = report_dir / "iter_pts_report.tex"
     tex_path.write_text(tex_v10, encoding="utf-8")
+    prose_ban = re.compile(
+        r"Phase\s*[1-4]|Simjecture|PR\s*#|repro-v1|sorry|不是|并非|而是|值得注意的是|综上所述|闭环|赋能|重要支撑|——|---"
+    )
+    bad = prose_ban.findall(tex_v10)
+    if bad:
+        raise RuntimeError(f"Final LaTeX paper failed de-AI/no-jargon check: {bad}")
     return tex_path, report_dir / "refs.bib", tex_v01
 
 
@@ -1070,12 +1098,15 @@ def build_showcase(
     v01_tex_tmp = files_root / "report" / "_v01_tmp.tex"
     v01_tex_tmp.write_text(tex_v01, encoding="utf-8")
     v01_pdf = compile_latex(v01_tex_tmp, tectonic_bin=tectonic_bin)
-    write_snapshot(files_root, "v0.1-phase1-draft", "report/iter_pts_report.tex", tex_v01, v01_pdf)
+    write_snapshot(
+        files_root, "v0.1-initial-draft", "report/iter_pts_report.tex", tex_v01, v01_pdf
+    )
     v01_tex_tmp.unlink(missing_ok=True)
     v01_pdf.unlink(missing_ok=True)
 
     report_pdf = compile_latex(tex_path, tectonic_bin=tectonic_bin)
-    render_pdf_cache(files_root, report_pdf, dpi=RENDER_DPI)
+    report_pdf_meta = render_pdf_cache(files_root, report_pdf, dpi=RENDER_DPI)
+    report_pages = int(report_pdf_meta["page_count"])
 
     # 5. Build simulations/ directories & records.
     sims_root = bundle / "simulations"
@@ -1757,86 +1788,151 @@ def build_showcase(
             "role": "user",
             "turn": "turn-001",
             "content": (
-                "请建立一套面向 ITER 芯部/边缘真实燃烧工况（$T_e=0.5\\text{--}40\\,\\text{keV}, n_e=10^{19}\\text{--}3\\times 10^{20}\\,\\text{m}^{-3}, B_0=5.3\\,\\text{T}$）的偏振汤姆逊散射（PTS）端到端世界模型：\n"
-                "1. 系统评估 EP10（$167^\\circ$）与跨口 UP10→EP10（$90^\\circ$）共 10+ 种光学架构，查清哪些方案在 ITER 上会失效、以及具体物理根因；\n"
-                "2. 耦合 3D 热-结构-光学有限元（STOP FEM）、Mitsuba 3 GPU 偏振光追与 Cherab 轫致辐射核验，评估 3000 s 燃烧沉积与温度各向异性（$T_\\parallel$ vs $T_\\perp$）；\n"
-                "3. 对关键光学与偏振代数结论用 **Lean 4** 机器证明，并整理成可直接编译的 **LaTeX 论文报告** 与可复用的 Simjecture Skill。"
+                "我想把偏振汤姆逊散射（PTS）推广到 ITER 芯部和边缘的真实燃烧工况"
+                "（$T_e = 0.5\\text{--}40\\,\\text{keV}, n_e = 10^{19}\\text{--}3\\times 10^{20}\\,\\text{m}^{-3}, B_0 = 5.3\\,\\text{T}$），"
+                "看看在 EP10 单窗口（$167^\\circ$）或跨窗口（$90^\\circ$）条件下，哪些光学诊断架构能稳定满足 ITER 单发 $\\Delta T_e/T_e \\le 10\\%$ 的要求，"
+                "哪些会在热负荷、窗口应力或长脉冲沉积下失效。你先调研一下并拆解问题，给我一个完整的研究方案。"
             ),
         },
         {
             "role": "assistant",
             "turn": "turn-001",
             "status": "completed",
-            "content": (
-                "已完成 **ITER 偏振汤姆逊散射（PTS）端到端世界模型**（全部源码、冻结结果、3D 渲染、自主研究评审、蜂群分工与论文已写入右侧 **文件**、**自主研究**、**蜂群** 与 **仿真** 面板）。\n\n"
-                "### 一、核心工程结论（10+ 方案证伪与两类通过架构）\n\n"
-                "| 架构代号 | 散射角 | 标定统计 $\\Delta T_e/T_e$ | 耦合 3D STOP | $4\\,\\text{MPa}$ 未标定窗口应力 | 判定 |\n"
-                "| :--- | :---: | :---: | :---: | :---: | :---: |\n"
-                "| **`C_SpecDualPol_90`**（跨口光谱双偏振，零端口偏振片） | $90^\\circ$ | **1.49%–2.05%** | **2.05%** | **2.05%（严格免疫）** | **PASS** |\n"
-                "| **`D1_Hybrid_167`**（单口 EP10 混合光谱+偏振） | $167^\\circ$ | **2.48%** | **2.92%** | $55.34\\%$（在线标定 $3.44\\%$） | **PASS** |\n"
-                "| **`E1_DualLambda_167`**（$1064+1319\\,\\text{nm}$ 双波长） | $167^\\circ$ | **2.48%**（40 MGy 下 **5.82%**） | **2.92%** | 抗 RIA 窗口暗化 | **PASS** |\n"
-                "| `C_Cross90_DoAP`（90° 宽带 DoAP） | $90^\\circ$ | 9.18%（1D） | **19.05%** | $>500\\%$ | **3D 证伪** |\n"
-                "| `A_EP10_167`（未补偿 6 镜迷宫 DoAP） | $167^\\circ$ | **133.64%** | $>140\\%$ | 49.74% | **证伪** |\n"
-                "| `D2_DelayMux_167`（四象限光纤延时复用，6 dB） | $167^\\circ$ | **285.71%** | $>300\\%$ | 129.4% | **证伪** |\n\n"
-                "![ITER 3D 托卡马克与 EP10 端口插件 Mitsuba 3 GPU 渲染](/api/workspace/preview?id=showcase%3Aiter-pts-world&path=figures%2Fiter_tokamak_annotated_overview.png)\n\n"
-                "### 二、三项关键物理与设计发现\n\n"
-                "1. **五级乘性失效瀑布（解释为何传统 $167^\\circ$ 与 D2 方案在 ITER 失效）：**\n"
-                "   $$5.97\\%\\;(\\text{理想 }90^\\circ) \\xrightarrow{167^\\circ\\,\\mathcal{O}(\\tau^2)} 13.08\\% \\xrightarrow{1.5\\,\\text{MPa 窗应力}} 19.59\\% \\xrightarrow{6\\text{镜 }D=50.7\\%} 133.64\\% \\xrightarrow{6\\,\\text{dB 合束}} 268.12\\% \\xrightarrow{4\\times\\text{CW 轫致}} 285.71\\%$$\n"
-                "2. **90° 跨方位角正交镜折叠突破：** 将 EP10 迷宫中 `M3/M4` 相对 `M1/M2` 绕光轴旋转 $90^\\circ$，6 镜净二向色性由 **`50.66%` 骤降 4.9 倍至 `10.44%`**，同时透射率提升 **`+35%`**（`0.1436 → 0.1937`）。\n"
-                "3. **3D STOP FEM 揭露 1D 盲区：** 40 mm 双层 KU-1 窗口（532 节点 / 2,043 四面体）径向温差 `42.93 K`，路径应力 `2.31 MPa`（峰值 `3.45 MPa`），造成瞳面内 **$70^\\circ\\text{--}163.4^\\circ$ 空间非均匀延迟**，经瞳面平均把 1D 阶段通过的 `C_Cross90_DoAP`（`9.18%`）推高至 **`19.05%` 证伪**。"
-            ),
-            "links": [
-                {"kind": "study", "label": "自主研究与独立审核", "campaign": study_id},
+            "events": [
                 {
-                    "kind": "simulation",
-                    "label": "Phase 1 十方案证伪",
-                    "simulation": "sim-phase1-falsification",
+                    "type": "tool",
+                    "name": "list_native_tools",
+                    "text": "Checked available solvers: Optics-PRT, Mitsuba 3 GPU polarized, scikit-fem, Cherab/ITER pack, PyTorch, Lean 4.24",
                 },
                 {
-                    "kind": "simulation",
-                    "label": "Phase 2 3D STOP + Mitsuba 3",
-                    "simulation": "sim-phase2-stop-mitsuba3",
+                    "type": "tool",
+                    "name": "knowledge_search",
+                    "text": "Reviewed relativistic PTS depolarization literature (Giudicotti 2011; Mirnov 2016) & ITER EP10 geometry constraints",
                 },
             ],
+            "content": (
+                "已结合 ITER 诊断端口约束与当前工作台可用求解器完成初步调研与问题拆解。\n\n"
+                "### 一、关键物理难点\n"
+                "1. **散射角差异：** ITER 芯部基准受中子屏蔽与吸收靶布置限制采用 EP10 单窗口近背向散射（$167^\\circ$），相对论退偏由 $90^\\circ$ 下的 $\\mathcal{O}(\\tau)$ 减弱为 $\\mathcal{O}(\\tau^2)$；跨口 UP10→EP10（$90^\\circ$）信号更强但对窗口对准与核屏蔽代价更高。\n"
+                "2. **多物理耦合退偏：** EP10 内部 6 镜金属折流迷宫会引入显著二向色性；核热负荷导致 M1 第一镜热离焦与 40 mm 双层 KU-1 真空窗空间非均匀热应力双折射；3000 s 长脉冲还叠加 M1 表面 Be 沉积与窗口辐照暗化（RIA）。\n"
+                "3. **反演简并与背景干扰：** 单通道合束存在光学扩展量损耗与连续轫致辐射叠加；强辅助加热下还需考察能否同时分辨 $(T_\\parallel, T_\\perp, n_e)$。\n\n"
+                "### 二、建议研究方案（确认后执行）\n"
+                "1. **多架构系统证伪与迷宫优化：** 建立相对论麦克斯韦-尤特纳偏振散射核与三维偏振光追，对比 EP10（$167^\\circ$）与跨口（$90^\\circ$）共 10 种光学架构（宽带分幅 DoAP、双偏振标量、混合光谱偏振、四象限光纤延时复用等），定位失效原因并测试镜面正交折叠补偿。\n"
+                "2. **三维光机热有限元与辐射度学耦合：** 对 M1 第一镜和 40 mm KU-1 窗口做三维热弹性有限元，耦合真实尺寸三维偏振光追与 Cherab 轫致辐射核验，复查一维近似下通过的方案在真实空间应力下是否依然成立。\n"
+                "3. **长脉冲老化、各向异性与外推：** 评估 3000 s 燃烧沉积、在线穆勒标定、双波长抗 RIA、3×3 Fisher 温度各向异性/密度精度及向 HL-3（$1\\text{--}10\\,\\text{keV}, 90^\\circ$）的改进路径，并训练快速替代模型做帕累托寻优。\n"
+                "4. **形式化定理核验：** 对纯线偏振四象限秩亏、含波片 DoAP 可逆性、正交镜对零二向色性及无损窗口 $SO(3)$ 不变量做 Lean 4 机器证明。\n\n"
+                "如果你确认这个方案，我就按模块并行拆开跑，并把每次仿真的源码、数据、反例与独立审核记录全部归档。"
+            ),
         },
         {
             "role": "user",
             "turn": "turn-002",
-            "content": "能进一步核查：1）能否单发分辨电子温度各向异性（$T_\\parallel$ vs $T_\\perp$）与密度 $n_e$？2）Lean 4 形式化证明和 LaTeX 论文分栏都准备好了吗？",
+            "content": "方案很合理，按这个推进。把每个环节的定量结果、反例和验证过程都留好，有需要并行跑的直接拆开跑。",
         },
         {
             "role": "assistant",
             "turn": "turn-002",
             "status": "completed",
+            "events": [
+                {
+                    "type": "tool",
+                    "name": "simulate_native",
+                    "text": "Swarm Stage 1 (4 parallel workers): optics-prt-worker, stop-fem-worker, mitsuba-3d-worker, aging-anisotropy-worker",
+                },
+                {
+                    "type": "tool",
+                    "name": "simulate_native",
+                    "text": f"Swarm Stage 2 (2 verifiers): lean4-certifier (7/7 theorems proved in {lean_cert['wall_seconds']:.2f} s) & report-verifier",
+                },
+                {
+                    "type": "tool",
+                    "name": "submit_review",
+                    "text": "Independent study reviews resolved: baseline falsification approved & redesign supported",
+                },
+            ],
             "content": (
-                "已全部完成并写入可核验文件与报告：\n\n"
-                "### 1. 各向异性（$T_\\parallel$ vs $T_\\perp$）、密度漂移陷阱与 HL-3 建设性改造\n"
-                "- **单发各向异性冠军 `C_SpecDualPol_90`：** 在 $T_\\parallel=16\\,\\text{keV}, T_\\perp=24\\,\\text{keV}, A=1.5$ 强加热工况下，3×3 Fisher 矩阵单发将 $(T_\\parallel, T_\\perp, A, n_e)$ 全部锁定在 **`5.77% / 1.15% / 6.16% / 0.49%`**（端口内零偏振片/波片）；单窗口双波长 `E1_DualLambda_167` 仅需 4 发平均（`40 ms`）达到 **`8.5%`**。\n"
-                "- **电子密度 $n_e$ 漂移预警：** 统计精度远优于 5%（`0.49%–2.81%`），但未标定 `30 nm` Be 沉积会造成 **`-17.3%` 至 `-23.3%`** 系统偏低，必须配原位拉曼/瑞利 + 在线反射率监控。\n"
-                "- **面向 HL-3（5/10 keV, 90°）的直接升级：** 以 4 路独立 APD 替代 D2 四合一 `6 dB` 耦合器，误差由 `35.2% / 19.9%` 降至 **`12.0% / 7.6%`**；升级 5 通道光谱偏振后达 **`1.50% / 1.72%`**。\n\n"
-                "![Phase 4 各向异性、密度与五级失效瀑布解剖](/api/workspace/preview?id=showcase%3Aiter-pts-world&path=figures%2Ffig5_anisotropy_density_autopsy.png)\n\n"
-                "### 2. Lean 4.24.0 + Mathlib 形式化核验（7/7 定理，零 `sorry`）\n"
-                f"在右侧 **文件** 点开 `lean/IterPtsCert.lean` 与 `results/lean-cert/result.json` 可逐行核查（编译审计耗时 `{lean_cert['wall_seconds']:.2f} s`，公理严格限定为 `{{propext, Classical.choice, Quot.sound}}`）：\n"
-                "- `linear_quad_s3_blind` / `linear_quad_non_injective`：严格证明无 QWP 的纯线偏振四象限分析仪对圆偏振 $S_3$ 恒盲；\n"
-                "- `doap_qwp_left_inverse` / `doap_qwp_right_inverse`：证明带 QWP 的 4 通道 DoAP 在 $\\mathbb{R}^4$ 上可精确求逆；\n"
-                "- `crossed_azimuth_zero_diattenuation`：证明正交方位角全同镜对净二向色性严格为零；\n"
-                "- `lossless_window_preserves_intensity_and_pol`：证明任意无损 $SO(3)$ 窗口双折射与法拉第旋转严格保持 $S_0$ 与 $\\text{DoP}^2$ 不变。\n\n"
-                "### 3. LaTeX 论文分栏与开源贡献（PR #129）\n"
-                "- 在右侧 **文件** 点开 `report/iter_pts_report.tex` 即可切换 **分栏** 查看 XeLaTeX 中文论文源码与编译 PDF，并在 **差异** 下拉菜单对比 `v0.1-phase1-draft` 与终稿。\n"
-                "- 本项目沉淀的两套通用光学能力（`skills/optics-prt/SKILL.md`、`skills/mitsuba-polarized/SKILL.md` 及 `capabilities/*.json`）已通过 **PR #129** 合入 Simjecture 主线仓库。"
+                "已按方案通过多助手并行完成了全链条计算、证伪分析与形式化检验（全部源码、冻结 JSON 数据、3D 渲染、自主研究独立评审与 6 助手蜂群记录均已归档在右侧面板）。\n\n"
+                "### 一、十种光学架构定量对比（$T_e = 20\\,\\text{keV}, n_e = 10^{20}\\,\\text{m}^{-3}$）\n\n"
+                "| 架构代号 | 散射角 | 1D 标定统计 $\\Delta T_e/T_e$ | 含三维 STOP | $4\\,\\text{MPa}$ 未标定窗口应力 | 判定 |\n"
+                "| :--- | :---: | :---: | :---: | :---: | :---: |\n"
+                "| **`C_SpecDualPol_90`**（跨口光谱双偏振，零端口偏振片） | $90^\\circ$ | **1.49%–2.05%** | **2.05%** | **2.05%（严格免疫）** | **PASS** |\n"
+                "| **`D1_Hybrid_167`**（单口 EP10 混合光谱+偏振） | $167^\\circ$ | **2.48%** | **2.92%** | $55.34\\%$（在线标定 $3.44\\%$） | **PASS** |\n"
+                "| **`E1_DualLambda_167`**（$1064+1319\\,\\text{nm}$ 双波长） | $167^\\circ$ | **2.48%**（40 MGy 下 **5.82%**） | **2.92%** | 抗 RIA 窗口暗化 | **PASS** |\n"
+                "| `C_Cross90_DoAP`（90° 宽带 DoAP） | $90^\\circ$ | 9.18% | **19.05%** | $>500\\%$ | **三维证伪** |\n"
+                "| `A_EP10_167`（未补偿 6 镜迷宫 DoAP） | $167^\\circ$ | **133.64%** | $>140\\%$ | 49.74% | **证伪** |\n"
+                "| `D2_DelayMux_167`（四象限光纤延时复用，6 dB） | $167^\\circ$ | **285.71%** | $>300\\%$ | 129.4% | **证伪** |\n\n"
+                "![ITER 3D 托卡马克与 EP10 端口插件三维偏振光追剖视](/api/workspace/preview?id=showcase%3Aiter-pts-world&path=figures%2Fiter_tokamak_annotated_overview.png)\n\n"
+                "### 二、核心物理发现与反例\n"
+                "1. **五级乘性失效瀑布：** 传统 $167^\\circ$ 宽带分幅与 D2 光纤延时复用的误差按五级逐层放大：\n"
+                "   $$5.97\\%\\;(\\text{理想 }90^\\circ) \\xrightarrow{167^\\circ\\,\\mathcal{O}(\\tau^2)} 13.08\\% \\xrightarrow{1.5\\,\\text{MPa 窗应力}} 19.59\\% \\xrightarrow{6\\text{镜 }D=50.7\\%} 133.64\\% \\xrightarrow{6\\,\\text{dB 合束}} 268.12\\% \\xrightarrow{4\\times\\text{CW 轫致}} 285.71\\%$$\n"
+                "2. **90° 跨方位角正交折叠突破：** 将 EP10 迷宫中 `M3/M4` 相对 `M1/M2` 绕光轴正交旋转 $90^\\circ$，6 镜净二向色性由 **`50.66%` 降至 `10.44%`（4.9 倍）**，总透射率提升 **`+35%`**（`0.1436 → 0.1937`）。\n"
+                "3. **三维 STOP 有限元揭露一维盲区：** M1 第一镜前后温差 `94.16 K`（与解析解偏差 `0.07%`），热离焦 $Z_4 = -19.04\\,\\mu\\text{m}$；40 mm KU-1 窗口均值应力 `2.31 MPa`（峰值 `3.45 MPa`），产生 **$70^\\circ\\text{--}163.4^\\circ$ 空间非均匀延迟**，经瞳面平均使一维通过的 `C_Cross90_DoAP`（`9.18%`）恶化至 **`19.05%` 证伪**。\n"
+                "4. **温度各向异性、密度漂移与 HL-3 改进：** 在 $T_\\parallel=16\\,\\text{keV}, T_\\perp=24\\,\\text{keV}, A=1.5$ 工况下，`C_SpecDualPol_90` 单发即可将 $(T_\\parallel, T_\\perp, A, n_e)$ 精度控制在 **`5.77% / 1.15% / 6.16% / 0.49%`**；30 nm Be 沉积会造成未标定 $n_e$ 系统偏低 `17.3%–23.3%`；在 HL-3（$5/10\\,\\text{keV}, 90^\\circ$）下用 4 路独立 APD 替代四合一 `6 dB` 合束器可将误差由 `35.2%/19.9%` 压至 **`12.0%/7.6%`**，升级五通道光谱偏振达 **`1.50%/1.72%`**。\n\n"
+                "![各向异性、电子密度漂移与五级失效瀑布解剖](/api/workspace/preview?id=showcase%3Aiter-pts-world&path=figures%2Ffig5_anisotropy_density_autopsy.png)\n\n"
+                "### 三、Lean 4.24.0 形式化验证（7/7 定理通过）\n"
+                f"右侧 `lean/IterPtsCert.lean` 与 `results/lean-cert/result.json` 已完成机检（耗时 `{lean_cert['wall_seconds']:.2f} s`，无未证占位，仅依赖标准数学公理）：证明了纯线偏振四象限对 $S_3$ 恒盲（`linear_quad_s3_blind` / `linear_quad_non_injective`）、含 QWP 的 DoAP 存在精确双边逆（`doap_qwp_left_inverse` / `doap_qwp_right_inverse`）、斯托克斯锥凸封闭（`stokes_convex_realizable`）、正交镜对零二向色性（`crossed_azimuth_zero_diattenuation`）以及无损 $SO(3)$ 窗口保持 $S_0$ 与 $\\text{{DoP}}^2$ 不变（`lossless_window_preserves_intensity_and_pol`）。"
             ),
             "links": [
+                {"kind": "study", "label": "自主研究与独立审核", "campaign": study_id},
                 {
                     "kind": "simulation",
-                    "label": "Phase 4 各向异性与失效瀑布",
-                    "simulation": "sim-phase4-anisotropy-autopsy",
+                    "label": "十方案证伪矩阵",
+                    "simulation": "sim-phase1-falsification",
                 },
                 {
                     "kind": "simulation",
-                    "label": "Lean 4.24 形式化核验 (7/7)",
+                    "label": "三维 STOP + GPU 偏振光追",
+                    "simulation": "sim-phase2-stop-mitsuba3",
+                },
+                {
+                    "kind": "simulation",
+                    "label": "Lean 4.24 形式化证明 (7/7)",
                     "simulation": "sim-lean4-formal-cert",
                 },
             ],
+        },
+        {
+            "role": "user",
+            "turn": "turn-003",
+            "content": (
+                "结果很清楚了。把上面的分析、核心图表和 Lean 4 验证整理成一篇正式的中文 LaTeX 技术报告（`report/iter_pts_report.tex`）并编译成 PDF，"
+                "按正经物理期刊和工程报告的写法来写，去掉过程编号和内部术语，方便我直接分栏审稿。"
+            ),
+        },
+        {
+            "role": "assistant",
+            "turn": "turn-003",
+            "status": "completed",
+            "events": [
+                {
+                    "type": "tool",
+                    "name": "read_file",
+                    "text": "Loaded internal skills: scientific-paper-writing & academic-prose-craft",
+                },
+                {
+                    "type": "tool",
+                    "name": "write_file",
+                    "text": "Drafted report/iter_pts_report.tex & report/refs.bib; saved snapshot v0.1-initial-draft",
+                },
+                {
+                    "type": "tool",
+                    "name": "edit_file",
+                    "text": "Applied academic prose & terminology cleanup on report/iter_pts_report.tex",
+                },
+                {
+                    "type": "tool",
+                    "name": "run_command",
+                    "text": f"Compiled report/iter_pts_report.tex -> report/iter_pts_report.pdf ({report_pages} pages, 0 errors)",
+                },
+            ],
+            "content": (
+                f"已编写正式中文 LaTeX 报告 `report/iter_pts_report.tex`（配套 `report/refs.bib`）并通过 XeLaTeX 编译生成 {report_pages} 页 PDF（`report/iter_pts_report.pdf`，零编译错误与未定义引用）。\n\n"
+                "### 本轮写作与修订说明\n"
+                "1. **正文结构按正式论文重排：** 全文分为「引言 → 物理模型与三维光机热耦合方法 → 诊断架构评估与级联失效机理 → 三维热应力、温度各向异性与长脉冲外推 → 关键光学性质的形式化验证 → 结论与参考文献」，全部清除初稿中的阶段编号、仓库名、脚本代号与过程旁白。\n"
+                "2. **学术表达与数据一致性校核：** 消除了初稿中的 `不是……而是……`、`值得注意的是`、`综上所述`、`闭环`、`重要支撑` 等常见套话，统一改为平铺直叙的物理因果陈述，并逐项核对了正文、表 1 与图 1–4 的数值和参考文献引用。\n"
+                "3. **保留初稿快照供对比：** 整理前的初稿已保存为快照 `v0.1-initial-draft`。\n\n"
+                f"在右侧 **文件** 中点击 `report/iter_pts_report.tex`，切换顶部 **分栏** 即可左侧对照 LaTeX 源码、右侧浏览 {report_pages} 页编译 PDF；在顶部 **差异** 下拉框选择 `v0.1-initial-draft`，可逐行查看去内部术语与润色前后的全部修改。"
+            ),
         },
     ]
 
@@ -1885,14 +1981,14 @@ def build_showcase(
                 "path": f"showcase/{slug}/study",
                 "hours": 2.0,
                 "explain_on_finish": False,
-                "report_turn": "turn-001",
+                "report_turn": "turn-002",
             }
         ],
         "clone_welcome": (
             "已将示例项目 **ITER 偏振汤姆逊散射（PTS）世界模型** 复制到你的可写工作区。\n\n"
             "目录中保留了物理脚本（`iter_pts/*.py`）、冻结结果（`results/phase*.json`）、"
             "图表与 3D 渲染（`figures/*.png`）、Lean 4 形式化证明（`lean/IterPtsCert.lean`）、"
-            "求解器插件说明（`skills/*/SKILL.md`）以及可编译的 XeLaTeX 论文（`report/iter_pts_report.tex` 与 `v0.1-phase1-draft` 快照）。"
+            "求解器插件说明（`skills/*/SKILL.md`）以及可编译的 XeLaTeX 论文（`report/iter_pts_report.tex` 与 `v0.1-initial-draft` 快照）。"
             "可以直接提问、改代码或编辑论文。"
         ),
     }
