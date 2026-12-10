@@ -23,7 +23,7 @@ import {
 } from "./projects.ts";
 import { initRouterUi, projectLink, view } from "./router.ts";
 import { initSettingsUi } from "./settings.ts";
-import { initShowcaseUi, renderHomeShowcases, renderSidebarShowcases } from "./showcase.ts";
+import { initShowcaseUi, renderSidebarShowcases } from "./showcase.ts";
 import {
   $,
   action,
@@ -367,7 +367,6 @@ export async function boot(): Promise<void> {
   currentState.projects = data.projects;
   currentState.showcases = Array.isArray(data.showcases) ? data.showcases : [];
   currentState.readonly = !data.allow_mutations;
-  renderHomeShowcases();
   renderSidebarShowcases();
   if (typeof location !== "undefined") {
     const query = new URLSearchParams(location.search);
