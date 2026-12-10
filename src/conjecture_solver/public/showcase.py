@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 import re
 import shutil
 import threading
@@ -37,7 +36,7 @@ def is_showcase_id(value: Any) -> bool:
 
 
 def is_showcase_study_id(value: Any) -> bool:
-    """Return True when ``value`` is a ``showcase-study:<slug>`` or ``showcase-study:<slug>:<id>``."""
+    """Return True for a valid ``showcase-study:<slug>[:<id>]`` identifier."""
     if not isinstance(value, str) or not value.startswith(SHOWCASE_STUDY_PREFIX):
         return False
     rest = value[len(SHOWCASE_STUDY_PREFIX) :]
@@ -49,7 +48,9 @@ def is_showcase_study_id(value: Any) -> bool:
 
 def showcase_slug(identifier: str) -> str:
     """Extract and validate the slug from ``showcase:<slug>`` or raw ``<slug>``."""
-    raw = identifier[len(SHOWCASE_PREFIX) :] if identifier.startswith(SHOWCASE_PREFIX) else identifier
+    raw = (
+        identifier[len(SHOWCASE_PREFIX) :] if identifier.startswith(SHOWCASE_PREFIX) else identifier
+    )
     if not isinstance(raw, str) or not _SLUG_RE.fullmatch(raw):
         raise ValueError("Invalid showcase identifier")
     return raw
@@ -62,9 +63,9 @@ class ShowcaseLibrary:
         self.store = store
         self._settings = settings_getter
         self._lock = threading.Lock()
-        self._manifest_cache: tuple[tuple[str, int, int, int] | None, list[dict[str, Any]]] | None = (
-            None
-        )
+        self._manifest_cache: (
+            tuple[tuple[str, int, int, int] | None, list[dict[str, Any]]] | None
+        ) = None
         self._projection_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 
     def root(self) -> Path:
@@ -329,7 +330,9 @@ class ShowcaseLibrary:
                     isinstance(cached, dict)
                     and cached.get("ok")
                     and cached.get("pages")
-                    and all((cache_dir / f"page_{p['page']:03d}.png").is_file() for p in cached["pages"])
+                    and all(
+                        (cache_dir / f"page_{p['page']:03d}.png").is_file() for p in cached["pages"]
+                    )
                 ):
                     rendered = cached
             except (OSError, ValueError, KeyError, TypeError):
@@ -785,15 +788,16 @@ class ShowcaseLibrary:
         clone_intro = str(
             raw_proj.get("clone_welcome")
             or (
-                f"Cloned from curated showcase **{base_name}** (`{len(copied_files)}` files copied).\n\n"
-                "You can now ask follow-up physics questions, modify scripts, or edit and recompile "
+                f"Cloned from showcase **{base_name}** (`{len(copied_files)}` files copied).\n\n"
+                "You can now ask follow-up physics questions, edit scripts, or recompile "
                 "the LaTeX report directly in this writable workspace."
             )
         )
         now = time.time()
         with workspace.store.connect(write=True) as db:
             db.execute(
-                "INSERT INTO messages(project,job,role,content,created) VALUES(?,NULL,'user',?,?)",
+                "INSERT INTO messages(project,job,role,content,created) "
+                "VALUES(?,NULL,'user',?,?)",
                 (
                     created["id"],
                     f"Import showcase project: {base_name} ({pid})",
@@ -801,7 +805,8 @@ class ShowcaseLibrary:
                 ),
             )
             db.execute(
-                "INSERT INTO messages(project,job,role,content,created) VALUES(?,NULL,'assistant',?,?)",
+                "INSERT INTO messages(project,job,role,content,created) "
+                "VALUES(?,NULL,'assistant',?,?)",
                 (created["id"], clone_intro, now + 0.001),
             )
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ruff: noqa: E501
 """Build the sanitized, public-safe ``iter-pts-world`` Showcase Mode bundle.
 
 All physical quantities, figures, code, skills, capabilities, and Lean 4.24.0
@@ -33,13 +34,22 @@ _LEAK_RE = re.compile(r"SQ2025|申请书|基金|grant|2\.2\.4|fig224b", re.IGNOR
 _TEXT_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     # Remove specific grant ID and Chinese/English proposal terminology cleanly.
     ("（cross-auditing Grant `SQ2025YFE030098` & HL-3 extrapolation）", "（含 HL-3 外推评估）"),
-    ("(cross-auditing Grant `SQ2025YFE030098` & HL-3 extrapolation)", "(including HL-3 extrapolation)"),
-    ("(including cross-auditing Grant `SQ2025YFE030098` & HL-3 extrapolation)", "(including HL-3 extrapolation)"),
+    (
+        "(cross-auditing Grant `SQ2025YFE030098` & HL-3 extrapolation)",
+        "(including HL-3 extrapolation)",
+    ),
+    (
+        "(including cross-auditing Grant `SQ2025YFE030098` & HL-3 extrapolation)",
+        "(including HL-3 extrapolation)",
+    ),
     ("for Grant `SQ2025YFE030098`", "for HL-3 90° reference design"),
     ("Grant `SQ2025YFE030098`", "4-quadrant fiber-delay reference"),
     ("Grant SQ2025YFE030098", "4-quadrant fiber-delay reference"),
     ("SQ2025YFE030098", "HL-3-ref"),
-    ("基金方案 `HL-3-ref`（面向 HL-3 的偏振汤姆逊散射）", "面向 HL-3 的四象限偏振汤姆逊散射参考方案"),
+    (
+        "基金方案 `HL-3-ref`（面向 HL-3 的偏振汤姆逊散射）",
+        "面向 HL-3 的四象限偏振汤姆逊散射参考方案",
+    ),
     ("基金方案 `HL-3-ref`", "四象限光纤延时参考方案"),
     ("基金 `HL-3-ref` 四象限光纤延时复用探头", "四象限光纤延时复用探头（D2）"),
     ("基金方案 D2", "四象限延时方案 D2"),
@@ -94,7 +104,9 @@ def copy_or_optimize_png(src: Path, dst: Path, *, max_width: int = 1600) -> None
         w, h = img.size
         if w > max_width:
             ratio = max_width / float(w)
-            resized = img.resize((max_width, max(1, int(round(h * ratio)))), Image.Resampling.LANCZOS)
+            resized = img.resize(
+                (max_width, max(1, int(round(h * ratio)))), Image.Resampling.LANCZOS
+            )
             resized.save(dst, format="PNG", optimize=True, compress_level=9)
         else:
             img.save(dst, format="PNG", optimize=True, compress_level=9)
@@ -150,8 +162,13 @@ def render_clean_public_figures(source: Path, figures_out: Path) -> None:
         "D2 Delay-Mux 4-Quad (167°)",
     ]
     stat_v = [100 * d1["designs"][k]["anchor_20keV_1e20"]["dTe_rel_stat"] for k in order]
-    uncal_v = [100 * d1["designs"][k]["drift_scenarios"]["m1_be_30nm"]["total_rmse_uncal"] for k in order]
-    cal_v = [100 * d1["designs"][k]["drift_scenarios"]["m1_be_30nm"]["total_rmse_online_cal"] for k in order]
+    uncal_v = [
+        100 * d1["designs"][k]["drift_scenarios"]["m1_be_30nm"]["total_rmse_uncal"] for k in order
+    ]
+    cal_v = [
+        100 * d1["designs"][k]["drift_scenarios"]["m1_be_30nm"]["total_rmse_online_cal"]
+        for k in order
+    ]
     y = np.arange(len(order))
     h = 0.27
     ax = axes[0]
@@ -164,7 +181,9 @@ def render_clean_public_figures(source: Path, figures_out: Path) -> None:
     ax.set_yticks(y)
     ax.set_yticklabels(labels, fontsize=9)
     ax.invert_yaxis()
-    ax.set_xlabel("Relative $T_e$ Error $\\Delta T_e / T_e$ [%] at 20 keV, $10^{20}\\,\\mathrm{m}^{-3}$ (log scale)")
+    ax.set_xlabel(
+        "Relative $T_e$ Error $\\Delta T_e / T_e$ [%] at 20 keV, $10^{20}\\,\\mathrm{m}^{-3}$ (log scale)"
+    )
     ax.set_title("A. 10-Design ITER Falsification & Be-30nm Drift Benchmark", fontweight="bold")
     ax.legend(fontsize=8, loc="upper right", framealpha=0.92)
 
@@ -214,7 +233,17 @@ def render_clean_public_figures(source: Path, figures_out: Path) -> None:
         ys = [100.0 * c["dTe_stat_20keV"] for c in sub]
         cs = [100.0 * c["dTe_uncal_Be30"] for c in sub]
         sc = ax.scatter(
-            xs, ys, c=cs, cmap="plasma_r", vmin=0, vmax=60, marker=mk, s=90, edgecolors="#222", lw=0.8, label=pub_fam
+            xs,
+            ys,
+            c=cs,
+            cmap="plasma_r",
+            vmin=0,
+            vmax=60,
+            marker=mk,
+            s=90,
+            edgecolors="#222",
+            lw=0.8,
+            label=pub_fam,
         )
     if sc is not None:
         plt.colorbar(sc, ax=ax, label="Uncalibrated Be-30nm Drift RMSE [%]")
@@ -290,11 +319,49 @@ def render_clean_public_figures(source: Path, figures_out: Path) -> None:
     tr_d1 = ag["trajectories"]["D1_Hybrid_167"]
     tr_c = ag["trajectories"]["C_Cross90_DualPol"]
     tr_a = ag["trajectories"]["A_EP10_167_comp"]
-    ax.plot(t, 100 * np.array(tr_d1["rmse_uncal"]), "--", color="#d93025", lw=1.8, label="D1 Hybrid 167° (Fixed t=0 Cal)")
-    ax.plot(t, 100 * np.array(tr_d1["rmse_periodic_600s"]), "-o", color="#f29900", lw=2.0, ms=4, label="D1 Hybrid 167° (Periodic 600 s Cal)")
-    ax.plot(t, 100 * np.array(tr_d1["rmse_online_cal"]), "-s", color="#0b8043", lw=2.2, ms=4, label="D1 Hybrid 167° (Online Mueller Cal)")
-    ax.plot(t, 100 * np.array(tr_c["rmse_online_cal"]), "-^", color="#1a73e8", lw=2.0, ms=4, label="C Dual-Pol 90° (Online Mueller Cal)")
-    ax.plot(t, 100 * np.array(tr_a["rmse_online_cal"]), ":", color="#a142f4", lw=2.0, label="A+ Comp DoAP 167° (Online Cal, fails)")
+    ax.plot(
+        t,
+        100 * np.array(tr_d1["rmse_uncal"]),
+        "--",
+        color="#d93025",
+        lw=1.8,
+        label="D1 Hybrid 167° (Fixed t=0 Cal)",
+    )
+    ax.plot(
+        t,
+        100 * np.array(tr_d1["rmse_periodic_600s"]),
+        "-o",
+        color="#f29900",
+        lw=2.0,
+        ms=4,
+        label="D1 Hybrid 167° (Periodic 600 s Cal)",
+    )
+    ax.plot(
+        t,
+        100 * np.array(tr_d1["rmse_online_cal"]),
+        "-s",
+        color="#0b8043",
+        lw=2.2,
+        ms=4,
+        label="D1 Hybrid 167° (Online Mueller Cal)",
+    )
+    ax.plot(
+        t,
+        100 * np.array(tr_c["rmse_online_cal"]),
+        "-^",
+        color="#1a73e8",
+        lw=2.0,
+        ms=4,
+        label="C Dual-Pol 90° (Online Mueller Cal)",
+    )
+    ax.plot(
+        t,
+        100 * np.array(tr_a["rmse_online_cal"]),
+        ":",
+        color="#a142f4",
+        lw=2.0,
+        label="A+ Comp DoAP 167° (Online Cal, fails)",
+    )
     ax.axvline(1500.0, color="#555", ls="-.", lw=1.3, label="RF Plasma Cleaning (M1 Be 42→4 nm)")
     ax.axhline(10.0, color="#111", ls="--", lw=1.5, label="ITER 10% KPI")
     ax.set_yscale("log")
@@ -313,11 +380,20 @@ def render_clean_public_figures(source: Path, figures_out: Path) -> None:
         ("HL3_D2_0dB_4APD", "HL-3 4-Quad Pre-Fiber DoAP (0 dB, 4 APDs)", "#1a73e8", "s"),
         ("HL3_D1_HybridSpecPol", "HL-3 Hybrid Spectropolarimetric (5-band+DoAP)", "#0b8043", "o"),
     ]:
-        ax2.plot(te, 100 * np.array(hl3["configs"][cid]["dTe_rel_stat"]), marker=mk, lw=2.2, color=col, label=lbl)
+        ax2.plot(
+            te,
+            100 * np.array(hl3["configs"][cid]["dTe_rel_stat"]),
+            marker=mk,
+            lw=2.2,
+            color=col,
+            label=lbl,
+        )
     ax2.axhline(10.0, color="#111", ls="--", lw=1.5, label="10% Accuracy Target")
     ax2.set_yscale("log")
     ax2.set_ylim(1.0, 200.0)
-    ax2.set_xlabel("HL-3 Core Electron Temperature $T_e$ [keV] ($n_e=5\\times 10^{19}\\,\\mathrm{m}^{-3}, \\theta=90^\\circ$)")
+    ax2.set_xlabel(
+        "HL-3 Core Electron Temperature $T_e$ [keV] ($n_e=5\\times 10^{19}\\,\\mathrm{m}^{-3}, \\theta=90^\\circ$)"
+    )
     ax2.set_ylabel("Single-Pulse $\\Delta T_e / T_e$ [%]")
     ax2.set_title("B. HL-3 Extrapolation Bridge & D2 Coupler-Loss Ablation", fontweight="bold")
     ax2.legend(fontsize=7.8, loc="upper right")
@@ -334,45 +410,137 @@ def render_clean_public_figures(source: Path, figures_out: Path) -> None:
     d5 = json.loads((res / "phase4_deep_physics.json").read_text(encoding="utf-8"))
     fig, axes = plt.subplots(2, 2, figsize=(14.0, 9.6), dpi=150)
     ax = axes[0, 0]
-    keys = ["C_SpecDualPol_90", "E2_DualView_Aniso", "E1_DualLambda_167", "D1_Hybrid_90_Tang", "D1_Hybrid_167", "Scalar_TS_167"]
-    lbls = ["C SpecDualPol\n(90°)", "E2 DualView\n(167°+90°)", "E1 Dual-λ\n(167° 1-port)", "D1 Hybrid\n(90° Tang)", "D1 Hybrid\n(167° 1-port)", "Scalar TS\n(167° Conv.)"]
+    keys = [
+        "C_SpecDualPol_90",
+        "E2_DualView_Aniso",
+        "E1_DualLambda_167",
+        "D1_Hybrid_90_Tang",
+        "D1_Hybrid_167",
+        "Scalar_TS_167",
+    ]
+    lbls = [
+        "C SpecDualPol\n(90°)",
+        "E2 DualView\n(167°+90°)",
+        "E1 Dual-λ\n(167° 1-port)",
+        "D1 Hybrid\n(90° Tang)",
+        "D1 Hybrid\n(167° 1-port)",
+        "Scalar TS\n(167° Conv.)",
+    ]
     x = np.arange(len(keys))
     w = 0.20
-    ax.bar(x - 1.5 * w, [100 * d5["anisotropy_3param_crlb"][k]["A_1p5_16_24keV"]["dTpar_rel"] for k in keys], w, label="$\\Delta T_\\parallel / T_\\parallel$", color="#1a73e8")
-    ax.bar(x - 0.5 * w, [100 * d5["anisotropy_3param_crlb"][k]["A_1p5_16_24keV"]["dTperp_rel"] for k in keys], w, label="$\\Delta T_\\perp / T_\\perp$", color="#0b8043")
-    ax.bar(x + 0.5 * w, [100 * d5["anisotropy_3param_crlb"][k]["A_1p5_16_24keV"]["dA_rel"] for k in keys], w, label="Anisotropy $\\Delta A / A$", color="#ea4335")
-    ax.bar(x + 1.5 * w, [100 * d5["anisotropy_3param_crlb"][k]["A_1p5_16_24keV"]["dne_rel"] for k in keys], w, label="Density $\\Delta n_e / n_e$", color="#f29900")
+    ax.bar(
+        x - 1.5 * w,
+        [100 * d5["anisotropy_3param_crlb"][k]["A_1p5_16_24keV"]["dTpar_rel"] for k in keys],
+        w,
+        label="$\\Delta T_\\parallel / T_\\parallel$",
+        color="#1a73e8",
+    )
+    ax.bar(
+        x - 0.5 * w,
+        [100 * d5["anisotropy_3param_crlb"][k]["A_1p5_16_24keV"]["dTperp_rel"] for k in keys],
+        w,
+        label="$\\Delta T_\\perp / T_\\perp$",
+        color="#0b8043",
+    )
+    ax.bar(
+        x + 0.5 * w,
+        [100 * d5["anisotropy_3param_crlb"][k]["A_1p5_16_24keV"]["dA_rel"] for k in keys],
+        w,
+        label="Anisotropy $\\Delta A / A$",
+        color="#ea4335",
+    )
+    ax.bar(
+        x + 1.5 * w,
+        [100 * d5["anisotropy_3param_crlb"][k]["A_1p5_16_24keV"]["dne_rel"] for k in keys],
+        w,
+        label="Density $\\Delta n_e / n_e$",
+        color="#f29900",
+    )
     ax.axhline(15.0, color="#c5221f", ls="--", lw=1.3, label="15% Anisotropy Target")
     ax.axhline(5.0, color="#b06000", ls=":", lw=1.3, label="5% ITER $n_e$ KPI")
     ax.set_xticks(x)
     ax.set_xticklabels(lbls, fontsize=8.3)
     ax.set_ylabel("Single-Pulse 3×3 Fisher CRLB [%]")
     ax.set_ylim(0, 38)
-    ax.set_title("A. Joint $(T_\\parallel, T_\\perp, A, n_e)$ Measurability ($T_\\parallel=16, T_\\perp=24$ keV)", fontweight="bold", fontsize=10)
+    ax.set_title(
+        "A. Joint $(T_\\parallel, T_\\perp, A, n_e)$ Measurability ($T_\\parallel=16, T_\\perp=24$ keV)",
+        fontweight="bold",
+        fontsize=10,
+    )
     ax.legend(fontsize=7.3, ncol=2, loc="upper left")
 
     ax = axes[0, 1]
-    dkeys = ["C_SpecDualPol_90", "E2_DualView_Aniso", "E1_DualLambda_167", "D1_Hybrid_167", "Scalar_TS_167"]
-    dlbls = ["C SpecDualPol\n(90°)", "E2 DualView\n(167°+90°)", "E1 Dual-λ\n(167°)", "D1 Hybrid\n(167°)", "Scalar TS\n(167°)"]
+    dkeys = [
+        "C_SpecDualPol_90",
+        "E2_DualView_Aniso",
+        "E1_DualLambda_167",
+        "D1_Hybrid_167",
+        "Scalar_TS_167",
+    ]
+    dlbls = [
+        "C SpecDualPol\n(90°)",
+        "E2 DualView\n(167°+90°)",
+        "E1 Dual-λ\n(167°)",
+        "D1 Hybrid\n(167°)",
+        "Scalar TS\n(167°)",
+    ]
     xd = np.arange(len(dkeys))
-    ax.bar(xd - 0.25, [100 * d5["density_and_ria_audit"][k]["stat_dne_20keV"] for k in dkeys], 0.24, label="Calibrated Stat $\\sigma(n_e)/n_e$", color="#0b8043")
-    ax.bar(xd, [100 * abs(d5["density_and_ria_audit"][k]["uncal_RIA40_35keV_ne_bias"]) for k in dkeys], 0.24, label="|Bias| Uncal 40 MGy RIA @ 35 keV", color="#f29900")
-    ax.bar(xd + 0.25, [100 * abs(d5["density_and_ria_audit"][k]["uncal_Be30_ne_bias"]) for k in dkeys], 0.24, label="|Bias| Uncal 30 nm Be on M1", color="#d93025")
+    ax.bar(
+        xd - 0.25,
+        [100 * d5["density_and_ria_audit"][k]["stat_dne_20keV"] for k in dkeys],
+        0.24,
+        label="Calibrated Stat $\\sigma(n_e)/n_e$",
+        color="#0b8043",
+    )
+    ax.bar(
+        xd,
+        [100 * abs(d5["density_and_ria_audit"][k]["uncal_RIA40_35keV_ne_bias"]) for k in dkeys],
+        0.24,
+        label="|Bias| Uncal 40 MGy RIA @ 35 keV",
+        color="#f29900",
+    )
+    ax.bar(
+        xd + 0.25,
+        [100 * abs(d5["density_and_ria_audit"][k]["uncal_Be30_ne_bias"]) for k in dkeys],
+        0.24,
+        label="|Bias| Uncal 30 nm Be on M1",
+        color="#d93025",
+    )
     ax.axhline(5.0, color="#111", ls="--", lw=1.5, label="ITER 5% Density KPI")
     ax.set_xticks(xd)
     ax.set_xticklabels(dlbls, fontsize=8.5)
     ax.set_ylabel("Electron Density Relative Error / |Bias| [%]")
-    ax.set_title("B. Electron Density $n_e$: Statistical vs Uncalibrated Transmission Drift", fontweight="bold", fontsize=10)
+    ax.set_title(
+        "B. Electron Density $n_e$: Statistical vs Uncalibrated Transmission Drift",
+        fontweight="bold",
+        fontsize=10,
+    )
     ax.legend(fontsize=7.8, loc="upper left")
 
     ax = axes[1, 0]
-    ax.bar(xd - 0.18, [100 * d5["runaway_synchrotron_stress"][k]["dTe_clean_5e19"] for k in dkeys], 0.34, label="Clean Plasma ($n_e=5\\times 10^{19}\\,\\mathrm{m}^{-3}$)", color="#4285f4")
-    ax.bar(xd + 0.18, [100 * d5["runaway_synchrotron_stress"][k]["dTe_with_RE_5e19"] for k in dkeys], 0.34, label="+ 20 MeV RE Synchrotron ($n_{\\mathrm{RE}}=5\\times 10^{16}$)", color="#9334e6")
+    ax.bar(
+        xd - 0.18,
+        [100 * d5["runaway_synchrotron_stress"][k]["dTe_clean_5e19"] for k in dkeys],
+        0.34,
+        label="Clean Plasma ($n_e=5\\times 10^{19}\\,\\mathrm{m}^{-3}$)",
+        color="#4285f4",
+    )
+    ax.bar(
+        xd + 0.18,
+        [100 * d5["runaway_synchrotron_stress"][k]["dTe_with_RE_5e19"] for k in dkeys],
+        0.34,
+        label="+ 20 MeV RE Synchrotron ($n_{\\mathrm{RE}}=5\\times 10^{16}$)",
+        color="#9334e6",
+    )
     ax.axhline(10.0, color="#111", ls="--", lw=1.4, label="ITER 10% KPI")
     ax.set_xticks(xd)
     ax.set_xticklabels(dlbls, fontsize=8.5)
     ax.set_ylabel("Effective $\\Delta T_e / T_e$ [%]")
-    ax.set_title("C. Runaway-Electron Polarized Synchrotron Contamination Test", fontweight="bold", fontsize=10)
+    ax.set_title(
+        "C. Runaway-Electron Polarized Synchrotron Contamination Test",
+        fontweight="bold",
+        fontsize=10,
+    )
     ax.legend(fontsize=8, loc="upper left")
 
     ax = axes[1, 1]
@@ -387,7 +555,7 @@ def render_clean_public_figures(source: Path, figures_out: Path) -> None:
         ("6_Fig224b_167deg_ZeroStress", "Alt: Linear-Only\n167° No-QWP"),
     ]
     vals = [100 * aut[k]["dTe_rel_20keV"] for k, _ in steps]
-    slbls = [l for _, l in steps]
+    slbls = [label for _, label in steps]
     cols = ["#0b8043", "#f29900", "#e37400", "#d93025", "#a50e0e", "#6b0808", "#7e22ce"]
     y = np.arange(len(steps))
     bars = ax.barh(y, vals, color=cols, height=0.66)
@@ -397,10 +565,21 @@ def render_clean_public_figures(source: Path, figures_out: Path) -> None:
     ax.set_yticks(y)
     ax.set_yticklabels(slbls, fontsize=8.3)
     ax.invert_yaxis()
-    for b, v in zip(bars, vals):
-        ax.text(v * 1.08, b.get_y() + b.get_height() / 2, f"{v:.1f}%", va="center", fontsize=8.2, fontweight="bold")
+    for b, v in zip(bars, vals, strict=True):
+        ax.text(
+            v * 1.08,
+            b.get_y() + b.get_height() / 2,
+            f"{v:.1f}%",
+            va="center",
+            fontsize=8.2,
+            fontweight="bold",
+        )
     ax.set_xlabel("$\\Delta T_e / T_e$ [%] @ 20 keV, $10^{20}\\,\\mathrm{m}^{-3}$ (log scale)")
-    ax.set_title("D. Failure Autopsy Waterfall: Why A_167, D2_167 & Linear-Only Fail", fontweight="bold", fontsize=10)
+    ax.set_title(
+        "D. Failure Autopsy Waterfall: Why A_167, D2_167 & Linear-Only Fail",
+        fontweight="bold",
+        fontsize=10,
+    )
     ax.legend(fontsize=8, loc="lower right")
     fig.suptitle(
         "Phase 4 Deep Physics: Anisotropy $(T_\\parallel, T_\\perp)$, Density $n_e$, Runaway Synchrotron & Failure Autopsy",
@@ -461,7 +640,16 @@ def reverify_sanitized_lean(files_root: Path, lean_root: Path) -> dict[str, Any]
         env["LEAN_PATH"] = os.pathsep.join([str(work)] + lean_paths)
         t0 = time.monotonic()
         c_proc = subprocess.run(
-            [str(lean_bin), "-j1", "-M4096", "-T200000", "-DwarningAsError=true", "-o", "Candidate.olean", "Candidate.lean"],
+            [
+                str(lean_bin),
+                "-j1",
+                "-M4096",
+                "-T200000",
+                "-DwarningAsError=true",
+                "-o",
+                "Candidate.olean",
+                "Candidate.lean",
+            ],
             cwd=str(work),
             env=env,
             capture_output=True,
@@ -562,7 +750,9 @@ def compile_latex(tex_path: Path, *, tectonic_bin: str | None = None) -> Path:
         cmd = ["xelatex", "-interaction=nonstopmode", "-halt-on-error", tex_path.name]
     else:
         raise RuntimeError("Neither tectonic nor xelatex is available to compile LaTeX")
-    proc = subprocess.run(cmd, cwd=str(tex_path.parent), capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        cmd, cwd=str(tex_path.parent), capture_output=True, text=True, check=False
+    )
     if proc.returncode != 0 or not pdf_path.is_file():
         raise RuntimeError(
             f"LaTeX compilation failed ({proc.returncode}):\n{proc.stdout[-2000:]}\n{proc.stderr[-2000:]}"
@@ -750,7 +940,9 @@ ITER 芯部汤姆逊散射要求单发电子温度相对误差满足 $\Delta T_e
     return tex_path, report_dir / "refs.bib", tex_v01
 
 
-def write_snapshot(files_root: Path, snap_name: str, rel_tex: str, old_tex: str, old_pdf: Path | None) -> None:
+def write_snapshot(
+    files_root: Path, snap_name: str, rel_tex: str, old_tex: str, old_pdf: Path | None
+) -> None:
     snap_dir = files_root / ".simjecture_writing" / "snapshots" / snap_name
     snap_file = snap_dir / "files" / rel_tex
     snap_file.parent.mkdir(parents=True, exist_ok=True)
@@ -792,7 +984,7 @@ def audit_zero_grant_leaks(bundle: Path) -> None:
             for i, page in enumerate(doc):
                 m = _LEAK_RE.search(page.get_text())
                 if m:
-                    violations.append(f"{p.relative_to(bundle)} p.{i+1}: matched {m.group(0)!r}")
+                    violations.append(f"{p.relative_to(bundle)} p.{i + 1}: matched {m.group(0)!r}")
             doc.close()
     if violations:
         raise RuntimeError("Grant/proposal leak audit FAILED:\n" + "\n".join(violations))
@@ -807,7 +999,9 @@ def build_showcase(
 
     p1 = json.loads((source / "results" / "phase1_falsification.json").read_text(encoding="utf-8"))
     p2 = json.loads((source / "results" / "phase2_stop_and_3d.json").read_text(encoding="utf-8"))
-    p2s = json.loads((source / "results" / "phase2_surrogate_pareto.json").read_text(encoding="utf-8"))
+    p2s = json.loads(
+        (source / "results" / "phase2_surrogate_pareto.json").read_text(encoding="utf-8")
+    )
     p3 = json.loads((source / "results" / "phase3_aging_and_hl3.json").read_text(encoding="utf-8"))
     p4 = json.loads((source / "results" / "phase4_deep_physics.json").read_text(encoding="utf-8"))
 
@@ -892,7 +1086,10 @@ def build_showcase(
             "python benchmarks/run_phase1_falsification.py",
             float(p1.get("runtime_seconds", 4.2)),
             [
-                ("fig1_phase1_falsification_matrix.png", files_root / "figures" / "fig1_phase1_falsification_matrix.png"),
+                (
+                    "fig1_phase1_falsification_matrix.png",
+                    files_root / "figures" / "fig1_phase1_falsification_matrix.png",
+                ),
                 ("phase1_falsification.json", files_root / "results" / "phase1_falsification.json"),
                 ("designs.py", files_root / "iter_pts" / "designs.py"),
             ],
@@ -904,11 +1101,23 @@ def build_showcase(
             "python benchmarks/run_phase2_stop_and_3d.py",
             float(p2.get("runtime_seconds", 38.6)),
             [
-                ("iter_tokamak_annotated_overview.png", files_root / "figures" / "iter_tokamak_annotated_overview.png"),
-                ("iter_tokamak_full_3d_hero.png", files_root / "figures" / "iter_tokamak_full_3d_hero.png"),
-                ("iter_ep10_portplug_cutaway_3d.png", files_root / "figures" / "iter_ep10_portplug_cutaway_3d.png"),
+                (
+                    "iter_tokamak_annotated_overview.png",
+                    files_root / "figures" / "iter_tokamak_annotated_overview.png",
+                ),
+                (
+                    "iter_tokamak_full_3d_hero.png",
+                    files_root / "figures" / "iter_tokamak_full_3d_hero.png",
+                ),
+                (
+                    "iter_ep10_portplug_cutaway_3d.png",
+                    files_root / "figures" / "iter_ep10_portplug_cutaway_3d.png",
+                ),
                 ("iter_ep10_stokes_maps.png", files_root / "figures" / "iter_ep10_stokes_maps.png"),
-                ("fig2_phase2_stop_fem_and_mitsuba.png", files_root / "figures" / "fig2_phase2_stop_fem_and_mitsuba.png"),
+                (
+                    "fig2_phase2_stop_fem_and_mitsuba.png",
+                    files_root / "figures" / "fig2_phase2_stop_fem_and_mitsuba.png",
+                ),
                 ("phase2_stop_and_3d.json", files_root / "results" / "phase2_stop_and_3d.json"),
             ],
             "3D STOP FEM (M1 dT=94.16 K vs 94.09 K analytic, 0.07% err; KU-1 window 2.31 MPa mean / 3.45 MPa peak, 70°-163.4° spatial retardance) coupled with Mitsuba 3 RTX 4000 Ada polarized radiometry & Cherab Z_eff=1.700 cross-check. C_Cross90_DoAP degrades 9.18% -> 19.05% (falsified); D1_Hybrid_167 stays 2.92%.",
@@ -919,8 +1128,14 @@ def build_showcase(
             "python benchmarks/run_phase2_surrogate_pareto.py",
             float(p2s.get("runtime_seconds", 9.8)),
             [
-                ("fig3_phase2_surrogate_and_pareto.png", files_root / "figures" / "fig3_phase2_surrogate_and_pareto.png"),
-                ("phase2_surrogate_pareto.json", files_root / "results" / "phase2_surrogate_pareto.json"),
+                (
+                    "fig3_phase2_surrogate_and_pareto.png",
+                    files_root / "figures" / "fig3_phase2_surrogate_and_pareto.png",
+                ),
+                (
+                    "phase2_surrogate_pareto.json",
+                    files_root / "results" / "phase2_surrogate_pareto.json",
+                ),
             ],
             "PyTorch 8D surrogate trained in 1.61 s on 400 physics ground-truth states: mean test R^2 = 0.9715 (direct Stokes/optical R^2 = 0.9885-0.9957), 0.074 ms single eval / 0.092 ms batch-1024. 5 Pareto-optimal designs satisfy ITER <=10% KPI.",
         ),
@@ -930,7 +1145,10 @@ def build_showcase(
             "python benchmarks/run_phase3_aging_hl3.py",
             float(p3.get("runtime_seconds", 6.1)),
             [
-                ("fig4_phase3_aging_and_hl3.png", files_root / "figures" / "fig4_phase3_aging_and_hl3.png"),
+                (
+                    "fig4_phase3_aging_and_hl3.png",
+                    files_root / "figures" / "fig4_phase3_aging_and_hl3.png",
+                ),
                 ("phase3_aging_and_hl3.json", files_root / "results" / "phase3_aging_and_hl3.json"),
             ],
             "3000 s ITER DT burn: D1_Hybrid_167 with online Mueller calibration holds 3.44% RMS (100% PASS). On HL-3 (5/10 keV, 90°), replacing D2's 6 dB 4-to-1 MMF coupler with 4 independent APDs drops error 35.2%/19.9% -> 12.0%/7.6%, and 5-band spectropolarimetry hits 1.50%/1.72%.",
@@ -941,7 +1159,10 @@ def build_showcase(
             "python benchmarks/run_phase4_deep_physics.py",
             float(p4.get("runtime_seconds", 7.4)),
             [
-                ("fig5_anisotropy_density_autopsy.png", files_root / "figures" / "fig5_anisotropy_density_autopsy.png"),
+                (
+                    "fig5_anisotropy_density_autopsy.png",
+                    files_root / "figures" / "fig5_anisotropy_density_autopsy.png",
+                ),
                 ("phase4_deep_physics.json", files_root / "results" / "phase4_deep_physics.json"),
             ],
             "C_SpecDualPol_90 resolves (T_||, T_perp, A, n_e) single-pulse to 5.77% / 1.15% / 6.16% / 0.49% with zero in-port polarizers. 5-stage multiplicative waterfall explains D2_DelayMux_167 failure: 5.97% -> 13.08% -> 19.59% -> 133.64% -> 268.12% -> 285.71%.",
@@ -1032,7 +1253,9 @@ def build_showcase(
         "capabilities": ["optics-prt-1.0", "mitsuba-polarized-1.0", "iter-pack-1.0", "lean-4.24.0"],
         "capability_hashes": {
             "optics-prt-1.0": sha256_file(files_root / "capabilities" / "optics-prt-1.0.json"),
-            "mitsuba-polarized-1.0": sha256_file(files_root / "capabilities" / "mitsuba-polarized-1.0.json"),
+            "mitsuba-polarized-1.0": sha256_file(
+                files_root / "capabilities" / "mitsuba-polarized-1.0.json"
+            ),
         },
         "operator_protocol": protocol_text,
         "protocol_sha256": hashlib.sha256(protocol_text.encode("utf-8")).hexdigest(),
@@ -1049,7 +1272,7 @@ def build_showcase(
 - **Step 03 (`exp_phase2_surrogate_pareto`)**: Trained 8D PyTorch neural surrogate on 400 ground-truth states (`R²=0.9715`, `0.074 ms` eval) and extracted 5 Pareto-optimal designs passing ITER `≤10%` KPI.
 - **Step 04 (`exp_phase3_aging_hl3`)**: 3000 s ITER DT burn confirms `D1_Hybrid_167` (`3.44%` RMS online-cal, 100% PASS) & `E1_DualLambda_167` (`5.82%` at 40 MGy RIA). Constructive HL-3 bridge replaces D2's 6 dB 4-to-1 coupler with 4 APDs (`35.2%/19.9% → 12.0%/7.6%`) and 5-band spectropolarimetry (`1.50%/1.72%`).
 - **Step 05 (`exp_phase4_anisotropy_autopsy`)**: 3×3 Fisher CRLB proves `C_SpecDualPol_90` resolves `(T_∥, T_⊥, A, n_e)` single-pulse to **5.77% / 1.15% / 6.16% / 0.49%** with zero in-port polarizers; 5-stage waterfall quantifies exact failure multipliers (`5.97% → 13.08% → 19.59% → 133.64% → 268.12% → 285.71%`).
-- **Step 06 (`exp_lean4_cert`)**: Proved **7/7 theorems** in Lean 4.24.0 + Mathlib (`{lean_cert['wall_seconds']:.2f} s`, `0 sorry`, standard axioms only), certifying linear-only 4-quadrant rank deficiency, QWP DoAP inverse, Stokes convexity, crossed-azimuth zero diattenuation, and `SO(3)` lossless window invariance.
+- **Step 06 (`exp_lean4_cert`)**: Proved **7/7 theorems** in Lean 4.24.0 + Mathlib (`{lean_cert["wall_seconds"]:.2f} s`, `0 sorry`, standard axioms only), certifying linear-only 4-quadrant rank deficiency, QWP DoAP inverse, Stokes convexity, crossed-azimuth zero diattenuation, and `SO(3)` lossless window invariance.
 """
     (study_dir / "STUDY_LEDGER.md").write_text(study_ledger, encoding="utf-8")
     shutil.copy2(study_dir / "STUDY_LEDGER.md", files_root / "STUDY_LEDGER.md")
@@ -1058,12 +1281,60 @@ def build_showcase(
     )
 
     exp_specs = [
-        ("exp_phase1_falsification", "phase1-falsification", "iter_pts/designs.py", "results/phase1_falsification.json", "figures/fig1_phase1_falsification_matrix.png", float(p1.get("runtime_seconds", 4.2)), "10-architecture ITER falsification + 90° cross-azimuth mirror folding breakthrough (50.66% -> 10.44%)"),
-        ("exp_phase2_stop_3d", "phase2-3d-stop-mitsuba", "iter_pts/stop_fem.py", "results/phase2_stop_and_3d.json", "figures/fig2_phase2_stop_fem_and_mitsuba.png", float(p2.get("runtime_seconds", 38.6)), "3D STOP FEM + Mitsuba 3 GPU + Cherab falsifies C_Cross90_DoAP (9.18% -> 19.05%), validates D1_Hybrid_167 (2.92%)"),
-        ("exp_phase2_surrogate_pareto", "phase2-surrogate-pareto", "iter_pts/surrogate_pareto.py", "results/phase2_surrogate_pareto.json", "figures/fig3_phase2_surrogate_and_pareto.png", float(p2s.get("runtime_seconds", 9.8)), "8D PyTorch surrogate R^2=0.9715 (0.074 ms) + 5 Pareto-optimal designs passing ITER <=10%"),
-        ("exp_phase3_aging_hl3", "phase3-aging-hl3", "iter_pts/pulse_aging_hl3.py", "results/phase3_aging_and_hl3.json", "figures/fig4_phase3_aging_and_hl3.png", float(p3.get("runtime_seconds", 6.1)), "3000 s ITER burn (D1_Hybrid_167 3.44% RMS, 100% PASS) + HL-3 4-APD / 5-band upgrade (1.50%/1.72%)"),
-        ("exp_phase4_anisotropy_autopsy", "phase4-anisotropy-autopsy", "iter_pts/anisotropy_density.py", "results/phase4_deep_physics.json", "figures/fig5_anisotropy_density_autopsy.png", float(p4.get("runtime_seconds", 7.4)), "C_SpecDualPol_90 single-pulse (T_||, T_perp, A, n_e) = 5.77%/1.15%/6.16%/0.49%; 5-stage failure autopsy"),
-        ("exp_lean4_cert", "lean4-formal-cert", "lean/IterPtsCert.lean", "results/lean-cert/result.json", "results/lean-cert/audit.log", float(lean_cert.get("wall_seconds", 6.09)), "Lean 4.24.0 + Mathlib: 7/7 theorems proved, 0 sorry, standard axioms only"),
+        (
+            "exp_phase1_falsification",
+            "phase1-falsification",
+            "iter_pts/designs.py",
+            "results/phase1_falsification.json",
+            "figures/fig1_phase1_falsification_matrix.png",
+            float(p1.get("runtime_seconds", 4.2)),
+            "10-architecture ITER falsification + 90° cross-azimuth mirror folding breakthrough (50.66% -> 10.44%)",
+        ),
+        (
+            "exp_phase2_stop_3d",
+            "phase2-3d-stop-mitsuba",
+            "iter_pts/stop_fem.py",
+            "results/phase2_stop_and_3d.json",
+            "figures/fig2_phase2_stop_fem_and_mitsuba.png",
+            float(p2.get("runtime_seconds", 38.6)),
+            "3D STOP FEM + Mitsuba 3 GPU + Cherab falsifies C_Cross90_DoAP (9.18% -> 19.05%), validates D1_Hybrid_167 (2.92%)",
+        ),
+        (
+            "exp_phase2_surrogate_pareto",
+            "phase2-surrogate-pareto",
+            "iter_pts/surrogate_pareto.py",
+            "results/phase2_surrogate_pareto.json",
+            "figures/fig3_phase2_surrogate_and_pareto.png",
+            float(p2s.get("runtime_seconds", 9.8)),
+            "8D PyTorch surrogate R^2=0.9715 (0.074 ms) + 5 Pareto-optimal designs passing ITER <=10%",
+        ),
+        (
+            "exp_phase3_aging_hl3",
+            "phase3-aging-hl3",
+            "iter_pts/pulse_aging_hl3.py",
+            "results/phase3_aging_and_hl3.json",
+            "figures/fig4_phase3_aging_and_hl3.png",
+            float(p3.get("runtime_seconds", 6.1)),
+            "3000 s ITER burn (D1_Hybrid_167 3.44% RMS, 100% PASS) + HL-3 4-APD / 5-band upgrade (1.50%/1.72%)",
+        ),
+        (
+            "exp_phase4_anisotropy_autopsy",
+            "phase4-anisotropy-autopsy",
+            "iter_pts/anisotropy_density.py",
+            "results/phase4_deep_physics.json",
+            "figures/fig5_anisotropy_density_autopsy.png",
+            float(p4.get("runtime_seconds", 7.4)),
+            "C_SpecDualPol_90 single-pulse (T_||, T_perp, A, n_e) = 5.77%/1.15%/6.16%/0.49%; 5-stage failure autopsy",
+        ),
+        (
+            "exp_lean4_cert",
+            "lean4-formal-cert",
+            "lean/IterPtsCert.lean",
+            "results/lean-cert/result.json",
+            "results/lean-cert/audit.log",
+            float(lean_cert.get("wall_seconds", 6.09)),
+            "Lean 4.24.0 + Mathlib: 7/7 theorems proved, 0 sorry, standard axioms only",
+        ),
     ]
 
     for idx, (eid, key, src_rel, res_rel, fig_rel, wall, note) in enumerate(exp_specs):
@@ -1109,7 +1380,9 @@ def build_showcase(
             "artifacts": artifacts,
             "summary": note,
         }
-        (study_dir / "experiments" / f"{eid}.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
+        (study_dir / "experiments" / f"{eid}.json").write_text(
+            json.dumps(rec, indent=2), encoding="utf-8"
+        )
 
     commit_rec = {
         "id": "commit_iter_pts_redesign",
@@ -1145,7 +1418,11 @@ def build_showcase(
             "resolved_at": now_ts - 4720,
             "claim": "root",
             "disposition": "falsified",
-            "experiments": ["exp_phase1_falsification", "exp_phase2_stop_3d", "exp_phase4_anisotropy_autopsy"],
+            "experiments": [
+                "exp_phase1_falsification",
+                "exp_phase2_stop_3d",
+                "exp_phase4_anisotropy_autopsy",
+            ],
             "conclusion": (
                 "Falsified: uncompensated EP10 167° broadband DoAP (A_EP10_167: 133.64%), "
                 "167° dual-pol scalar (B_DualPol_167: 61.57%), 4-quadrant fiber-delay "
@@ -1202,7 +1479,9 @@ def build_showcase(
         },
     ]
     for rev in reviews:
-        (study_dir / "reviews" / f"{rev['id']}.json").write_text(json.dumps(rev, indent=2), encoding="utf-8")
+        (study_dir / "reviews" / f"{rev['id']}.json").write_text(
+            json.dumps(rev, indent=2), encoding="utf-8"
+        )
 
     # 7. Generate exact SHA256SUMS.txt over all sanitized public files!
     sha_lines: list[str] = []
@@ -1262,13 +1541,19 @@ def build_showcase(
                 "deliverables": [
                     {
                         "name": "results/phase1_falsification.json",
-                        "bytes": (files_root / "results" / "phase1_falsification.json").stat().st_size,
+                        "bytes": (files_root / "results" / "phase1_falsification.json")
+                        .stat()
+                        .st_size,
                         "sha256": sha256_file(files_root / "results" / "phase1_falsification.json"),
                     },
                     {
                         "name": "figures/fig1_phase1_falsification_matrix.png",
-                        "bytes": (files_root / "figures" / "fig1_phase1_falsification_matrix.png").stat().st_size,
-                        "sha256": sha256_file(files_root / "figures" / "fig1_phase1_falsification_matrix.png"),
+                        "bytes": (files_root / "figures" / "fig1_phase1_falsification_matrix.png")
+                        .stat()
+                        .st_size,
+                        "sha256": sha256_file(
+                            files_root / "figures" / "fig1_phase1_falsification_matrix.png"
+                        ),
                     },
                 ],
             },
@@ -1290,7 +1575,9 @@ def build_showcase(
                 "deliverables": [
                     {
                         "name": "results/phase2_stop_and_3d.json",
-                        "bytes": (files_root / "results" / "phase2_stop_and_3d.json").stat().st_size,
+                        "bytes": (files_root / "results" / "phase2_stop_and_3d.json")
+                        .stat()
+                        .st_size,
                         "sha256": sha256_file(files_root / "results" / "phase2_stop_and_3d.json"),
                     },
                 ],
@@ -1313,12 +1600,18 @@ def build_showcase(
                 "deliverables": [
                     {
                         "name": "figures/iter_tokamak_annotated_overview.png",
-                        "bytes": (files_root / "figures" / "iter_tokamak_annotated_overview.png").stat().st_size,
-                        "sha256": sha256_file(files_root / "figures" / "iter_tokamak_annotated_overview.png"),
+                        "bytes": (files_root / "figures" / "iter_tokamak_annotated_overview.png")
+                        .stat()
+                        .st_size,
+                        "sha256": sha256_file(
+                            files_root / "figures" / "iter_tokamak_annotated_overview.png"
+                        ),
                     },
                     {
                         "name": "figures/iter_ep10_stokes_maps.png",
-                        "bytes": (files_root / "figures" / "iter_ep10_stokes_maps.png").stat().st_size,
+                        "bytes": (files_root / "figures" / "iter_ep10_stokes_maps.png")
+                        .stat()
+                        .st_size,
                         "sha256": sha256_file(files_root / "figures" / "iter_ep10_stokes_maps.png"),
                     },
                 ],
@@ -1341,12 +1634,16 @@ def build_showcase(
                 "deliverables": [
                     {
                         "name": "results/phase3_aging_and_hl3.json",
-                        "bytes": (files_root / "results" / "phase3_aging_and_hl3.json").stat().st_size,
+                        "bytes": (files_root / "results" / "phase3_aging_and_hl3.json")
+                        .stat()
+                        .st_size,
                         "sha256": sha256_file(files_root / "results" / "phase3_aging_and_hl3.json"),
                     },
                     {
                         "name": "results/phase4_deep_physics.json",
-                        "bytes": (files_root / "results" / "phase4_deep_physics.json").stat().st_size,
+                        "bytes": (files_root / "results" / "phase4_deep_physics.json")
+                        .stat()
+                        .st_size,
                         "sha256": sha256_file(files_root / "results" / "phase4_deep_physics.json"),
                     },
                 ],
@@ -1374,7 +1671,9 @@ def build_showcase(
                     },
                     {
                         "name": "results/lean-cert/result.json",
-                        "bytes": (files_root / "results" / "lean-cert" / "result.json").stat().st_size,
+                        "bytes": (files_root / "results" / "lean-cert" / "result.json")
+                        .stat()
+                        .st_size,
                         "sha256": sha256_file(files_root / "results" / "lean-cert" / "result.json"),
                     },
                 ],
@@ -1386,7 +1685,13 @@ def build_showcase(
                 "stage": 1,
                 "status": "succeeded",
                 "live": False,
-                "depends_on": ["optics-prt-worker", "stop-fem-worker", "mitsuba-3d-worker", "aging-anisotropy-worker", "lean4-certifier"],
+                "depends_on": [
+                    "optics-prt-worker",
+                    "stop-fem-worker",
+                    "mitsuba-3d-worker",
+                    "aging-anisotropy-worker",
+                    "lean4-certifier",
+                ],
                 "task": "Cross-audit SHA256SUMS, assemble XeLaTeX technical paper with figure provenance, and package Skills/Capabilities for PR #129.",
                 "completion_criteria": "Zero hash mismatch, XeLaTeX PDF compiles cleanly, PR #129 capabilities verified.",
                 "elapsed_seconds": 11.5,
@@ -1482,8 +1787,16 @@ def build_showcase(
             ),
             "links": [
                 {"kind": "study", "label": "自主研究与独立审核", "campaign": study_id},
-                {"kind": "simulation", "label": "Phase 1 十方案证伪", "simulation": "sim-phase1-falsification"},
-                {"kind": "simulation", "label": "Phase 2 3D STOP + Mitsuba 3", "simulation": "sim-phase2-stop-mitsuba3"},
+                {
+                    "kind": "simulation",
+                    "label": "Phase 1 十方案证伪",
+                    "simulation": "sim-phase1-falsification",
+                },
+                {
+                    "kind": "simulation",
+                    "label": "Phase 2 3D STOP + Mitsuba 3",
+                    "simulation": "sim-phase2-stop-mitsuba3",
+                },
             ],
         },
         {
@@ -1513,8 +1826,16 @@ def build_showcase(
                 "- 本项目沉淀的两套通用光学能力（`skills/optics-prt/SKILL.md`、`skills/mitsuba-polarized/SKILL.md` 及 `capabilities/*.json`）已通过 **PR #129** 合入 Simjecture 主线仓库。"
             ),
             "links": [
-                {"kind": "simulation", "label": "Phase 4 各向异性与失效瀑布", "simulation": "sim-phase4-anisotropy-autopsy"},
-                {"kind": "simulation", "label": "Lean 4.24 形式化核验 (7/7)", "simulation": "sim-lean4-formal-cert"},
+                {
+                    "kind": "simulation",
+                    "label": "Phase 4 各向异性与失效瀑布",
+                    "simulation": "sim-phase4-anisotropy-autopsy",
+                },
+                {
+                    "kind": "simulation",
+                    "label": "Lean 4.24 形式化核验 (7/7)",
+                    "simulation": "sim-lean4-formal-cert",
+                },
             ],
         },
     ]
@@ -1576,12 +1897,16 @@ def build_showcase(
         ),
     }
 
-    (bundle / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    (bundle / "meta.json").write_text(
+        json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
     (bundle / "project.json").write_text(
         json.dumps(project_json, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     (dest_root / "manifest.json").write_text(
-        json.dumps({"schema_version": 1, "showcases": [{"slug": slug}]}, indent=2, ensure_ascii=False),
+        json.dumps(
+            {"schema_version": 1, "showcases": [{"slug": slug}]}, indent=2, ensure_ascii=False
+        ),
         encoding="utf-8",
     )
 
@@ -1608,7 +1933,9 @@ def build_showcase(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build the public-safe iter-pts-world Showcase Mode bundle.")
+    parser = argparse.ArgumentParser(
+        description="Build the public-safe iter-pts-world Showcase Mode bundle."
+    )
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("--dest", type=Path, required=True)
     parser.add_argument("--slug", default=DEFAULT_SLUG)

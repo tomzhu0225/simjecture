@@ -311,7 +311,11 @@ def register_api_routes(
         query = dict(request.query_params)
         target_pid = query.get("project_id") or query.get("id") or ""
         is_showcase_req = is_showcase_id(target_pid)
-        row = store.visitor(request.cookies.get(cookie_name)) if is_showcase_req else visitor(request)
+        row = (
+            store.visitor(request.cookies.get(cookie_name))
+            if is_showcase_req
+            else visitor(request)
+        )
         owner_id = row["id"] if row else ""
         try:
             from urllib.parse import quote

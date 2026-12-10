@@ -90,8 +90,18 @@ def _make_minimal_showcase(root: Path, slug: str = "iter-demo") -> Path:
                 "live": False,
                 "counts": {"total": 2, "active": 0, "succeeded": 2, "failed": 0},
                 "members": [
-                    {"name": "optics-worker", "role": "researcher", "stage": 1, "status": "succeeded"},
-                    {"name": "lean-certifier", "role": "verifier", "stage": 2, "status": "succeeded"},
+                    {
+                        "name": "optics-worker",
+                        "role": "researcher",
+                        "stage": 1,
+                        "status": "succeeded",
+                    },
+                    {
+                        "name": "lean-certifier",
+                        "role": "verifier",
+                        "stage": 2,
+                        "status": "succeeded",
+                    },
                 ],
                 "board": [],
             }
@@ -116,7 +126,9 @@ def _make_minimal_showcase(root: Path, slug: str = "iter-demo") -> Path:
         encoding="utf-8",
     )
     (bundle / "study" / "STUDY_LEDGER.md").write_text("# Ledger\n- Step 01 ok\n", encoding="utf-8")
-    (bundle / "study" / "research" / "RESULTS.md").write_text("# Results\nPassed.\n", encoding="utf-8")
+    (bundle / "study" / "research" / "RESULTS.md").write_text(
+        "# Results\nPassed.\n", encoding="utf-8"
+    )
     (bundle / "study" / "experiments" / "exp_1.json").write_text(
         json.dumps(
             {
@@ -277,13 +289,17 @@ def test_public_showcase_readonly_browsing_writing_study_swarm_and_clone(tmp_pat
 
         w_diff = client.post(
             "/api/workspace/writing/diff",
-            json={"project_id": "showcase:iter-demo", "path": "report/paper.tex", "snapshot": "v0.1"},
+            json={
+                "project_id": "showcase:iter-demo",
+                "path": "report/paper.tex",
+                "snapshot": "v0.1",
+            },
             headers=_origin_headers(),
         )
         assert w_diff.status_code == 200
         assert w_diff.json()["stats"]["added_lines"] >= 1
 
-        # 2. Establish guest session: bootstrap includes showcases, mutations on showcase forbidden, clone works.
+        # 2. Guest session: bootstrap includes showcases, showcase writes forbidden, clone works.
         sess = client.post("/api/session", json={}, headers=_origin_headers())
         assert sess.status_code == 200
         csrf = sess.json()["csrf_token"]
@@ -295,7 +311,11 @@ def test_public_showcase_readonly_browsing_writing_study_swarm_and_clone(tmp_pat
         # Writing save/compile & project message on showcase MUST be rejected with 403.
         save_res = client.post(
             "/api/workspace/writing/file",
-            json={"project_id": "showcase:iter-demo", "path": "report/paper.tex", "content": "hack"},
+            json={
+                "project_id": "showcase:iter-demo",
+                "path": "report/paper.tex",
+                "content": "hack",
+            },
             headers=_origin_headers(csrf),
         )
         assert save_res.status_code == 403
@@ -325,4 +345,13 @@ def test_public_showcase_readonly_browsing_writing_study_swarm_and_clone(tmp_pat
         assert cp_json.get("readonly") is not True
         assert len(cp_json["messages"]) == 2
         assert any(f["name"] == "report/paper.tex" for f in cp_json["files"])
-        assert (tmp_path / "projects" / new_pid / "files" / ".simjecture_writing" / "snapshots" / "v0.1" / "manifest.json").is_file()
+        assert (
+            tmp_path
+            / "projects"
+            / new_pid
+            / "files"
+            / ".simjecture_writing"
+            / "snapshots"
+            / "v0.1"
+            / "manifest.json"
+        ).is_file()
