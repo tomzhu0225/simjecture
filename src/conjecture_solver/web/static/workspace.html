@@ -952,7 +952,36 @@
                         data-i18n-placeholder="workspace.files.searchPlaceholder"
                         data-i18n-aria-label="workspace.files.filterGroup"
                       />
+                      <button
+                        id="files-view-toggle"
+                        class="files-icon-btn"
+                        type="button"
+                        hidden
+                        aria-pressed="true"
+                        title="Folder tree"
+                        aria-label="Folder tree"
+                        data-i18n-title="workspace.files.viewTree"
+                        data-i18n-aria-label="workspace.files.viewTree"
+                      ></button>
+                      <button
+                        id="files-fold-toggle"
+                        class="files-icon-btn"
+                        type="button"
+                        hidden
+                        title="Collapse all folders"
+                        aria-label="Collapse all folders"
+                        data-i18n-title="workspace.files.collapseFolders"
+                        data-i18n-aria-label="workspace.files.collapseFolders"
+                      ></button>
                     </div>
+                    <div
+                      id="files-kind-bar"
+                      class="files-kind-bar"
+                      role="group"
+                      hidden
+                      aria-label="Filter by file type"
+                      data-i18n-aria-label="workspace.files.kindGroup"
+                    ></div>
                     <div id="project-files"></div>
                     <details class="files-folder-disclosure">
                       <summary data-i18n="ui.folder-on-this-computer">Folder on this computer</summary>
