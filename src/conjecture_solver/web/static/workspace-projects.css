@@ -106,7 +106,7 @@
 .collection-child-row .project-link { padding: 6px 9px; font-size: var(--text-sm, 13px); }
 .collection-children-empty { margin: 0; padding: 5px 9px; font-size: var(--text-xs, 12px); color: var(--sidebar-status-muted, #8c96b2); }
 .project-list .standalone-empty { margin: 0; padding: 6px 10px; font-size: var(--text-xs, 12px); color: var(--sidebar-status-muted, #8c96b2); }
-.sidebar .project-list { flex: 1 1 auto; min-height: min(180px, 30vh); }
+.sidebar .project-list { flex: 1 1 auto; min-height: min(120px, 22vh); }
 .sidebar .project-list:not(:has(> .conversation-row)) { flex: 0 1 auto; min-height: 52px; }
 .sidebar .project-link { padding: 7px 10px; }
 .sidebar .sidebar-runs { flex: none; }
