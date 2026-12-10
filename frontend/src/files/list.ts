@@ -3,6 +3,20 @@ import { formatBytes } from "../shared/format.ts";
 import { icon } from "../shared/icons.ts";
 import { scrollIntoViewSafe } from "../shared/motion.ts";
 import {
+  buildDirectoryTree,
+  classifyFileKind,
+  countFileKinds,
+  defaultFolderOpen,
+  type FileKindFilter,
+  fileKindIcon,
+  type FileTreeDirNode,
+  type FileViewMode,
+  hasNestedDirectories,
+  KIND_BAR_MIN_FILES,
+  shouldUseDirectoryTree,
+  splitPathParts,
+} from "./tree.ts";
+import {
   type ActiveFileState,
   type FilesContext,
   type FolderAttachment,
@@ -18,30 +32,48 @@ import {
 
 export interface FilesListState {
   filterMode: "all" | "edited";
+  kindFilter: FileKindFilter;
+  viewMode: FileViewMode;
   searchQuery: string;
   listSignature: string;
   toolbarSignature: string;
+  kindBarSignature: string;
   collapsedRoots: Set<string>;
+  folderOpen: Map<string, boolean>;
+  lastRenderedTree: boolean;
+  lastRenderedDirKeys: string[];
   highlightTimer: ReturnType<typeof setTimeout> | null;
 }
 
 export function createFilesListState(): FilesListState {
   return {
     filterMode: "all",
+    kindFilter: "all",
+    viewMode: "auto",
     searchQuery: "",
     listSignature: "",
     toolbarSignature: "",
+    kindBarSignature: "",
     collapsedRoots: new Set<string>(),
+    folderOpen: new Map<string, boolean>(),
+    lastRenderedTree: false,
+    lastRenderedDirKeys: [],
     highlightTimer: null,
   };
 }
 
 export function resetListStateForProjectSwitch(state: FilesListState): void {
   state.filterMode = "all";
+  state.kindFilter = "all";
+  state.viewMode = "auto";
   state.searchQuery = "";
   state.listSignature = "";
   state.toolbarSignature = "";
+  state.kindBarSignature = "";
   state.collapsedRoots.clear();
+  state.folderOpen.clear();
+  state.lastRenderedTree = false;
+  state.lastRenderedDirKeys = [];
   if (state.highlightTimer !== null) {
     clearTimeout(state.highlightTimer);
     state.highlightTimer = null;
@@ -56,12 +88,50 @@ export function computeEditedFiles(p: ProjectWithFiles | null | undefined): Proj
   return (p.files || []).filter((f) => Boolean(f.change && f.change !== "unchanged"));
 }
 
+const KIND_SPECS: ReadonlyArray<{
+  id: FileKindFilter;
+  i18nKey:
+    | "workspace.files.kindAll"
+    | "workspace.files.kindDocs"
+    | "workspace.files.kindFigures"
+    | "workspace.files.kindCode"
+    | "workspace.files.kindData";
+}> = [
+  { id: "all", i18nKey: "workspace.files.kindAll" },
+  { id: "docs", i18nKey: "workspace.files.kindDocs" },
+  { id: "figures", i18nKey: "workspace.files.kindFigures" },
+  { id: "code", i18nKey: "workspace.files.kindCode" },
+  { id: "data", i18nKey: "workspace.files.kindData" },
+];
+
+export function updateFoldToggleButton(state: FilesListState): void {
+  const foldBtn = $<HTMLButtonElement>("files-fold-toggle");
+  if (!foldBtn) return;
+  const visible = state.lastRenderedTree && state.lastRenderedDirKeys.length > 0;
+  foldBtn.hidden = !visible;
+  if (!visible) return;
+  const container = $("project-files");
+  const openDirs = container
+    ? Array.from(container.querySelectorAll<HTMLDetailsElement>(".file-dir-group")).filter(
+        (elNode) => elNode.open,
+      ).length
+    : 0;
+  const anyOpen = openDirs > 0;
+  foldBtn.dataset.action = anyOpen ? "collapse" : "expand";
+  foldBtn.replaceChildren(icon(anyOpen ? "collapse" : "expand", { size: 14 }));
+  const key = anyOpen ? "workspace.files.collapseFolders" : "workspace.files.expandFolders";
+  SimjectureI18n.attribute(foldBtn, "title", () => SimjectureI18n.t(key));
+  SimjectureI18n.attribute(foldBtn, "aria-label", () => SimjectureI18n.t(key));
+}
+
 export function updateFilesToolbar(
   state: FilesListState,
   totalCount: number,
   editedCount: number,
+  hasDirs: boolean,
+  isTreeActive: boolean,
 ): void {
-  const nextSig = `${totalCount}:${editedCount}:${state.filterMode}`;
+  const nextSig = `${totalCount}:${editedCount}:${state.filterMode}:${state.viewMode}:${hasDirs}:${isTreeActive}`;
   if (nextSig === state.toolbarSignature) return;
   state.toolbarSignature = nextSig;
 
@@ -91,6 +161,61 @@ export function updateFilesToolbar(
       SimjectureI18n.message("workspace.files.filterEdited", { count: editedCount }),
     );
   }
+  const viewBtn = $<HTMLButtonElement>("files-view-toggle");
+  if (viewBtn) {
+    const showToggle = hasDirs && !state.searchQuery && state.filterMode === "all" && state.kindFilter === "all";
+    viewBtn.hidden = !showToggle;
+    if (showToggle) {
+      viewBtn.setAttribute("aria-pressed", String(isTreeActive));
+      viewBtn.replaceChildren(icon(isTreeActive ? "folder-tree" : "list", { size: 14 }));
+      const labelKey = isTreeActive ? "workspace.files.viewFlat" : "workspace.files.viewTree";
+      SimjectureI18n.attribute(viewBtn, "title", () => SimjectureI18n.t(labelKey));
+      SimjectureI18n.attribute(viewBtn, "aria-label", () => SimjectureI18n.t(labelKey));
+    }
+  }
+}
+
+function updateKindFilterBar(
+  state: FilesListState,
+  baseFiles: readonly ProjectFileItem[],
+  onSelectKind: (kind: FileKindFilter) => void,
+): void {
+  const bar = $("files-kind-bar");
+  if (!bar) return;
+  const counts = countFileKinds(baseFiles);
+  const nonEmptyCategories = (["docs", "figures", "code", "data"] as const).filter(
+    (k) => counts[k] > 0,
+  );
+  const shouldShow = baseFiles.length >= KIND_BAR_MIN_FILES && nonEmptyCategories.length >= 2;
+  if (!shouldShow && state.kindFilter !== "all") {
+    state.kindFilter = "all";
+  }
+  const sig = shouldShow
+    ? `${state.kindFilter}:${baseFiles.length}:${counts.docs}:${counts.figures}:${counts.code}:${counts.data}`
+    : "hidden";
+  if (sig === state.kindBarSignature) return;
+  state.kindBarSignature = sig;
+  bar.hidden = !shouldShow;
+  if (!shouldShow) {
+    bar.replaceChildren();
+    return;
+  }
+  const nodes: HTMLElement[] = [];
+  for (const spec of KIND_SPECS) {
+    const count = spec.id === "all" ? baseFiles.length : counts[spec.id];
+    if (spec.id !== "all" && count === 0) continue;
+    const btn = el("button", undefined, "files-kind-chip") as HTMLButtonElement;
+    btn.type = "button";
+    btn.dataset.kindFilter = spec.id;
+    btn.setAttribute("aria-pressed", String(state.kindFilter === spec.id));
+    btn.append(el("span", SimjectureI18n.message(spec.i18nKey)));
+    if (spec.id !== "all") {
+      btn.append(dataEl("span", String(count), "files-kind-chip-count"));
+    }
+    btn.onclick = () => onSelectKind(spec.id);
+    nodes.push(btn);
+  }
+  bar.replaceChildren(...nodes);
 }
 
 function buildFileRow(
@@ -99,6 +224,7 @@ function buildFileRow(
   ctx: FilesContext,
   activeFile: ActiveFileState | null,
   onOpen: (path: string, opts?: OpenFileOptions) => Promise<void>,
+  options: { compactName?: boolean } = {},
 ): HTMLElement {
   const rootId = normRoot(file.root);
   const sizeVal = file.bytes ?? file.size ?? 0;
@@ -112,7 +238,21 @@ function buildFileRow(
   row.dataset.root = rootId;
 
   const main = dataEl("div", undefined, "file-row-main");
-  const link = dataEl("a", file.name);
+  const kind = classifyFileKind(file.name);
+  main.append(icon(fileKindIcon(file.name), { size: 14, className: `file-kind-icon is-${kind}` }));
+
+  const { dir, base } = splitPathParts(file.name);
+  const link = dataEl("a", options.compactName ? base : undefined);
+  if (!options.compactName) {
+    if (dir) {
+      link.append(
+        dataEl("span", dir, "file-row-dir"),
+        dataEl("span", base, "file-row-name"),
+      );
+    } else {
+      link.textContent = base;
+    }
+  }
   const dlParams = new URLSearchParams({ id: p.id, path: file.name });
   if (rootId !== "conversation") dlParams.set("root", rootId);
   link.href = ctx.workspaceURL(`/api/workspace/file?${dlParams}`);
@@ -147,7 +287,7 @@ function buildFileRow(
   const dl = dataEl("a", undefined, "file-row-download");
   dl.append(icon("arrow-down", { size: 12 }));
   dl.href = link.href;
-  dl.download = file.name.split("/").pop() || file.name;
+  dl.download = base || file.name;
   SimjectureI18n.attribute(dl, "title", () => SimjectureI18n.t("workspace.files.download"));
   SimjectureI18n.attribute(dl, "aria-label", () =>
     SimjectureI18n.t("workspace.files.downloadFile", { name: file.name }),
@@ -157,10 +297,124 @@ function buildFileRow(
   return row;
 }
 
+function renderDirectoryNode(
+  dir: FileTreeDirNode,
+  rootId: string,
+  depth: number,
+  rootTotalFiles: number,
+  state: FilesListState,
+  p: ProjectWithFiles,
+  ctx: FilesContext,
+  activeFile: ActiveFileState | null,
+  onOpen: (path: string, opts?: OpenFileOptions) => Promise<void>,
+  renderedDirKeys: string[],
+): HTMLDetailsElement {
+  const dirKey = `${rootId}::${dir.path}`;
+  renderedDirKeys.push(dirKey);
+  const activePath =
+    activeFile?.source === "files" && normRoot(activeFile.root) === rootId ? activeFile.path : null;
+  const saved = state.folderOpen.get(dirKey);
+  const initialOpen =
+    saved !== undefined
+      ? saved
+      : defaultFolderOpen(dir, { rootTotalFiles, depth, activeFilePath: activePath });
+
+  const det = el("details", undefined, "file-dir-group") as HTMLDetailsElement;
+  det.dataset.dirKey = dirKey;
+  det.dataset.dirPath = dir.path;
+  det.open = initialOpen;
+  det.addEventListener("toggle", () => {
+    state.folderOpen.set(dirKey, det.open);
+    updateFoldToggleButton(state);
+  });
+
+  const sum = el("summary", undefined, "file-dir-summary");
+  const caret = el("span", undefined, "file-dir-caret");
+  caret.append(icon("chevron-down", { size: 12 }));
+  sum.append(
+    caret,
+    icon("folder", { size: 14, className: "file-dir-icon" }),
+    dataEl("span", dir.name, "file-dir-name"),
+  );
+  SimjectureI18n.attribute(sum, "title", () => dir.path);
+  if (dir.editedCount > 0) {
+    const dot = dataEl("span", undefined, "file-dir-edited-dot");
+    SimjectureI18n.attribute(dot, "title", () =>
+      SimjectureI18n.t("workspace.files.folderEdited", { count: dir.editedCount }),
+    );
+    sum.append(dot);
+  }
+  sum.append(dataEl("span", String(dir.totalFiles), "file-dir-count"));
+
+  const body = dataEl("div", undefined, "file-dir-body");
+  for (const childDir of dir.dirs) {
+    body.append(
+      renderDirectoryNode(
+        childDir,
+        rootId,
+        depth + 1,
+        rootTotalFiles,
+        state,
+        p,
+        ctx,
+        activeFile,
+        onOpen,
+        renderedDirKeys,
+      ),
+    );
+  }
+  for (const file of dir.files) {
+    body.append(buildFileRow(file, p, ctx, activeFile, onOpen, { compactName: true }));
+  }
+  det.append(sum, body);
+  return det;
+}
+
+function appendItemsToContainer(
+  target: HTMLElement,
+  items: readonly ProjectFileItem[],
+  rootId: string,
+  useTree: boolean,
+  state: FilesListState,
+  p: ProjectWithFiles,
+  ctx: FilesContext,
+  activeFile: ActiveFileState | null,
+  onOpen: (path: string, opts?: OpenFileOptions) => Promise<void>,
+  renderedDirKeys: string[],
+): void {
+  if (!useTree) {
+    for (const file of items) {
+      target.append(buildFileRow(file, p, ctx, activeFile, onOpen, { compactName: false }));
+    }
+    return;
+  }
+  const tree = buildDirectoryTree(items);
+  for (const dir of tree.dirs) {
+    target.append(
+      renderDirectoryNode(
+        dir,
+        rootId,
+        0,
+        tree.totalFiles,
+        state,
+        p,
+        ctx,
+        activeFile,
+        onOpen,
+        renderedDirKeys,
+      ),
+    );
+  }
+  for (const file of tree.files) {
+    target.append(buildFileRow(file, p, ctx, activeFile, onOpen, { compactName: true }));
+  }
+}
+
 interface CapturedListFocus {
   file?: string;
   root?: string;
   summaryRoot?: string;
+  summaryDir?: string;
 }
 
 function captureListFocus(container: HTMLElement): CapturedListFocus | null {
@@ -169,9 +423,11 @@ function captureListFocus(container: HTMLElement): CapturedListFocus | null {
   if (active.dataset.viewFile) {
     return { file: active.dataset.viewFile, root: active.dataset.viewRoot || "conversation" };
   }
-  const group = active.closest<HTMLElement>(".file-root-group");
-  if (group?.dataset.rootGroup && active.tagName === "SUMMARY") {
-    return { summaryRoot: group.dataset.rootGroup };
+  if (active.tagName === "SUMMARY") {
+    const dirGroup = active.closest<HTMLElement>(".file-dir-group");
+    if (dirGroup?.dataset.dirKey) return { summaryDir: dirGroup.dataset.dirKey };
+    const rootGroup = active.closest<HTMLElement>(".file-root-group");
+    if (rootGroup?.dataset.rootGroup) return { summaryRoot: rootGroup.dataset.rootGroup };
   }
   return null;
 }
@@ -186,6 +442,14 @@ function restoreListFocus(container: HTMLElement, captured: CapturedListFocus | 
         return;
       }
     }
+  } else if (captured.summaryDir) {
+    const dirs = container.querySelectorAll<HTMLElement>(".file-dir-group");
+    for (const grp of dirs) {
+      if (grp.dataset.dirKey === captured.summaryDir) {
+        grp.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
+        return;
+      }
+    }
   } else if (captured.summaryRoot) {
     const groups = container.querySelectorAll<HTMLElement>(".file-root-group");
     for (const grp of groups) {
@@ -197,6 +461,19 @@ function restoreListFocus(container: HTMLElement, captured: CapturedListFocus | 
   }
 }
 
+export function setAllFoldersOpen(state: FilesListState, open: boolean): void {
+  for (const key of state.lastRenderedDirKeys) {
+    state.folderOpen.set(key, open);
+  }
+  const container = $("project-files");
+  if (container) {
+    for (const det of container.querySelectorAll<HTMLDetailsElement>(".file-dir-group")) {
+      det.open = open;
+    }
+  }
+  updateFoldToggleButton(state);
+}
+
 export function renderFilesList(
   state: FilesListState,
   p: ProjectWithFiles,
@@ -206,14 +483,25 @@ export function renderFilesList(
 ): void {
   const files = p.files || [];
   const edited = computeEditedFiles(p);
-  updateFilesToolbar(state, files.length, edited.length);
+
+  const baseForKinds = files.filter((f) => {
+    if (state.filterMode === "edited" && (!f.change || f.change === "unchanged")) return false;
+    return true;
+  });
+  updateKindFilterBar(state, baseForKinds, (nextKind) => {
+    state.kindFilter = nextKind;
+    state.listSignature = "";
+    renderFilesList(state, p, ctx, activeFile, onOpen);
+  });
 
   const filtered = files.filter((f) => {
     if (state.filterMode === "edited" && (!f.change || f.change === "unchanged")) return false;
+    if (state.kindFilter !== "all" && classifyFileKind(f.name) !== state.kindFilter) return false;
     if (state.searchQuery && !f.name.toLowerCase().includes(state.searchQuery)) return false;
     return true;
   });
 
+  const hasDirs = hasNestedDirectories(files);
   const attachments: FolderAttachment[] = getWorkspaceFolders()?.getAttachments?.(p.id) || [];
   const extraRoots: FolderAttachment[] = [];
   const knownRoots = new Set(attachments.map((a) => a.folder_id));
@@ -234,9 +522,31 @@ export function renderFilesList(
   const rootGroups = [...attachments, ...extraRoots];
   const hasMultiRoot = rootGroups.length > 0;
 
+  const treeOpts = {
+    viewMode: state.viewMode,
+    searchQuery: state.searchQuery,
+    filterMode: state.filterMode,
+    kindFilter: state.kindFilter,
+  };
+  const anyTreeActive = hasMultiRoot
+    ? [
+        ...rootGroups.map((g) => g.folder_id),
+        "conversation",
+      ].some((rid) =>
+        shouldUseDirectoryTree(
+          filtered.filter((f) => normRoot(f.root) === rid),
+          treeOpts,
+        ),
+      )
+    : shouldUseDirectoryTree(filtered, treeOpts);
+
+  updateFilesToolbar(state, files.length, edited.length, hasDirs, anyTreeActive);
+
   const sig = JSON.stringify([
     p.id,
     state.filterMode,
+    state.kindFilter,
+    state.viewMode,
     state.searchQuery,
     activeFile?.source === "files" ? [normRoot(activeFile.root), activeFile.path] : null,
     rootGroups.map((g) => [g.folder_id, g.label, g.mode, g.primary, g.exists, g.is_git]),
@@ -257,6 +567,7 @@ export function renderFilesList(
   const prevScroll = container.scrollTop;
   const capturedFocus = captureListFocus(container);
   container.replaceChildren();
+  const renderedDirKeys: string[] = [];
 
   if (hasMultiRoot) {
     const toGroup = (g: FolderAttachment) => ({
@@ -304,12 +615,24 @@ export function renderFilesList(
       sum.append(dataEl("span", String(items.length), "file-root-count"));
       const bodyBox = dataEl("div", undefined, "file-root-body");
       if (items.length) {
-        for (const f of items) bodyBox.append(buildFileRow(f, p, ctx, activeFile, onOpen));
+        const useTree = shouldUseDirectoryTree(items, treeOpts);
+        appendItemsToContainer(
+          bodyBox,
+          items,
+          group.id,
+          useTree,
+          state,
+          p,
+          ctx,
+          activeFile,
+          onOpen,
+          renderedDirKeys,
+        );
       } else {
         const emptyKey =
           group.exists === false
             ? "workspace.folders.missingOnDisk"
-            : state.filterMode === "edited" || state.searchQuery
+            : state.filterMode === "edited" || state.kindFilter !== "all" || state.searchQuery
               ? "workspace.files.noMatches"
               : "workspace.folders.noFilesInRoot";
         bodyBox.append(el("p", SimjectureI18n.message(emptyKey), "file-root-empty"));
@@ -318,15 +641,32 @@ export function renderFilesList(
       container.append(det);
     }
   } else {
-    for (const file of filtered) container.append(buildFileRow(file, p, ctx, activeFile, onOpen));
-    if (!filtered.length) {
+    if (filtered.length) {
+      const useTree = shouldUseDirectoryTree(filtered, treeOpts);
+      appendItemsToContainer(
+        container,
+        filtered,
+        "conversation",
+        useTree,
+        state,
+        p,
+        ctx,
+        activeFile,
+        onOpen,
+        renderedDirKeys,
+      );
+    } else {
       const emptyKey =
-        files.length && (state.filterMode === "edited" || state.searchQuery)
+        files.length && (state.filterMode === "edited" || state.kindFilter !== "all" || state.searchQuery)
           ? "workspace.files.noMatches"
           : "workspace.fileEmpty";
       container.append(SimjectureI18n.text(el("p"), emptyKey));
     }
   }
+
+  state.lastRenderedTree = renderedDirKeys.length > 0;
+  state.lastRenderedDirKeys = renderedDirKeys;
+  updateFoldToggleButton(state);
   container.scrollTop = prevScroll;
   restoreListFocus(container, capturedFocus);
 }

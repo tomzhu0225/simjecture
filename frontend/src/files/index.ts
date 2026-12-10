@@ -11,6 +11,7 @@ import {
   highlightRootGroup,
   renderFilesList,
   resetListStateForProjectSwitch,
+  setAllFoldersOpen,
 } from "./list.ts";
 import { cleanupPdfViewers, renderPdfViewer as mountPdfViewer } from "./pdf.ts";
 import {
@@ -352,6 +353,8 @@ export function createWorkspaceFiles(): WorkspaceFilesApi {
     const allBtn = $("files-filter-all");
     const editedBtn = $("files-filter-edited");
     const searchInput = $<HTMLInputElement>("files-search");
+    const viewToggle = $<HTMLButtonElement>("files-view-toggle");
+    const foldToggle = $<HTMLButtonElement>("files-fold-toggle");
     const editedPill = $("inspector-edited-pill");
     const wideToggle = $("inspector-wide-toggle");
 
@@ -365,6 +368,7 @@ export function createWorkspaceFiles(): WorkspaceFilesApi {
     if (editedBtn) {
       editedBtn.onclick = () => {
         listState.filterMode = "edited";
+        listState.kindFilter = "all";
         listState.listSignature = "";
         render(ctx?.project());
       };
@@ -374,6 +378,20 @@ export function createWorkspaceFiles(): WorkspaceFilesApi {
         listState.searchQuery = searchInput.value.trim().toLowerCase();
         listState.listSignature = "";
         render(ctx?.project());
+      };
+    }
+    if (viewToggle) {
+      viewToggle.onclick = () => {
+        const currentlyTree = viewToggle.getAttribute("aria-pressed") === "true";
+        listState.viewMode = currentlyTree ? "flat" : "tree";
+        listState.listSignature = "";
+        render(ctx?.project());
+      };
+    }
+    if (foldToggle) {
+      foldToggle.onclick = () => {
+        const shouldOpen = foldToggle.dataset.action === "expand";
+        setAllFoldersOpen(listState, shouldOpen);
       };
     }
     if (editedPill) {

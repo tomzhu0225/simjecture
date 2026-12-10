@@ -84,6 +84,38 @@ html[data-inspector-width="focus"] .conversation-column .prompt-composer .compos
   flex: 1 1 110px; min-width: 90px; min-height: 28px; height: 28px;
   padding: 4px 8px; font-size: var(--text-xs, 12px); border-radius: var(--radius-sm, 6px);
 }
+.files-icon-btn {
+  flex: none; display: inline-grid; place-items: center;
+  width: 28px; height: 28px; padding: 0;
+  border: 1px solid var(--border, var(--line)); border-radius: var(--radius-sm, 6px);
+  background: var(--surface, var(--white)); color: var(--text-muted, var(--muted));
+  cursor: pointer;
+}
+.files-icon-btn:hover { color: var(--text, var(--ink)); border-color: var(--border-strong, var(--line)); background: var(--surface-soft, var(--soft)); }
+.files-icon-btn[aria-pressed="true"] {
+  color: var(--accent); border-color: color-mix(in srgb, var(--accent) 42%, var(--border, var(--line)));
+  background: var(--accent-soft, var(--soft));
+}
+.files-icon-btn[hidden] { display: none; }
+.files-kind-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex-shrink: 0;
+}
+.files-kind-bar[hidden] { display: none; }
+.files-kind-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius-pill, 999px); background: var(--surface, var(--white));
+  color: var(--text-muted, var(--muted)); font-size: var(--text-2xs, 11px); font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+}
+.files-kind-chip:hover { color: var(--text, var(--ink)); border-color: var(--border-strong, var(--line)); background: var(--surface-soft, var(--soft)); }
+.files-kind-chip[aria-pressed="true"] {
+  color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border, var(--line)));
+  background: var(--accent-soft, var(--soft));
+}
+.files-kind-chip-count {
+  font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0.78;
+}
 .files-folder-disclosure { margin: 4px 0 0; font-size: var(--text-xs, 12px); color: var(--text-muted, var(--muted)); }
 .files-folder-disclosure summary { font-size: var(--text-xs, 12px); color: var(--text-muted, var(--muted)); }
 .files-folder-disclosure code { display: block; margin-top: 4px; font-size: var(--text-2xs, 11px); word-break: break-all; }
@@ -99,6 +131,14 @@ html[data-inspector-width="focus"] .conversation-column .prompt-composer .compos
   border-color: color-mix(in srgb, var(--accent) 32%, var(--border, var(--line)));
 }
 .file-row-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.file-row-main > a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row-dir { color: var(--text-muted, var(--muted)); font-weight: 400; }
+.file-row-name { color: inherit; }
+.file-kind-icon { flex: none; color: var(--text-muted, var(--muted)); opacity: 0.82; }
+.file-kind-icon.is-docs { color: var(--accent); opacity: 0.92; }
+.file-kind-icon.is-figures { color: var(--graph-instrument, #0f766e); opacity: 0.92; }
+.file-kind-icon.is-code { color: var(--status-info-fg, #2558b8); opacity: 0.86; }
+.file-kind-icon.is-data { color: var(--status-warn-fg, #8a560f); opacity: 0.86; }
 .file-row-meta { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
 .file-change-badge {
   font-size: var(--text-2xs, 11px); font-weight: 700; padding: 1px 5px;
@@ -152,9 +192,45 @@ html[data-inspector-width="focus"] .conversation-column .prompt-composer .compos
 .file-root-body { padding-left: 8px; }
 .file-root-empty { margin: 4px 6px 6px; font-size: var(--text-xs, 12px); color: var(--text-muted, var(--muted)); }
 
+/* Nested directory folders inside a file root */
+.file-dir-group { margin: 1px 0; }
+.file-dir-summary {
+  display: flex; align-items: center; gap: 5px; padding: 5px 6px;
+  border-radius: var(--radius-sm, 6px); font-size: var(--text-xs, 12px); font-weight: 600;
+  color: var(--text, var(--ink)); cursor: pointer; list-style: none; user-select: none;
+  transition: background-color var(--dur-fast, 110ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+.file-dir-summary::-webkit-details-marker { display: none; }
+.file-dir-summary:hover { background: var(--surface-soft, var(--soft)); }
+.file-dir-caret {
+  flex: none; display: inline-grid; place-items: center; width: 12px; height: 12px;
+  color: var(--text-muted, var(--muted));
+  transition: transform var(--dur-fast, 110ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+.file-dir-group:not([open]) > .file-dir-summary .file-dir-caret { transform: rotate(-90deg); }
+.file-dir-icon { flex: none; color: var(--text-muted, var(--muted)); }
+.file-dir-group[open] > .file-dir-summary .file-dir-icon { color: var(--accent); opacity: 0.85; }
+.file-dir-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.file-dir-edited-dot {
+  flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--status-warn-fg, #d9821f);
+}
+.file-dir-count {
+  margin-left: auto; flex: none; font-size: 10.5px; font-weight: 600;
+  font-variant-numeric: tabular-nums; color: var(--text-muted, var(--muted));
+  padding: 0 5px; border-radius: var(--radius-pill, 999px);
+  background: var(--surface-soft, var(--soft));
+}
+.file-dir-body {
+  margin-left: 11px; padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, var(--border, var(--line)) 85%, transparent);
+}
+.file-dir-body > .file-row { padding: 5px 6px; }
+.file-dir-body > .file-row:last-child { border-bottom-color: transparent; }
+
 /* Viewer-first Files tab (preserves persistent .file-viewer-head and .file-viewer-back) */
 .file-viewer-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; margin: 8px 0 0; overflow: visible; }
-.files-panel-shell.has-active-file > :is(.files-toolbar, #project-files, .files-folder-disclosure) { display: none; }
+.files-panel-shell.has-active-file > :is(.files-toolbar, .files-kind-bar, #project-files, .files-folder-disclosure) { display: none; }
 #inspector-tabs wa-tab-panel[name="files"].has-active-file { overflow: hidden; }
 #inspector-tabs wa-tab-panel[name="files"].has-active-file::part(base) {
   display: flex; flex-direction: column; height: 100%; min-height: 0;
