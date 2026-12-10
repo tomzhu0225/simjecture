@@ -772,7 +772,24 @@ function findChildByTag(root: HTMLElement, tagName: string): HTMLElement | null 
   return null;
 }
 
-function patchRunningAssistantInPlace(project: ProjectDetail, runningMsg: ProjectMessage): boolean {
+function renderLivePreview(
+  contentEl: HTMLElement,
+  preview: string,
+  project: ProjectDetail,
+): void {
+  if (typeof window.WorkspaceRich?.renderStreaming === "function") {
+    window.WorkspaceRich.renderStreaming(contentEl, preview, project);
+  } else {
+    contentEl.textContent = preview;
+  }
+  contentEl.classList.add("live-answer");
+}
+
+function patchRunningAssistantInPlace(
+  project: ProjectDetail,
+  runningMsg: ProjectMessage,
+  options: { updateRevision?: boolean } = {},
+): boolean {
   const container = $("messages");
   if (!container) return true;
   const key = `${runningMsg.role}-${runningMsg.turn}`;
@@ -786,11 +803,10 @@ function patchRunningAssistantInPlace(project: ProjectDetail, runningMsg: Projec
 
   const nearEnd = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
   if (runningMsg.running && runningMsg.preview && !runningMsg.content) {
-    contentEl.textContent = runningMsg.preview;
-    contentEl.classList.add("live-answer");
+    renderLivePreview(contentEl, runningMsg.preview, project);
   } else if (!runningMsg.content) {
     contentEl.textContent = "";
-    contentEl.classList.remove("live-answer");
+    contentEl.classList.remove("live-answer", "markdown-body");
   }
 
   const labelEl = findChildByTag(progressEl, "span");
@@ -892,8 +908,10 @@ function patchRunningAssistantInPlace(project: ProjectDetail, runningMsg: Projec
   }
 
   article.dataset.messageSignature = messageSignature(runningMsg, projectFigureRevision(project));
-  ws().messageRevision = projectMessagesRevision(project);
-  if (nearEnd) container.scrollTop = container.scrollHeight;
+  if (options.updateRevision !== false) {
+    ws().messageRevision = projectMessagesRevision(project);
+    if (nearEnd) container.scrollTop = container.scrollHeight;
+  }
   return true;
 }
 // i18n-technical-end
@@ -943,6 +961,16 @@ function renderMessages(p: ProjectDetail, force: boolean): void {
       desiredArticles.push(old);
       continue;
     }
+    if (
+      old &&
+      message.role === "assistant" &&
+      message.running &&
+      !message.content &&
+      patchRunningAssistantInPlace(p, message, { updateRevision: false })
+    ) {
+      desiredArticles.push(old);
+      continue;
+    }
     const article = el("article", undefined, `message ${message.role}`);
     article.id = `turn-${key}`;
     article.dataset.messageKey = key;
@@ -964,8 +992,7 @@ function renderMessages(p: ProjectDetail, force: boolean): void {
     );
     const content = el("div", undefined, "message-content");
     if (message.running && message.preview && !message.content) {
-      content.textContent = message.preview;
-      content.classList.add("live-answer");
+      renderLivePreview(content, message.preview, p);
     } else {
       md(content, message.content);
     }

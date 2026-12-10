@@ -498,7 +498,12 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
       const body = el("div", undefined, "btw-msg-body");
       if (m.running && !m.content) {
         if (m.preview) {
-          body.textContent = m.preview;
+          if (typeof window.WorkspaceRich?.renderStreaming === "function") {
+            window.WorkspaceRich.renderStreaming(body, m.preview, detail);
+          } else {
+            body.textContent = m.preview;
+          }
+          body.classList.add("live-answer");
         } else {
           const wait = el("span", undefined, "btw-thinking");
           wait.append(
@@ -935,6 +940,28 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
         if (sk.msgSigs.get(idx) === msgSig) return;
         sk.msgSigs.set(idx, msgSig);
         const existing = stream.querySelector<HTMLElement>(`.btw-msg[data-msg-index="${idx}"]`);
+        const existingBody = existing?.querySelector<HTMLElement>(".btw-msg-body");
+        if (
+          existing &&
+          existingBody &&
+          existing.classList.contains("is-assistant") &&
+          m.role !== "user" &&
+          m.running &&
+          !m.content &&
+          m.preview
+        ) {
+          if (typeof window.WorkspaceRich?.renderStreaming === "function") {
+            window.WorkspaceRich.renderStreaming(
+              existingBody,
+              m.preview,
+              detail || ({ id: btwState.activeId || "" } as RefsProjectRecord),
+            );
+          } else {
+            existingBody.textContent = m.preview;
+          }
+          existingBody.classList.add("live-answer");
+          return;
+        }
         const wasHighlighted = Boolean(existing?.classList.contains("is-highlighted"));
         const built = buildMessageArticle(detail || ({ id: btwState.activeId || "" } as RefsProjectRecord), m, idx);
         if (wasHighlighted) built.classList.add("is-highlighted");

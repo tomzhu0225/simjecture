@@ -1,11 +1,23 @@
 import type { WorkspaceProject } from "../../types/api-workspace.d.ts";
 import type { WorkspaceRichApi } from "../../types/window-bridge.d.ts";
 import { COPY_FEEDBACK_MS, copyToClipboard } from "../shared/clipboard.ts";
+import { sanitizeStreamingTail, splitStreamingMarkdown } from "./stream-markdown.ts";
+
+interface StreamRenderState {
+  projectId: string;
+  stableSources: string[];
+  stableNodes: HTMLElement[];
+  tailNode: HTMLElement | null;
+  tailCodeEl: HTMLElement | null;
+  tailCodeLang: string | null;
+  lastSource: string;
+}
 
 /* Rich conversation rendering uses the existing sanitizer and KaTeX plus highlight.js. */
 export function createWorkspaceRich(): WorkspaceRichApi {
   const figureTypes = /\.(png|jpe?g|gif|webp|svg)$/i;
   const copyTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
+  const streamStates = new WeakMap<HTMLElement, StreamRenderState>();
 
   function wrapWorkspaceURL(path: string): string {
     return typeof window.workspaceURL === "function" ? window.workspaceURL(path) : path;
@@ -110,11 +122,13 @@ export function createWorkspaceRich(): WorkspaceRichApi {
     return node;
   }
 
-  function render(
+  function renderInto(
     target: HTMLElement,
     text: unknown,
-    project?: WorkspaceProject | null,
+    project: WorkspaceProject | null | undefined,
+    options: { highlightCode?: boolean } = {},
   ): void {
+    const highlightCode = options.highlightCode !== false;
     const figureMap = new Map<string, HTMLElement>();
     const fallbackLabels = new Map<string, string>();
     // Work on Markdown image tokens only. Raw HTML remains disabled by the shared sanitizer.
@@ -163,6 +177,12 @@ export function createWorkspaceRich(): WorkspaceRichApi {
         link.removeAttribute("target");
       }
     }
+    if (!highlightCode) {
+      for (const pre of target.querySelectorAll("pre")) {
+        pre.classList.add("streaming-code");
+      }
+      return;
+    }
     for (const pre of target.querySelectorAll("pre")) {
       const code = pre.querySelector("code");
       if (!code) continue;
@@ -200,5 +220,120 @@ export function createWorkspaceRich(): WorkspaceRichApi {
     }
   }
 
-  return { render, figure, artifactURL };
+  function render(
+    target: HTMLElement,
+    text: unknown,
+    project?: WorkspaceProject | null,
+  ): void {
+    streamStates.delete(target);
+    renderInto(target, text, project, { highlightCode: true });
+  }
+
+  function renderStreaming(
+    target: HTMLElement,
+    text: unknown,
+    project?: WorkspaceProject | null,
+  ): void {
+    const source = String(text ?? "");
+    if (!window.SimjectureMarkdown?.render || typeof document === "undefined") {
+      target.textContent = source;
+      return;
+    }
+    const projectId = project?.id || "";
+    let cache = streamStates.get(target);
+    const targetCleared = Boolean(cache?.lastSource && target.childNodes.length === 0);
+    if (!cache || cache.projectId !== projectId || targetCleared) {
+      cache = {
+        projectId,
+        stableSources: [],
+        stableNodes: [],
+        tailNode: null,
+        tailCodeEl: null,
+        tailCodeLang: null,
+        lastSource: "",
+      };
+      streamStates.set(target, cache);
+      target.replaceChildren();
+    } else if (cache.lastSource === source) {
+      return;
+    }
+
+    target.classList.add("markdown-body");
+    const split = splitStreamingMarkdown(source);
+
+    // Keep longest unchanged prefix of already-rendered stable blocks untouched (zero flicker).
+    let matchCount = 0;
+    while (
+      matchCount < cache.stableSources.length &&
+      matchCount < split.stable.length &&
+      cache.stableSources[matchCount] === split.stable[matchCount] &&
+      cache.stableNodes[matchCount]?.parentElement === target
+    ) {
+      matchCount += 1;
+    }
+
+    for (let i = matchCount; i < cache.stableNodes.length; i += 1) {
+      cache.stableNodes[i]?.remove();
+    }
+    cache.stableSources.length = matchCount;
+    cache.stableNodes.length = matchCount;
+
+    const anchor = cache.tailNode && cache.tailNode.parentElement === target ? cache.tailNode : null;
+    for (let i = matchCount; i < split.stable.length; i += 1) {
+      const block = document.createElement("div");
+      block.className = "stream-block";
+      renderInto(block, split.stable[i], project, { highlightCode: true });
+      block.classList.remove("markdown-body");
+      if (anchor) target.insertBefore(block, anchor);
+      else target.append(block);
+      cache.stableSources.push(split.stable[i]);
+      cache.stableNodes.push(block);
+    }
+
+    if (!split.tail) {
+      cache.tailNode?.remove();
+      cache.tailNode = null;
+      cache.tailCodeEl = null;
+      cache.tailCodeLang = null;
+      cache.lastSource = source;
+      return;
+    }
+
+    if (!cache.tailNode || cache.tailNode.parentElement !== target) {
+      const tail = document.createElement("div");
+      tail.className = "stream-tail";
+      target.append(tail);
+      cache.tailNode = tail;
+      cache.tailCodeEl = null;
+      cache.tailCodeLang = null;
+    }
+
+    if (split.unclosedFence) {
+      const lang = split.unclosedFence.lang;
+      if (cache.tailCodeEl && cache.tailCodeLang === lang && cache.tailNode.contains(cache.tailCodeEl)) {
+        cache.tailCodeEl.textContent = split.unclosedFence.body;
+      } else {
+        const pre = document.createElement("pre");
+        pre.className = "streaming-code";
+        const code = document.createElement("code");
+        if (lang) code.className = `language-${lang}`;
+        code.textContent = split.unclosedFence.body;
+        pre.append(code);
+        cache.tailNode.replaceChildren(pre);
+        cache.tailCodeEl = code;
+        cache.tailCodeLang = lang;
+      }
+    } else {
+      cache.tailCodeEl = null;
+      cache.tailCodeLang = null;
+      renderInto(cache.tailNode, sanitizeStreamingTail(split.tail), project, {
+        highlightCode: false,
+      });
+      cache.tailNode.classList.remove("markdown-body");
+    }
+
+    cache.lastSource = source;
+  }
+
+  return { render, renderStreaming, figure, artifactURL };
 }

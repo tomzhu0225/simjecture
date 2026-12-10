@@ -626,7 +626,33 @@ wa-split-panel.project-layout::part(divider):hover {
   padding: 13px 16px; color: var(--text, var(--ink));
 }
 .message-content { font-size: 17px; line-height: 1.9; overflow-wrap: anywhere; }
-.message-content.live-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-content.live-answer { overflow-wrap: anywhere; }
+.message-content.live-answer:not(.markdown-body),
+.btw-msg-body.live-answer:not(.markdown-body) { white-space: pre-wrap; }
+.live-answer .stream-block > :first-child,
+.live-answer .stream-tail > :first-child { margin-top: 0; }
+.live-answer .stream-block > :last-child,
+.live-answer .stream-tail > :last-child { margin-bottom: 0; }
+.live-answer .stream-block + .stream-block,
+.live-answer .stream-block + .stream-tail { margin-top: 0.75em; }
+.live-answer pre.streaming-code {
+  margin: 0.5em 0; padding: 12px 14px; overflow: auto;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-code, #171a26); color: var(--code-fg, #dbe1f0);
+}
+.message-content table,
+.btw-msg-body table {
+  display: block; overflow-x: auto; width: max-content; max-width: 100%;
+  margin: 0.8em 0; border-collapse: collapse; font-size: 0.92em; line-height: 1.5;
+}
+.message-content th,
+.message-content td,
+.btw-msg-body th,
+.btw-msg-body td {
+  padding: 6px 10px; border: 1px solid var(--border, var(--line)); text-align: left;
+}
+.message-content th,
+.btw-msg-body th { background: var(--surface-soft, var(--soft)); color: var(--text, var(--ink)); font-weight: 600; }
 .message-content p { margin-bottom: 12px; }
 .message-content p:first-child { margin-top: 0; }
 .message-content pre {

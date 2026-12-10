@@ -75,6 +75,7 @@ export interface WorkspacePanelsApi {
 
 export interface WorkspaceRichApi {
   render(target: HTMLElement, text: unknown, project?: WorkspaceProject | null): void;
+  renderStreaming?(target: HTMLElement, text: unknown, project?: WorkspaceProject | null): void;
   figure(source: string, caption: string, project?: WorkspaceProject | null): HTMLElement | null;
   artifactURL(source: string | null | undefined, project?: WorkspaceProject | null, preview?: boolean): string | null;
 }
