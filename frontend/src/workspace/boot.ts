@@ -748,8 +748,6 @@ function initDeleteDialog(): void {
           currentState.studyCache = {};
           currentState.studyRevisions = {};
           currentState.studyRevision = "";
-          const sideSims = $("sidebar-simulations");
-          if (sideSims) sideSims.hidden = true;
           if (currentState.view === "project") view("home");
         }
         $<HTMLDialogElement>("delete-dialog")?.close();
