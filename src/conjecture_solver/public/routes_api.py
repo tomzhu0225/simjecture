@@ -14,6 +14,7 @@ from typing import Any
 
 from .. import __version__
 from .native import OUTPUTS
+from .showcase import is_showcase_id, is_showcase_study_id
 from .store import LimitReached
 from .worker import DEFAULT_HYPOTHESIS
 
@@ -305,23 +306,30 @@ def register_api_routes(
         )
 
     def workspace_writing_get(request: Any, endpoint: str) -> Any:
-        row = visitor(request)
         if not workspace.writing_enabled():
             raise HTTPException(404, "Writing plugin is not enabled on this host")
+        query = dict(request.query_params)
+        target_pid = query.get("project_id") or query.get("id") or ""
+        is_showcase_req = is_showcase_id(target_pid)
+        row = store.visitor(request.cookies.get(cookie_name)) if is_showcase_req else visitor(request)
+        owner_id = row["id"] if row else ""
         try:
-            query = dict(request.query_params)
             from urllib.parse import quote
 
             from .organization import Organization
             from .workspace_writing import hosted_writing_get
 
-            organization = Organization(store, row["id"], query.get("workspace", "personal"))
+            organization = (
+                Organization(store, owner_id, query.get("workspace", "personal"))
+                if owner_id
+                else None
+            )
             result = hosted_writing_get(
                 workspace,
                 query.get("workspace", "personal"),
                 endpoint,
                 query,
-                row["id"],
+                owner_id,
                 organization,
             )
             if endpoint == "pdf-page":
@@ -331,11 +339,15 @@ def register_api_routes(
                     media_type="image/png",
                     headers={
                         "Content-Disposition": f"inline; filename*=UTF-8''{quote(filename)}",
-                        "Cache-Control": "private, max-age=60",
+                        "Cache-Control": "public, max-age=300"
+                        if is_showcase_req
+                        else "private, max-age=60",
                         "X-Content-Type-Options": "nosniff",
                         "Content-Security-Policy": "default-src 'none'; sandbox",
                     },
                 )
+            if is_showcase_req:
+                return JSONResponse(result, headers={"Cache-Control": "public, max-age=120"})
             return result
         except LimitReached:
             raise
@@ -349,16 +361,23 @@ def register_api_routes(
             raise map_workspace_error(error) from None
 
     def workspace_writing_post(request: Any, endpoint: str, payload: dict[str, Any]) -> Any:
-        row = visitor(request, mutation=True)
         if not workspace.writing_enabled():
             raise HTTPException(404, "Writing plugin is not enabled on this host")
+        target_pid = payload.get("project_id") or payload.get("id") or ""
+        is_showcase_diff = endpoint == "diff" and is_showcase_id(target_pid)
+        row = (
+            store.visitor(request.cookies.get(cookie_name))
+            if is_showcase_diff
+            else visitor(request, mutation=True)
+        )
+        owner_id = row["id"] if row else ""
         try:
             from .organization import Organization
             from .workspace_writing import hosted_writing_post
 
             space = request.query_params.get("workspace", "personal")
-            organization = Organization(store, row["id"], space)
-            return hosted_writing_post(workspace, space, endpoint, payload, row["id"], organization)
+            organization = Organization(store, owner_id, space) if owner_id else None
+            return hosted_writing_post(workspace, space, endpoint, payload, owner_id, organization)
         except LimitReached:
             raise
         except Exception as error:
@@ -371,27 +390,67 @@ def register_api_routes(
             raise map_workspace_error(error) from None
 
     def workspace_get(request: Any, name: str) -> Any:
-        row = visitor(request)
+        query = dict(request.query_params)
+        target_id = query.get("id", "")
+        is_public_showcase = (
+            name == "showcases"
+            or (
+                name
+                in {
+                    "project",
+                    "simulation",
+                    "file-content",
+                    "swarms",
+                    "swarm",
+                    "file",
+                    "preview",
+                    "simulation-file",
+                }
+                and is_showcase_id(target_id)
+            )
+            or (name in {"study", "study-experiment"} and is_showcase_study_id(target_id))
+        )
+        row = (
+            store.visitor(request.cookies.get(cookie_name))
+            if is_public_showcase
+            else visitor(request)
+        )
+        owner_id = row["id"] if row else ""
+        csrf = row["csrf"] if row else ""
         try:
-            query = dict(request.query_params)
+            if is_public_showcase:
+                if name in {"file", "preview", "simulation-file"}:
+                    if name == "simulation-file":
+                        path = workspace.showcase.simulation_file(
+                            target_id, query.get("simulation", ""), query.get("path", "")
+                        )
+                        resp = artifact_response(path, preview=query.get("preview") == "1")
+                    else:
+                        path = workspace.showcase.project_file(target_id, query.get("path", ""))
+                        resp = artifact_response(path, preview=name == "preview")
+                    resp.headers["Cache-Control"] = "public, max-age=300"
+                    return resp
+                result = workspace.get(name, query, owner_id, csrf)
+                return JSONResponse(result, headers={"Cache-Control": "public, max-age=120"})
+
             from .organization import Organization
 
-            organization = Organization(store, row["id"], query.get("workspace", "personal"))
+            organization = Organization(store, owner_id, query.get("workspace", "personal"))
             if name in {"file", "preview", "simulation-file"}:
                 organization.conversation(query.get("id"))
-                p = workspace.require_project(query.get("id"), row["id"])
+                p = workspace.require_project(query.get("id"), owner_id)
                 if name == "simulation-file":
                     job_id, _, exp_id = query.get("simulation", "").partition(".")
-                    job = workspace.require_job(job_id, row["id"])
+                    job = workspace.require_job(job_id, owner_id)
                     if job["project"] != p["id"]:
                         raise LookupError("Simulation not found")
                     path = workspace.artifact(
-                        job_id, f"experiments/{exp_id}/workspace/{query.get('path', '')}", row["id"]
+                        job_id, f"experiments/{exp_id}/workspace/{query.get('path', '')}", owner_id
                     )
                     return artifact_response(path, preview=query.get("preview") == "1")
-                path = workspace.project_file(p["id"], query.get("path", ""), row["id"])
+                path = workspace.project_file(p["id"], query.get("path", ""), owner_id)
                 return artifact_response(path, preview=name == "preview")
-            return workspace.get(name, query, row["id"], row["csrf"])
+            return workspace.get(name, query, owner_id, csrf)
         except LimitReached:
             raise
         except Exception as error:
@@ -417,6 +476,28 @@ def register_api_routes(
         return _fallback_project_stream_state(store, project_id, owner_id)
 
     async def workspace_project_stream(request: Any) -> Any:
+        query_pid = request.query_params.get("id", "")
+        if is_showcase_id(query_pid):
+            payload = {
+                "project_id": query_pid,
+                "running": False,
+                "job_id": None,
+                "status": "completed",
+                "revision": f"showcase:{query_pid}",
+                "preview": "",
+                "activity": None,
+                "events": [],
+            }
+
+            async def showcase_done_stream() -> AsyncIterator[str]:
+                yield f"event: done\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n"
+
+            return StreamingResponse(
+                showcase_done_stream(),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+            )
+
         def _init_stream() -> tuple[str, str, dict[str, Any]]:
             row = visitor(request)
             query = dict(request.query_params)

@@ -478,6 +478,10 @@ def _resolve_hosted_target(
     pid = (project_id or "").strip()
     if not pid:
         raise ValueError("Specify a project_id")
+    from .showcase import is_showcase_id
+
+    if is_showcase_id(pid):
+        return workspace.showcase.writing_target(pid)
     conv = organization.conversation(pid)
     files_root = workspace.files_root(conv["id"])
     return WritingTarget(
@@ -520,6 +524,10 @@ class _HostedCommentsAdapter:
 def _hosted_discover_artifacts(
     workspace: Any, target: WritingTarget, owner: str, space: str
 ) -> list[dict[str, Any]]:
+    from .showcase import is_showcase_id
+
+    if is_showcase_id(target.target_id):
+        return workspace.showcase.writing_artifacts(target.target_id, space=space)
     artifacts: list[dict[str, Any]] = []
     project = workspace.require_project(target.target_id, owner)
     for job in project.get("jobs") or []:
@@ -621,7 +629,7 @@ def hosted_writing_get(
             "mtime": stat.st_mtime,
             "sha256": hashlib.sha256(raw).hexdigest(),
             "language": file_language(clean_path),
-            "editable": True,
+            "editable": target.mode != "ro",
             "content": raw.decode("utf-8", errors="replace"),
         }
     if endpoint == "pdf-page":
@@ -804,6 +812,27 @@ def hosted_writing_post(
         scope=payload.get("scope"),
         root=payload.get("root"),
     )
+    from .showcase import is_showcase_id
+
+    if is_showcase_id(target.target_id):
+        if endpoint == "diff":
+            tex_path = payload.get("path") or payload.get("tex_relpath") or ""
+            snapshot = (
+                payload.get("snapshot")
+                or payload.get("snapshot_name")
+                or payload.get("against")
+                or ""
+            )
+            if not isinstance(tex_path, str) or not tex_path.strip():
+                raise ValueError("Specify path to diff")
+            if not isinstance(snapshot, str) or not snapshot.strip():
+                raise ValueError("Specify snapshot name to diff against")
+            return workspace.showcase.writing_diff(
+                target.target_id, tex_path, snapshot, space=space
+            )
+        raise PermissionError(
+            "This showcase project is read-only. Copy it to your workspace to edit or compile."
+        )
     if endpoint == "file":
         return _save_hosted_file(workspace, target, payload)
     if endpoint == "seed-sample":

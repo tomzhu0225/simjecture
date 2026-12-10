@@ -1894,6 +1894,17 @@ export interface I18nKeyParamMap {
   readonly "workspace.settings.nav": never;
   readonly "workspace.settings.optional": never;
   readonly "workspace.sharedContextHelp": never;
+  readonly "workspace.showcase.bannerHelp": never;
+  readonly "workspace.showcase.cardBadge": never;
+  readonly "workspace.showcase.chatFooterHelp": never;
+  readonly "workspace.showcase.cloneButton": never;
+  readonly "workspace.showcase.clonedToast": "count";
+  readonly "workspace.showcase.openButton": never;
+  readonly "workspace.showcase.quickJumpsLabel": never;
+  readonly "workspace.showcase.readonlyBadge": never;
+  readonly "workspace.showcase.sectionSubtitle": never;
+  readonly "workspace.showcase.sectionTitle": never;
+  readonly "workspace.showcase.sidebarHeading": never;
   readonly "workspace.simulationHelp": never;
   readonly "workspace.simulationIntro": never;
   readonly "workspace.singleActionActivity": "count";

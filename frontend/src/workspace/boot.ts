@@ -23,6 +23,7 @@ import {
 } from "./projects.ts";
 import { initRouterUi, projectLink, view } from "./router.ts";
 import { initSettingsUi } from "./settings.ts";
+import { initShowcaseUi, renderHomeShowcases, renderSidebarShowcases } from "./showcase.ts";
 import {
   $,
   action,
@@ -30,6 +31,7 @@ import {
   h,
   isAbortError,
   isHosted,
+  isProjectReadonly,
   resolveWorkspaceUrl,
   toast,
   workspaceHooks,
@@ -52,7 +54,7 @@ function buildExtensionContext(): Record<string, unknown> {
   return {
     hosted: hostedMode,
     state: ws(),
-    readonly: () => ws().readonly,
+    readonly: () => isProjectReadonly(),
     project: () => ws().project,
     projects: () => ws().projects,
     setProject: (p: ProjectDetail | null) => {
@@ -363,7 +365,23 @@ export async function boot(): Promise<void> {
   executionWarning();
 
   currentState.projects = data.projects;
+  currentState.showcases = Array.isArray(data.showcases) ? data.showcases : [];
   currentState.readonly = !data.allow_mutations;
+  renderHomeShowcases();
+  renderSidebarShowcases();
+  if (typeof location !== "undefined") {
+    const query = new URLSearchParams(location.search);
+    const showcaseParam = query.get("showcase");
+    if (showcaseParam && !location.hash.includes("project=")) {
+      const cleanId = showcaseParam.startsWith("showcase:")
+        ? showcaseParam
+        : `showcase:${showcaseParam}`;
+      const nextUrl = new URL(location.href);
+      nextUrl.searchParams.delete("showcase");
+      nextUrl.hash = `project=${encodeURIComponent(cleanId)}`;
+      history.replaceState(null, "", nextUrl);
+    }
+  }
   const extCtx = workspaceExtensionContext || buildExtensionContext();
   const orgWin = globalThis as unknown as {
     WorkspaceProjects?: { init?: (d: BootstrapPayload, ctx?: Record<string, unknown>) => void };
@@ -470,7 +488,7 @@ export function shouldRunWorkspacePollTick(
 ): boolean {
   if (!st.token || st.pollPausedAuth) return false;
   if (!hostedMode) return true;
-  if (st.view === "project" && st.project) return true;
+  if (st.view === "project" && st.project && !st.project.readonly) return true;
   if (st.view === "knowledge") {
     return knowledgeIndexing ?? hasPendingKnowledgeSources();
   }
@@ -829,6 +847,7 @@ export function startWorkspace(): void {
   initAccountUi();
   initRouterUi();
   initSettingsUi();
+  initShowcaseUi();
   initAgentPickerUi();
   initProjectsUi();
   initMachinesUi();
@@ -847,7 +866,7 @@ export function startWorkspace(): void {
       project: () => ws().project,
       link: projectLink,
       notify: toast,
-      readonly: () => ws().readonly,
+      readonly: () => isProjectReadonly(),
     });
   }
   workspaceHooks.getMonitor = () => monitorInstance;

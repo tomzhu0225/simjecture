@@ -100,6 +100,10 @@
           </button>
           </details>
         </nav>
+        <section id="showcase-sidebar" class="showcase-sidebar" hidden aria-label="Featured examples" data-i18n-aria-label="workspace.showcase.sidebarHeading">
+          <div class="sidebar-label" data-i18n="workspace.showcase.sidebarHeading">FEATURED EXAMPLES</div>
+          <div id="showcase-sidebar-list" class="project-list"></div>
+        </section>
         <section id="collection-sidebar" class="collection-sidebar" hidden aria-label="Projects" data-i18n-aria-label="ui.projects">
           <div class="sidebar-label"><span data-i18n="ui.projects-2">PROJECTS</span> <button id="new-collection" type="button" title="New project" aria-label="New project" data-i18n-title="ui.new-project" data-i18n-aria-label="ui.new-project"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3v10"/><path d="M3 8h10"/></svg></button></div>
           <div id="collection-list"></div>
@@ -264,6 +268,15 @@
           </form>
           <div id="home-knowledge" class="knowledge-composer-context" hidden><button id="home-knowledge-picker" class="knowledge-context-button" type="button"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 3.5h11v9h-11z"/><path d="M5.5 3.5v9"/><path d="M8 6.5h3"/><path d="M8 9.5h3"/></svg> <span data-i18n="ui.knowledge-sources">Knowledge sources</span></button><div id="home-knowledge-refs" class="knowledge-reference-chips"></div></div>
           <p id="first-request-help" class="field-help composer-help" hidden></p>
+          <section id="showcase-section" class="showcase-section" hidden aria-labelledby="showcase-section-heading">
+            <div class="showcase-section-head">
+              <div>
+                <p id="showcase-section-heading" class="showcase-section-kicker" data-i18n="workspace.showcase.sectionTitle">EXPLORE A COMPLETE REAL STUDY</p>
+                <p class="showcase-section-sub" data-i18n="workspace.showcase.sectionSubtitle">Open an audited multi-solver project immediately — inspect code, 3D renders, autonomous study reviews, LaTeX PDF, and Lean 4 proofs without waiting.</p>
+              </div>
+            </div>
+            <div id="showcase-cards" class="showcase-cards"></div>
+          </section>
           <section class="home-modes mode-cards" aria-label="Two ways to work" data-i18n-aria-label="ui.two-ways-to-work">
             <article class="mode-card" data-mode-card="interactive">
               <p class="mode-card-kicker"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/><path d="M3.5 13a4.5 4.5 0 0 1 9 0"/></svg> <span data-i18n="ui.interactive">Interactive</span></p>
@@ -571,6 +584,7 @@
               </details>
             </div>
           </div>
+          <div id="showcase-banner" class="showcase-banner" role="region" aria-label="Featured showcase" data-i18n-aria-label="workspace.showcase.readonlyBadge" hidden></div>
           <div id="continuation-chat-context" class="continuation-chat-context" hidden>
             <a id="continuation-parent-link" data-i18n="ui.continuing-an-earlier-investigation">Continuing an earlier investigation ↗</a>
             <span data-i18n="workspace.continuationHelp">Talk through the next step in chat; your agent then drafts its brief.</span>
@@ -692,6 +706,7 @@
                     </button>
                   </div>
                 </form>
+                <div id="showcase-chat-footer" class="showcase-chat-footer" hidden></div>
               </div>
               <div id="autonomous-panel" hidden>
                 <section id="study-explainer" class="study-explainer" aria-labelledby="study-explainer-title" hidden>

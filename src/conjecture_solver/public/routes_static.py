@@ -65,9 +65,10 @@ def _transform_monitor_html(html: str, *, default_language: str = "en") -> str:
 
 def register_static_routes(app: Any, *, headers: dict[str, str]) -> None:
     from fastapi import HTTPException, Request
-    from fastapi.responses import FileResponse, HTMLResponse, Response
+    from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
     from . import server as public_server
+    from .showcase import showcase_slug
 
     base_headers = {k: v for k, v in headers.items() if k.lower() != "cache-control"}
     html_headers = {**base_headers, "Cache-Control": CACHE_CONTROL_NO_STORE}
@@ -182,6 +183,13 @@ def register_static_routes(app: Any, *, headers: dict[str, str]) -> None:
             raise HTTPException(404, "Not found")
         return _serve_static_file(request, resolved[0], resolved[2])
 
+    def showcase_redirect(slug: str) -> Any:
+        try:
+            clean_slug = showcase_slug(slug)
+        except ValueError:
+            raise HTTPException(404, "Showcase not found") from None
+        return RedirectResponse(f"/workspace#project=showcase%3A{clean_slug}", status_code=302)
+
     # Register after annotating so FastAPI resolves Request with postponed annotations.
     for endpoint in (workspace_index, monitor_index, public_asset, asset, favicon, favicon_ico):
         endpoint.__annotations__["request"] = Request
@@ -189,6 +197,7 @@ def register_static_routes(app: Any, *, headers: dict[str, str]) -> None:
     app.add_api_route("/", workspace_index, methods=["GET"])
     app.add_api_route("/about", introduction, methods=["GET"])
     app.add_api_route("/workspace", workspace_index, methods=["GET"])
+    app.add_api_route("/showcase/{slug}", showcase_redirect, methods=["GET"])
     app.add_api_route("/monitor", monitor_index, methods=["GET"])
     app.add_api_route("/public-assets/{name}", public_asset, methods=["GET"])
     app.add_api_route("/assets/{name:path}", asset, methods=["GET"])

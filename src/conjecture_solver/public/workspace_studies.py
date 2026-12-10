@@ -116,6 +116,7 @@ class WorkspaceStudiesMixin(_StudiesBase):
                 "execution": {"backend": "trusted-template", "available": True},
             },
             "projects": project_rows,
+            "showcases": self.showcase.list_showcases(),
         }
 
     def tools(self) -> list[dict[str, Any]]:

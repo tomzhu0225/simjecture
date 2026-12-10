@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .native import registry
+from .showcase import is_showcase_id, is_showcase_study_id
 
 _BENCHMARKS_LOCK = threading.Lock()
 _BENCHMARKS_CACHE: dict[str, Any] | None = None
@@ -80,16 +81,39 @@ class WorkspaceDispatchMixin(_DispatchBase):
             return self.tools()
         if name == "benchmarks":
             return _hosted_benchmarks()
+        if name == "showcases":
+            return {"showcases": self.showcase.list_showcases()}
         if name == "machines":
             return {"machines": [], "local_defaults": {}, "enabled": False}
+        identifier = query.get("id", "")
+        space = query.get("workspace", "personal")
         if name == "swarms":
+            if is_showcase_id(identifier):
+                return {"swarms": self.showcase.swarms(identifier)}
             return {"swarms": []}
+        if name == "swarm" and is_showcase_id(identifier):
+            return self.showcase.swarm_detail(identifier, query.get("swarm", ""))
+        if name == "project" and is_showcase_id(identifier):
+            return self.showcase.project(identifier, space=space)
+        if name == "simulation" and is_showcase_id(identifier):
+            return self.showcase.simulation(identifier, query.get("simulation", ""))
+        if name == "file-content" and is_showcase_id(identifier):
+            return self.showcase.file_content(
+                identifier,
+                query.get("path", ""),
+                source=query.get("source", "files"),
+                simulation=query.get("simulation"),
+                space=space,
+                writing_enabled=self.writing_enabled(),
+            )
+        if name == "study" and is_showcase_study_id(identifier):
+            return self.showcase.study(identifier, since=query.get("since"))
+        if name == "study-experiment" and is_showcase_study_id(identifier):
+            return self.showcase.study_experiment(identifier, query.get("experiment", ""))
 
         from .organization import Organization
 
-        space = query.get("workspace", "personal")
         organization = Organization(self.store, owner, space)
-        identifier = query.get("id", "")
         if name == "bootstrap":
             return self.bootstrap(owner, csrf, space, organization=organization)
         if name.startswith("knowledge-"):
@@ -357,8 +381,17 @@ class WorkspaceDispatchMixin(_DispatchBase):
             if name == "knowledge-selection" and set(values) == {"project", "sources"}:
                 return library.select(values["project"], values["sources"])
             raise self._forbid("Hosted knowledge uses saved conversations only")
+        if name == "showcase-clone":
+            target_id = values.get("id") or values.get("slug") or ""
+            if not isinstance(target_id, str) or not target_id.strip():
+                raise ValueError("Specify a showcase to copy")
+            return self.showcase.clone_to_workspace(self, target_id.strip(), owner, space=space)
         conv: dict[str, Any] | None = None
         if values.get("project"):
+            if is_showcase_id(values.get("project")):
+                raise self._forbid(
+                    "This showcase project is read-only. Copy it to your workspace to make changes."
+                )
             conv = organization.conversation(values["project"])
         if name == "delete-project":
             from .deletion import ProjectDeletion
