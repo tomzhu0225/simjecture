@@ -126,3 +126,108 @@
     font-size: 18px;
   }
 }
+
+/* Curated read-only showcase sidebar links and project banner. */
+.showcase-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: var(--text-2xs, 11px);
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.showcase-sidebar {
+  flex: none;
+  margin: 4px 0 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgb(255 255 255 / 7%);
+}
+
+.showcase-sidebar[hidden] {
+  display: none;
+}
+
+.showcase-sidebar .sidebar-label {
+  margin: 4px 10px 4px;
+}
+
+.showcase-sidebar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.showcase-sidebar-link {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.showcase-sidebar-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.showcase-sidebar-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.showcase-banner {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border, var(--line)));
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface, var(--white, #fff)));
+}
+
+.showcase-banner-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.showcase-banner-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.showcase-banner-desc {
+  font-size: var(--text-xs, 12px);
+  color: var(--text-muted, var(--muted));
+}
+
+.showcase-clone-btn {
+  padding: 5px 12px;
+  font-size: var(--text-xs, 12px);
+  white-space: nowrap;
+}
+
+.showcase-chat-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface, var(--white, #fff));
+  font-size: var(--text-xs, 12px);
+  color: var(--text-muted, var(--muted));
+}

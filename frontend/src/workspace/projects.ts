@@ -11,6 +11,7 @@ import {
   hostedStreamHooks,
   isAbortError,
   isHosted,
+  isProjectReadonly,
   md,
   resolveWorkspaceUrl,
   testOverrides,
@@ -23,6 +24,7 @@ import {
   type WorkspaceState,
 } from "./state.ts";
 import { renderAgentSwitchWarning } from "./agent-picker.ts";
+import { renderShowcaseBanner, renderSidebarShowcases } from "./showcase.ts";
 import { homeExamplePrompts } from "./tools-catalog.ts";
 
 let refreshProjectController: AbortController | null = null;
@@ -496,11 +498,13 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
   if (!sameProjectBefore) {
     closeHostedProjectStream({ resetCooldown: true });
     currentState.loadingProjectId = id;
-    const summary = currentState.projects?.find((item) => item.id === id);
+    const summary =
+      currentState.projects?.find((item) => item.id === id) ||
+      currentState.showcases?.find((item) => item.id === id);
     setProjectLoadingState(true, summary?.name || "");
     h.view("project");
     h.renderProjects();
-    if (summary?.collection) {
+    if (summary && "collection" in summary && summary.collection) {
       const picker = $<HTMLSelectElement>("conversation-collection");
       if (picker) picker.value = summary.collection;
     }
@@ -570,13 +574,15 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
   if (openCliStudy) h.mode("autonomous", { force: true });
   h.syncInspectorMode();
   h.renderProjects();
-  await h.renderAgent();
+  if (!project.readonly) {
+    await h.renderAgent();
+  }
   if (request !== currentState.projectRequest || currentState.project?.id !== id) return false;
   if (currentState.mode === "autonomous" && !openCliStudy && !currentState.routing) {
     await h.renderStudies();
   }
   const active = request === currentState.projectRequest && currentState.project?.id === id;
-  if (active) {
+  if (active && !project.readonly) {
     syncHostedProjectStream(currentState.project ?? project);
     schedulePrewarm(currentState.project ?? project);
   }
@@ -1126,7 +1132,7 @@ function renderMessages(p: ProjectDetail, force: boolean): void {
     cursor.remove();
     cursor = next;
   }
-  container.scrollTop = nearEnd || force ? container.scrollHeight : messageScroll;
+  container.scrollTop = p.showcase && force ? 0 : nearEnd || force ? container.scrollHeight : messageScroll;
   currentState.messageRevision = revision;
 }
 
@@ -1148,15 +1154,18 @@ export function renderProject(force = false, signal?: AbortSignal): void {
         : SimjectureI18n.t("ui.choose-an-agent"),
     );
   }
+  const projectReadonly = isProjectReadonly(p);
+  renderShowcaseBanner(p);
+  renderSidebarShowcases();
   const sendBtn = $<HTMLButtonElement>("send-message");
-  if (sendBtn) sendBtn.disabled = Boolean(p.running || currentState.readonly);
+  if (sendBtn) sendBtn.disabled = Boolean(p.running || projectReadonly);
   const stopBtn = $("stop-agent");
   if (stopBtn) stopBtn.hidden = !p.running;
   const launchBtn = $<HTMLButtonElement>("launch-study");
-  if (launchBtn) launchBtn.disabled = Boolean(p.running || currentState.readonly);
+  if (launchBtn) launchBtn.disabled = Boolean(p.running || projectReadonly);
   for (const id of ["grill-me", "draft-study", "start-prepared-study"]) {
     const btn = $<HTMLButtonElement>(id);
-    if (btn) btn.disabled = Boolean(p.running || currentState.readonly);
+    if (btn) btn.disabled = Boolean(p.running || projectReadonly);
   }
   const prepStatus = $("preparation-status");
   if (prepStatus) {
@@ -1181,8 +1190,12 @@ export function renderProject(force = false, signal?: AbortSignal): void {
   const newStudyBtn = $<HTMLButtonElement>("new-study");
   if (newStudyBtn) {
     newStudyBtn.hidden =
-      currentState.mode !== "autonomous" || !p.studies?.length || preparing || pendingBrief;
-    newStudyBtn.disabled = Boolean(p.running || currentState.readonly);
+      currentState.mode !== "autonomous" ||
+      !p.studies?.length ||
+      preparing ||
+      pendingBrief ||
+      Boolean(p.showcase);
+    newStudyBtn.disabled = Boolean(p.running || projectReadonly);
   }
   $("autonomous-panel")?.classList.toggle(
     "has-live-study",
@@ -1197,7 +1210,7 @@ export function renderProject(force = false, signal?: AbortSignal): void {
     }
   }
   const contBtn = $<HTMLButtonElement>("continuation-chat");
-  if (contBtn) contBtn.disabled = Boolean(p.running || currentState.readonly);
+  if (contBtn) contBtn.disabled = Boolean(p.running || projectReadonly);
   const stageEl = $("study-stage");
   if (stageEl) {
     SimjectureI18n.bindText(stageEl, () =>
@@ -1327,7 +1340,7 @@ export async function send(): Promise<void> {
   const currentState = ws();
   const activeProject = currentState.project;
   const project = activeProject?.id;
-  if (!project || !activeProject) return;
+  if (!project || !activeProject || isProjectReadonly(activeProject)) return;
   const knowledge = (globalThis as unknown as {
     WorkspaceKnowledge?: {
       references?: (id: string) => unknown[];
