@@ -11,6 +11,7 @@ import {
   h,
   isAbortError,
   isHosted,
+  isProjectReadonly,
   md,
   toast,
   workspaceHooks,
@@ -140,7 +141,7 @@ function renderStudyBudgetBlock(
   window.StudyBudget.render(targetEl, {
     campaign,
     budget: budget as StudyBudgetControl,
-    readonly: ws().readonly,
+    readonly: isProjectReadonly(),
     submit: (payload) => api("extend-study", payload),
     submitLimits: hostedMode ? undefined : (payload) => api("study-limits", payload),
     onLimitsSaved: async () => {
@@ -187,7 +188,7 @@ export function buildStudyLiveContext({
     data,
     project: ws().project,
     selected: isSelected,
-    readonly: ws().readonly,
+    readonly: isProjectReadonly(),
     hosted: isHosted(),
     api,
     toast,
@@ -629,7 +630,7 @@ function renderFallbackStudies(
       if (!study.explain_on_finish && !study.report_turn) {
         const explain = el("button", SimjectureI18n.message("ui.explain-in-conversation"), "secondary");
         explain.type = "button";
-        explain.disabled = currentState.readonly;
+        explain.disabled = isProjectReadonly();
         explain.onclick = () =>
           action(explain, async () => {
             await api("explain-study", { project: projectId, campaign: study.campaign });
@@ -774,7 +775,7 @@ function appendFallbackStudyBody(
       ),
     );
   }
-  appendFallbackStudyControlsAndFiles(card, study, data, snap, report, live, status, openDetails, currentState.readonly);
+  appendFallbackStudyControlsAndFiles(card, study, data, snap, report, live, status, openDetails, isProjectReadonly());
 }
 
 function appendFallbackStudyControlsAndFiles(
@@ -1087,7 +1088,7 @@ export function showStudyExplainer(): void {
     // Ignore storage errors.
   }
   const elNode = $("study-explainer");
-  if (elNode) elNode.hidden = dismissed;
+  if (elNode) elNode.hidden = dismissed || Boolean(ws().project?.showcase);
 }
 
 export function resetReviewControls(): void {
@@ -1197,7 +1198,7 @@ export async function continueStudyFromChat(
   guidance: string,
 ): Promise<Record<string, unknown> | undefined> {
   const currentState = ws();
-  if (currentState.readonly) throw new Error(SimjectureI18n.t("ui.this-workspace-is-read-only"));
+  if (isProjectReadonly()) throw new Error(SimjectureI18n.t("ui.this-workspace-is-read-only"));
   const projectId = currentState.project?.id;
   const projectRequest = currentState.projectRequest;
   const route = location.hash;

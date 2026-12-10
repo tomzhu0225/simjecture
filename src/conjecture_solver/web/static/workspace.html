@@ -100,6 +100,10 @@
           </button>
           </details>
         </nav>
+        <section id="showcase-sidebar" class="showcase-sidebar" hidden aria-label="Featured examples" data-i18n-aria-label="workspace.showcase.sidebarHeading">
+          <div class="sidebar-label" data-i18n="workspace.showcase.sidebarHeading">FEATURED EXAMPLES</div>
+          <div id="showcase-sidebar-list" class="showcase-sidebar-list"></div>
+        </section>
         <section id="collection-sidebar" class="collection-sidebar" hidden aria-label="Projects" data-i18n-aria-label="ui.projects">
           <div class="sidebar-label"><span data-i18n="ui.projects-2">PROJECTS</span> <button id="new-collection" type="button" title="New project" aria-label="New project" data-i18n-title="ui.new-project" data-i18n-aria-label="ui.new-project"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M8 3v10"/><path d="M3 8h10"/></svg></button></div>
           <div id="collection-list"></div>
@@ -571,6 +575,7 @@
               </details>
             </div>
           </div>
+          <div id="showcase-banner" class="showcase-banner" role="region" aria-label="Featured showcase" data-i18n-aria-label="workspace.showcase.readonlyBadge" hidden></div>
           <div id="continuation-chat-context" class="continuation-chat-context" hidden>
             <a id="continuation-parent-link" data-i18n="ui.continuing-an-earlier-investigation">Continuing an earlier investigation ↗</a>
             <span data-i18n="workspace.continuationHelp">Talk through the next step in chat; your agent then drafts its brief.</span>
@@ -692,6 +697,7 @@
                     </button>
                   </div>
                 </form>
+                <div id="showcase-chat-footer" class="showcase-chat-footer" hidden></div>
               </div>
               <div id="autonomous-panel" hidden>
                 <section id="study-explainer" class="study-explainer" aria-labelledby="study-explainer-title" hidden>

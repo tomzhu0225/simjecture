@@ -1,5 +1,6 @@
 import type { WaTabElement, WaTabGroupElement } from "../../types/webawesome.d.ts";
 import { scrollIntoViewSafe } from "../shared/motion.ts";
+import { renderSidebarShowcases } from "./showcase.ts";
 import { $, h, isAbortError, isHosted, toast, workspaceHooks, ws } from "./state.ts";
 
 let routeAbortController: AbortController | null = null;
@@ -146,7 +147,8 @@ export function syncInspectorMode(): void {
   const swarmBadge = $("swarm-count");
   if (swarmBadge) {
     if (studyModeActive) {
-      const counts = hostedMode ? null : live?.swarm?.counts;
+      const counts =
+        hostedMode && !currentState.project?.showcase ? null : live?.swarm?.counts;
       const total = Number(counts?.total || 0);
       const active = Number(counts?.active || 0);
       SimjectureI18n.content(swarmBadge, total ? String(total) : "");
@@ -243,6 +245,7 @@ export function view(rawName: string): void {
   if (name !== "collection") {
     (globalThis as unknown as { WorkspaceProjects?: { render?: () => void } }).WorkspaceProjects?.render?.();
   }
+  renderSidebarShowcases();
   const signal = changed ? abortRouteRequests() : undefined;
   const ignoreAbort = (e: unknown) => {
     if (!isAbortError(e)) toast(e instanceof Error ? e.message : String(e), true);
@@ -408,6 +411,26 @@ export async function followRoute({ reveal = true }: { reveal?: boolean } = {}):
       const simOrCmd = params.get("simulation") || params.get("command");
       if (simOrCmd) {
         await h.getMonitor()?.open(simOrCmd, { reveal });
+      }
+      const requestedTab = params.get("tab");
+      if (requestedTab) {
+        const tabsEl = $<WaTabGroupElement>("inspector-tabs");
+        if (tabsEl) {
+          window.WorkspacePanels?.set?.("right", false);
+          tabsEl.active = requestedTab;
+          tabsEl.setAttribute("active", requestedTab);
+        }
+      }
+      const requestedFile = params.get("file");
+      if (requestedFile) {
+        const filesApi = window.WorkspaceFiles as
+          | { open?: (path: string, opts?: Record<string, unknown>) => Promise<void> }
+          | undefined;
+        await filesApi?.open?.(requestedFile, {
+          source: "files",
+          preferredView:
+            params.get("file_view") || (requestedFile.endsWith(".tex") ? "split" : undefined),
+        });
       }
     } else if (params.get("collection") && projectsOrg?.select?.(params.get("collection")!, false)) {
       if (params.get("view") === "new") {

@@ -130,10 +130,41 @@ export interface StudySummary extends WorkspaceStudySummary {
   parent_campaign?: string;
 }
 
+export interface ShowcaseQuickJump {
+  id: string;
+  label: string;
+  label_zh?: string;
+  mode?: "interactive" | "autonomous";
+  tab?: "files" | "swarm" | "simulations" | "study";
+  file?: string;
+  file_view?: "primary" | "split" | "pdf";
+}
+
+export interface ShowcaseItem {
+  id: string;
+  slug: string;
+  name: string;
+  name_zh?: string;
+  subtitle?: string;
+  subtitle_zh?: string;
+  summary?: string;
+  summary_zh?: string;
+  origin?: string;
+  origin_zh?: string;
+  recorded_at?: string;
+  tags?: string[];
+  tags_zh?: string[];
+  stats?: Array<{ label: string; label_zh?: string; value: string }>;
+  quick_jumps?: ShowcaseQuickJump[];
+  readonly?: boolean;
+}
+
 export interface ProjectDetail extends WorkspaceProject {
   id: string;
   name: string;
   collection?: string | null;
+  readonly?: boolean;
+  showcase?: ShowcaseItem | null;
   cli_attached?: boolean;
   side_chat?: boolean;
   running?: boolean;
@@ -287,6 +318,7 @@ export interface BootstrapPayload {
   allow_mutations: boolean;
   settings: WorkspaceSettingsDetail;
   projects: ProjectListItem[];
+  showcases?: ShowcaseItem[];
   hosting?: HostingDetail | null;
   workspaces?: unknown[];
   collections?: unknown[];
@@ -307,6 +339,7 @@ export interface WorkspaceState {
   token: string;
   settings: WorkspaceSettingsDetail;
   projects: ProjectListItem[];
+  showcases: ShowcaseItem[];
   project: ProjectDetail | null;
   loadingProjectId?: string | null;
   lastProjectFetchAt?: number;
@@ -365,6 +398,7 @@ export const state: WorkspaceState = {
   token: "",
   settings: {},
   projects: [],
+  showcases: [],
   project: null,
   loadingProjectId: null,
   lastProjectFetchAt: 0,
@@ -538,6 +572,12 @@ export function ws(): WorkspaceState {
 
 export function isHosted(): boolean {
   return testOverrides.hosted ?? hosted;
+}
+
+export function isProjectReadonly(project?: ProjectDetail | null): boolean {
+  const currentState = ws();
+  const target = project === undefined ? currentState.project : project;
+  return Boolean(currentState.readonly || target?.readonly || target?.showcase);
 }
 
 export const hostedStreamHooks: {

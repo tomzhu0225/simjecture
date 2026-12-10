@@ -46,11 +46,15 @@ export function createWritingStore(): WritingStore {
   };
 }
 
-export function abortAllRequests(store: WritingStore): void {
-  for (const controller of store.controllers.values()) {
+export function abortAllRequests(
+  store: WritingStore,
+  { keepStatus = false }: { keepStatus?: boolean } = {},
+): void {
+  for (const [key, controller] of [...store.controllers.entries()]) {
+    if (keepStatus && key === "status") continue;
     controller.abort();
+    store.controllers.delete(key);
   }
-  store.controllers.clear();
 }
 
 export function beginRequest(store: WritingStore, reqKey: string): AbortController {
@@ -77,7 +81,7 @@ export function resetIfProjectChanged(
 ): string | null {
   const pid = projectOverride?.id || store.ctx?.project()?.id || null;
   if (pid === store.activeProjectId) return pid;
-  abortAllRequests(store);
+  abortAllRequests(store, { keepStatus: true });
   store.activeProjectId = pid;
   store.snapshotsByRoot.clear();
   store.compileByPath.clear();

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from ..research_service import ResearchService
+from .showcase import ShowcaseLibrary
 
 _UNSET: Any = object()
 
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
         store: Any
         settings: Any
         login: Any
+        showcase: ShowcaseLibrary
         _cache_lock: threading.Lock
         _simulations_cache: OrderedDict[tuple[str, int | None], list[dict[str, Any]]]
         _projection_cache: OrderedDict[tuple[str, str], dict[str, Any]]
@@ -97,6 +99,7 @@ if TYPE_CHECKING:
             self, identifier: str, experiment_id: str, owner: str
         ) -> dict[str, Any]: ...
         def _forbid(self, message: str) -> PermissionError: ...
+        def writing_enabled(self) -> bool: ...
 
     class _PolicyBase(HostedWorkspaceHost):
         pass
@@ -119,6 +122,7 @@ class WorkspacePolicyMixin(_PolicyBase):
         self._projection_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
         self._upload_locks: dict[str, threading.Lock] = {}
         self.settings = self._cached_settings
+        self.showcase = ShowcaseLibrary(store, self.settings)
 
     def _cached_settings(self) -> dict[str, Any]:
         path = self.store.root / "settings.json"

@@ -781,7 +781,9 @@ class WorkspaceFilesMixin(_FilesBase):
         return [
             {"name": str(p.relative_to(root)), "size": p.stat().st_size}
             for p in sorted(root.rglob("*"))
-            if p.is_file() and not p.is_symlink()
+            if p.is_file()
+            and not p.is_symlink()
+            and ".simjecture_writing" not in p.relative_to(root).parts
         ]
 
     def _resolve_project_file(self, identifier: str, name: str) -> Path:
