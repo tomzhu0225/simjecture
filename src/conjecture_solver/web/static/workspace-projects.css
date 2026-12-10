@@ -109,7 +109,6 @@
 .sidebar .project-list { flex: 1 1 auto; min-height: min(120px, 22vh); }
 .sidebar .project-list:not(:has(> .conversation-row)) { flex: 0 1 auto; min-height: 52px; }
 .sidebar .project-link { padding: 7px 10px; }
-.sidebar .sidebar-runs { flex: none; }
 .sidebar .sidebar-bottom { padding-top: 12px; flex: none; }
 
 /* Organization dialogs, workspace switcher, and project view */
