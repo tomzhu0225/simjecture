@@ -312,8 +312,6 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
           SimjectureI18n.content(cmdCount, jobs.length - simulations.length);
           cmdCount.dataset.count = String(jobs.length - simulations.length);
         }
-        const sidebarSims = $("sidebar-simulations");
-        if (sidebarSims) sidebarSims.hidden = !simulations.length;
 
         for (const panel of PANELS) {
           const entries = jobs.filter((j) => panelFor(j) === panel);
@@ -350,13 +348,10 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
           listRevision = nextList;
           const simList = $("simulation-list");
           const cmdList = $("command-list");
-          const sideList = $("sidebar-run-list");
           const listScroll: Record<MonitorPanelKind, number> = {
             simulations: simList?.scrollTop || 0,
             commands: cmdList?.scrollTop || 0,
           };
-          const sidebarScroll = sideList?.scrollTop || 0;
-          sideList?.replaceChildren();
           simList?.replaceChildren();
           cmdList?.replaceChildren();
           const shown: Record<MonitorPanelKind, number> = { simulations: 0, commands: 0 };
@@ -383,18 +378,6 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
             );
             a.append(dot, label, status);
             $(`${prefixFor(panel)}-list`)?.append(a);
-            if (panel === "simulations" && sideList && sideList.children.length < 5) {
-              const b = a.cloneNode(true) as HTMLAnchorElement;
-              b.className = "sidebar-run";
-              const small = b.querySelector("small");
-              if (small) {
-                SimjectureI18n.bindText(small, () =>
-                  SimjectureI18n.label(job.status, job.status.replaceAll("_", " ")),
-                );
-              }
-              b.onclick = () => window.WorkspacePanels?.set("right", false);
-              sideList.append(b);
-            }
           }
           for (const panel of PANELS) {
             const remaining = shown[panel] - visibleCounts[panel];
@@ -418,7 +401,6 @@ export function createWorkspaceMonitorFactory(): WorkspaceMonitorFactory {
           }
           if (simList) simList.scrollTop = listScroll.simulations;
           if (cmdList) cmdList.scrollTop = listScroll.commands;
-          if (sideList) sideList.scrollTop = sidebarScroll;
         }
         if (!skipUpdate) {
           update({ signal }).catch((e: unknown) => {

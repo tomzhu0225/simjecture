@@ -360,12 +360,6 @@ nav { display: grid; gap: 5px; }
 .project-link.selected { background: #2b2c43; color: #f3f0ff; }
 .project-link:hover { background: #252a3c; color: #ffffff; }
 
-.sidebar-runs { margin-top: 6px; max-height: 210px; overflow: auto; }
-.sidebar-runs .sidebar-label { margin: 20px 10px 10px; }
-.sidebar-run { display: flex; align-items: center; gap: 8px; padding: 8px 10px; color: #9da8c4; font-size: var(--text-sm, 13px); }
-.sidebar-run > span:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sidebar-run small { display: none; }
-
 .sidebar-bottom { margin-top: auto; padding: 12px 10px 0; font-size: var(--text-sm, 13px); color: #8c96b2; }
 .sidebar-bottom a { display: flex; justify-content: space-between; font-size: var(--text-md, 16px); margin-bottom: 24px; color: #aeb6cb; }
 .sidebar-status {
@@ -1635,7 +1629,6 @@ wa-split-panel.project-layout::part(divider):hover {
   .sidebar nav { display: block; margin: 0; }
   .sidebar .nav-item { font-size: var(--text-base, 14px); padding: 10px 8px; }
   .sidebar .project-list { display: block; min-height: 75px; }
-  .sidebar .sidebar-runs { display: block; }
   .sidebar .sidebar-bottom { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
   #left-sidebar-resizer { display: none; }
   #left-sidebar-toggle { left: calc(min(var(--navigation-width, 224px), calc(100vw - var(--account-rail-width, 48px))) - 10px); }

@@ -408,8 +408,6 @@ describe("WorkspaceMonitor rapid switch abort", () => {
       "subagent-toggle",
       "subagent-count",
       "subagent-list",
-      "sidebar-simulations",
-      "sidebar-run-list",
       "inspector-tabs",
       "simulation-count",
       "command-count",

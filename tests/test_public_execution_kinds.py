@@ -221,7 +221,7 @@ def test_browser_custom_setup_and_isolated_command_outputs(app, chromium_browser
             page.evaluate("async id => openProject(id)", project_id)
             expect(page.locator("#simulation-count")).to_have_text("1")
             expect(page.locator("#command-count")).to_have_text("1")
-            expect(page.locator("#sidebar-run-list")).not_to_contain_text("Analyze fields")
+            expect(page.locator("#simulation-list")).not_to_contain_text("Analyze fields")
             page.locator('wa-tab[panel="commands"]').click()
             page.locator("#command-list a").click()
             expect(page.locator("#command-detail h4")).to_have_text("Command outputs")
