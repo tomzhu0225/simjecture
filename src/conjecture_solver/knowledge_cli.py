@@ -26,10 +26,28 @@ def configure(parser: argparse.ArgumentParser) -> None:
     search.add_argument("query")
     search.add_argument("--kind", default="all")
     search.add_argument("--source", action="append")
+    search.add_argument("--path-glob")
+    search.add_argument("--limit", type=int, default=30)
     read = actions.add_parser("read")
     read.add_argument("id")
     read.add_argument("--revision")
     read.add_argument("--chunk", type=int, default=0)
+    read.add_argument("--chunk-end", type=int)
+    outline = actions.add_parser("outline")
+    outline.add_argument("id")
+    outline.add_argument("--revision")
+    find_doc = actions.add_parser("find", aliases=["find-in-doc"])
+    find_doc.add_argument("id")
+    find_doc.add_argument("pattern")
+    find_doc.add_argument("--revision")
+    find_doc.add_argument("--limit", type=int, default=20)
+    find_doc.add_argument("--literal", action="store_true")
+    find_doc.add_argument("--case-sensitive", action="store_true")
+    prune = actions.add_parser("prune")
+    prune.add_argument("--keep-latest", type=int, default=3)
+    prune.add_argument("--prune-inactive", action="store_true")
+    prune.add_argument("--vacuum", action="store_true")
+    actions.add_parser("audit-verify")
     actions.add_parser("mcp", help="Serve read-only knowledge tools over MCP stdio")
     parser.set_defaults(handler=run)
 
@@ -57,11 +75,42 @@ def run(args: argparse.Namespace) -> int:
             result = knowledge.status()
         elif args.action == "search":
             result = knowledge.search(
-                args.query, kind=args.kind, sources=args.source, conversation=args.conversation
+                args.query,
+                kind=args.kind,
+                sources=args.source,
+                path_glob=args.path_glob,
+                limit=args.limit,
+                conversation=args.conversation,
             )
+        elif args.action == "outline":
+            result = knowledge.outline(
+                args.id, revision=args.revision, conversation=args.conversation
+            )
+        elif args.action in {"find", "find-in-doc"}:
+            result = knowledge.find_in_doc(
+                args.id,
+                args.pattern,
+                revision=args.revision,
+                limit=args.limit,
+                regex=False if args.literal else None,
+                case_sensitive=args.case_sensitive,
+                conversation=args.conversation,
+            )
+        elif args.action == "prune":
+            result = knowledge.prune_versions(
+                keep_latest=args.keep_latest,
+                prune_inactive=args.prune_inactive,
+                vacuum=args.vacuum,
+            )
+        elif args.action == "audit-verify":
+            result = knowledge.verify_audit_log()
         else:
             result = knowledge.read(
-                args.id, revision=args.revision, chunk=args.chunk, conversation=args.conversation
+                args.id,
+                revision=args.revision,
+                chunk=args.chunk,
+                chunk_end=args.chunk_end,
+                conversation=args.conversation,
             )
             if args.conversation:
                 knowledge.receipt(args.conversation, result)

@@ -371,17 +371,34 @@ def test_real_mcp_search_and_read(library):
             assert {t.name for t in listing.tools} == {
                 "knowledge_search",
                 "knowledge_read",
+                "knowledge_outline",
+                "knowledge_find_in_doc",
                 "knowledge_status",
             }
-            response = await session.call_tool("knowledge_search", {"query": "stagnation"})
+            response = await session.call_tool(
+                "knowledge_search", {"query": "stagnation", "path_glob": "*.md"}
+            )
             assert not getattr(response, "is_error", getattr(response, "isError", False))
             data = json.loads(response.content[0].text)
             item = data["results"][0]
             response = await session.call_tool(
-                "knowledge_read", {"id": item["id"], "revision": item["revision"]}
+                "knowledge_read",
+                {"id": item["id"], "revision": item["revision"], "chunk": 0, "chunk_end": 0},
             )
             assert not getattr(response, "is_error", getattr(response, "isError", False))
             assert "Cooling" in response.content[0].text
+            outline_resp = await session.call_tool(
+                "knowledge_outline", {"id": item["id"], "revision": item["revision"]}
+            )
+            assert not getattr(outline_resp, "is_error", getattr(outline_resp, "isError", False))
+            outline_data = json.loads(outline_resp.content[0].text)
+            assert outline_data["entries"][0]["title"] == "Radiation baseline"
+            find_resp = await session.call_tool(
+                "knowledge_find_in_doc", {"id": item["id"], "pattern": "Cooling.*stagnation"}
+            )
+            assert not getattr(find_resp, "is_error", getattr(find_resp, "isError", False))
+            find_data = json.loads(find_resp.content[0].text)
+            assert find_data["matches"] and find_data["matches"][0]["chunk"] == 0
 
     asyncio.run(exercise())
 
@@ -669,7 +686,16 @@ def test_legacy_local_index_migrates_fts_purges_dead_rows_and_uses_indexes(tmp_p
     # Re-opening Knowledge migrates FTS5, creates composite indexes, and purges dead passages.
     migrated = WorkspaceDirectory(tmp_path / "artifacts").open().knowledge
     with migrated.db() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        tables = {
+            r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "search_content" not in tables
+        db.execute("INSERT INTO search(search) VALUES('integrity-check')")
+        assert (
+            db.execute("SELECT count(*) FROM versions WHERE typeof(content)='text'").fetchone()[0]
+            == 0
+        )
         assert (
             db.execute("SELECT count(*) FROM passages WHERE document=?", (dead_doc,)).fetchone()[0]
             == 0
@@ -811,3 +837,348 @@ def test_windows_msvcrt_source_lock_contention_and_size(tmp_path, monkeypatch):
         assert acquired is True
     assert state["unlocks"] == 2
     assert (kb.root / "msvcrt-src.lock").stat().st_size == 1
+
+
+def test_kb04_contentless_fts5_zlib_versions_v2_migration_and_prune(tmp_path):
+    import sqlite3
+
+    from conjecture_solver.knowledge_store import decode_version_content
+
+    spaces = WorkspaceDirectory(tmp_path / "artifacts")
+    workspace = spaces.open()
+    folder = tmp_path / "corpus"
+    folder.mkdir()
+    doc_path = folder / "evolving.md"
+    doc_path.write_text("# Rev 1\nUnique alpha_version_one content.\n" * 40)
+    kb = workspace.knowledge
+    kb.add({"path": str(folder), "name": "kb04"})
+    kb._thread.join(10)
+
+    # Fresh DB uses contentless FTS5 (no search_content) and zlib-compressed BLOB versions.
+    with kb.db() as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "search_content" not in tables
+        row = db.execute("SELECT typeof(content), content FROM versions LIMIT 1").fetchone()
+        assert row[0] == "blob"
+        assert bytes(row[1]).startswith(b"SJZ1")
+        db.execute("INSERT INTO search(search) VALUES('integrity-check')")
+
+    rev1 = hit(kb, "alpha_version_one")
+    # Pin rev1 in a conversation turn receipt so GC must keep it.
+    conv = workspace.create({"name": "Pinned receipt"})
+    rcpt_dir = workspace.directory(conv["id"]) / "turns" / "1001" / "knowledge-context"
+    rcpt_dir.mkdir(parents=True)
+    put(rcpt_dir / "pinned.json", {"id": rev1["id"], "revision": rev1["revision"], "chunk": 0})
+
+    # Edit file 5 more times to create 6 total versions.
+    revs = [rev1["revision"]]
+    for i in range(2, 7):
+        doc_path.write_text(f"# Rev {i}\nUnique alpha_version_{i} content.\n" * 40)
+        kb.sync(force=True)
+        revs.append(hit(kb, f"alpha_version_{i}")["revision"])
+
+    with kb.db() as db:
+        db.execute("INSERT INTO search(search) VALUES('integrity-check')")
+        assert (
+            db.execute("SELECT count(*) FROM versions WHERE document=?", (rev1["id"],)).fetchone()[
+                0
+            ]
+            == 6
+        )
+
+    # Prune keeping latest 2 + active + pinned rev1 -> revs[0], revs[4], revs[5] survive; 3 pruned.
+    summary = kb.prune_versions(keep_latest=2, vacuum=True)
+    assert summary["pruned_versions"] == 3
+    assert summary["retained_versions"] == 3
+    assert summary["pinned_versions"] >= 1
+    assert summary["vacuumed"] is True
+    assert "alpha_version_one" in kb.read(rev1["id"], revision=revs[0])["text"]
+    assert "alpha_version_6" in kb.read(rev1["id"], revision=revs[5])["text"]
+    with pytest.raises(ValueError, match="revision"):
+        kb.read(rev1["id"], revision=revs[1])
+
+    # Simulate an existing v2 DB (contentful porter FTS5 + legacy uncompressed TEXT versions).
+    conn = sqlite3.connect(kb.db_path)
+    conn.row_factory = sqlite3.Row
+    legacy_rows = [
+        (json.dumps(decode_version_content(r["content"])), r["document"], r["revision"])
+        for r in conn.execute("SELECT document, revision, content FROM versions").fetchall()
+    ]
+    conn.executemany("UPDATE versions SET content=? WHERE document=? AND revision=?", legacy_rows)
+    conn.executescript(
+        """
+        DROP TABLE IF EXISTS search;
+        CREATE VIRTUAL TABLE search USING fts5(
+            title,path,body,tokenize="porter unicode61 tokenchars '_'"
+        );
+        PRAGMA user_version = 2;
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    upgraded = WorkspaceDirectory(tmp_path / "artifacts").open().knowledge
+    with upgraded.db() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "search_content" not in tables
+        assert (
+            db.execute("SELECT count(*) FROM versions WHERE typeof(content)='text'").fetchone()[0]
+            == 0
+        )
+        db.execute("INSERT INTO search(search) VALUES('integrity-check')")
+    assert hit(upgraded, "alpha_version_6")["id"] == rev1["id"]
+    # Verify delete on migrated contentless FTS5 keeps integrity intact.
+    doc_path.unlink()
+    upgraded.sync(force=True)
+    assert not upgraded.search("alpha_version_6")["results"]
+    with upgraded.db() as db:
+        db.execute("INSERT INTO search(search) VALUES('integrity-check')")
+
+
+def test_kb08_persistent_worker_reuse_rotation_crash_and_timeout_recovery(tmp_path):
+    import subprocess
+
+    from conjecture_solver.knowledge_indexer import _DocumentExtractWorker
+
+    pytest.importorskip("pypdf")
+    pdfs = []
+    for i in range(5):
+        p = tmp_path / f"doc_{i}.pdf"
+        p.write_bytes(_minimal_pdf(f"Persistent worker content marker_{i}"))
+        pdfs.append(p)
+
+    # 1) Reuse one worker process across all 5 PDFs and shut down cleanly on exit.
+    with _DocumentExtractWorker(max_docs=10) as worker:
+        for i, p in enumerate(pdfs):
+            parsed = worker.extract(p)
+            assert f"marker_{i}" in parsed["sections"][0]["text"]
+        assert worker.spawns == 1
+        assert worker.restarts == 0
+        proc = worker._proc
+        assert proc is not None and proc.poll() is None
+    assert proc.poll() is not None
+
+    # 2) Rotate cleanly after max_docs=2 documents (5 docs -> 3 spawns, 2 restarts).
+    with _DocumentExtractWorker(max_docs=2) as worker:
+        for p in pdfs:
+            worker.extract(p)
+        assert worker.spawns == 3
+        assert worker.restarts == 2
+
+    # 3) Crash recovery: worker exits abruptly on trigger file, recovers automatically for next doc.
+    crash_script = (
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if 'crash' in req['path']:\n"
+        "        sys.exit(137)\n"
+        "    out = {'id': req['id'], 'ok': True, 'result': "
+        "{'title': 'ok', 'kind': 'papers', "
+        "'sections': [{'location': 'Page 1', 'text': 'ok'}], 'warning': ''}}\n"
+        "    sys.stdout.write(json.dumps(out) + '\\n')\n"
+        "    sys.stdout.flush()\n"
+    )
+    crash_file = tmp_path / "crash_trigger.pdf"
+    crash_file.write_bytes(b"%PDF-1.4\n")
+    with _DocumentExtractWorker(cmd=[sys.executable, "-c", crash_script], timeout=5.0) as worker:
+        assert worker.extract(pdfs[0])["title"] == "ok"
+        with pytest.raises(ValueError, match="resource limit"):
+            worker.extract(crash_file)
+        # Next document automatically spawns a fresh worker and succeeds.
+        assert worker.extract(pdfs[1])["title"] == "ok"
+        assert worker.spawns >= 3
+
+    # 4) Timeout recovery: worker stalls on hang file, gets killed, and next doc succeeds cleanly.
+    hang_script = (
+        "import json, os, select, sys\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if 'hang' in req['path']:\n"
+        "        select.select([], [], [], 30)\n"
+        "    out = {'id': req['id'], 'ok': True, 'result': "
+        "{'title': 'recovered', 'kind': 'papers', "
+        "'sections': [{'location': 'Page 1', 'text': 'ok'}], 'warning': ''}}\n"
+        "    sys.stdout.write(json.dumps(out) + '\\n')\n"
+        "    sys.stdout.flush()\n"
+    )
+    hang_file = tmp_path / "hang_trigger.pdf"
+    hang_file.write_bytes(b"%PDF-1.4\n")
+    with _DocumentExtractWorker(cmd=[sys.executable, "-c", hang_script], timeout=0.35) as worker:
+        with pytest.raises(subprocess.TimeoutExpired):
+            worker.extract(hang_file)
+        assert worker.extract(pdfs[0])["title"] == "recovered"
+        assert worker.spawns == 2
+
+
+def test_kb12_range_read_outline_find_in_doc_and_path_glob(tmp_path):
+    pytest.importorskip("pypdf")
+    spaces = WorkspaceDirectory(tmp_path / "artifacts")
+    workspace = spaces.open()
+    folder_a = tmp_path / "src_a"
+    folder_b = tmp_path / "src_b"
+    (folder_a / "notes").mkdir(parents=True)
+    (folder_a / "code").mkdir(parents=True)
+    folder_b.mkdir()
+
+    # Long Markdown (>10 chunks, >22k chars) with headings + ignored fenced code heading.
+    md_parts = [
+        "# Main Title\n\n```python\n# not_a_heading\n```\n",
+        "## Methods\n" + ("alpha method line\n" * 320),
+        "### Solver Convergence\n" + ("beta convergence line with arr[0] marker\n" * 320),
+        "## Results\n" + ("gamma final results line\n" * 320),
+    ]
+    (folder_a / "notes" / "guide.md").write_text("\n".join(md_parts))
+    (folder_a / "notes" / "paper.tex").write_text(
+        "\\section{Optics Setup}\nRay trace.\n\\subsection{Achromat}\n"
+        "\\begin{theorem}\nF=ma\n\\end{theorem}\n"
+    )
+    (folder_a / "code" / "solver.py").write_text(
+        "class FieldSolver:\n    def step_fields(self, dt):\n        return dt\n\n"
+        "def run_all():\n    pass\n"
+    )
+    (folder_a / "code" / "kernel.cpp").write_text(
+        "namespace mhd {\nstruct Grid {};\nvoid advance_flux(double dt) {\n}\n}\n"
+    )
+    (folder_a / "notes" / "slides.pptx").write_bytes(b"placeholder")
+    with zipfile.ZipFile(folder_a / "notes" / "slides.pptx", "w") as zf:
+        zf.writestr(
+            "ppt/presentation.xml",
+            '<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst>'
+            '<p:sldId id="1" r:id="s1"/></p:sldIdLst></p:presentation>',
+        )
+        zf.writestr(
+            "ppt/_rels/presentation.xml.rels",
+            '<Relationships><Relationship Id="s1" Target="slides/slide1.xml"/></Relationships>',
+        )
+        zf.writestr("ppt/slides/slide1.xml", "<root><p><t>Tokamak Equilibrium</t></p></root>")
+    (folder_a / "notes" / "brief.pdf").write_bytes(_minimal_pdf("Introduction\nPlasma equilibrium"))
+    (folder_b / "other.md").write_text("# Other source\nShared convergence keyword.\n")
+
+    kb = workspace.knowledge
+    src_a = kb.add({"path": str(folder_a), "name": "src_a"})
+    kb._thread.join(10)
+    src_b = kb.add({"path": str(folder_b), "name": "src_b"})
+    kb._thread.join(10)
+
+    # 1) path_glob + sources filtering
+    tex_hits = kb.search("achromat", path_glob="**/*.tex")["results"]
+    assert len(tex_hits) == 1 and tex_hits[0]["path"] == "notes/paper.tex"
+    src_b_hits = kb.search("convergence", sources=[src_b["id"]])["results"]
+    assert len(src_b_hits) == 1 and src_b_hits[0]["source"] == src_b["id"]
+    md_a_hits = kb.search("convergence", sources=[src_a["id"]], path_glob="notes/*.md")["results"]
+    assert len(md_a_hits) == 1 and md_a_hits[0]["path"] == "notes/guide.md"
+
+    # 2) chunk_end bounded range reading (clamped at <= 8 chunks / <= 20k chars)
+    guide = md_a_hits[0]
+    span = kb.read(guide["id"], revision=guide["revision"], chunk=0, chunk_end=1)
+    assert span["chunk"] == 0 and span["chunk_end"] == 1
+    assert span["truncated"] is False and len(span["locations"]) == 2
+    clamped = kb.read(guide["id"], revision=guide["revision"], chunk=0, chunk_end=50)
+    assert clamped["chunk_end"] - clamped["chunk"] + 1 <= 8
+    assert len(clamped["text"]) <= 20_000
+    assert clamped["truncated"] is True
+    with pytest.raises(ValueError, match="chunk_end"):
+        kb.read(guide["id"], chunk=2, chunk_end=1)
+
+    # 3) knowledge_outline across Markdown, LaTeX, Python, C++, PDF, PPTX
+    md_outline = kb.outline(guide["id"])
+    md_titles = [e["title"] for e in md_outline["entries"]]
+    assert "Main Title" in md_titles and "Methods" in md_titles and "Results" in md_titles
+    assert "not_a_heading" not in md_titles
+    tex_doc = hit(kb, "Achromat", path_glob="*.tex")
+    tex_titles = [e["title"] for e in kb.outline(tex_doc["id"])["entries"]]
+    assert "Optics Setup" in tex_titles and "Achromat" in tex_titles and "Theorem" in tex_titles
+    py_doc = hit(kb, "FieldSolver", path_glob="*.py")
+    py_titles = [e["title"] for e in kb.outline(py_doc["id"])["entries"]]
+    assert (
+        "class FieldSolver" in py_titles
+        and "def step_fields" in py_titles
+        and "def run_all" in py_titles
+    )
+    cpp_doc = hit(kb, "advance_flux", path_glob="*.cpp")
+    cpp_titles = [e["title"] for e in kb.outline(cpp_doc["id"])["entries"]]
+    assert any("Grid" in t for t in cpp_titles) and "advance_flux" in cpp_titles
+    pptx_doc = hit(kb, "Tokamak", kind="slides")
+    pptx_entries = kb.outline(pptx_doc["id"])["entries"]
+    assert any("Slide 1" in e["title"] and "Tokamak" in e["title"] for e in pptx_entries)
+    pdf_doc = hit(kb, "equilibrium", kind="papers")
+    assert any("Page 1" in e["title"] for e in kb.outline(pdf_doc["id"])["entries"])
+
+    # 4) knowledge_find_in_doc (regex, literal fallback, limit, ReDoS guard)
+    rx = kb.find_in_doc(guide["id"], r"beta\s+convergence", limit=5)
+    assert rx["match_mode"] == "regex" and len(rx["matches"]) == 5 and rx["truncated"] is True
+    lit = kb.find_in_doc(guide["id"], "arr[0]", limit=3)
+    assert lit["match_mode"] == "substring" and len(lit["matches"]) == 3
+    with pytest.raises(ValueError, match="Invalid regular expression"):
+        kb.find_in_doc(guide["id"], "[unclosed", regex=True)
+    with pytest.raises(ValueError, match="Nested quantifier"):
+        kb.find_in_doc(guide["id"], "(a+)+", regex=True)
+
+
+def test_kb12_workspace_bridge_and_cli_integration(library, capsys):
+    import argparse
+
+    from conjecture_solver.knowledge_cli import configure as configure_cli
+    from conjecture_solver.workspace_tools_bridge import workspace_bridge_tools
+
+    spaces, workspace, folder, source = library
+    (folder / "model.py").write_text(
+        "# Module\nclass PlasmaGrid:\n    def solve_poisson(self):\n        return 42\n"
+    )
+    workspace.knowledge.sync(force=True)
+    conv = workspace.create({"name": "Bridge test"})
+
+    # 1) smolagents workspace_bridge_tools exposes all 4 KB tools cleanly.
+    tools = {t.name: t for t in workspace_bridge_tools(conv["id"], workspace)}
+    expected_tools = {
+        "knowledge_search",
+        "knowledge_read",
+        "knowledge_outline",
+        "knowledge_find_in_doc",
+    }
+    assert expected_tools <= set(tools)
+    sr = json.loads(
+        tools["knowledge_search"](query="PlasmaGrid", path_glob="*.py", sources=[source["id"]])
+    )
+    assert len(sr["results"]) == 1 and sr["results"][0]["path"] == "model.py"
+    doc = sr["results"][0]
+    ol = json.loads(tools["knowledge_outline"](id=doc["id"], revision=doc["revision"]))
+    assert any("solve_poisson" in e["title"] for e in ol["entries"])
+    fd = json.loads(tools["knowledge_find_in_doc"](id=doc["id"], pattern="return 42"))
+    assert fd["matches"] and fd["matches"][0]["chunk"] == 0
+    rd = json.loads(
+        tools["knowledge_read"](id=doc["id"], revision=doc["revision"], chunk=0, chunk_end=0)
+    )
+    assert "solve_poisson" in rd["text"] and rd["chunk_end"] == 0
+
+    # 2) knowledge_cli supports search --path-glob, outline, find, read --chunk-end, prune, audit.
+    parser = argparse.ArgumentParser()
+    configure_cli(parser)
+    for argv, key in (
+        (
+            ["--runs-root", str(spaces.root), "search", "PlasmaGrid", "--path-glob", "*.py"],
+            "results",
+        ),
+        (["--runs-root", str(spaces.root), "outline", doc["id"]], "entries"),
+        (["--runs-root", str(spaces.root), "find", doc["id"], "solve_poisson"], "matches"),
+        (
+            [
+                "--runs-root",
+                str(spaces.root),
+                "read",
+                doc["id"],
+                "--chunk",
+                "0",
+                "--chunk-end",
+                "0",
+            ],
+            "text",
+        ),
+        (["--runs-root", str(spaces.root), "prune", "--keep-latest", "2"], "pruned_versions"),
+        (["--runs-root", str(spaces.root), "audit-verify"], "valid"),
+    ):
+        args = parser.parse_args(argv)
+        assert args.handler(args) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert key in payload
