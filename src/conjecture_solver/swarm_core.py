@@ -74,6 +74,7 @@ class SwarmMemberSpec(BaseModel):
     backend: str | None = Field(default=None, max_length=30)
     model: str | None = Field(default=None, max_length=200)
     reasoning_effort: str | None = Field(default=None, max_length=20)
+    skills: list[str] | None = Field(default=None, max_length=16)
 
 
 class SwarmSpec(BaseModel):

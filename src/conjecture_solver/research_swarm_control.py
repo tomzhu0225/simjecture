@@ -166,6 +166,7 @@ class SwarmControlMixin(_SwarmControlBase):
             "backend": member_spec.backend,
             "model": member_spec.model,
             "reasoning_effort": member_spec.reasoning_effort,
+            **({"skills": list(member_spec.skills)} if member_spec.skills else {}),
             "status": initial_status,
             "created_at": now,
             "started_at": None,

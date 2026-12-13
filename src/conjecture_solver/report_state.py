@@ -19,6 +19,8 @@ def _time_module() -> Any:
 
 
 def default_report_reserve(wall_seconds: float) -> float:
+    if wall_seconds < 600:
+        return 0.0
     return min(wall_seconds / 2, 600, max(120, wall_seconds / 4))
 
 

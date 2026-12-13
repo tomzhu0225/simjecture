@@ -41,6 +41,7 @@ class OversightVerdict(BaseModel):
 def trace_summary(path):
     """Inspect public messages/tool events only; never extract private reasoning."""
     actions, messages, kinds = [], [], Counter()
+    agy_tool_slots: dict[Any, int] = {}
     if not path.exists():
         return dict(actions=[], messages=[], kinds={})
     for line in path.open():
@@ -48,8 +49,10 @@ def trace_summary(path):
             event = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(event, dict):
+            continue
         item = event.get("item", {})
-        kind = item.get("type")
+        kind = item.get("type") if isinstance(item, dict) else None
         if event.get("type") == "tool":
             kinds["tool_use"] += 1
             actions.append(
@@ -57,6 +60,10 @@ def trace_summary(path):
             )
         if event.get("type") == "result" and isinstance(event.get("result"), str):
             messages.append(event["result"][:1600])
+        if event.get("event") == "result" and isinstance(event.get("result"), dict):
+            response = event["result"].get("response")
+            if isinstance(response, str) and response:
+                messages.append(response[:1600])
         if event.get("type") == "item.completed":
             if kind == "agent_message":
                 messages.append(item.get("text", "")[:1600])
@@ -80,14 +87,39 @@ def trace_summary(path):
                 actions.append(
                     dict(type="tool_use", name=block.get("name"), input=block.get("input"))
                 )
-        if event.get("type") == "tool_use" or (
-            event.get("event") == "step_update"
-            and event.get("payload", {}).get("step_type") == "tool"
-        ):
+        if event.get("type") == "tool_use":
             kinds["tool_use"] += 1
             actions.append(
                 dict(type="tool_use", name=event.get("name"), payload=event.get("payload", {}))
             )
+        elif event.get("event") == "step_update":
+            raw_payload = event.get("step_update")
+            if not isinstance(raw_payload, dict):
+                raw_payload = event.get("payload")
+            payload = raw_payload if isinstance(raw_payload, dict) else {}
+            if payload.get("step_type") == "tool":
+                tool_info = payload.get("tool_info")
+                tool_name = (
+                    payload.get("tool_name")
+                    or (tool_info.get("name") if isinstance(tool_info, dict) else None)
+                    or event.get("name")
+                )
+                # Strip volatile per-invocation metadata so repeated identical tool calls
+                # keep a stable fingerprint for no-progress detection.
+                clean_payload = {
+                    k: v
+                    for k, v in payload.items()
+                    if k not in {"step_index", "duration_seconds", "conversation_id", "state"}
+                }
+                entry = dict(type="tool_use", name=tool_name, payload=clean_payload)
+                step_index = payload.get("step_index")
+                if step_index is not None and step_index in agy_tool_slots:
+                    actions[agy_tool_slots[step_index]] = entry
+                else:
+                    kinds["tool_use"] += 1
+                    if step_index is not None:
+                        agy_tool_slots[step_index] = len(actions)
+                    actions.append(entry)
     # Each entry bounded; preserve recent actions instead of dumping an entire context.
     actions = [json.dumps(a, sort_keys=True)[:3000] for a in actions[-12:]]
     return dict(actions=actions, messages=messages[-3:], kinds=dict(kinds))

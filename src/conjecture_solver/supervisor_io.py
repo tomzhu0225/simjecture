@@ -43,6 +43,25 @@ GROK_JUDGE_DISABLED_TOOLS = ",".join(
     ]
 )
 
+# Read-only AGY inspection tools allowed when a reviewer opts into
+# allow_readonly_tools=True. Any mutating, command-execution, or subagent tool
+# remains strictly rejected.
+AGY_READONLY_JUDGE_TOOLS: frozenset[str] = frozenset(
+    {
+        "read_file",
+        "view_file",
+        "view_file_outline",
+        "view_code_item",
+        "list_dir",
+        "find_by_name",
+        "grep_search",
+        "read_resource",
+        "list_resources",
+        "search_web",
+        "read_url_content",
+    }
+)
+
 
 if TYPE_CHECKING:
 
@@ -132,10 +151,25 @@ def parse_judge_stream(
             continue
         event = json.loads(line)
         if backend == "agy":
-            payload = event.get(event.get("event", ""), {})
-            if event.get("event") == "step_update" and payload.get("step_type") == "tool":
-                raise ValueError("Independent judge used a tool; verdict rejected")
-            terminal = event.get("event") == "result"
+            evt_name = event.get("event", "")
+            raw_payload = event.get(evt_name)
+            if not isinstance(raw_payload, dict) and evt_name == "step_update":
+                raw_payload = event.get("payload")
+            payload = raw_payload if isinstance(raw_payload, dict) else {}
+            if evt_name == "step_update" and payload.get("step_type") == "tool":
+                tool_info = payload.get("tool_info")
+                tool_name = (
+                    payload.get("tool_name")
+                    or (tool_info.get("name") if isinstance(tool_info, dict) else None)
+                    or event.get("name")
+                )
+                if not (
+                    allow_readonly_tools
+                    and isinstance(tool_name, str)
+                    and tool_name in AGY_READONLY_JUDGE_TOOLS
+                ):
+                    raise ValueError("Independent judge used a tool; verdict rejected")
+            terminal = evt_name == "result"
             success = payload.get("status") == "SUCCESS"
             response = payload.get("response")
         elif backend in {"codex", "codex-glm"}:
@@ -337,6 +371,27 @@ def assign_worker(
         return record
 
 
+def _launch_role(
+    directory: Path, *, judge: bool, split_report_reviewer: bool = False
+) -> str:
+    if directory.name.startswith("journal-summary-"):
+        return "memory"
+    if directory.name.startswith("director-"):
+        return "director"
+    if split_report_reviewer and directory.name.startswith("judge-report-"):
+        return "report_reviewer"
+    if judge:
+        return "reviewer"
+    return "worker"
+
+
+def _usage_directory_key(supervisor: AgentSupervisorHost, directory: Path) -> str:
+    try:
+        return directory.relative_to(supervisor.directory).as_posix()
+    except ValueError:
+        return directory.name
+
+
 def record_launch_usage(
     supervisor: AgentSupervisorHost,
     directory: Path,
@@ -347,6 +402,9 @@ def record_launch_usage(
     turn_timed_out: bool,
     interruption_reason: str | None,
 ) -> None:
+    can_resume = supervisor.workflow == "frontier" or getattr(
+        supervisor.args, "interactive_activity", False
+    )
     if backend in {"codex", "codex-glm"}:
         thread_id: str | None = None
         usage: dict[str, Any] | None = None
@@ -367,34 +425,16 @@ def record_launch_usage(
             )
         if thread_id and usage:
             supervisor.state.setdefault("usage_by_thread", {})[thread_id] = usage
-            role = (
-                "memory"
-                if directory.name.startswith("journal-summary-")
-                else "director"
-                if directory.name.startswith("director-")
-                else "reviewer"
-                if judge
-                else "worker"
+            supervisor.state.setdefault("usage_roles_by_thread", {})[thread_id] = _launch_role(
+                directory, judge=judge
             )
-            supervisor.state.setdefault("usage_roles_by_thread", {})[thread_id] = role
             supervisor.state["usage_updated_at"] = time.time()
         from .provider_usage import invocation_accounting
 
-        role = (
-            "memory"
-            if directory.name.startswith("journal-summary-")
-            else "director"
-            if directory.name.startswith("director-")
-            else "report_reviewer"
-            if directory.name.startswith("judge-report-")
-            else "reviewer"
-            if judge
-            else "worker"
-        )
         invocation_accounting(
             supervisor.state,
             directory,
-            role=role,
+            role=_launch_role(directory, judge=judge, split_report_reviewer=True),
             thread_id=thread_id,
             usage=usage,
             backend=backend,
@@ -402,27 +442,80 @@ def record_launch_usage(
             effective_returncode=124 if turn_timed_out else child_returncode,
             interruption_reason=interruption_reason,
         )
-    elif (
-        backend in {"grok", "agy"}
-        and getattr(supervisor.args, "interactive_activity", False)
-        and not judge
-    ):
-        for line in (directory / "response.json").read_text().splitlines():
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if event.get("parent_tool_use_id"):
-                continue
-            session_id = (
-                event.get("session_id") if backend == "grok" else event.get("conversation_id")
+    elif backend == "agy":
+        from .provider_usage import (
+            _is_zero_usage,
+            agy_stream_accounting,
+            invocation_accounting,
+            merge_agy_step_usage,
+        )
+
+        conversation_id, result_usage, step_usage = agy_stream_accounting(
+            directory / "response.json"
+        )
+        if conversation_id and not judge and can_resume:
+            supervisor.state["worker_cursor"] = conversation_id
+        usage_key = conversation_id or _usage_directory_key(supervisor, directory)
+        prior = (
+            supervisor.state.get("usage_by_thread", {}).get(usage_key)
+            if conversation_id
+            else None
+        )
+        if result_usage is not None and not _is_zero_usage(result_usage):
+            usage = result_usage
+        elif step_usage is not None and not _is_zero_usage(step_usage):
+            usage = merge_agy_step_usage(prior, step_usage)
+        else:
+            usage = None
+        if not usage:
+            supervisor.state["usage_incomplete_turns"] = (
+                int(supervisor.state.get("usage_incomplete_turns", 0) or 0) + 1
             )
-            if backend == "agy":
-                payload = event.get(event.get("event", ""), {})
-                if isinstance(payload, dict):
-                    session_id = payload.get("conversation_id") or session_id
-            if isinstance(session_id, str) and session_id:
-                supervisor.state["worker_cursor"] = session_id
+        else:
+            supervisor.state.setdefault("usage_by_thread", {})[usage_key] = usage
+            supervisor.state.setdefault("usage_roles_by_thread", {})[usage_key] = _launch_role(
+                directory, judge=judge
+            )
+            supervisor.state["usage_updated_at"] = time.time()
+        invocation_accounting(
+            supervisor.state,
+            directory,
+            role=_launch_role(directory, judge=judge, split_report_reviewer=True),
+            thread_id=conversation_id,
+            usage=usage,
+            backend=backend,
+            returncode=child_returncode,
+            effective_returncode=124 if turn_timed_out else child_returncode,
+            interruption_reason=interruption_reason,
+        )
+    elif backend == "grok":
+        from .provider_usage import grok_stream_accounting, invocation_accounting
+
+        session_id, usage = grok_stream_accounting(directory / "response.json")
+        if session_id and not judge and can_resume:
+            supervisor.state["worker_cursor"] = session_id
+        if not usage:
+            supervisor.state["usage_incomplete_turns"] = (
+                int(supervisor.state.get("usage_incomplete_turns", 0) or 0) + 1
+            )
+        else:
+            usage_key = _usage_directory_key(supervisor, directory)
+            supervisor.state.setdefault("usage_by_thread", {})[usage_key] = usage
+            supervisor.state.setdefault("usage_roles_by_thread", {})[usage_key] = _launch_role(
+                directory, judge=judge
+            )
+            supervisor.state["usage_updated_at"] = time.time()
+        invocation_accounting(
+            supervisor.state,
+            directory,
+            role=_launch_role(directory, judge=judge, split_report_reviewer=True),
+            thread_id=session_id,
+            usage=usage,
+            backend=backend,
+            returncode=child_returncode,
+            effective_returncode=124 if turn_timed_out else child_returncode,
+            interruption_reason=interruption_reason,
+        )
     elif backend == "builtin":
         from .provider_usage import request_accounting
 
