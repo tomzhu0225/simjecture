@@ -196,11 +196,8 @@ class KnowledgeQueryMixin(KnowledgeStore):
                 namespace=namespace,
                 required_capability="read",
             )
-            if not allowed:
-                empty_search = True
-            else:
-                empty_search = False
-                rows: list[Any] = []
+            rows: list[Any] = []
+            empty_search = not allowed
             if empty_search:
                 rows = []
             elif words:
