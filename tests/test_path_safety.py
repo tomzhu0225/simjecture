@@ -51,11 +51,55 @@ def test_normalize_relative_path_accepts_valid_and_strips_dot_slash() -> None:
         "C:\\Windows\\win.ini",
         "good\x00evil.txt",
         "\x00",
+        "sub\\..\\escape",
+        "a\\b\\c.zmx",
+        "file\\name.txt",
+        "file.txt:ads",
+        "file.txt:$DATA",
+        "sub/data:stream.txt",
+        ":hidden",
+        "CON",
+        "con",
+        "PRN",
+        "AUX.json",
+        "nul.txt",
+        "NUL.tar.gz",
+        "COM1",
+        "com9.log",
+        "LPT1",
+        "lpt9.dat",
+        "sub/nul.txt",
+        "con/file.txt",
+        "CON .txt",
+        "trailing.",
+        "trailing..",
+        "file.txt ",
+        "sub/dir /file.txt",
+        "sub/trailing./file.txt",
+        " ",
+        ". ",
     ],
 )
 def test_normalize_relative_path_rejects_unsafe_inputs(bad: str) -> None:
     with pytest.raises(ValueError):
         normalize_relative_path(bad)
+
+
+def test_normalize_relative_path_accepts_safe_windows_lookalikes() -> None:
+    for safe in (
+        "console.txt",
+        "null.txt",
+        "com10.txt",
+        "lpt0.txt",
+        "auxiliary.py",
+        ".con",
+        "Two Coils.cst",
+        "data.v1.2.csv",
+        "dir/file with spaces.txt",
+    ):
+        assert normalize_relative_path(safe) == Path(safe)
+    with pytest.raises(ValueError):
+        normalize_relative_path(Path("sub\\..\\escape"))
 
 
 def test_normalize_relative_path_rejects_empty_even_with_allow_root() -> None:

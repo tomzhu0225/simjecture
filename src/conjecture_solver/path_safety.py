@@ -13,6 +13,16 @@ import stat
 from pathlib import Path, PureWindowsPath
 
 DEFAULT_IDENTIFIER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+_WINDOWS_RESERVED_DEVICE_NAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
 
 
 def normalize_relative_path(
@@ -24,8 +34,10 @@ def normalize_relative_path(
     """Validate and normalize a relative path without touching the filesystem.
 
     Rejects NUL bytes, empty paths, absolute paths, parent traversal (``..``),
-    and Windows drive/UNC prefixes. Repeated leading ``./`` prefixes are
-    stripped using ``while s.startswith("./"): s = s[2:]`` (never ``lstrip``).
+    backslashes, drive/ADS colons, Windows reserved DOS device names, trailing
+    dots/spaces in path segments, and Windows drive/UNC prefixes. Repeated
+    leading ``./`` prefixes are stripped using
+    ``while s.startswith("./"): s = s[2:]`` (never ``lstrip``).
     """
     if not isinstance(raw, (str, Path)):
         raise ValueError("Path must be a string or Path")
@@ -34,11 +46,11 @@ def normalize_relative_path(
         raise ValueError("Path must not be empty")
     if "\x00" in text:
         raise ValueError("Path must not contain NUL bytes")
-    if (
-        text.startswith(("/", "\\"))
-        or (len(text) >= 2 and text[0].isascii() and text[0].isalpha() and text[1] == ":")
-        or bool(PureWindowsPath(text).drive)
-    ):
+    if "\\" in text:
+        raise ValueError(f"Path must not contain backslashes: {raw!r}")
+    if ":" in text:
+        raise ValueError(f"Path must not contain drive or ADS colons: {raw!r}")
+    if text.startswith("/") or bool(PureWindowsPath(text).drive):
         raise ValueError(f"Path must be relative without a drive prefix: {raw!r}")
 
     cleaned = text
@@ -62,6 +74,12 @@ def normalize_relative_path(
         raise ValueError("Path must not refer to the root directory")
     if any(part == ".." for part in parts):
         raise ValueError(f"Path must not contain parent traversal ('..'): {raw!r}")
+    for part in parts:
+        if part.endswith((".", " ")):
+            raise ValueError(f"Path segment must not end with a dot or space: {raw!r}")
+        device_stem = part.split(".", 1)[0].rstrip(" ").lower()
+        if device_stem in _WINDOWS_RESERVED_DEVICE_NAMES:
+            raise ValueError(f"Path segment uses a reserved Windows device name: {raw!r}")
     if not allow_hidden and any(part.startswith(".") for part in parts):
         raise ValueError(f"Hidden path components are not allowed: {raw!r}")
     return Path(*parts)

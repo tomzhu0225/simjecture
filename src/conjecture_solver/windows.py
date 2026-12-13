@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path, PureWindowsPath
@@ -13,15 +14,110 @@ from pathlib import Path, PureWindowsPath
 from . import windows_runtime as runtime
 
 
+def _is_windows_drive_prefix(value: str) -> bool:
+    return len(value) >= 2 and value[0].isascii() and value[0].isalpha() and value[1] == ":"
+
+
+def _wslpath(flag: str, target: str) -> str:
+    tool = shutil.which("wslpath")
+    if not tool:
+        raise RuntimeError(
+            "wslpath is unavailable; Windows path translation requires WSL "
+            "or running natively on Windows"
+        )
+    try:
+        result = subprocess.run(
+            [tool, flag, target],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except FileNotFoundError as error:
+        raise RuntimeError(
+            "wslpath is unavailable; Windows path translation requires WSL "
+            "or running natively on Windows"
+        ) from error
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(
+            f"wslpath {flag} failed for {target!r}" + (f": {detail}" if detail else "")
+        )
+    return result.stdout.strip()
+
+
 def linux_path(value):
-    value = os.fspath(value)
-    if len(value) > 2 and value[1:3] in (":\\", ":/"):
-        return Path(subprocess.check_output(["wslpath", "-u", value], text=True).strip())
-    return Path(value).expanduser().resolve()
+    """Accept a host path or a Windows absolute/drive path, without invoking a shell."""
+    text = os.fspath(value)
+    if _is_windows_drive_prefix(text):
+        if len(text) == 2:
+            text = text + "\\"
+        elif text[2] not in ("\\", "/"):
+            raise ValueError(
+                f"Specify an absolute Windows path with a drive root "
+                f"(for example {text[:2]}\\\\...): {value!r}"
+            )
+        if sys.platform == "win32":
+            return Path(text).expanduser().resolve()
+        return Path(_wslpath("-u", text))
+    if sys.platform != "win32" and text.startswith("\\\\"):
+        return Path(_wslpath("-u", text))
+    return Path(text).expanduser().resolve()
 
 
 def windows_path(value):
-    return subprocess.check_output(["wslpath", "-w", str(Path(value).resolve())], text=True).strip()
+    """Translate a host or WSL path to a Windows path, handling uncreated descendants."""
+    text = os.fspath(value)
+    if sys.platform == "win32":
+        if _is_windows_drive_prefix(text) and len(text) == 2:
+            text = text + "\\"
+        return str(Path(text).expanduser().resolve())
+    if _is_windows_drive_prefix(text):
+        if len(text) == 2:
+            return str(PureWindowsPath(text + "\\"))
+        if text[2] not in ("\\", "/"):
+            raise ValueError(
+                f"Specify an absolute Windows path with a drive root "
+                f"(for example {text[:2]}\\\\...): {value!r}"
+            )
+        return str(PureWindowsPath(text))
+    target = Path(text).expanduser().resolve()
+    existing = target
+    missing_parts: list[str] = []
+    while not existing.exists() and existing.parent != existing:
+        missing_parts.append(existing.name)
+        existing = existing.parent
+    translated = _wslpath("-w", str(existing))
+    if not missing_parts:
+        return translated
+    return str(PureWindowsPath(translated).joinpath(*reversed(missing_parts)))
+
+
+def _parse_bridge_response(stdout: str):
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        raise RuntimeError("Windows application bridge returned no response")
+    trimmed = stdout.strip()
+    try:
+        return json.loads(trimmed)
+    except json.JSONDecodeError:
+        pass
+    fallback = None
+    last_error = None
+    for line in reversed(lines):
+        try:
+            candidate = json.loads(line)
+        except json.JSONDecodeError as error:
+            last_error = error
+            continue
+        if isinstance(candidate, dict) and "protocol" in candidate:
+            return candidate
+        if fallback is None:
+            fallback = candidate
+    if fallback is not None:
+        return fallback
+    raise ValueError("Windows application bridge returned invalid JSON response") from last_error
 
 
 class WindowsBridge:
@@ -59,16 +155,19 @@ class WindowsBridge:
             *args,
         ]
         result = subprocess.run(
-            command, capture_output=True, text=True, timeout=timeout, check=False
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
         )
         if result.returncode:
             raise RuntimeError(
                 "Windows application bridge failed: " + result.stderr.strip()[-4000:]
             )
-        lines = result.stdout.splitlines()
-        if not lines:
-            raise RuntimeError("Windows application bridge returned no response")
-        payload = json.loads(lines[-1])
+        payload = _parse_bridge_response(result.stdout)
         if not isinstance(payload, dict) or payload.get("protocol") != runtime.PROTOCOL:
             raise ValueError("Unexpected Windows application protocol")
         if payload.get("application") != self.application:
@@ -149,7 +248,7 @@ class WindowsBridge:
         )
         identifier = self.application + "_" + uuid.uuid4().hex
         job = root / identifier
-        job.mkdir(parents=True)
+        job.mkdir(parents=True, exist_ok=True)
         launch_attempted = False
         try:
             (job / "inputs").mkdir()
@@ -246,12 +345,17 @@ def cancel(job):
 
 
 def wait(job, *, poll_seconds=0.2):
+    job_dir = linux_path(job)
+    deadline = None
     while True:
-        state = status(job)
+        state = status(job_dir)
         if state["status"] in runtime.TERMINAL:
             return state
-        request = runtime.read(linux_path(job) / "request.json")
-        if time.time() > request["created_at"] + request["timeout"] + 30:
+        now = time.monotonic()
+        if deadline is None:
+            request = runtime.read(job_dir / "request.json")
+            deadline = now + request["timeout"] + 30
+        if now > deadline:
             raise RuntimeError(
                 "Windows supervisor has not reported a terminal state; stop is unconfirmed"
             )
