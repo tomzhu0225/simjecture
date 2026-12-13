@@ -5,15 +5,16 @@ description: Deploy Quantum ESPRESSO 7.4 and run scalar or collinear plane-wave 
 
 # Quantum ESPRESSO
 
-Install with `simjecture install quantum-espresso` and check with
-`simjecture doctor --profile quantum-espresso`. The managed runtime targets
+Install with `simjecture install quantum-espresso` (or register an existing
+HPC/Spack QE 7.x build with `simjecture install quantum-espresso --source /path/to/qe`)
+and check with `simjecture doctor --profile quantum-espresso`. The managed runtime targets
 Linux and WSL2 x86_64 with QE 7.4 (`conda-forge` build `hac89879_0`), keeping
 all packages isolated inside `.runtime/`. See
-[deployment](references/deployment.md) for Windows/WSL2 wrappers, prerequisites,
-and disk-space requirements.
+[deployment](references/deployment.md) for Windows/WSL2 wrappers, external HPC
+registration, prerequisites, and disk-space requirements.
 
 The `quantum-espresso-7.4` capability launches Python and exposes `pw.x`,
-`dos.x`, `bands.x`, and `projwfc.x` via `QE_BIN` (additional conda-forge QE 7.4
+`dos.x`, `bands.x`, `projwfc.x`, and `orterun` via `QE_BIN` (additional conda-forge QE 7.4
 executables such as `ph.x` and `pp.x` are also present in `QE_BIN` for scripted
 use; note that gfortran's benign `IEEE_INVALID_FLAG` exit note in `projwfc.x`
 logs is harmless when all parsed tables pass finite checks). For a quick starter
@@ -35,9 +36,14 @@ new plan and confirmation.
 
 The reusable [driver](examples/dft_workflow.py) reads structures, species,
 pseudopotential hashes, cutoffs, k-meshes, k-paths, band counts, and acceptance
-rules from a version-1 JSON case file. It supports nonmagnetic (`nspin=1`) and
-collinear spin (`nspin=2`) calculations, fixed/smeared/tetrahedron occupations,
-smearing widths, and species starting magnetizations. See
+rules from a version-1 JSON case file. Use `dft_workflow.py init --structure file.{cif,vasp,xyz}`
+to scaffold a starter `case.json` + `PROTOCOL.md` with curated SSSP/GBRV cutoffs.
+It supports nonmagnetic (`nspin=1`) and collinear spin (`nspin=2`) calculations,
+fixed/smeared/tetrahedron occupations, `relax_mode` (`vc-relax`/`relax`/`none`),
+multi-core MPI/OpenMP (`mpi_ranks`, `omp_threads` via `SIMJECTURE_MPI_HELPER`),
+UPF `z_valence`/`nbnd` and LibXC pre-checks, and optional physics cards (`k_shift`,
+`gamma_only`, `nstep`, `cell_factor`, `diagonalization`, `mixing_mode`, `vdw_corr`,
+`hubbard`, `assume_isolated`, `disk_io`). See
 [workflow](references/workflow.md) for stage options, XML parsing, and current
 feature limits.
 

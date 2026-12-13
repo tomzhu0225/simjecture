@@ -35,6 +35,8 @@ def main():
     parser.add_argument("--wall-seconds", type=int)
     parser.add_argument("--memory-mib", type=int)
     parser.add_argument("--workspace-mib", type=int)
+    parser.add_argument("--mpi-ranks", type=int)
+    parser.add_argument("--omp-threads", type=int)
     parser.add_argument("--execution-backend", choices=BACKENDS)
     args = parser.parse_args()
     functions = runpy.run_path(
@@ -59,6 +61,12 @@ def main():
         if getattr(args, field) is not None and getattr(args, field) != value:
             parser.error(f"{field} differs from confirmed plan; preview and reconfirm")
         setattr(args, field, value)
+    for field in ("mpi_ranks", "omp_threads"):
+        value = effective.get(field, 1)
+        if getattr(args, field) is not None and getattr(args, field) != value:
+            parser.error(f"{field} differs from confirmed plan; preview and reconfirm")
+        setattr(args, field, value)
+    assigned_cpus = args.mpi_ranks * args.omp_threads
     args.smoke = approved["mode"] == "scf-only"
     args.convergence = approved["convergence"]
     output = args.output.resolve()
@@ -144,8 +152,11 @@ def main():
         "resource_limits": {
             "memory_mib": args.memory_mib,
             "workspace_mib": args.workspace_mib,
-            "omp_threads": 1,
+            "mpi_ranks": args.mpi_ranks,
+            "omp_threads": args.omp_threads,
+            "cpus": assigned_cpus,
         },
+        "resources": {"cpus": assigned_cpus},
     }
     (output / "discovery.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     sandbox = BubblewrapSandbox(
@@ -160,6 +171,7 @@ def main():
         ),
         registry,
     )
+    sandbox.assigned_cpus = assigned_cpus
     inputs = tuple(
         MVPArtifactInput(path=p.relative_to(workspace).as_posix(), sha256=sha(p))
         for p in sorted(workspace.rglob("*"))

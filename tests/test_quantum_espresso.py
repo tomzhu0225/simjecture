@@ -1083,6 +1083,7 @@ def test_qe_wired_into_web_catalogue_inventory_install_and_available_tools(tmp_p
         "bin/dos.x",
         "bin/bands.x",
         "bin/projwfc.x",
+        "bin/orterun",
         "share/build-record.json",
     ):
         p = rt / rel

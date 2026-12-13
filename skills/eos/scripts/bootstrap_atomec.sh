@@ -14,14 +14,15 @@ prefix=""
 project_root=""
 jobs=8
 source_tree=""
-repair=0
+runtime_repair=0
 while (($#)); do
     case "$1" in
+        -h|--help) echo "usage: $0 --prefix DIR --project-root DIR [--jobs N] [--source DIR] [--repair]"; exit 0 ;;
         --prefix) prefix="$2"; shift 2 ;;
         --project-root) project_root="$2"; shift 2 ;;
         --jobs) jobs="$2"; shift 2 ;;
         --source) source_tree="$2"; shift 2 ;;
-        --repair) repair=1; shift ;;
+        --repair) runtime_repair=1; shift ;;
         *) usage; exit 2 ;;
     esac
 done

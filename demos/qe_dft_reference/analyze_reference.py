@@ -13,7 +13,16 @@ p.add_argument("--relax-xml", type=Path, help="Explicit preserved optimization X
 p.add_argument("--output", type=Path, help="New reassessment report; existing paths are refused")
 args = p.parse_args()
 root = args.result
-output = args.output or root / "si_reference_reassessment.json"
+repo_demos = Path(__file__).resolve().parents[1].resolve()
+if args.output is None:
+    if root.resolve().is_relative_to(repo_demos):
+        p.error(
+            "Refusing to write inside tracked demos/ directory by default; "
+            "pass an explicit --output /path/to/reassessment.json outside demos/"
+        )
+    output = root / "si_reference_reassessment.json"
+else:
+    output = args.output
 if output.exists():
     p.error("Use a new reassessment output; historical reports are preserved")
 workflow = runpy.run_path(
@@ -26,11 +35,12 @@ if qualification["status"] != "qualified":
         "qualification": qualification,
         "checks": {"workflow_passed": False},
     }
-    output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2, allow_nan=False))
     raise SystemExit(1)
-summary = json.loads((root / "summary.json").read_text())
-structure = json.loads((root / "final_structure.json").read_text())
+summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+structure = json.loads((root / "final_structure.json").read_text(encoding="utf-8"))
 cfg = summary["configuration"]
 projections = root / "verified_projections.npz"
 if projections.is_file():
@@ -109,7 +119,8 @@ report = {
         ),
     ],
 }
-output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+output.parent.mkdir(parents=True, exist_ok=True)
+output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 print(json.dumps(report, indent=2, allow_nan=False))
 
 # A printed report is not a qualification pass when a required control is absent or fails.

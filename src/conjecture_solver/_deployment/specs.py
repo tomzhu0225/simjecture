@@ -119,7 +119,11 @@ _CAPABILITY_SPEC_ROWS: Final[tuple[CapabilitySpec, ...]] = (
         capability=QE_CAPABILITY,
         profile=DeploymentProfile.QUANTUM_ESPRESSO,
         config_filename="quantum-espresso-7.4.json",
-        missing_runtime_remedy="Run `simjecture install quantum-espresso`.",
+        missing_runtime_remedy=(
+            "Run `simjecture install quantum-espresso` "
+            "(or `simjecture install quantum-espresso --source /path/to/qe` to register an "
+            "existing HPC/Spack QE 7.x installation)."
+        ),
         preflight_remedy=(
             "Inspect QE logs; rerun `simjecture install quantum-espresso --repair`."
         ),
@@ -128,9 +132,9 @@ _CAPABILITY_SPEC_ROWS: Final[tuple[CapabilitySpec, ...]] = (
             script="skills/quantum-espresso/scripts/bootstrap.sh",
             managed_marker="share/build-record.json",
             pinned_revision="7.4",
-            source_label="Quantum ESPRESSO conda-forge package",
+            source_label="Quantum ESPRESSO 7.x installation (prefix or bin directory)",
             verify_revision=False,
-            supports_source=False,
+            supports_source=True,
         ),
     ),
     CapabilitySpec(

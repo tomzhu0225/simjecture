@@ -454,6 +454,32 @@ def _validate_bootstrap_source(
                 remedy=f"Supply a local {spec.source_label} source tree.",
             )
         )
+    elif profile is DeploymentProfile.QUANTUM_ESPRESSO:
+        required = ("pw.x", "dos.x", "bands.x", "projwfc.x")
+        candidate_bin = normalized / "bin"
+        bin_dir = (
+            candidate_bin
+            if candidate_bin.is_dir() and any((candidate_bin / name).exists() for name in required)
+            else normalized
+        )
+        missing = [
+            name
+            for name in required
+            if not ((bin_dir / name).is_file() and os.access(bin_dir / name, os.X_OK))
+        ]
+        if missing:
+            checks.append(
+                _check(
+                    f"{check_prefix}.source",
+                    DeploymentCheckStatus.FAIL,
+                    f"external Quantum ESPRESSO directory {bin_dir} is missing executable(s): "
+                    + ", ".join(missing),
+                    remedy=(
+                        "Supply a prebuilt QE 7.x prefix or bin/ directory containing executable "
+                        "pw.x, dos.x, bands.x, and projwfc.x."
+                    ),
+                )
+            )
     return normalized
 
 
