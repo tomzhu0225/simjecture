@@ -76,6 +76,7 @@ SUPPORTED_EDIT_FIELDS = ("radius", "thickness", "conic", "material", "semidiamet
 
 MAX_PNG_DIMENSION = 2048
 MAX_PNG_BYTES = 4 * 1024 * 1024
+MAX_ZAR_ZMX_BYTES = 16 * 1024 * 1024
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 COINIT_APARTMENTTHREADED = 0x2
@@ -453,7 +454,22 @@ def inspect_zar(path):
             info["embedded_files"] = names
             zmx_members = [name for name in names if name.lower().endswith(".zmx")]
             if zmx_members:
-                info["prescription"] = parse_zmx_bytes(archive.read(zmx_members[0]))
+                member_info = archive.getinfo(zmx_members[0])
+                if member_info.file_size > MAX_ZAR_ZMX_BYTES:
+                    raise ValueError(
+                        "Embedded .zmx in .zar exceeds maximum safe size ("
+                        + str(MAX_ZAR_ZMX_BYTES)
+                        + " bytes)"
+                    )
+                with archive.open(member_info, "r") as stream:
+                    member_bytes = stream.read(MAX_ZAR_ZMX_BYTES + 1)
+                if len(member_bytes) > MAX_ZAR_ZMX_BYTES:
+                    raise ValueError(
+                        "Embedded .zmx in .zar exceeds maximum safe size ("
+                        + str(MAX_ZAR_ZMX_BYTES)
+                        + " bytes)"
+                    )
+                info["prescription"] = parse_zmx_bytes(member_bytes)
         return info
     # Native binary ZAR: scan safely for embedded filenames and UTF-16LE/ASCII ZMX blocks.
     ascii_hits = re.findall(
@@ -726,8 +742,8 @@ _TRANSIENT_LICENSE_MARKERS = (
     "no_free_seat",
     "all seats",
     "all_seats",
-    "floating",
-    "flexnet",
+    "floating_busy",
+    "flexnet_busy",
     "seat_unavailable",
     "server busy",
     "server_busy",
@@ -761,10 +777,10 @@ def classify_license_status(is_valid, license_status):
     if bool(is_valid):
         return "valid"
     text = str(license_status or "").strip().lower()
-    if any(marker in text for marker in _TRANSIENT_LICENSE_MARKERS):
-        return "transient"
     if any(marker in text for marker in _PERMANENT_LICENSE_MARKERS):
         return "permanent"
+    if any(marker in text for marker in _TRANSIENT_LICENSE_MARKERS):
+        return "transient"
     return "permanent"
 
 
@@ -1119,21 +1135,27 @@ _SURFACE_ATTR_MAP = {
 }
 
 
+_LENS_UNIT_TOKENS = {
+    "MM": frozenset({"MM", "MILLIMETER", "MILLIMETERS", "0"}),
+    "CM": frozenset({"CM", "CENTIMETER", "CENTIMETERS", "1"}),
+    "IN": frozenset({"IN", "INCH", "INCHES", "2"}),
+    "M": frozenset({"M", "METER", "METERS", "3"}),
+}
+
+
 def apply_and_verify_parameters(system, edits, *, expected_lens_units=None):
     """Apply LDE surface edits and verify read-back fidelity (rel_tol=1e-12)."""
     if expected_lens_units is not None:
         units_obj = getattr(getattr(system, "SystemData", None), "Units", None)
         actual_units = str(units_obj or "")
         unit_name = getattr(units_obj, "LensUnits", actual_units)
-        unit_text = str(unit_name).upper()
-        unit_aliases = {"MM": "MILLIMETERS", "CM": "CENTIMETERS", "IN": "INCHES", "M": "METERS"}
-        expected_alias = unit_aliases[expected_lens_units]
-        if expected_lens_units not in unit_text and expected_alias not in unit_text:
+        unit_token = str(unit_name).strip().rsplit(".", 1)[-1].strip().upper()
+        if unit_token not in _LENS_UNIT_TOKENS[expected_lens_units]:
             raise ValueError(
                 "OpticStudio lens units mismatch: expected "
                 + expected_lens_units
                 + ", observed "
-                + unit_text
+                + str(unit_name)
             )
     lde = system.LDE
     observed = []
@@ -1209,23 +1231,150 @@ def _stage_extra_inputs_into_work(work_dir, work_project):
 
 
 def _extract_paraxial_data(system):
-    first_order = (
-        system.LDE.GetFirstOrderData() if hasattr(system.LDE, "GetFirstOrderData") else None
-    )
+    fn = getattr(system.LDE, "GetFirstOrderData", None)
+    if fn is None:
+        return {}
+    try:
+        first_order = fn(0.0, 0.0, 0.0, 0.0, 0.0)
+    except TypeError:
+        first_order = fn()
     if isinstance(first_order, dict):
         return {
-            key: float(val) if isinstance(val, (int, float)) else val
+            key: float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else val
             for key, val in first_order.items()
         }
-    if isinstance(first_order, (list, tuple)) and len(first_order) >= 5:
-        return {
-            "EFFL": float(first_order[0]),
-            "WFNO": float(first_order[1]),
-            "MAGN": float(first_order[2]),
-            "ENPD": float(first_order[3]),
-            "EXPD": float(first_order[4]),
-        }
+    if isinstance(first_order, (list, tuple)):
+        if len(first_order) >= 6 and isinstance(first_order[0], bool):
+            if not first_order[0]:
+                raise RuntimeError("ZOS-API GetFirstOrderData returned False")
+            efl, para_wfno, real_wfno, para_img_h, para_mag = first_order[1:6]
+            return {
+                "EFFL": float(efl),
+                "paraxial_WFNO": float(para_wfno),
+                "WFNO": float(real_wfno),
+                "paraxial_image_height": float(para_img_h),
+                "MAGN": float(para_mag),
+            }
+        if len(first_order) >= 5 and not isinstance(first_order[0], bool):
+            efl, para_wfno, real_wfno, para_img_h, para_mag = first_order[:5]
+            return {
+                "EFFL": float(efl),
+                "paraxial_WFNO": float(para_wfno),
+                "WFNO": float(real_wfno),
+                "paraxial_image_height": float(para_img_h),
+                "MAGN": float(para_mag),
+            }
     return {}
+
+
+def _batch_pupil_grid(grid_size):
+    size = max(3, min(65, int(grid_size)))
+    coords = [-1.0 + (2.0 * i) / (size - 1) for i in range(size)]
+    points = []
+    for py in coords:
+        for px in coords:
+            if px * px + py * py <= 1.0 + 1e-12:
+                points.append((px, py))
+    return points
+
+
+def _read_next_batch_ray(reader):
+    try:
+        item = reader.ReadNextResult(
+            0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+        )
+    except TypeError:
+        item = reader.ReadNextResult()
+    if item is None:
+        return None
+    if isinstance(item, dict):
+        if not item.get("success", True):
+            return None
+        return {
+            "ray_number": int(item.get("ray_number", 0)),
+            "error_code": int(item.get("error_code", 0)),
+            "vignette_code": int(item.get("vignette_code", 0)),
+            "x": float(item.get("x", 0.0)),
+            "y": float(item.get("y", 0.0)),
+            "z": float(item.get("z", 0.0)),
+            "opd": float(item.get("opd", 0.0)),
+            "intensity": float(item.get("intensity", 1.0)),
+        }
+    if isinstance(item, (list, tuple)) and len(item) >= 15:
+        if not item[0]:
+            return None
+        return {
+            "ray_number": int(item[1]),
+            "error_code": int(item[2]),
+            "vignette_code": int(item[3]),
+            "x": float(item[4]),
+            "y": float(item[5]),
+            "z": float(item[6]),
+            "opd": float(item[13]),
+            "intensity": float(item[14]),
+        }
+    return None
+
+
+def _run_batch_ray_trace(system, zosapi, work_dir, exports, sampling):
+    tools = getattr(system, "Tools", None)
+    if tools is None or not hasattr(tools, "OpenBatchRayTrace"):
+        raise RuntimeError("ZOS-API system.Tools.OpenBatchRayTrace() is unavailable")
+    cfg = sampling if isinstance(sampling, dict) else {}
+    grid_n = int(cfg.get("pupil_sampling", 7))
+    wave_idx = int(cfg.get("wavelength_index", 1))
+    hx = float(cfg.get("hx", 0.0))
+    hy = float(cfg.get("hy", 0.0))
+    num_surfs = int(getattr(getattr(system, "LDE", None), "NumberOfSurfaces", 1))
+    to_surface = int(cfg.get("to_surface", max(0, num_surfs - 1)))
+    rt_ns = getattr(getattr(zosapi, "Tools", None), "RayTrace", None)
+    ray_type = getattr(getattr(rt_ns, "RaysType", None), "Real", 0)
+    opd_mode = getattr(getattr(rt_ns, "OPDMode", None), "None_", 0)
+    points = _batch_pupil_grid(grid_n)
+    tool = tools.OpenBatchRayTrace()
+    try:
+        reader = tool.CreateNormUnpol(len(points), ray_type, to_surface)
+        for px, py in points:
+            reader.AddRay(wave_idx, hx, hy, px, py, opd_mode)
+        tool.RunAndWaitForCompletion()
+        reader.StartReadingResults()
+        rows = []
+        while len(rows) < len(points):
+            row = _read_next_batch_ray(reader)
+            if row is None:
+                break
+            rows.append(row)
+    finally:
+        if hasattr(tool, "Close"):
+            with suppress(Exception):
+                tool.Close()
+    data = {
+        "ray_count": len(rows),
+        "wavelength_index": wave_idx,
+        "hx": hx,
+        "hy": hy,
+        "to_surface": to_surface,
+        "x": [r["x"] for r in rows],
+        "y": [r["y"] for r in rows],
+        "error_codes": [r["error_code"] for r in rows],
+        "vignette_codes": [r["vignette_code"] for r in rows],
+        "opd": [r["opd"] for r in rows],
+        "intensity": [r["intensity"] for r in rows],
+        "rows": rows,
+    }
+    payload = {"status": "completed", "analysis": "batch_ray_trace", "data": data}
+    if "json" in exports:
+        out_json = work_dir / "batch_ray_trace.json"
+        out_json.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        payload["json_artifact"] = "work/" + out_json.name
+    if "csv" in exports and rows:
+        out_csv = work_dir / "batch_ray_trace.csv"
+        with out_csv.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(rows)
+        payload["csv_artifact"] = "work/" + out_csv.name
+    return payload
 
 
 def _run_analysis_window(system, analysis_name, work_dir, scratch_dir, exports):
@@ -1374,6 +1523,10 @@ def execute(job, request, context):
                     raise RuntimeError("Job stop requested during analysis " + name)
                 if name == "paraxial":
                     analyses_out["paraxial"] = _extract_paraxial_data(system)
+                elif name == "batch_ray_trace":
+                    analyses_out["batch_ray_trace"] = _run_batch_ray_trace(
+                        system, zosapi, work_dir, arguments["exports"], arguments.get("sampling")
+                    )
                 else:
                     analyses_out[name] = _run_analysis_window(
                         system, name, work_dir, scratch_dir, arguments["exports"]
@@ -1383,8 +1536,13 @@ def execute(job, request, context):
         output["isolated_zrd_files"] = isolate_zrd_files(
             work_dir, scratch_dir, retain_zrd=retain_zrd
         )
-        for png_path in sorted(work_dir.rglob("*.png")):
-            validate_png_artifact(png_path)
+        for png_path in sorted(work_dir.rglob("*")):
+            if (
+                png_path.is_file()
+                and not png_path.is_symlink()
+                and png_path.suffix.lower() == ".png"
+            ):
+                validate_png_artifact(png_path)
         return output
     finally:
         if connection is not None:

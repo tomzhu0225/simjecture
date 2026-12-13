@@ -930,3 +930,267 @@ def test_doublet_preflight_skill_ui_gitattributes_and_python39_ast(tmp_path):
                 raise AssertionError(
                     f"Python 3.10+ union in {node.func.id}() in {rel}:{node.lineno}"
                 )
+
+
+# ---------------------------------------------------------------------------
+# 5. QA Adversarial Regression Tests (Units, License, 6-Tuple, Batch, SHA, Hygiene)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad_unit", ["Millimeters", "Centimeters", "Inches", "0", "1", "2"])
+def test_lens_units_exact_token_guard_rejects_millimeters_when_meters_expected(bad_unit):
+    sys_bad = SimpleNamespace(
+        SystemData=SimpleNamespace(Units=SimpleNamespace(LensUnits=bad_unit)),
+        LDE=SimpleNamespace(GetSurfaceAt=lambda _: None),
+    )
+    with pytest.raises(ValueError, match="lens units mismatch"):
+        zemax.apply_and_verify_parameters(sys_bad, [], expected_lens_units="M")
+
+
+@pytest.mark.parametrize("good_unit", ["Meters", "ZemaxSystemUnits.Meters", "M", "3", 3])
+def test_lens_units_exact_token_guard_accepts_valid_meter_spellings(good_unit):
+    sys_ok = SimpleNamespace(
+        SystemData=SimpleNamespace(Units=SimpleNamespace(LensUnits=good_unit)),
+        LDE=SimpleNamespace(GetSurfaceAt=lambda _: None),
+    )
+    assert zemax.apply_and_verify_parameters(sys_ok, [], expected_lens_units="M") == []
+
+
+def test_license_classification_permanent_disqualifiers_beat_floating_and_flexnet():
+    for permanent_msg in (
+        "Expired floating license",
+        "Standard floating license - not licensed for API",
+        "Invalid FlexNet license",
+        "Professional FlexNet seat - API disabled",
+    ):
+        assert zemax.classify_license_status(False, permanent_msg) == "permanent", permanent_msg
+
+    for transient_msg in (
+        "All_Seats_In_Use",
+        "FlexNet_Busy",
+        "Floating_Busy",
+        "No license available on server",
+    ):
+        assert zemax.classify_license_status(False, transient_msg) == "transient", transient_msg
+
+
+def test_extract_paraxial_data_handles_real_zosapi_5arg_6tuple_signature():
+    received_args = []
+
+    def get_first_order(efl, para_wfno, real_wfno, img_h, mag):
+        received_args.append((efl, para_wfno, real_wfno, img_h, mag))
+        return (True, 96.62, 3.86, 3.88, 8.5, 0.0)
+
+    system = SimpleNamespace(LDE=SimpleNamespace(GetFirstOrderData=get_first_order))
+    data = zemax._extract_paraxial_data(system)
+    assert received_args == [(0.0, 0.0, 0.0, 0.0, 0.0)]
+    assert data == {
+        "EFFL": 96.62,
+        "paraxial_WFNO": 3.86,
+        "WFNO": 3.88,
+        "paraxial_image_height": 8.5,
+        "MAGN": 0.0,
+    }
+
+    failing_sys = SimpleNamespace(
+        LDE=SimpleNamespace(GetFirstOrderData=lambda *a: (False, 0.0, 0.0, 0.0, 0.0, 0.0))
+    )
+    with pytest.raises(RuntimeError, match="returned False"):
+        zemax._extract_paraxial_data(failing_sys)
+
+
+@pytest.mark.parametrize("bad_sha", [None, "", "deadbeef", "g" * 64])
+def test_verify_zemax_job_results_requires_valid_results_sha256_in_state(tmp_path, bad_sha):
+    job = tmp_path / "job"
+    job.mkdir()
+    runtime.write(
+        job / "results.json",
+        {"energy_polarization_verification": {"stokes_vectors": [[1.0, 0.0, 0.0, 0.0]]}},
+    )
+    state = {"status": "succeeded"}
+    if bad_sha is not None:
+        state["results_sha256"] = bad_sha
+    runtime.write(job / "state.json", state)
+    with pytest.raises(ValueError, match="Missing or invalid results_sha256"):
+        oracles.verify_zemax_job_results(job)
+
+
+def test_execute_batch_ray_trace_runs_zosapi_tool_and_feeds_spot_oracle(tmp_path, monkeypatch):
+    job = tmp_path / "batch_job"
+    (job / "work").mkdir(parents=True)
+    (job / "work/project.zmx").write_bytes(b"\xff\xfe" + _sample_zmx_text().encode("utf-16-le"))
+    tool_events = []
+
+    class FakeNormUnpol:
+        def __init__(self):
+            self.rays = []
+            self.idx = 0
+
+        def AddRay(self, wave, hx, hy, px, py, opd_mode):
+            self.rays.append((px, py))
+
+        def StartReadingResults(self):
+            self.idx = 0
+
+        def ReadNextResult(self, *out_args):
+            assert len(out_args) == 14
+            if self.idx >= len(self.rays):
+                return (False,) + (0,) * 14
+            px, py = self.rays[self.idx]
+            self.idx += 1
+            return (True, self.idx, 0, 0, 0.005 * px, 0.005 * py, 0.0, 0, 0, 1, 0, 0, 1, 0.01, 1.0)
+
+    class FakeBatchTool:
+        def CreateNormUnpol(self, count, ray_type, to_surface):
+            tool_events.append(("create", count, to_surface))
+            self.reader = FakeNormUnpol()
+            return self.reader
+
+        def RunAndWaitForCompletion(self):
+            tool_events.append(("run",))
+
+        def Close(self):
+            tool_events.append(("close",))
+
+    system = SimpleNamespace(
+        LDE=SimpleNamespace(NumberOfSurfaces=5, GetSurfaceAt=lambda _: None),
+        Tools=SimpleNamespace(OpenBatchRayTrace=lambda: FakeBatchTool()),
+        LoadFile=lambda *a: True,
+    )
+    app = SimpleNamespace(
+        ProcessID=910,
+        IsValidLicenseForAPI=True,
+        LicenseStatus="Valid",
+        OpticStudioVersion="2025 R1",
+        PrimarySystem=system,
+    )
+    conn = SimpleNamespace(CreateNewApplication=lambda: app, CloseApplication=lambda: None)
+    zosapi = SimpleNamespace(
+        ZOSAPI_Connection=lambda: conn,
+        Tools=SimpleNamespace(
+            RayTrace=SimpleNamespace(
+                RaysType=SimpleNamespace(Real=0), OPDMode=SimpleNamespace(None_=0)
+            )
+        ),
+    )
+    monkeypatch.setattr(zemax, "suppress_windows_error_dialogs", lambda: 0)
+    monkeypatch.setattr(zemax, "init_com_sta", lambda: 0)
+    monkeypatch.setattr(zemax, "uninit_com_sta", lambda: None)
+    monkeypatch.setattr(zemax, "load_zosapi", lambda _: zosapi)
+
+    request = {
+        "application": "zemax",
+        "installation": "C:/OpticStudio",
+        "operation": "sequential.analyze",
+        "inputs": {"inputs/project.zmx": "a" * 64},
+        "arguments": {
+            "analyses": ["batch_ray_trace"],
+            "exports": ["json", "csv"],
+            "sampling": {"pupil_sampling": 5, "wavelength_index": 2},
+        },
+    }
+    out = zemax.execute(
+        job,
+        request,
+        {
+            "begin_external_activation": lambda exe: time.time(),
+            "claim_process": lambda *a: None,
+            "stop_requested": lambda: False,
+        },
+    )
+    batch = out["analyses"]["batch_ray_trace"]
+    assert batch["status"] == "completed"
+    assert batch["data"]["ray_count"] > 10
+    assert (job / "work/batch_ray_trace.json").is_file()
+    assert (job / "work/batch_ray_trace.csv").is_file()
+    assert ("close",) in tool_events
+    xs = np.asarray(batch["data"]["x"])
+    ys = np.asarray(batch["data"]["y"])
+    rms_expected = float(np.sqrt(np.mean(xs**2 + ys**2)))
+    assert oracles.check_spot_rms_consistency(
+        xs,
+        ys,
+        rms_expected,
+        error_codes=batch["data"]["error_codes"],
+        vignette_codes=batch["data"]["vignette_codes"],
+    )["passed"] is True
+
+
+def test_hygiene_uppercase_png_zip_bomb_zar_and_lock_open_sharing_retry(tmp_path, monkeypatch):
+    # 1) Uppercase .PNG exceeding 2048px in work/ is rejected by execute().
+    job = tmp_path / "png_job"
+    (job / "work").mkdir(parents=True)
+    (job / "work/project.zmx").write_bytes(b"\xff\xfe" + _sample_zmx_text().encode("utf-16-le"))
+    (job / "work/UPPER.PNG").write_bytes(_make_png(3000, 100))
+    system = SimpleNamespace(
+        LDE=SimpleNamespace(
+            GetSurfaceAt=lambda _: None,
+            GetFirstOrderData=lambda *a: (True, 100.0, 4.0, 4.0, 0.0, 0.0),
+        ),
+        LoadFile=lambda *a: True,
+    )
+    app = SimpleNamespace(
+        ProcessID=911,
+        IsValidLicenseForAPI=True,
+        LicenseStatus="Valid",
+        OpticStudioVersion="2025 R1",
+        PrimarySystem=system,
+    )
+    conn = SimpleNamespace(CreateNewApplication=lambda: app, CloseApplication=lambda: None)
+    monkeypatch.setattr(zemax, "suppress_windows_error_dialogs", lambda: 0)
+    monkeypatch.setattr(zemax, "init_com_sta", lambda: 0)
+    monkeypatch.setattr(zemax, "uninit_com_sta", lambda: None)
+    monkeypatch.setattr(
+        zemax, "load_zosapi", lambda _: SimpleNamespace(ZOSAPI_Connection=lambda: conn)
+    )
+    with pytest.raises(ValueError, match="exceed limit"):
+        zemax.execute(
+            job,
+            {
+                "application": "zemax",
+                "installation": "C:/OpticStudio",
+                "operation": "sequential.analyze",
+                "inputs": {"inputs/project.zmx": "a" * 64},
+                "arguments": {"analyses": ["paraxial"], "exports": ["json"]},
+            },
+            {
+                "begin_external_activation": lambda exe: time.time(),
+                "claim_process": lambda *a: None,
+                "stop_requested": lambda: False,
+            },
+        )
+
+    # 2) ZIP-backed .zar with oversized embedded .zmx is rejected before unbounded allocation.
+    monkeypatch.setattr(zemax, "MAX_ZAR_ZMX_BYTES", 64)
+    big_zar = tmp_path / "bomb.zar"
+    with zipfile.ZipFile(big_zar, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("huge.zmx", "A" * 2048)
+    with pytest.raises(ValueError, match="exceeds maximum safe size"):
+        zemax.inspect_zar(big_zar)
+
+    # 3) acquire_lock_slot retries cleanly when Path.open("a+b") raises transient OSError.
+    lock_file = tmp_path / "seat-0.lock"
+    real_open = Path.open
+    open_attempts = [0]
+
+    def flaky_open(self, *args, **kwargs):
+        if self == lock_file:
+            open_attempts[0] += 1
+            if open_attempts[0] == 1:
+                raise PermissionError("transient Windows sharing violation on open")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", flaky_open)
+    monkeypatch.setattr(runtime.time, "sleep", lambda _: None)
+    with ExitStack() as stack:
+        acquired = runtime.acquire_lock_slot(
+            stack,
+            [lock_file],
+            lambda *a, **kw: None,
+            tmp_path,
+            {},
+            time.monotonic() + 5,
+            try_lock=lambda _h: None,
+            poll_seconds=0.01,
+        )
+        assert acquired is not None and acquired[0] == 0 and open_attempts[0] == 2

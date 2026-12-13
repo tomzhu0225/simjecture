@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -982,7 +983,9 @@ def verify_zemax_job_results(results_or_job_dir: Mapping[str, Any] | str | Path)
                 "Cannot verify oracles for non-succeeded job: " + str(state.get("status"))
             )
         expected_sha = state.get("results_sha256")
-        if expected_sha and _sha256_file(results_path) != expected_sha:
+        if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+            raise ValueError("Missing or invalid results_sha256 in state.json")
+        if _sha256_file(results_path) != expected_sha:
             raise ValueError("Recorded Zemax results.json SHA-256 mismatch before oracle check")
         receipt_verified = True
         payload = json.loads(results_path.read_text(encoding="utf-8"))

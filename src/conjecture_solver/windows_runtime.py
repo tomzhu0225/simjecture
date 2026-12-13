@@ -389,15 +389,17 @@ def acquire_lock_slot(
     locker = try_lock if try_lock is not None else _msvcrt_try_lock
     while not _check_stopped(stop_fn, job, request, deadline):
         for slot, path in enumerate(lock_paths):
-            handle = path.open("a+b")
+            handle = None
             try:
+                handle = path.open("a+b")
                 handle.seek(0, os.SEEK_END)
                 if handle.tell() == 0:
                     handle.write(b"0")
                     handle.flush()
                 locker(handle)
             except OSError:
-                handle.close()
+                if handle is not None:
+                    handle.close()
                 continue
             resources.enter_context(handle)
             return slot, path
