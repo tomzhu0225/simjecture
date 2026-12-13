@@ -117,6 +117,8 @@ def test_long_run_histories_scroll_separately_from_details(tmp_path, monkeypatch
                 page.goto(f"{base}/#project=" + project["id"], wait_until="domcontentloaded")
             page.locator("#chat-input").wait_for()
             page.evaluate("theme => WorkspaceTheme.set(theme)", theme)
+            if width <= 1000:
+                page.locator("#mobile-pane-inspector").click()
             inspector = page.locator("#research-inspector")
             inspector.scroll_into_view_if_needed()
             saved_scroll = {}
@@ -245,8 +247,9 @@ def test_refresh_preserves_inspector_and_tool_details_and_dark_math(
           WorkspaceRich.render(math,
             String.raw`\[A=-0.05\ln\cosh(x/0.05)+0.05\cos(\pi x/2)\cos(\pi y)\]`,project);
           const equation=math.querySelector('math');
+          const equationBox=equation?.closest('.katex') || equation;
           kept.math=!!equation;
-          kept.background=getComputedStyle(equation).backgroundColor;
+          kept.background=getComputedStyle(equationBox).backgroundColor;
           kept.color=getComputedStyle(equation).color;
           return kept;
         }""")

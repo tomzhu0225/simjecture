@@ -577,6 +577,33 @@
             <span data-i18n="workspace.continuationHelp">Talk through the next step in chat; your agent then drafts its brief.</span>
             <button id="continuation-chat" class="secondary" type="button" data-i18n="ui.prepare-with-agent">Prepare with agent</button>
           </div>
+          <div
+            id="mobile-pane-switch"
+            class="mobile-pane-switch"
+            role="group"
+            aria-label="Switch view"
+            data-i18n-aria-label="workspace.panels.mobileSwitcher"
+          >
+            <button
+              id="mobile-pane-chat"
+              type="button"
+              class="selected"
+              data-mobile-pane="conversation"
+              aria-pressed="true"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 3.5h11v8h-6.5l-3 2.5v-2.5h-1.5z"/></svg>
+              <span data-i18n="workspace.panels.mobileChat">Chat</span>
+            </button>
+            <button
+              id="mobile-pane-inspector"
+              type="button"
+              data-mobile-pane="inspector"
+              aria-pressed="false"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/></svg>
+              <span data-i18n="workspace.panels.mobileWorkspace">Files &amp; runs</span>
+            </button>
+          </div>
           <wa-split-panel
             id="research-layout"
             class="project-layout"

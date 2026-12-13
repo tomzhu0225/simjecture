@@ -513,5 +513,5 @@ button,
 }
 
 @media (max-width: 1000px) {
-  #research-inspector { height: min(650px, 80dvh); min-height: 0; }
+  #research-inspector { height: 100%; min-height: 0; }
 }
