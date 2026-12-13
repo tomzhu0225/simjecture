@@ -121,10 +121,18 @@ def _build_launch_command(
             if getattr(supervisor.args, "interactive_activity", False):
                 command += ["--include-partial-messages"]
     else:
+        effective_prompt = prompt
+        if len(prompt.encode("utf-8")) > 64000:
+            task_path = directory / "task.txt"
+            effective_prompt = (
+                f"Read the complete prompt saved verbatim at {task_path} "
+                "(using read_file across chunks/ByteOffset if needed) and follow every "
+                "instruction, verification requirement, and JSON output schema in it exactly."
+            )
         command = [
             executable or backend,
             "--print",
-            prompt,
+            effective_prompt,
             "--model",
             model,
             "--print-timeout",
@@ -146,6 +154,8 @@ def _build_launch_command(
             command += ["--disable-slash-commands"]
             if supervisor.workflow == "frontier":
                 command += ["--add-dir", str(supervisor.root)]
+            elif effective_prompt is not prompt:
+                command += ["--add-dir", str(directory)]
     # Scientific cases can exceed the OS per-argument limit. Codex accepts
     # the same prompt via stdin; this changes transport, not its contents.
     prompt_on_stdin = backend in {"codex", "codex-glm"} and len(prompt.encode()) > 48000

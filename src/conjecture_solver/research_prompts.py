@@ -98,12 +98,41 @@ TARGET:
 def generate_lab_client_source(root: Path, *, package_parent: Path | None = None) -> str:
     parent = str(package_parent or Path(__file__).resolve().parents[1])
     return f"""# Generated local scientific client.
-import json, subprocess
+import json, os, subprocess, sys
+_DEFAULT_SUBPROCESS_RUN = subprocess.run
 class Client:
+    def __init__(self):
+        self._inproc = None
+        self._inproc_failed = False
+    def _get_inproc(self):
+        if self._inproc is not None:
+            return self._inproc
+        if self._inproc_failed:
+            return None
+        try:
+            parent = {parent!r}
+            if parent not in sys.path:
+                sys.path.insert(0, parent)
+            from conjecture_solver.research_lab import Lab
+            self._inproc = Lab({str(root)!r})
+            return self._inproc
+        except Exception:
+            self._inproc_failed = True
+            return None
     def _call(self, operation, **arguments):
+        if any(not isinstance(k, str) or k.startswith('_') for k in arguments):
+            raise RuntimeError('Call arguments must use public parameter names')
+        inproc = self._get_inproc() if subprocess.run is _DEFAULT_SUBPROCESS_RUN else None
+        if inproc is not None and hasattr(inproc, operation):
+            try:
+                norm = json.loads(json.dumps(arguments))
+                result = getattr(inproc, operation)(**norm)
+                return json.loads(json.dumps(result))
+            except Exception as err:
+                raise RuntimeError(str(err)) from err
         p = subprocess.run([{sys.executable!r}, '-m', 'conjecture_solver.research_service',
             '--root', {str(root)!r}, '--call', operation], input=json.dumps(arguments),
-            capture_output=True, text=True, env=__import__('os').environ | {{
+            capture_output=True, text=True, env=os.environ | {{
                 'PYTHONPATH': {parent!r}}})
         receipt = json.loads(p.stdout)
         if not receipt['ok']: raise RuntimeError(receipt['error'])
@@ -456,11 +485,12 @@ Original hypothesis (immutable):
 
 ## Lab API (`from lab import lab`)
 - `lab.run('calculation.py', args=['...'], inputs=['helper.py'], outputs=['result.json'],
-  timeout=600, capability=None, commitment=None, key='case-name')`: runs an isolated
-  sandboxed experiment and returns a receipt immediately. Pass only script arguments in
-  `args` (not `'python'` or the filename), list local dependencies in `inputs`, and include
-  relied-upon relative paths in `outputs`. Identical calls replay; change `key` to
-  replicate.
+  timeout=600, capability=None, commitment=None, key='case-name', wait=False)`: runs an isolated
+  sandboxed experiment. For short local Python runs (< 120s), pass `wait=True` to receive the
+  completed receipt directly in the same turn instead of yielding via `lab.wait` (saves a full
+  turn restart). Pass only script arguments in `args` (not `'python'` or the filename), list
+  local dependencies in `inputs`, and include relied-upon relative paths in `outputs`. Identical
+  calls replay; change `key` to replicate.
   - Current storage allowances: {limits["max_experiment_bytes"]} bytes per experiment (and
     per file), {limits["max_total_bytes"]} bytes total across active/retained runs. Check
     `lab.status()`; if storage blocks work, record the needed size and reason in `lab.note`
@@ -480,6 +510,12 @@ Original hypothesis (immutable):
 - **Independent review (`lab.review`):** Call `lab.review(['exp_ID', ...],
   'argument with scope and limitations', claim='root',
   disposition='supported'|'falsified'|'unresolved', challenge=None)` and end the turn.
+  Under `completion_policy='repair'`, once `root` is falsified with recorded evidence, you may
+  queue `lab.review(..., claim='root', disposition='falsified')`, immediately register
+  `lab.commit(...)`, run the prospective repair cases (using `wait=True` for short local runs),
+  write `RESULTS.md`, and queue `lab.review(..., claim='commit_ID', disposition='supported',
+  challenge=...)` in the same turn before ending the turn — the host adjudicates `root`
+  falsification first and then the repair commitment in one review sweep.
   Support requires `challenge={{'strategy': '...', 'experiments': ['exp_ID'],
   'outcome': '...'}}` (exhaustive finite-domain checks count as a challenge). Inspect
   outcomes with `lab.review_status('review_ID')`.

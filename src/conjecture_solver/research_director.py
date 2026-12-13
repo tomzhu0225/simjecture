@@ -97,13 +97,40 @@ class ResearchDirector(_DirectorBase):
             pending = getattr(self, "_director_pending", None)
             if pending is None:
                 policy = self.service.manifest.get("director_policy", {})
+                now = time.time()
                 last = self.state.get("last_director_at", self.state.get("started_at", 0))
+                base_interval = float(policy.get("interval_seconds", 300))
+                unchanged_cap = float(policy.get("unchanged_review_seconds", base_interval))
+                trace = trace_summary(directory / "response.json")
+                has_failures = any(
+                    r.get("status") == "failed" for r in self.service._all("experiments")
+                )
+                healthy_active = (
+                    not self.service.pending_help()
+                    and not self.service.pending_director_replan()
+                    and not self.state.get("attention_notice")
+                    and int(self.state.get("no_progress_streak", 0) or 0) == 0
+                    and not has_failures
+                    and bool(trace.get("actions"))
+                )
+                if healthy_active:
+                    if not self.state.get("last_director_at"):
+                        effective_interval = min(unchanged_cap, max(base_interval, 600.0))
+                    elif (
+                        self.state.get("director_feedback", {}).get("decision") == "continue"
+                        and self.state.get("director_feedback", {}).get("budget_feasibility")
+                        == "feasible"
+                    ):
+                        effective_interval = max(base_interval, unchanged_cap)
+                    else:
+                        effective_interval = base_interval
+                else:
+                    effective_interval = base_interval
                 if not policy.get("enabled") or (
-                    time.time() - last < policy.get("interval_seconds", 300)
-                    and not self.service.pending_help()
+                    now - last < effective_interval and not self.service.pending_help()
                 ):
                     return
-                self.state["last_turn_trace"] = trace_summary(directory / "response.json")
+                self.state["last_turn_trace"] = trace
             self.run_director(background=True)
 
     def stop_background_director(self) -> None:

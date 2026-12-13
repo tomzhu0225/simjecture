@@ -88,11 +88,13 @@ class ExperimentService(_ExperimentHost):
         resources: Any = None,
         monitor: Any = None,
         remote_inputs: Any = None,
+        wait: bool = False,
+        wait_timeout: Any = None,
         _source_root: Any = None,
         _swarm_id: Any = None,
         _swarm_member: Any = None,
     ) -> dict[str, Any]:
-        """Snapshot inputs, launch a bounded experiment, return an immediate receipt."""
+        """Snapshot inputs, launch a bounded experiment, optionally wait for local completion."""
         if self.campaign_closeout():
             raise ValueError("Investigation finished; use a continuation for new experiments")
         if _source_root is not None:
@@ -175,79 +177,101 @@ class ExperimentService(_ExperimentHost):
             identity.update(swarm_id=_swarm_id, swarm_member=_swarm_member)
         identifier = "exp_" + fingerprint(identity)[:24]
         clock = _service_time()
+        record: dict[str, Any] | None = None
         with self.lock():
             path = self.root / "experiments" / (identifier + ".json")
             if path.exists():
-                return self._read("experiments", identifier)
-            if self.campaign_closeout():
-                raise ValueError("Investigation finished; use a continuation for new experiments")
-            from .research_finalization import execution_deadline
+                record = self._read("experiments", identifier)
+            else:
+                if self.campaign_closeout():
+                    raise ValueError(
+                        "Investigation finished; use a continuation for new experiments"
+                    )
+                from .research_finalization import execution_deadline
 
-            cutoff = execution_deadline(
-                self.manifest, diagnostic=stage == "exploration" and purpose == "diagnostic"
+                cutoff = execution_deadline(
+                    self.manifest, diagnostic=stage == "exploration" and purpose == "diagnostic"
+                )
+                if clock.time() >= cutoff:
+                    raise ValueError(
+                        "Protected report time: experiment admission is closed; finish RESULTS.md"
+                    )
+                self.check_director(stage, purpose, timeout)
+                if clock.time() >= self.manifest["deadline"]:
+                    raise ValueError("Study deadline exhausted")
+                storage = self.artifact_storage()
+                used, reserved = storage["used_bytes"], storage["reserved_bytes"]
+                limits = self.storage_limits()
+                workspace_limit = min(
+                    limits["max_experiment_bytes"],
+                    limits["max_total_bytes"] - used - reserved,
+                )
+                if workspace_limit < sum(sizes) + 1024**2:
+                    raise ValueError(
+                        "Insufficient study storage reservation; await active experiments"
+                    )
+                if resources is not None:
+                    from .execution_pool import job_identifier, reserve_worker
+
+                    selected_machine, resources = reserve_worker(
+                        pool,
+                        capability,
+                        machine,
+                        resources,
+                        reservation=job_identifier(self, {"id": identifier}),
+                        receipt=path,
+                        deadline=cutoff,
+                        require_monitor=monitor is not None,
+                    )
+                exp_dir = self.root / "experiments" / identifier
+                workspace = exp_dir / "workspace"
+                spawned = False
+                try:
+                    workspace.mkdir(parents=True)
+                    for relative, expected in binding["inputs"].items():
+                        target = workspace / relative
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(self._source(relative, source_root=_source_root), target)
+                        if sha(target) != expected:
+                            raise ValueError("Input changed while snapshotting")
+                    from .research_continuation import steering
+
+                    record = dict(
+                        id=identifier,
+                        status="queued",
+                        operator_guidance_ids=[r["id"] for r in steering(self.root)],
+                        created_at=clock.time(),
+                        timeout=min(timeout, cutoff - clock.time()),
+                        execution_deadline=cutoff,
+                        workspace_limit_bytes=workspace_limit,
+                        **identity,
+                        **({"machine": selected_machine} if selected_machine else {}),
+                    )
+                    put(path, record)
+                    self._spawn_experiment(record)
+                    spawned = True
+                    put(path, record)
+                except BaseException:
+                    if not spawned:
+                        path.unlink(missing_ok=True)
+                        shutil.rmtree(exp_dir, ignore_errors=True)
+                    raise
+        assert record is not None
+        if wait and not record.get("machine"):
+            cap = 120.0 if wait_timeout is None else float(wait_timeout)
+            if not _positive_finite_seconds(cap):
+                raise ValueError("wait_timeout must be positive and finite")
+            eff_cutoff = float(record.get("execution_deadline") or self.manifest["deadline"])
+            wait_limit = min(
+                cap, float(record["timeout"]) + 2.0, max(1.0, eff_cutoff - clock.time())
             )
-            if clock.time() >= cutoff:
-                raise ValueError(
-                    "Protected report time: experiment admission is closed; finish RESULTS.md"
-                )
-            self.check_director(stage, purpose, timeout)
-            if clock.time() >= self.manifest["deadline"]:
-                raise ValueError("Study deadline exhausted")
-            storage = self.artifact_storage()
-            used, reserved = storage["used_bytes"], storage["reserved_bytes"]
-            limits = self.storage_limits()
-            workspace_limit = min(
-                limits["max_experiment_bytes"],
-                limits["max_total_bytes"] - used - reserved,
-            )
-            if workspace_limit < sum(sizes) + 1024**2:
-                raise ValueError("Insufficient study storage reservation; await active experiments")
-            if resources is not None:
-                from .execution_pool import job_identifier, reserve_worker
-
-                selected_machine, resources = reserve_worker(
-                    pool,
-                    capability,
-                    machine,
-                    resources,
-                    reservation=job_identifier(self, {"id": identifier}),
-                    receipt=path,
-                    deadline=cutoff,
-                    require_monitor=monitor is not None,
-                )
-            exp_dir = self.root / "experiments" / identifier
-            workspace = exp_dir / "workspace"
-            spawned = False
-            try:
-                workspace.mkdir(parents=True)
-                for relative, expected in binding["inputs"].items():
-                    target = workspace / relative
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(self._source(relative, source_root=_source_root), target)
-                    if sha(target) != expected:
-                        raise ValueError("Input changed while snapshotting")
-                from .research_continuation import steering
-
-                record: dict[str, Any] = dict(
-                    id=identifier,
-                    status="queued",
-                    operator_guidance_ids=[r["id"] for r in steering(self.root)],
-                    created_at=clock.time(),
-                    timeout=min(timeout, cutoff - clock.time()),
-                    execution_deadline=cutoff,
-                    workspace_limit_bytes=workspace_limit,
-                    **identity,
-                    **({"machine": selected_machine} if selected_machine else {}),
-                )
-                put(path, record)
-                self._spawn_experiment(record)
-                spawned = True
-                put(path, record)
-            except BaseException:
-                if not spawned:
-                    path.unlink(missing_ok=True)
-                    shutil.rmtree(exp_dir, ignore_errors=True)
-                raise
+            deadline_wait = clock.time() + wait_limit
+            while clock.time() < deadline_wait:
+                current = self._read("experiments", record["id"])
+                if current["status"] not in {"queued", "running"}:
+                    return current
+                clock.sleep(0.2)
+            return self._read("experiments", record["id"])
         return record
 
     def _spawn_experiment(self, record: dict[str, Any]) -> None:
