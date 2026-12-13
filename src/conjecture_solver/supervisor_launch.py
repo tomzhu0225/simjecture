@@ -94,11 +94,10 @@ def _build_launch_command(
             "--output-format",
             "streaming-messages-json",
         ]
-        if (
-            not judge
-            and supervisor.state.get("worker_cursor")
-            and getattr(supervisor.args, "interactive_activity", False)
-        ):
+        can_resume = supervisor.workflow == "frontier" or getattr(
+            supervisor.args, "interactive_activity", False
+        )
+        if not judge and supervisor.state.get("worker_cursor") and can_resume:
             command += ["--resume", str(supervisor.state["worker_cursor"])]
         if effort:
             command += ["--reasoning-effort", effort]
@@ -138,12 +137,15 @@ def _build_launch_command(
             for extra in getattr(supervisor.args, "extra_dirs", None) or ():
                 if extra and str(extra) != str(directory):
                     command += ["--add-dir", str(extra)]
-            if supervisor.state.get("worker_cursor") and getattr(
+            can_resume = supervisor.workflow == "frontier" or getattr(
                 supervisor.args, "interactive_activity", False
-            ):
+            )
+            if supervisor.state.get("worker_cursor") and can_resume:
                 command += ["--conversation", str(supervisor.state["worker_cursor"])]
         else:
             command += ["--disable-slash-commands"]
+            if supervisor.workflow == "frontier":
+                command += ["--add-dir", str(supervisor.root)]
     # Scientific cases can exceed the OS per-argument limit. Codex accepts
     # the same prompt via stdin; this changes transport, not its contents.
     prompt_on_stdin = backend in {"codex", "codex-glm"} and len(prompt.encode()) > 48000
@@ -219,6 +221,8 @@ def launch_process(
     duration = float("inf") if unbounded else min(float(supervisor.args.turn_seconds), remaining)
     if duration <= 0:
         return 124
+    worker_backend = getattr(supervisor.args, "backend", "agy")
+    backend = supervisor.review_backend() if judge else worker_backend
     if judge and (supervisor.root / "review_objects").is_dir():
         prompt += (
             f"\nRead-only review object store: {supervisor.root / 'review_objects'}. "
@@ -226,9 +230,13 @@ def launch_process(
             "file tools or read_review_asset with the reference SHA256 and byte offsets. "
             "Omitted content remains uninspected until retrieved; it is not absent evidence."
         )
+    if judge and backend == "agy" and supervisor.workflow == "frontier":
+        prompt += (
+            "\nFor AGY review, use only read-only inspection tools "
+            "(read_file, view_file, list_dir, find_by_name, grep_search); "
+            "do not call run_command or any file-editing tools."
+        )
     (directory / "task.txt").write_text(prompt)
-    worker_backend = getattr(supervisor.args, "backend", "agy")
-    backend = supervisor.review_backend() if judge else worker_backend
     executable = getattr(supervisor.args, "executable", worker_backend)
     provider_config = getattr(supervisor.args, "provider_config", None)
     if judge:

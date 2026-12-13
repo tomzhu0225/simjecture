@@ -98,7 +98,9 @@ def _add_execution_and_policy_arguments(parser: argparse.ArgumentParser) -> None
         "--max-total-bytes", type=int, help="Initial shared study allowance in bytes"
     )
     parser.add_argument(
-        "--report-reserve-seconds", type=float, help="Time reserved for final reporting"
+        "--report-reserve-seconds",
+        type=float,
+        help="Time reserved for final reporting (0 disables protected report reserve)",
     )
     parser.add_argument(
         "--backend", choices=["codex-glm", "codex", "grok", "agy", "builtin"], default="codex-glm"

@@ -380,7 +380,8 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
 
     reserve: float | None = getattr(args, "report_reserve_seconds", None)
     if reserve is None and not existing_research:
-        reserve = default_report_reserve(args.wall_seconds)
+        default_reserve = default_report_reserve(args.wall_seconds)
+        reserve = default_reserve if default_reserve > 0 else None
     if args.max_swarm_workers is not None and not args.swarm_enabled:
         raise ValueError("--max-swarm-workers cannot be set when --no-swarm is active")
     allow_dev = args.allow_solver_development

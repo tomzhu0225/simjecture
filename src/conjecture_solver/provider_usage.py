@@ -164,10 +164,153 @@ def invocation_accounting(
         interruption_reason=interruption_reason,
         reported_at=time.time(),
         usage=usage,
-        scope="cumulative_thread" if backend in {"codex", "codex-glm"} else "provider_requests",
+        scope=(
+            "cumulative_thread" if backend in {"codex", "codex-glm", "agy"} else "provider_requests"
+        ),
         missing_usage=not bool(usage),
     )
     path = directory / "usage.json"
     temporary = path.with_name(".usage." + uuid.uuid4().hex)
     temporary.write_text(json.dumps(receipt, allow_nan=False) + "\n")
     os.replace(temporary, path)
+
+
+def _is_zero_usage(usage):
+    return (usage.get("input_tokens") or 0) == 0 and (usage.get("output_tokens") or 0) == 0
+
+
+def _normalize_agy_usage(raw):
+    if not isinstance(raw, dict):
+        return None
+    raw_in = number(raw.get("input_tokens"))
+    cache_read = number(raw.get("cache_read_tokens"))
+    out = number(raw.get("output_tokens"))
+    thinking = number(raw.get("thinking_tokens"))
+    if raw_in is None and cache_read is None and out is None:
+        return None
+    normalized = {
+        "input_tokens": (raw_in or 0) + (cache_read or 0),
+        "output_tokens": out or 0,
+    }
+    if cache_read is not None:
+        normalized["cached_input_tokens"] = cache_read
+        if raw_in is not None:
+            normalized["uncached_input_tokens"] = raw_in
+    if thinking is not None:
+        normalized["reasoning_output_tokens"] = thinking
+    return normalized
+
+
+def _sum_normalized_usages(items):
+    if not items:
+        return None
+    total = {
+        "input_tokens": sum(int(item.get("input_tokens") or 0) for item in items),
+        "output_tokens": sum(int(item.get("output_tokens") or 0) for item in items),
+    }
+    for key in ("cached_input_tokens", "uncached_input_tokens", "reasoning_output_tokens"):
+        if all(
+            isinstance(item.get(key), int) and not isinstance(item.get(key), bool)
+            for item in items
+        ):
+            total[key] = sum(item[key] for item in items)
+    return total
+
+
+def merge_agy_step_usage(prior, step_usage):
+    """Combine a prior cumulative AGY conversation counter with new interrupted-turn steps."""
+    if not isinstance(prior, dict):
+        return dict(step_usage)
+    return _sum_normalized_usages([prior, step_usage])
+
+
+def agy_stream_accounting(path):
+    """Stream-parse AGY conversation_id, cumulative result.usage, and deduplicated step usage."""
+    if not path.exists():
+        return None, None, None
+    conversation_id = None
+    result_usage = None
+    indexed_steps = {}
+    unindexed_steps = []
+    with path.open(errors="replace") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("parent_tool_use_id"):
+                continue
+            evt = event.get("event")
+            payload = event.get(evt) if isinstance(evt, str) else None
+            if not isinstance(payload, dict) and evt == "step_update":
+                payload = event.get("payload")
+            cid = event.get("conversation_id")
+            if isinstance(payload, dict):
+                cid = payload.get("conversation_id") or cid
+            if isinstance(cid, str) and cid:
+                conversation_id = cid
+            if evt == "step_update" and isinstance(payload, dict):
+                norm = _normalize_agy_usage(payload.get("usage"))
+                if norm is not None:
+                    step_index = payload.get("step_index")
+                    if step_index is not None:
+                        indexed_steps[step_index] = norm
+                    else:
+                        unindexed_steps.append(norm)
+            elif evt == "result" and isinstance(payload, dict):
+                norm = _normalize_agy_usage(payload.get("usage"))
+                if norm is not None and (result_usage is None or not _is_zero_usage(norm)):
+                    result_usage = norm
+    step_usage = _sum_normalized_usages([*indexed_steps.values(), *unindexed_steps])
+    return conversation_id, result_usage, step_usage
+
+
+def _normalize_grok_usage(raw):
+    if not isinstance(raw, dict):
+        return None
+    raw_in = number(raw.get("input_tokens"))
+    out = number(raw.get("output_tokens"))
+    cached = number(raw.get("cache_read_input_tokens"))
+    writes = number(raw.get("cache_creation_input_tokens"))
+    if raw_in is None and cached is None and writes is None and out is None:
+        return None
+    normalized = {
+        "input_tokens": (raw_in or 0) + (cached or 0) + (writes or 0),
+        "output_tokens": out or 0,
+    }
+    if cached is not None:
+        normalized["cached_input_tokens"] = cached
+        if raw_in is not None:
+            normalized["uncached_input_tokens"] = raw_in + (writes or 0)
+    return normalized
+
+
+def grok_stream_accounting(path):
+    """Stream-parse Grok session_id and deduplicated turn token usage."""
+    if not path.exists():
+        return None, None
+    session_id = None
+    messages = {}
+    result_usage = None
+    with path.open(errors="replace") as stream:
+        for index, line in enumerate(stream):
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("parent_tool_use_id"):
+                continue
+            sid = event.get("session_id")
+            if isinstance(sid, str) and sid:
+                session_id = sid
+            if event.get("type") == "assistant" and isinstance(event.get("message"), dict):
+                message = event["message"]
+                norm = _normalize_grok_usage(message.get("usage"))
+                if norm is not None:
+                    messages[message.get("id", index)] = norm
+            elif event.get("type") == "result":
+                norm = _normalize_grok_usage(event.get("usage"))
+                if norm is not None and (result_usage is None or not _is_zero_usage(norm)):
+                    result_usage = norm
+    usage = _sum_normalized_usages(list(messages.values())) or result_usage
+    return session_id, usage
