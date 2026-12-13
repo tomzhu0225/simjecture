@@ -57,7 +57,7 @@ _PDF_HEADING_RE = re.compile(
 )
 _PAGE_LOC_RE = re.compile(r"^(Page|Slide)\s+(\d+)\b")
 _LINES_LOC_RE = re.compile(r"Lines?\s+(\d+)")
-_REDOS_NESTED_QUANT_RE = re.compile(r"\([^)]*[+*][^)]*\)[+*?]|\([^)]*\|[^)]*\)[+*]{2,}")
+_BRACE_QUANT_RE = re.compile(r"\{(\d+)(?:,(\d*))?\}")
 _REGEX_META_RE = re.compile(r"[\\^$.*+?{}\[\]|()]")
 
 _TEX_LEVELS = {
@@ -372,6 +372,88 @@ def build_document_outline(
     return entries, truncated
 
 
+def _parse_repeat_quantifier(pattern: str, idx: int) -> tuple[bool, int]:
+    """Return (repeats_more_than_once, next_index) if a quantifier starts at *idx*."""
+    if idx >= len(pattern):
+        return False, idx
+    ch = pattern[idx]
+    if ch in {"+", "*"}:
+        end = idx + 1
+        if end < len(pattern) and pattern[end] in {"?", "+"}:
+            end += 1
+        return True, end
+    if ch == "{":
+        match = _BRACE_QUANT_RE.match(pattern, idx)
+        if match:
+            low = int(match.group(1))
+            high_raw = match.group(2)
+            repeats = (
+                high_raw == ""
+                or (high_raw is not None and int(high_raw) > 1)
+                or (high_raw is None and low > 1)
+            )
+            end = match.end()
+            if end < len(pattern) and pattern[end] in {"?", "+"}:
+                end += 1
+            return repeats, end
+    return False, idx
+
+
+def _has_unsafe_quantifier(pattern: str) -> bool:
+    """Detect nested quantifiers or repeated alternations prone to catastrophic backtracking."""
+    stack: list[dict[str, bool]] = []
+    in_class = False
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            i += 1
+            if i < n and pattern[i] == "^":
+                i += 1
+            if i < n and pattern[i] == "]":
+                i += 1
+            continue
+        if ch == "(":
+            stack.append({"has_quant": False, "has_alt": False})
+            i += 1
+            continue
+        if ch == ")":
+            i += 1
+            if not stack:
+                continue
+            frame = stack.pop()
+            repeats, next_i = _parse_repeat_quantifier(pattern, i)
+            if repeats and (frame["has_quant"] or frame["has_alt"]):
+                return True
+            if stack and (frame["has_quant"] or frame["has_alt"] or repeats):
+                stack[-1]["has_quant"] = True
+            i = next_i
+            continue
+        if ch == "|":
+            if stack:
+                stack[-1]["has_alt"] = True
+            i += 1
+            continue
+        repeats, next_i = _parse_repeat_quantifier(pattern, i)
+        if next_i > i:
+            if repeats and stack:
+                stack[-1]["has_quant"] = True
+            i = next_i
+            continue
+        i += 1
+    return False
+
+
 def _compile_search_pattern(
     pattern: str, *, regex: bool | None, case_sensitive: bool
 ) -> tuple[re.Pattern[str], str]:
@@ -382,7 +464,7 @@ def _compile_search_pattern(
     flags = 0 if case_sensitive else re.IGNORECASE
     if regex is False:
         return re.compile(re.escape(pattern), flags), "substring"
-    if _REDOS_NESTED_QUANT_RE.search(pattern):
+    if _has_unsafe_quantifier(pattern):
         if regex is True:
             raise ValueError("Nested quantifier regex patterns are not permitted")
         return re.compile(re.escape(pattern), flags), "substring"

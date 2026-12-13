@@ -202,6 +202,8 @@ class _DocumentExtractWorker:
             raw = result_q.get(timeout=remaining)
         except queue.Empty:
             raise subprocess.TimeoutExpired(self._cmd, self.timeout) from None
+        if len(raw) > EXTRACT_WORKER_MAX_RESPONSE_BYTES:
+            raise ValueError("Document parser exceeded its resource limit")
         return raw.rstrip(b"\r\n") if raw else None
 
     def extract(self, path: Path) -> dict[str, Any]:
@@ -229,7 +231,7 @@ class _DocumentExtractWorker:
             deadline = time.monotonic() + self.timeout
             try:
                 line = self._read_line(proc, deadline)
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, ValueError, OSError):
                 self._kill()
                 self.restarts += 1
                 raise

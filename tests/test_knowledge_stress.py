@@ -336,3 +336,35 @@ def test_multipage_pdf_outline_find_range_and_prune_stress(tmp_path: Path):
     assert len(found["matches"]) == 5
     span = kb.read(doc["id"], chunk=0, chunk_end=15)
     assert span["chunk_end"] == 7 and span["truncated"] is True
+
+
+def test_redos_nested_quantifiers_and_repeated_alternations_blocked_fast():
+    import time
+
+    from conjecture_solver.knowledge_nav import find_in_sections
+
+    adversarial_sections = [
+        {"location": "Lines 1–1", "text": "a" * 40 + "!\ndef solve_mhd(): pass"}
+    ]
+    evil_patterns = [
+        "(a+){2,}$",
+        "(a|aa)+$",
+        "((a)+)+$",
+        "(a{1,5}){2,}$",
+        "([a-z]+)+$",
+        "(?:a+|b+){2,}$",
+    ]
+    t0 = time.perf_counter()
+    for pat in evil_patterns:
+        with pytest.raises(ValueError, match="Nested quantifier"):
+            find_in_sections(adversarial_sections, pat, regex=True)
+        matches, _, _, mode = find_in_sections(adversarial_sections, pat, regex=None)
+        assert mode == "substring" and matches == []
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.1, f"ReDoS guard took {elapsed:.3f}s (expected < 0.1s)"
+
+    # Harmless grouped alternations without outer repetition remain allowed in regex mode.
+    ok_matches, _, _, ok_mode = find_in_sections(
+        adversarial_sections, r"def\s+(solve|compute)_\w+", regex=True
+    )
+    assert ok_mode == "regex" and len(ok_matches) == 1

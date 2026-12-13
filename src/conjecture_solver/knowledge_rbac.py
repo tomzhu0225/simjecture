@@ -714,6 +714,62 @@ class KnowledgeRbacMixin:
                 )
                 db.commit()
                 raise PermissionError("Actor cannot access source document for publishing")
+            source_is_restricted = (
+                db.execute(
+                    "SELECT 1 FROM restricted_sources WHERE source=? LIMIT 1",
+                    (doc_row["source"],),
+                ).fetchone()
+                is not None
+                or db.execute(
+                    "SELECT 1 FROM source_acl WHERE source=? LIMIT 1",
+                    (doc_row["source"],),
+                ).fetchone()
+                is not None
+            )
+            if source_is_restricted:
+                dl_caps = allowed_capabilities("download")
+                cap_marks = ",".join("?" for _ in dl_caps)
+                src_sql = (
+                    "SELECT nm.role FROM source_acl sa JOIN namespace_members nm "
+                    "ON nm.namespace=sa.namespace "
+                    f"WHERE sa.source=? AND nm.actor=? AND sa.capability IN ({cap_marks})"
+                )
+                src_params: list[Any] = [doc_row["source"], actor_id, *dl_caps]
+                if source_namespace is not None:
+                    src_sql += " AND sa.namespace=?"
+                    src_params.append(source_namespace)
+                role_rows = db.execute(src_sql, src_params).fetchall()
+                can_export_source = any(
+                    can_publish_role(str(r["role"]), classification) for r in role_rows
+                )
+                if not can_export_source:
+                    append_audit_entry(
+                        db,
+                        actor=actor_id,
+                        namespace=ns_id,
+                        action="publish",
+                        outcome="denied",
+                        document_id=document,
+                        revision=revision or "",
+                        detail={"reason": "source_publish_not_authorized"},
+                    )
+                    db.commit()
+                    raise PermissionError(
+                        "Actor is not permitted to publish from this restricted source"
+                    )
+            if revision is None and not int(doc_row["active"]):
+                append_audit_entry(
+                    db,
+                    actor=actor_id,
+                    namespace=ns_id,
+                    action="publish",
+                    outcome="denied",
+                    document_id=document,
+                    revision="",
+                    detail={"reason": "inactive_document"},
+                )
+                db.commit()
+                raise ValueError("Cannot publish an inactive document without an explicit revision")
             resolved_rev = revision or str(doc_row["revision"])
             ver_row = db.execute(
                 "SELECT content FROM versions WHERE document=? AND revision=?",

@@ -1182,3 +1182,43 @@ def test_kb12_workspace_bridge_and_cli_integration(library, capsys):
         assert args.handler(args) == 0
         payload = json.loads(capsys.readouterr().out)
         assert key in payload
+
+
+def test_kb08_worker_kills_and_recovers_after_oversized_response(tmp_path, monkeypatch):
+    import conjecture_solver.knowledge_indexer as indexer_module
+
+    monkeypatch.setattr(indexer_module, "EXTRACT_WORKER_MAX_RESPONSE_BYTES", 2048)
+    oversize_script = (
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if 'huge' in req['path']:\n"
+        "        sys.stdout.write('{\"id\": ' + str(req['id']) + ', \"ok\": true, \"pad\": \"' "
+        "+ ('A' * 8192) + '\"}\\n')\n"
+        "    else:\n"
+        "        out = {'id': req['id'], 'ok': True, 'result': "
+        "{'title': 'clean', 'kind': 'papers', "
+        "'sections': [{'location': 'Page 1', 'text': 'clean'}], 'warning': ''}}\n"
+        "        sys.stdout.write(json.dumps(out) + '\\n')\n"
+        "    sys.stdout.flush()\n"
+    )
+    huge_file = tmp_path / "huge.pdf"
+    good_file = tmp_path / "good.pdf"
+    huge_file.write_bytes(b"%PDF-1.4\n")
+    good_file.write_bytes(b"%PDF-1.4\n")
+
+    with indexer_module._DocumentExtractWorker(
+        cmd=[sys.executable, "-c", oversize_script], timeout=5.0
+    ) as worker:
+        assert worker.extract(good_file)["title"] == "clean"
+        first_proc = worker._proc
+        assert first_proc is not None and first_proc.poll() is None
+        with pytest.raises(ValueError, match="resource limit"):
+            worker.extract(huge_file)
+        # Worker must be killed and buffer cleared so the next doc succeeds cleanly.
+        assert worker._proc is None
+        assert first_proc.poll() is not None
+        assert len(worker._read_buf) == 0
+        assert worker.extract(good_file)["title"] == "clean"
+        assert worker.spawns == 2
+        assert worker.restarts == 1

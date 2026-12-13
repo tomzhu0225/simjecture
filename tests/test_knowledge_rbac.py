@@ -294,3 +294,56 @@ def test_rbac_revoke_source_acl_fails_closed_and_legacy_compat(tmp_path: Path):
     kb._thread.join(10)
     assert kb.search("legacy_open_token_777")["results"]
     assert kb.verify_audit_log()["valid"] is True
+
+
+def test_publish_blocks_cross_namespace_exfiltration_read_only_and_inactive_docs(tmp_path: Path):
+    kb, folder_a, folder_b, src_a, src_b = _setup_two_groups(tmp_path)
+    doc_a = kb.search("alpha_optics_token_111", actor="alice", namespace="group-a")["results"][0]
+    doc_b = kb.search("beta_plasma_token_999", actor="bob", namespace="group-b")["results"][0]
+
+    # 1) Mallory is collaborator on Group A (even with download) and member on Group B:
+    #    must NOT be able to exfiltrate Group A's restricted doc into Group B.
+    kb.add_namespace_member("group-a", "mallory", role="collaborator", granted_by="pi")
+    kb.add_namespace_member("group-b", "mallory", role="member", granted_by="pi")
+    with pytest.raises(PermissionError):
+        kb.publish_document(
+            doc_a["id"],
+            target_namespace="group-b",
+            actor="mallory",
+            opt_in=True,
+            source_namespace="group-a",
+        )
+    assert kb.search("alpha_optics_token_111", actor="bob", namespace="group-b")["results"] == []
+
+    # 2) Read-only source ACL cannot be escalated via publish even by a subgroup_lead.
+    kb.create_namespace("group-a-ro", "Group A RO", actor="pi")
+    kb.add_namespace_member("group-a-ro", "ro_lead", role="subgroup_lead", granted_by="pi")
+    kb.add_namespace_member("group-b", "ro_lead", role="subgroup_lead", granted_by="pi")
+    kb.grant_source_acl(src_a["id"], "group-a-ro", capability="read", granted_by="pi")
+    with pytest.raises(PermissionError):
+        kb.publish_document(
+            doc_a["id"],
+            target_namespace="group-b",
+            actor="ro_lead",
+            opt_in=True,
+            source_namespace="group-a-ro",
+        )
+    assert kb.search("alpha_optics_token_111", actor="bob", namespace="group-b")["results"] == []
+
+    # 3) Soft-deleted (inactive) document cannot be published when revision is omitted.
+    (folder_b / "plasma_b.md").unlink()
+    kb.sync(force=True)
+    with pytest.raises(ValueError, match="inactive"):
+        kb.publish_document(
+            doc_b["id"],
+            target_namespace="lab-shared",
+            actor="bob",
+            opt_in=True,
+            classification="lab",
+            source_namespace="group-b",
+        )
+
+    denied = kb.audit_log(action="publish", outcome="denied", limit=20)
+    reasons = {entry["detail"].get("reason") for entry in denied}
+    assert {"source_publish_not_authorized", "inactive_document"} <= reasons
+    assert kb.verify_audit_log()["valid"] is True
