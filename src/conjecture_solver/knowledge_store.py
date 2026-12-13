@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import sys
 import threading
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -85,8 +88,12 @@ def digest(value: str | bytes) -> str:
 _LATEX_WRAPPER_RE = re.compile(
     r"\\(?:mathrm|texttt|textbf|textit|text|mathbf|mathit|mathcal|operatorname)\{([^}]*)\}"
 )
-_LATEX_SUB_NUM_RE = re.compile(r"([A-Za-z]+)_\{?(\d+)\}?([A-Za-z]*)")
-_LATEX_SUB_BRACE_RE = re.compile(r"([A-Za-z0-9]+)_\{([A-Za-z0-9]+)\}")
+_LATEX_SUB_NUM_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z]+)_\{?(\d+)\}?([A-Za-z]*)(?![A-Za-z0-9_])"
+)
+_LATEX_SUB_BRACE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z0-9]+)_\{([A-Za-z0-9]+)\}(?![A-Za-z0-9_])"
+)
 _COMPOUND_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*")
 _CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+")
 _CJK_RE = re.compile(r"[\u3400-\u9fff]+")
@@ -287,16 +294,28 @@ class KnowledgeStore:
                 yield True
                 return
             with lock_path.open("a+b") as lock:
+                lock.seek(0, os.SEEK_END)
                 if lock.tell() == 0:
                     lock.write(b"0")
                     lock.flush()
-                lock.seek(0)
-                mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
-                try:
-                    msvcrt.locking(lock.fileno(), mode, 1)
-                except OSError:
-                    yield False
-                    return
+                busy_errnos = {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
+                busy_winerrors = {32, 33, 36}
+                while True:
+                    lock.seek(0)
+                    try:
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as error:
+                        if not blocking:
+                            yield False
+                            return
+                        if (
+                            error.errno in busy_errnos
+                            or getattr(error, "winerror", None) in busy_winerrors
+                        ):
+                            time.sleep(0.01)
+                            continue
+                        raise
                 try:
                     yield True
                 finally:

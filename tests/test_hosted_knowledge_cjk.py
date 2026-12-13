@@ -115,6 +115,15 @@ def test_hosted_v3_database_migrates_and_rebuilds_cjk_search_on_open(tmp_path: P
         CREATE INDEX knowledge_project ON knowledge_passages(project,message);
         CREATE VIRTUAL TABLE hosted_search
             USING fts5(title,body,content='knowledge_passages',content_rowid='id');
+        CREATE TRIGGER knowledge_insert AFTER INSERT ON knowledge_passages
+            BEGIN
+                INSERT INTO hosted_search(rowid,title,body) VALUES(new.id,new.title,new.body);
+            END;
+        CREATE TRIGGER knowledge_delete AFTER DELETE ON knowledge_passages
+            BEGIN
+                INSERT INTO hosted_search(hosted_search,rowid,title,body)
+                VALUES('delete',old.id,old.title,old.body);
+            END;
         INSERT INTO hosted_search(hosted_search) VALUES('rebuild');
         PRAGMA user_version = 3;
         """

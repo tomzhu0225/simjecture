@@ -750,3 +750,64 @@ def test_windows_guards_and_pptx_posix_speaker_notes(tmp_path, monkeypatch):
     monkeypatch.setattr(extract_module, "Path", guard_path)
     parsed = extract_module.extract(pptx)
     assert "POSIX speaker notes marker" in parsed["sections"][0]["text"]
+
+
+def test_tokens_preserve_snake_case_identifiers_and_normalize_latex():
+    from conjecture_solver.knowledge_store import tokens
+
+    for ident in ("CSV_CALIBRATION_MARKER_991", "run_2_step_3", "plasma_2d_case_1"):
+        toks = tokens(ident)
+        assert ident.lower() in toks, f"Expected exact identifier token for {ident}: {toks}"
+    assert "tio2" in tokens(r"\mathrm{TiO_2}") and "tio_2" in tokens(r"\mathrm{TiO_2}")
+    assert "tio2" in tokens(r"\mathrm{TiO}_{2}")
+    assert "sio2" in tokens(r"SiO_{2}") and "sio_2" in tokens(r"SiO_{2}")
+    bz = tokens(r"B_{z}")
+    assert "b_z" in bz and "b" in bz and "z" in bz
+    assert "h2o" in tokens("H_2O") and "h_2o" in tokens("H_2O")
+
+
+def test_windows_msvcrt_source_lock_contention_and_size(tmp_path, monkeypatch):
+    import errno
+    from types import SimpleNamespace
+
+    import conjecture_solver.knowledge as knowledge_module
+    import conjecture_solver.knowledge_store as store_module
+
+    spaces = WorkspaceDirectory(tmp_path / "artifacts")
+    kb = spaces.open().knowledge
+    monkeypatch.setattr(knowledge_module, "fcntl", None)
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(store_module.time, "sleep", sleeps.append)
+
+    state = {"failures_left": 0, "unlocks": 0}
+
+    def fake_locking(_fd, mode, _nbytes):
+        if mode == 2:  # LK_NBLCK
+            if state["failures_left"] > 0:
+                state["failures_left"] -= 1
+                raise OSError(errno.EDEADLK, "Resource deadlock avoided")
+        elif mode == 0:  # LK_UNLCK
+            state["unlocks"] += 1
+
+    fake_msvcrt = SimpleNamespace(LK_UNLCK=0, LK_LOCK=1, LK_NBLCK=2, locking=fake_locking)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+
+    # Non-blocking contention returns False cleanly.
+    state["failures_left"] = 1
+    with kb._source_lock("msvcrt-src", blocking=False) as acquired:
+        assert acquired is False
+    assert sleeps == []
+
+    # Blocking contention retries on EDEADLK until lock is acquired, then unlocks on exit.
+    state["failures_left"] = 2
+    with kb._source_lock("msvcrt-src", blocking=True) as acquired:
+        assert acquired is True
+    assert len(sleeps) == 2
+    assert state["unlocks"] == 1
+
+    # Re-acquiring lock does not grow the 1-byte lock file on "a+b".
+    with kb._source_lock("msvcrt-src", blocking=True) as acquired:
+        assert acquired is True
+    assert state["unlocks"] == 2
+    assert (kb.root / "msvcrt-src.lock").stat().st_size == 1

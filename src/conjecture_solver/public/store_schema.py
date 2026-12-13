@@ -103,7 +103,6 @@ _SCHEMA_STATEMENTS = (
         search_body TEXT NOT NULL DEFAULT '', created REAL NOT NULL, indexed REAL NOT NULL,
         UNIQUE(document,ordinal))""",
     "CREATE INDEX IF NOT EXISTS knowledge_project ON knowledge_passages(project,message)",
-    *_HOSTED_SEARCH_STATEMENTS,
 )
 
 _MIGRATIONS: dict[str, dict[str, str]] = {
@@ -193,7 +192,24 @@ def _migrate_hosted_search(db: sqlite3.Connection) -> None:
     row = db.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='hosted_search'"
     ).fetchone()
-    existing_sql = (row[0] or "").lower() if row else ""
+    if row is None:
+        unindexed = db.execute(
+            "SELECT id, title, body FROM knowledge_passages "
+            "WHERE search_title='' AND search_body='' AND (title!='' OR body!='')"
+        ).fetchall()
+        if unindexed:
+            from ..knowledge_store import index_text
+
+            db.executemany(
+                "UPDATE knowledge_passages SET search_title=?, search_body=? WHERE id=?",
+                [(index_text(r[1]), index_text(r[2]), r[0]) for r in unindexed],
+            )
+        for statement in _HOSTED_SEARCH_STATEMENTS:
+            db.execute(statement)
+        if db.execute("SELECT 1 FROM knowledge_passages LIMIT 1").fetchone() is not None:
+            db.execute("INSERT INTO hosted_search(hosted_search) VALUES('rebuild')")
+        return
+    existing_sql = (row[0] or "").lower()
     needs_table_rebuild = (
         "search_title" not in existing_sql
         or "search_body" not in existing_sql
@@ -204,6 +220,8 @@ def _migrate_hosted_search(db: sqlite3.Connection) -> None:
         "WHERE search_title='' AND search_body='' AND (title!='' OR body!='')"
     ).fetchall()
     if not needs_table_rebuild and not unindexed:
+        for statement in _HOSTED_SEARCH_STATEMENTS:
+            db.execute(statement)
         return
     from ..knowledge_store import index_text
 
