@@ -366,17 +366,30 @@ class ResearchFinalization(_FinalizationBase):
             existing_report = working_report(self.root)
             completed_now = bool(self.service.status().get("completed"))
             reused_verdict = None
-            if completed_now and existing_report is not None and existing_report.stat().st_size > 0:
+            accepted_reqs = [
+                req
+                for req in self.service._all("report_requests")
+                if req.get("status") == "resolved"
+                and (req.get("assessment") or {}).get("decision") == "accepted"
+            ]
+            if (
+                completed_now
+                and accepted_reqs
+                and existing_report is not None
+                and existing_report.stat().st_size > 0
+            ):
                 frozen_check, packet_check = self._report_packet()
                 pkt_sha = _sha(frozen_check / "packet.json")
-                for req in self.service._all("report_requests"):
+                for req in accepted_reqs:
                     if (
-                        req.get("status") == "resolved"
-                        and (req.get("assessment") or {}).get("decision") == "accepted"
-                        and req.get("report_sha256") == packet_check["report_sha256"]
+                        req.get("report_sha256") == packet_check["report_sha256"]
                         and req.get("packet_sha256") == pkt_sha
                     ):
                         reused_verdict = ReportAssessment.model_validate(req["assessment"])
+                        dispatch_put(
+                            frozen_check / "assessment.json",
+                            reused_verdict.model_dump(mode="json"),
+                        )
                         prior_fin = _read(self.root / "finalization.json")
                         prior_rev = int(prior_fin.get("assessment_revision") or 0)
                         self._finish_state(

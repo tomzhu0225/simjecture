@@ -154,8 +154,14 @@ def _build_launch_command(
             command += ["--disable-slash-commands"]
             if supervisor.workflow == "frontier":
                 command += ["--add-dir", str(supervisor.root)]
-            elif effective_prompt is not prompt:
-                command += ["--add-dir", str(directory)]
+            if effective_prompt is not prompt:
+                dir_in_root = False
+                try:
+                    dir_in_root = directory.resolve().is_relative_to(supervisor.root.resolve())
+                except OSError:
+                    dir_in_root = False
+                if supervisor.workflow != "frontier" or not dir_in_root:
+                    command += ["--add-dir", str(directory)]
     # Scientific cases can exceed the OS per-argument limit. Codex accepts
     # the same prompt via stdin; this changes transport, not its contents.
     prompt_on_stdin = backend in {"codex", "codex-glm"} and len(prompt.encode()) > 48000
@@ -240,7 +246,11 @@ def launch_process(
             "file tools or read_review_asset with the reference SHA256 and byte offsets. "
             "Omitted content remains uninspected until retrieved; it is not absent evidence."
         )
-    if judge and backend == "agy" and supervisor.workflow == "frontier":
+    if (
+        judge
+        and backend == "agy"
+        and (supervisor.workflow == "frontier" or len(prompt.encode("utf-8")) > 64000)
+    ):
         prompt += (
             "\nFor AGY review, use only read-only inspection tools "
             "(read_file, view_file, list_dir, find_by_name, grep_search); "

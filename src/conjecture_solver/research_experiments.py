@@ -113,6 +113,10 @@ class ExperimentService(_ExperimentHost):
                 raise ValueError("Swarm workers cannot run approved-method claim experiments")
         if not outputs or not _positive_finite_seconds(timeout):
             raise ValueError("Declare result paths and a positive finite timeout")
+        if type(wait) is not bool:
+            raise ValueError("wait must be a boolean")
+        if wait_timeout is not None and not _positive_finite_seconds(wait_timeout):
+            raise ValueError("wait_timeout must be positive and finite")
         for p in outputs:
             if Path(p).is_absolute() or ".." in Path(p).parts:
                 raise ValueError("Result paths must stay inside the experiment workspace")
@@ -259,11 +263,9 @@ class ExperimentService(_ExperimentHost):
         assert record is not None
         if wait and not record.get("machine"):
             cap = 120.0 if wait_timeout is None else float(wait_timeout)
-            if not _positive_finite_seconds(cap):
-                raise ValueError("wait_timeout must be positive and finite")
             eff_cutoff = float(record.get("execution_deadline") or self.manifest["deadline"])
             wait_limit = min(
-                cap, float(record["timeout"]) + 2.0, max(1.0, eff_cutoff - clock.time())
+                cap, float(record["timeout"]) + 2.0, max(0.0, eff_cutoff - clock.time())
             )
             deadline_wait = clock.time() + wait_limit
             while clock.time() < deadline_wait:

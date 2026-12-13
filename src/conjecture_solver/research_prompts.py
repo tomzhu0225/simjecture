@@ -120,13 +120,16 @@ class Client:
             self._inproc_failed = True
             return None
     def _call(self, operation, **arguments):
+        if not isinstance(operation, str) or operation.startswith('_'):
+            raise RuntimeError('Operation must be a public method name')
         if any(not isinstance(k, str) or k.startswith('_') for k in arguments):
             raise RuntimeError('Call arguments must use public parameter names')
         inproc = self._get_inproc() if subprocess.run is _DEFAULT_SUBPROCESS_RUN else None
-        if inproc is not None and hasattr(inproc, operation):
+        method = getattr(inproc, operation, None) if inproc is not None else None
+        if callable(method):
             try:
                 norm = json.loads(json.dumps(arguments))
-                result = getattr(inproc, operation)(**norm)
+                result = method(**norm)
                 return json.loads(json.dumps(result))
             except Exception as err:
                 raise RuntimeError(str(err)) from err

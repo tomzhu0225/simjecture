@@ -86,8 +86,19 @@ def test_lab_run_wait_true_returns_completed_receipt_synchronously(tmp_path: Pat
     replayed = svc.run("quick.py", outputs=["out.json"], timeout=30, wait=True)
     assert replayed["id"] == res["id"] and replayed["status"] == "succeeded"
 
-    with pytest.raises(ValueError, match="wait_timeout"):
-        svc.run("quick.py", outputs=["out.json"], timeout=30, key="bad", wait=True, wait_timeout=0)
+    before_exps = {p.name for p in (svc.root / "experiments").glob("*.json")}
+    for bad_timeout in (0, -5, True, False, float("nan")):
+        with pytest.raises(ValueError, match="wait_timeout"):
+            svc.run(
+                "quick.py",
+                outputs=["out.json"],
+                timeout=30,
+                key=f"bad-{bad_timeout!r}",
+                wait=True,
+                wait_timeout=bad_timeout,
+            )
+    after_exps = {p.name for p in (svc.root / "experiments").glob("*.json")}
+    assert after_exps == before_exps, "Invalid wait_timeout must not spawn or record experiments"
 
 
 def _fake_succeeded_exp(svc: ResearchService, source: str, inputs: list[str], key: str) -> str:
@@ -465,3 +476,181 @@ def test_completed_study_skips_duplicate_report_request_before_finalization(
     assert judge_dirs[0].startswith("judge-review_")
     assert judge_dirs[1].startswith("judge-report-")
     assert svc.report_assessment_status(rep_req["id"])["status"] == "resolved"
+
+
+def test_agy_oversized_prompt_external_state_dir_and_structured_judge_readonly_tools(
+    tmp_path: Path, monkeypatch
+):
+    from conjecture_solver.agent_supervisor import AgentSupervisor
+    from conjecture_solver.supervisor_launch import _build_launch_command
+    from conjecture_solver.supervisor_reviews import run_judge_case
+
+    # 1. External --state-dir outside campaign root must still receive --add-dir for task.txt.
+    campaign_dir = tmp_path / "campaign"
+    ext_state = tmp_path / "external_state"
+    campaign_dir.mkdir()
+    sup = AgentSupervisor(
+        argparse.Namespace(
+            campaign=campaign_dir,
+            state_dir=ext_state,
+            backend="agy",
+            model="gemini-4-neon-medium",
+            judge_model="gemini-4-neon-medium",
+            wall_seconds=300,
+            turn_seconds=120,
+            workflow="frontier",
+        )
+    )
+    turn_dir = ext_state / "judge-ext"
+    turn_dir.mkdir(parents=True)
+    huge = "B" * 70_000
+    (turn_dir / "task.txt").write_text(huge)
+    cmd, _ = _build_launch_command(
+        sup,
+        turn_dir,
+        turn_dir,
+        huge,
+        backend="agy",
+        executable="agy",
+        provider_config=None,
+        model="gemini-4-neon-medium",
+        effort=None,
+        remaining=120.0,
+        judge=True,
+    )
+    add_dirs = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--add-dir"]
+    assert str(turn_dir) in add_dirs
+
+    # 2. Structured-mode AGY judge with >64 KB task.txt must allow read_file on task.txt.
+    sup_s = AgentSupervisor(
+        argparse.Namespace(
+            campaign=campaign_dir,
+            state_dir=tmp_path / "structured_state",
+            backend="agy",
+            model="gemini-4-neon-medium",
+            judge_model="gemini-4-neon-medium",
+            wall_seconds=300,
+            turn_seconds=120,
+            workflow="structured",
+        )
+    )
+    verdict_obj = {
+        "decision": "approved",
+        "rationale": "Read oversized task.txt and verified all quantitative evidence checks.",
+        "evidence_gaps": [],
+    }
+    stream = (
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_type": "tool",
+                    "state": "DONE",
+                    "tool_name": "read_file",
+                    "tool_info": {"name": "read_file"},
+                },
+            }
+        )
+        + "\n"
+        + _agy_verdict_stream(verdict_obj)
+    )
+
+    def fake_launch(directory, prompt, *, judge=False, director=False):
+        (directory / "task.txt").write_text("C" * 70_000)
+        (directory / "response.json").write_text(stream)
+        return 0
+
+    monkeypatch.setattr(sup_s, "launch", fake_launch)
+    out_dir = sup_s.directory / "turn-s"
+    out_dir.mkdir(parents=True)
+    payload, _ = run_judge_case(sup_s, out_dir, {"big": "C" * 70_000}, {}, "contract")
+    assert payload["decision"] == "approved"
+
+
+def test_finalize_report_reuses_accepted_report_and_writes_assessment_json(
+    tmp_path: Path, monkeypatch
+):
+    svc, sup = _make_sup(tmp_path, completion_policy="answer")
+    monkeypatch.setattr(svc, "_spawn_experiment", lambda r: None)
+    (svc.work / "calc.py").write_text("print('x')\n")
+    e1 = _fake_succeeded_exp(svc, "calc.py", [], "k1")
+    rev = svc.review([e1], "Falsified starter.", claim="root", disposition="falsified")
+    pkt = svc.packet(svc.review_body(rev))
+    from conjecture_solver.research_service import fingerprint
+
+    svc.record_verdict(
+        rev["id"],
+        {
+            "claim_id": "root",
+            "decision": "approved",
+            "disposition": "falsified",
+            "rationale": "Counterexample verified against immutable experiment receipt.",
+            "evidence_gaps": [],
+            "next_test": None,
+        },
+        packet_sha256=fingerprint(pkt),
+    )
+    (svc.work / "RESULTS.md").write_text("# Results\nStarter falsified by " + e1 + ".\n")
+    rep = svc.assess_report("RESULTS.md")
+    rep.update(
+        status="resolved",
+        assessment={"decision": "accepted", "summary": "Verified accepted report.", "issues": []},
+        resolved_at=time.time(),
+    )
+    put(svc.root / "report_requests" / (rep["id"] + ".json"), rep)
+
+    monkeypatch.setattr(sup, "launch", lambda *a, **k: pytest.fail("Should reuse accepted report"))
+    sup.finalize_report()
+    fin = svc.status()["finalization"]
+    assert fin["report_status"] == "reviewed"
+    frozen_dir = (svc.root / fin["report"]).parent
+    assert (frozen_dir / "assessment.json").is_file()
+    saved = json.loads((frozen_dir / "assessment.json").read_text())
+    assert saved["decision"] == "accepted"
+
+
+def test_generated_lab_client_rejects_private_or_nonstring_operations(tmp_path: Path):
+    svc = ResearchService.create(tmp_path / "study", "Private op guard test", wall_seconds=120)
+    lab_path = svc.work / "lab.py"
+    lab_path.write_text(generate_lab_client_source(svc.root))
+    ns: dict = {}
+    exec(compile(lab_path.read_text(), str(lab_path), "exec"), ns)
+    client = ns["lab"]
+    with pytest.raises(RuntimeError, match="public method"):
+        client._call("_service")
+    with pytest.raises(RuntimeError, match="public method"):
+        client._call(123)
+
+
+def test_run_external_cli_review_direct_subprocess_roundtrip(tmp_path: Path, monkeypatch):
+    import sys
+
+    from conjecture_solver.web.micro_study import _run_external_cli_review
+
+    fake_cli = tmp_path / "fake-agy"
+    verdict = {
+        "status": "accepted",
+        "summary": "Direct subprocess external CLI reviewer verified frozen evidence.",
+        "missing_controls": [],
+        "unverified_assumptions": [],
+    }
+    fake_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        f"print(json.dumps({{'event':'result','result':{{'conversation_id':'ext-1',"
+        f"'status':'SUCCESS','response':json.dumps({verdict!r}),"
+        f"'usage':{{'input_tokens':50,'output_tokens':20}}}}}}), flush=True)\n"
+    )
+    fake_cli.chmod(0o755)
+    monkeypatch.setattr("conjecture_solver.web.micro_study.shutil.which", lambda _: str(fake_cli))
+    review_dir = tmp_path / "rev-001"
+    review_dir.mkdir()
+    parsed = _run_external_cli_review(
+        "Audit the frozen evidence.",
+        review_dir,
+        {"backend": "agy", "executable": str(fake_cli), "model": "gemini-4-neon-medium"},
+        model="gemini-4-neon-medium",
+        wall_seconds=30.0,
+    )
+    assert parsed["status"] == "accepted"
+    assert "Direct subprocess" in parsed["summary"]
