@@ -193,9 +193,32 @@ jobs:
             --ci-strict \
             -- "${extra_args[@]}" --cov=conjecture_solver --cov-report= --durations=20
 
+  windows-application-boundary:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Test shared Windows process ownership without vendor applications
+        run: python scripts/check_cst_windows.py
+      - name: Test legacy CST entrypoint compatibility
+        run: python scripts/check_cst_windows.py --runner src/conjecture_solver/cst_windows.py
+      - name: Test Windows QE deployment PowerShell wrapper
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/test_deploy_qe_wrapper.ps1
+
   publish-pypi:
     name: Publish Python distribution to PyPI
-    needs: [release-lint-and-tag, release-tests]
+    needs: [release-lint-and-tag, release-tests, windows-application-boundary]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

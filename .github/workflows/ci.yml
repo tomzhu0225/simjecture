@@ -34,6 +34,8 @@ jobs:
         run: python scripts/check_cst_windows.py
       - name: Test legacy CST entrypoint compatibility
         run: python scripts/check_cst_windows.py --runner src/conjecture_solver/cst_windows.py
+      - name: Test Windows QE deployment PowerShell wrapper
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/test_deploy_qe_wrapper.ps1
 
   documentation:
     runs-on: ubuntu-latest

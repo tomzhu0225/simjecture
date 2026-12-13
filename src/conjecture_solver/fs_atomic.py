@@ -5,6 +5,7 @@ Stdlib-only leaf module with cross-platform (POSIX/Windows) typing safety.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -21,8 +22,25 @@ from typing import Any
 
 if sys.platform != "win32":
     import fcntl as _fcntl
+
+    _msvcrt: Any = None
 else:
     _fcntl = None
+    import msvcrt as _msvcrt
+
+_WINDOWS_TRANSIENT_REPLACE_ERRORS = frozenset({5, 32, 33})
+_WINDOWS_REPLACE_RETRY_SECONDS = 5.0
+_WINDOWS_REPLACE_RETRY_SLEEP = 0.01
+_WIN_LOCK_BUSY_ERRNOS = frozenset(
+    code
+    for code in (
+        errno.EACCES,
+        errno.EAGAIN,
+        getattr(errno, "EDEADLK", None),
+        getattr(errno, "EDEADLOCK", None),
+    )
+    if code is not None
+)
 
 
 class LockBusyError(TimeoutError):
@@ -32,9 +50,10 @@ class LockBusyError(TimeoutError):
 class ReentrantFileLock:
     """Thread-safe, reentrant, cross-process advisory file lock.
 
-    Combines a per-instance ``threading.RLock`` with POSIX ``fcntl.flock`` and
-    tracks owner thread ID + nesting depth so concurrent threads on one lock
-    instance serialize cleanly and nesting depth can never go negative.
+    Combines a per-instance ``threading.RLock`` with POSIX ``fcntl.flock`` (or
+    ``msvcrt.locking`` on Windows) and tracks owner thread ID + nesting depth so
+    concurrent threads on one lock instance serialize cleanly and nesting depth
+    can never go negative.
     """
 
     def __init__(
@@ -92,6 +111,7 @@ class ReentrantFileLock:
             flags = (
                 os.O_RDWR
                 | os.O_CREAT
+                | getattr(os, "O_BINARY", 0)
                 | getattr(os, "O_CLOEXEC", 0)
                 | getattr(os, "O_NOFOLLOW", 0)
             )
@@ -108,20 +128,41 @@ class ReentrantFileLock:
             raise
 
     def _lock_fd(self, fd: int, deadline: float) -> None:
-        if _fcntl is None:
-            return
         backoff = min(self._poll_interval, 0.005)
         max_backoff = max(self._poll_interval, 0.05)
-        while True:
-            try:
-                _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-                return
-            except BlockingIOError as exc:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    raise LockBusyError(f"Lock is busy: {self.path}") from exc
-                time.sleep(min(backoff, remaining))
-                backoff = min(max_backoff, backoff * 1.5)
+        if _fcntl is not None:
+            while True:
+                try:
+                    _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                    return
+                except BlockingIOError as exc:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
+                        raise LockBusyError(f"Lock is busy: {self.path}") from exc
+                    time.sleep(min(backoff, remaining))
+                    backoff = min(max_backoff, backoff * 1.5)
+        if _msvcrt is not None:
+            if os.fstat(fd).st_size == 0:
+                with suppress(OSError):
+                    os.lseek(fd, 0, os.SEEK_END)
+                    os.write(fd, b"0")
+            while True:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    _msvcrt.locking(fd, _msvcrt.LK_NBLCK, 1)
+                    return
+                except OSError as exc:
+                    if not (
+                        isinstance(exc, (BlockingIOError, PermissionError))
+                        or exc.errno in _WIN_LOCK_BUSY_ERRNOS
+                        or getattr(exc, "winerror", None) in _WINDOWS_TRANSIENT_REPLACE_ERRORS
+                    ):
+                        raise
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
+                        raise LockBusyError(f"Lock is busy: {self.path}") from exc
+                    time.sleep(min(backoff, remaining))
+                    backoff = min(max_backoff, backoff * 1.5)
 
     def release(self) -> None:
         """Release one nesting level; unlock and close the OS descriptor at depth 0."""
@@ -140,6 +181,10 @@ class ReentrantFileLock:
                     if _fcntl is not None:
                         with suppress(OSError):
                             _fcntl.flock(fd, _fcntl.LOCK_UN)
+                    elif _msvcrt is not None:
+                        with suppress(OSError):
+                            os.lseek(fd, 0, os.SEEK_SET)
+                            _msvcrt.locking(fd, _msvcrt.LK_UNLCK, 1)
                 finally:
                     with suppress(OSError):
                         os.close(fd)
@@ -189,7 +234,21 @@ def atomic_write_bytes(
             stream.flush()
             if fsync:
                 os.fsync(stream.fileno())
-        os.replace(tmp_path, target)
+        if sys.platform == "win32":
+            deadline = time.monotonic() + _WINDOWS_REPLACE_RETRY_SECONDS
+            while True:
+                try:
+                    os.replace(tmp_path, target)
+                    break
+                except OSError as exc:
+                    if (
+                        getattr(exc, "winerror", None) not in _WINDOWS_TRANSIENT_REPLACE_ERRORS
+                        or time.monotonic() >= deadline
+                    ):
+                        raise
+                    time.sleep(_WINDOWS_REPLACE_RETRY_SLEEP)
+        else:
+            os.replace(tmp_path, target)
     finally:
         if fd_owned:
             with suppress(OSError):
@@ -257,7 +316,7 @@ def read_json_safe(
     try:
         if reject_symlink and target.is_symlink():
             return default
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
         if reject_symlink:
             flags |= getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(target, flags)

@@ -16,15 +16,20 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 PROTOCOL = "simjecture-windows/1"
 TERMINAL = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
 ADAPTERS = {"cst": "cst_windows.py", "solidworks": "solidworks_windows.py"}
 BUNDLE = ("windows_runtime.py", *ADAPTERS.values())
+# Margin (~1-2 coarse 15.625 ms Windows timer ticks) to tolerate tick
+# quantization and float conversion between GetSystemTimeAsFileTime and
+# GetProcessTimes when adopting a freshly spawned process.
+EXTERNAL_ACTIVATION_CLOCK_MARGIN_SECONDS = 0.02
 
 
 def read(path):
@@ -33,20 +38,29 @@ def read(path):
 
 def write(path, value):
     path = Path(path)
+    payload = json.dumps(value, indent=2, allow_nan=False) + "\n"
     temporary = path.with_name(path.name + "." + str(os.getpid()) + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    # Windows readers and antivirus scanners can briefly deny replacement even
-    # after the complete new receipt is closed. Keep the old receipt intact and
-    # bound retries so persistent access errors still fail explicitly.
-    deadline = time.monotonic() + 5
-    while True:
-        try:
-            os.replace(temporary, path)
-            return
-        except OSError as error:
-            if getattr(error, "winerror", None) not in (5, 32, 33) or time.monotonic() >= deadline:
-                raise
-            time.sleep(0.01)
+    try:
+        temporary.write_text(payload, encoding="utf-8")
+        # Windows readers and antivirus scanners can briefly deny replacement even
+        # after the complete new receipt is closed. Keep the old receipt intact and
+        # bound retries so persistent access errors still fail explicitly.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.replace(temporary, path)
+                return
+            except OSError as error:
+                if (
+                    getattr(error, "winerror", None) not in (5, 32, 33)
+                    or time.monotonic() >= deadline
+                ):
+                    raise
+                time.sleep(0.01)
+    except BaseException:
+        with suppress(OSError):
+            temporary.unlink()
+        raise
 
 
 def sha(path):
@@ -172,12 +186,60 @@ def verify_inputs(job, request):
         raise ValueError("Windows application request changed since submission")
 
 
-def stopped(job, request):
+def stopped(job, request, *, deadline=None):
     if (job / "cancel").exists():
         return "cancelled"
+    if deadline is not None:
+        if time.monotonic() >= deadline:
+            return "timed_out"
+        return None
     if time.time() >= request["created_at"] + request["timeout"]:
         return "timed_out"
     return None
+
+
+def _check_stopped(stop_fn, job, request, deadline):
+    try:
+        return stop_fn(job, request, deadline=deadline)
+    except TypeError:
+        return stop_fn(job, request)
+
+
+def canonical_installation_path(installation):
+    raw = os.fspath(installation)
+    if sys.platform == "win32":
+        try:
+            resolved = str(Path(raw).resolve())
+        except OSError:
+            resolved = raw
+        return os.path.normcase(os.path.normpath(resolved)).casefold()
+    if (len(raw) >= 2 and raw[0].isascii() and raw[0].isalpha() and raw[1] == ":") or "\\" in raw:
+        import ntpath
+
+        return ntpath.normcase(ntpath.normpath(raw)).casefold()
+    try:
+        resolved = str(Path(raw).resolve())
+    except OSError:
+        resolved = raw
+    return os.path.normcase(os.path.normpath(resolved)).casefold()
+
+
+def installation_lock_key(installation):
+    return hashlib.sha256(canonical_installation_path(installation).encode("utf-8")).hexdigest()
+
+
+def lock_directory(application):
+    base = next(
+        (
+            value.strip()
+            for key in ("LOCALAPPDATA", "TEMP", "TMP")
+            if (value := os.environ.get(key)) and value.strip()
+        ),
+        None,
+    )
+    if not base:
+        base = tempfile.gettempdir()
+    return Path(base) / ("Simjecture/" + application + "-locks")
 
 
 def job_name(job):
@@ -185,26 +247,34 @@ def job_name(job):
     return "Local\\Simjecture-" + identity
 
 
-def begin_external_activation(job, executable):
-    started = time.time()
-    if sys.platform == "win32":
-        from ctypes import wintypes as w
+def _system_filetime_seconds():
+    if sys.platform != "win32":
+        return time.time()
+    from ctypes import wintypes as w
 
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.GetSystemTimePreciseAsFileTime.argtypes = [ctypes.POINTER(w.FILETIME)]
-        timestamp = w.FILETIME()
-        kernel.GetSystemTimePreciseAsFileTime(ctypes.byref(timestamp))
-        ticks = (timestamp.dwHighDateTime << 32) | timestamp.dwLowDateTime
-        started = ticks / 10_000_000 - 11_644_473_600
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    # Match GetProcessTimes's coarse KeQuerySystemTime clock domain so newly
+    # spawned processes do not round down below not_before.
+    kernel.GetSystemTimeAsFileTime.argtypes = [ctypes.POINTER(w.FILETIME)]
+    timestamp = w.FILETIME()
+    kernel.GetSystemTimeAsFileTime(ctypes.byref(timestamp))
+    ticks = (timestamp.dwHighDateTime << 32) | timestamp.dwLowDateTime
+    return ticks / 10_000_000 - 11_644_473_600
+
+
+def begin_external_activation(job, executable):
+    started = _system_filetime_seconds()
+    not_before = max(0.0, started - EXTERNAL_ACTIVATION_CLOCK_MARGIN_SECONDS)
     write(
         job / "external-activation.json",
         {
             "stage": "pending",
             "started_at": started,
+            "not_before": not_before,
             "executable": str(executable),
         },
     )
-    return started
+    return not_before
 
 
 def _record_activation(job, stage, pid, created):
@@ -275,8 +345,9 @@ def claim_process(job, pid, not_before, expected_executable=None):
 
 def worker(job):
     request = validate_request(read(job / "request.json"), validate_operation=False)
+    assignment_deadline = time.monotonic() + request["timeout"]
     while not (job / "assigned").exists():
-        if stopped(job, request):
+        if stopped(job, request, deadline=assignment_deadline):
             raise TimeoutError("Windows Job assignment deadline expired")
         time.sleep(0.05)
     verify_inputs(job, request)
@@ -502,6 +573,7 @@ def supervise(job, *, _compat=None):
     state = read_state(job / "state.json")
     if state["status"] in TERMINAL:
         return
+    accepted_monotonic = time.monotonic()
     state.update(supervisor_pid=os.getpid())
     write_state(job / "state.json", state)
     try:
@@ -512,22 +584,24 @@ def supervise(job, *, _compat=None):
         )
         write_state(job / "state.json", state)
         return
+    deadline = accepted_monotonic + request["timeout"]
     application = "cst" if _compat else request["application"]
     native_job = None
     child = None
-    # One job per application installation, including across different job roots.
-    locks = Path(os.environ["LOCALAPPDATA"]) / ("Simjecture/" + application + "-locks")
-    key = hashlib.sha256(request["installation"].lower().encode()).hexdigest()
+    # One job per canonicalized application installation, including across job roots.
+    locks = lock_directory(application)
+    key = installation_lock_key(request["installation"])
     # ExitStack closes the lock only after cleanup and the terminal receipt,
     # including when either execution or final-state writing raises.
     with ExitStack() as resources:
         try:
             locks.mkdir(parents=True, exist_ok=True)
             lock = resources.enter_context((locks / (key + ".lock")).open("a+b"))
+            lock.seek(0, os.SEEK_END)
             if lock.tell() == 0:
                 lock.write(b"0")
                 lock.flush()
-            while not stop(job, request):
+            while not _check_stopped(stop, job, request, deadline):
                 try:
                     lock.seek(0)
                     msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
@@ -535,7 +609,7 @@ def supervise(job, *, _compat=None):
                 except OSError:
                     time.sleep(0.2)
             else:
-                state["status"] = stop(job, request)
+                state["status"] = _check_stopped(stop, job, request, deadline)
                 return
             verify(job, request)
             if not _compat:
@@ -545,7 +619,7 @@ def supervise(job, *, _compat=None):
                     request["arguments"],
                     request["inputs"],
                 )
-            outcome = stop(job, request)
+            outcome = _check_stopped(stop, job, request, deadline)
             if outcome:
                 state["status"] = outcome
                 return
@@ -573,9 +647,9 @@ def supervise(job, *, _compat=None):
                 (job / "assigned").touch()
                 state.update(status="running", worker_pid=child.pid, started_at=time.time())
                 write_state(job / "state.json", state)
-                while child.poll() is None and not stop(job, request):
+                while child.poll() is None and not _check_stopped(stop, job, request, deadline):
                     time.sleep(0.1)
-                outcome = stop(job, request)
+                outcome = _check_stopped(stop, job, request, deadline)
                 if outcome:
                     native_job.terminate()
                     child.wait(timeout=30)

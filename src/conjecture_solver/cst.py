@@ -6,23 +6,10 @@ import argparse
 import json
 import math
 import os
-import subprocess
 from pathlib import Path
 
 from . import cst_windows, windows, windows_runtime
-from .windows import WindowsBridge
-
-
-def linux_path(value):
-    """Accept a WSL path or a Windows absolute path, without invoking a shell."""
-    value = os.fspath(value)
-    if len(value) > 2 and value[1:3] in (":\\", ":/"):
-        return Path(subprocess.check_output(["wslpath", "-u", value], text=True).strip())
-    return Path(value).expanduser().resolve()
-
-
-def windows_path(value):
-    return subprocess.check_output(["wslpath", "-w", str(Path(value).resolve())], text=True).strip()
+from .windows import WindowsBridge, linux_path, windows_path
 
 
 def source_manifest(source):

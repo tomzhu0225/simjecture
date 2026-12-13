@@ -167,12 +167,12 @@ def test_windows_transport_uses_argv_and_rejects_failed_or_wrong_protocol(bridge
             stderr="",
         )
 
-    monkeypatch.setattr(cst.subprocess, "run", run)
+    monkeypatch.setattr(windows_client.subprocess, "run", run)
     bridge.inspect("project.cst", [r"1D Results\a & b"])
     assert "shell" not in observed
     assert r"1D Results\a & b" in observed["argv"]
     monkeypatch.setattr(
-        cst.subprocess,
+        windows_client.subprocess,
         "run",
         lambda *a, **kw: SimpleNamespace(
             returncode=1, stdout=json.dumps({"protocol": runner.PROTOCOL}), stderr="solver error"
@@ -244,7 +244,9 @@ def test_job_root_cannot_recursively_copy_the_source_model(bridge, tmp_path):
 def test_wait_does_not_claim_a_stop_when_windows_supervisor_is_lost(tmp_path, monkeypatch):
     runner.write(tmp_path / "state.json", {"status": "running"})
     runner.write(tmp_path / "request.json", {"created_at": 1, "timeout": 1})
-    monkeypatch.setattr(windows_client.time, "time", lambda: 100)
+    clock = iter((0.0, 32.0))
+    monkeypatch.setattr(windows_client.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(windows_client.time, "sleep", lambda _: None)
     with pytest.raises(RuntimeError, match="unconfirmed"):
         cst.wait(tmp_path)
     assert runner.read(tmp_path / "state.json")["status"] == "running"
@@ -393,7 +395,9 @@ def supervisor_case(tmp_path, cst_request, monkeypatch, windows_process_flags):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "profile"))
     monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(LK_NBLCK=1, locking=lambda *a: None))
     now = [cst_request["created_at"] + 1]
+    mono = [100.0]
     monkeypatch.setattr(runner.time, "time", lambda: now[0])
+    monkeypatch.setattr(runner.time, "monotonic", lambda: mono[0])
     original_open, original_write = Path.open, runner.write
     locks, events = [], []
 
@@ -420,7 +424,7 @@ def supervisor_case(tmp_path, cst_request, monkeypatch, windows_process_flags):
                     if outcome == "cancel":
                         (job / "cancel").touch()
                     elif outcome == "timeout":
-                        now[0] = cst_request["created_at"] + cst_request["timeout"] + 1
+                        mono[0] = 100.0 + cst_request["timeout"] + 1
                 return self.returncode
 
             def kill(self):
@@ -612,3 +616,92 @@ def test_failure_after_supervisor_started_preserves_ownership(
         runner.submit(tmp_path)
     assert (tmp_path / "submitted").exists()
     assert runner.read(tmp_path / "state.json")["status"] == "queued"
+
+
+def test_cst_path_helpers_are_shared_with_windows_module():
+    assert cst.linux_path is windows_client.linux_path
+    assert cst.windows_path is windows_client.windows_path
+
+
+def test_supervisor_survives_wsl_clock_skew_and_uses_monotonic_deadline(
+    tmp_path, cst_request, monkeypatch, windows_process_flags
+):
+    job = tmp_path / "job"
+    job.mkdir()
+    # Simulate WSL2 wall clock lagging 2 hours behind Windows wall clock.
+    skewed = dict(cst_request, created_at=1000.0, timeout=60.0)
+    runner.write(job / "request.json", skewed)
+    runner.write(job / "state.json", {"protocol": runner.PROTOCOL, "status": "queued"})
+    runner.write(job / "results.json", {"fresh": True})
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "profile"))
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(LK_NBLCK=1, locking=lambda *a: None))
+    monkeypatch.setattr(runner.time, "time", lambda: 1000.0 + 7200.0)
+    mono = [500.0]
+    monkeypatch.setattr(runner.time, "monotonic", lambda: mono[0])
+
+    class FastChild:
+        pid = 99
+        returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    class StubJob:
+        def assign(self, _):
+            pass
+
+        def terminate(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(runner, "WindowsJob", StubJob)
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **kw: FastChild())
+    monkeypatch.setattr(runner, "verify_inputs", lambda *a: None)
+    runner.supervise(job)
+    assert runner.read(job / "state.json")["status"] == "succeeded"
+
+
+def test_supervisor_localappdata_fallback_and_lock_file_does_not_grow(
+    tmp_path, cst_request, monkeypatch, windows_process_flags
+):
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.setenv("TEMP", str(tmp_path / "fallback_temp"))
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(LK_NBLCK=1, locking=lambda *a: None))
+    monkeypatch.setattr(runner.time, "monotonic", lambda: 10.0)
+
+    class StubJob:
+        def assign(self, _):
+            pass
+
+        def terminate(self):
+            pass
+
+        def close(self):
+            pass
+
+    class FastChild:
+        pid = 101
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(runner, "WindowsJob", StubJob)
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **kw: FastChild())
+    monkeypatch.setattr(runner, "verify_inputs", lambda *a: None)
+
+    for index, installation in enumerate((r"C:\CST", "c:/CST/", r"C:\CST\sub\..")):
+        job = tmp_path / f"job_{index}"
+        job.mkdir()
+        runner.write(job / "request.json", dict(cst_request, installation=installation))
+        runner.write(job / "state.json", {"protocol": runner.PROTOCOL, "status": "queued"})
+        runner.write(job / "results.json", {"ok": index})
+        runner.supervise(job)
+        assert runner.read(job / "state.json")["status"] == "succeeded"
+
+    lock_dir = tmp_path / "fallback_temp" / "Simjecture" / "cst-locks"
+    lock_files = list(lock_dir.glob("*.lock"))
+    assert len(lock_files) == 1
+    assert lock_files[0].stat().st_size == 1
