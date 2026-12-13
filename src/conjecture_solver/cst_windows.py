@@ -302,8 +302,9 @@ def _execute_cst(job, request):
 def worker(job):
     """Compatibility entrypoint for the original CST request protocol."""
     request = validate_request(read(job / "request.json"))
+    assignment_deadline = time.monotonic() + request["timeout"]
     while not (job / "assigned").exists():
-        if time.time() > request["created_at"] + request["timeout"]:
+        if stopped(job, request, deadline=assignment_deadline):
             raise TimeoutError("Windows Job assignment deadline expired")
         time.sleep(0.05)
     verify_inputs(job, request)

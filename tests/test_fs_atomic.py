@@ -205,3 +205,118 @@ def test_hashing_and_research_storage_parity(tmp_path: Path) -> None:
         research_storage.put(tmp_path / "nan.json", {"x": float("nan")})
     with pytest.raises(ValueError):
         atomic_write_json(tmp_path / "inf.json", {"x": float("inf")})
+
+
+def test_read_json_safe_passes_o_binary_when_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from conjecture_solver import fs_atomic
+
+    sample = tmp_path / "binary_check.json"
+    atomic_write_json(sample, {"ok": True})
+    seen_flags: list[int] = []
+    real_open = os.open
+    sentinel_binary = 0x800000
+
+    def tracking_open(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        seen_flags.append(flags)
+        return real_open(path, flags & ~sentinel_binary, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(fs_atomic.os, "O_BINARY", sentinel_binary, raising=False)
+    monkeypatch.setattr(fs_atomic.os, "open", tracking_open)
+    assert read_json_safe(sample) == {"ok": True}
+    assert seen_flags and (seen_flags[0] & sentinel_binary) == sentinel_binary
+
+
+@pytest.mark.parametrize("code", [5, 32, 33])
+def test_atomic_write_bytes_retries_transient_winerrors_on_win32(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    from conjecture_solver import fs_atomic
+
+    target = tmp_path / "receipt.json"
+    atomic_write_bytes(target, b'{"v": 1}\n')
+    real_replace = os.replace
+    attempts: list[int] = []
+
+    def flaky_replace(src: Path, dst: Path) -> None:
+        attempts.append(1)
+        if len(attempts) == 1:
+            err = PermissionError("Transient Windows lock")
+            err.winerror = code  # type: ignore[attr-defined]
+            raise err
+        real_replace(src, dst)
+
+    monkeypatch.setattr(fs_atomic.sys, "platform", "win32")
+    monkeypatch.setattr(fs_atomic.os, "replace", flaky_replace)
+    monkeypatch.setattr(fs_atomic.time, "sleep", lambda _: None)
+    atomic_write_bytes(target, b'{"v": 2}\n')
+    assert len(attempts) == 2
+    assert target.read_bytes() == b'{"v": 2}\n'
+    assert [p.name for p in tmp_path.iterdir() if ".tmp-" in p.name] == []
+
+
+def test_atomic_write_bytes_bounds_win32_retries_and_cleans_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from conjecture_solver import fs_atomic
+
+    target = tmp_path / "receipt.json"
+    atomic_write_bytes(target, b"original")
+    err = PermissionError("Persistent Windows sharing error")
+    err.winerror = 32  # type: ignore[attr-defined]
+    attempts: list[int] = []
+
+    def always_locked(_src: Path, _dst: Path) -> None:
+        attempts.append(1)
+        raise err
+
+    clock = iter((0.0, 0.0, 5.0))
+    monkeypatch.setattr(fs_atomic.sys, "platform", "win32")
+    monkeypatch.setattr(fs_atomic.os, "replace", always_locked)
+    monkeypatch.setattr(fs_atomic.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(fs_atomic.time, "sleep", lambda _: None)
+    with pytest.raises(PermissionError):
+        atomic_write_bytes(target, b"updated")
+    assert len(attempts) == 2
+    assert target.read_bytes() == b"original"
+    assert [p.name for p in tmp_path.iterdir() if ".tmp-" in p.name] == []
+
+
+def test_reentrant_file_lock_uses_msvcrt_fallback_on_win32(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno as _errno
+    from types import SimpleNamespace
+
+    from conjecture_solver import fs_atomic
+
+    lock_path = tmp_path / ".win.lock"
+    calls: list[tuple[int, int, int, int]] = []
+    held_by_other = [True]
+
+    def fake_locking(fd: int, mode: int, nbytes: int) -> None:
+        pos = os.lseek(fd, 0, os.SEEK_CUR)
+        calls.append((fd, mode, nbytes, pos))
+        if mode == 1 and held_by_other[0]:
+            raise PermissionError(_errno.EACCES, "locked")
+
+    fake_msvcrt = SimpleNamespace(LK_NBLCK=1, LK_UNLCK=2, locking=fake_locking)
+    monkeypatch.setattr(fs_atomic, "_fcntl", None)
+    monkeypatch.setattr(fs_atomic, "_msvcrt", fake_msvcrt)
+    monkeypatch.setattr(fs_atomic.time, "sleep", lambda _: None)
+
+    lock = ReentrantFileLock(lock_path, wait_seconds=0.0)
+    with pytest.raises(LockBusyError):
+        lock.acquire()
+    assert lock.depth == 0
+    assert lock_path.stat().st_size == 1
+
+    held_by_other[0] = False
+    calls.clear()
+    with lock:
+        assert lock.depth == 1
+        with lock:
+            assert lock.depth == 2
+    assert lock.depth == 0
+    assert [(m, n, p) for _, m, n, p in calls] == [(1, 1, 0), (2, 1, 0)]

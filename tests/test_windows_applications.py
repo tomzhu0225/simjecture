@@ -66,6 +66,7 @@ def test_receipt_write_preserves_permanent_errors_and_bounds_windows_retries(tmp
         runtime.write(path, {"status": "running"})
     assert raised.value is failure and len(attempts) == 3
     assert runtime.read(path) == {"status": "queued"}
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 @pytest.fixture(scope="module")
@@ -941,3 +942,213 @@ def test_solidworks_failure_preserves_unowned_sessions_and_closes_owned_ones(
 def test_solidworks_refuses_ambiguous_dimensions_and_formats(arguments):
     with pytest.raises(ValueError):
         solidworks.validate("part.rebuild_export", arguments, {"inputs/project.sldprt": "a" * 64})
+
+
+def test_begin_external_activation_uses_coarse_clock_and_margin(tmp_path, monkeypatch):
+    import ctypes
+
+    calls = []
+    # Fixed timestamp: 2026-01-01T00:00:00Z in 100-ns Windows FILETIME ticks.
+    epoch_seconds = 1767225600.0
+    ticks = int((epoch_seconds + 11_644_473_600) * 10_000_000)
+
+    class FakeFileTime(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+    class FakeKernel32:
+        def __init__(self):
+            def get_coarse(ptr):
+                calls.append("GetSystemTimeAsFileTime")
+                ft = ctypes.cast(ptr, ctypes.POINTER(FakeFileTime)).contents
+                ft.dwLowDateTime = ticks & 0xFFFFFFFF
+                ft.dwHighDateTime = ticks >> 32
+
+            self.GetSystemTimeAsFileTime = get_coarse
+
+        def __getattr__(self, name):
+            if name == "GetSystemTimePreciseAsFileTime":
+                raise AssertionError("Must use coarse GetSystemTimeAsFileTime, not precise clock")
+            raise AttributeError(name)
+
+    fake_wintypes = SimpleNamespace(FILETIME=FakeFileTime)
+    monkeypatch.setattr(runtime.sys, "platform", "win32")
+    monkeypatch.setattr(runtime.ctypes, "WinDLL", lambda *_a, **_kw: FakeKernel32(), raising=False)
+    monkeypatch.setitem(sys.modules, "ctypes.wintypes", fake_wintypes)
+    monkeypatch.setattr(ctypes, "wintypes", fake_wintypes, raising=False)
+
+    not_before = runtime.begin_external_activation(tmp_path, r"C:\App\app.exe")
+    assert calls == ["GetSystemTimeAsFileTime"]
+    record = runtime.read(tmp_path / "external-activation.json")
+    assert record["stage"] == "pending"
+    assert record["started_at"] == pytest.approx(epoch_seconds, abs=1e-5)
+    assert record["not_before"] == pytest.approx(
+        epoch_seconds - runtime.EXTERNAL_ACTIVATION_CLOCK_MARGIN_SECONDS, abs=1e-5
+    )
+    assert not_before == record["not_before"]
+    # A process created in the same 15.625 ms coarse tick must not be rejected.
+    assert (epoch_seconds - 0.015625) >= not_before
+    # A pre-existing process started 1 second earlier is still rejected.
+    assert (epoch_seconds - 1.0) < not_before
+
+
+def test_wait_and_worker_use_monotonic_deadlines_immune_to_wall_clock_skew(
+    sealed_job, tmp_path, monkeypatch
+):
+    job, _ = sealed_job
+    runtime.write(job / "state.json", {"status": "running"})
+    # Skew created_at 2 hours into the past relative to wall-clock time.time().
+    request = runtime.read(job / "request.json")
+    request["created_at"] = 1000.0
+    request["timeout"] = 60.0
+    runtime.write(job / "request.json", request)
+
+    # 1) windows.wait() reads request.json once and survives huge wall-clock jumps.
+    reads = []
+    real_read = runtime.read
+
+    def counting_read(path):
+        reads.append(Path(path).name)
+        return real_read(path)
+
+    poll_count = [0]
+    mono = [10.0]
+
+    def fake_sleep(_):
+        poll_count[0] += 1
+        mono[0] += 1.0
+        if poll_count[0] == 2:
+            runtime.write(job / "state.json", {"status": "cancelled"})
+
+    monkeypatch.setattr(runtime, "read", counting_read)
+    monkeypatch.setattr(windows.time, "time", lambda: 1000.0 + 7200.0)
+    monkeypatch.setattr(windows.time, "monotonic", lambda: mono[0])
+    monkeypatch.setattr(windows.time, "sleep", fake_sleep)
+    assert windows.wait(job)["status"] == "cancelled"
+    assert reads.count("request.json") == 1
+
+    # 2) runtime.worker() assignment wait uses monotonic clock, not skewed wall clock.
+    worker_job = tmp_path / "worker_job"
+    worker_job.mkdir()
+    runtime.write(worker_job / "request.json", request)
+    worker_mono = iter((0.0, 10.0, 65.0))
+    monkeypatch.setattr(runtime.time, "time", lambda: 1000.0 + 7200.0)
+    monkeypatch.setattr(runtime.time, "monotonic", lambda: next(worker_mono))
+    monkeypatch.setattr(runtime.time, "sleep", lambda _: None)
+    with pytest.raises(TimeoutError, match="assignment deadline"):
+        runtime.worker(worker_job)
+
+
+def test_installation_lock_key_canonicalization_and_localappdata_fallback(monkeypatch, tmp_path):
+    keys = {
+        runtime.installation_lock_key(variant)
+        for variant in (
+            r"C:\Program Files (x86)\CST Studio Suite 2024",
+            r"C:\Program Files (x86)\CST Studio Suite 2024\\",
+            "c:/Program Files (x86)/CST Studio Suite 2024/",
+            r"C:\Program Files (x86)\Other\..\CST Studio Suite 2024",
+        )
+    }
+    assert len(keys) == 1
+
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.setenv("TEMP", str(tmp_path / "win_temp"))
+    assert runtime.lock_directory("cst") == tmp_path / "win_temp" / "Simjecture" / "cst-locks"
+
+    monkeypatch.setenv("LOCALAPPDATA", "   ")
+    monkeypatch.delenv("TEMP", raising=False)
+    monkeypatch.delenv("TMP", raising=False)
+    monkeypatch.setattr(runtime.tempfile, "gettempdir", lambda: str(tmp_path / "sys_tmp"))
+    assert runtime.lock_directory("solidworks") == (
+        tmp_path / "sys_tmp" / "Simjecture" / "solidworks-locks"
+    )
+
+
+def test_path_translation_bare_drives_uncreated_roots_native_win32_and_missing_wslpath(
+    tmp_path, monkeypatch
+):
+    wsl_calls = []
+
+    def fake_run(argv, **kwargs):
+        wsl_calls.append((argv, kwargs))
+        assert kwargs.get("encoding") == "utf-8" and kwargs.get("errors") == "replace"
+        flag, target = argv[1], argv[2]
+        if flag == "-u":
+            assert target.startswith(("C:\\", "c:\\"))
+            return SimpleNamespace(returncode=0, stdout="/mnt/c\n", stderr="")
+        if flag == "-w":
+            assert Path(target).exists(), f"wslpath -w received nonexistent path: {target}"
+            return SimpleNamespace(returncode=0, stdout="C:\\existing_root\n", stderr="")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(windows.shutil, "which", lambda name: "/usr/bin/wslpath")
+    monkeypatch.setattr(windows.subprocess, "run", fake_run)
+
+    # Bare drive prefixes convert cleanly; drive-relative paths are rejected explicitly.
+    assert windows.linux_path("C:") == Path("/mnt/c")
+    assert windows.linux_path("c:") == Path("/mnt/c")
+    assert windows.windows_path("C:") == "C:\\"
+    with pytest.raises(ValueError, match="drive root"):
+        windows.linux_path("C:relative.cst")
+
+    # Uncreated multi-level --job-root translates via deepest existing ancestor.
+    uncreated = tmp_path / "level1" / "level2" / "jobs"
+    assert not uncreated.exists()
+    translated = windows.windows_path(uncreated)
+    assert translated == r"C:\existing_root\level1\level2\jobs"
+    assert not uncreated.exists()
+
+    # Missing wslpath on non-WSL Linux raises clean RuntimeError, never FileNotFoundError.
+    monkeypatch.setattr(windows.shutil, "which", lambda _: None)
+    with pytest.raises(RuntimeError, match="wslpath is unavailable"):
+        windows.windows_path(tmp_path)
+    with pytest.raises(RuntimeError, match="wslpath is unavailable"):
+        windows.linux_path(r"C:\CST")
+
+    # Native Windows resolves directly without ever invoking wslpath.
+    monkeypatch.setattr(windows.sys, "platform", "win32")
+    monkeypatch.setattr(
+        windows.subprocess, "run", lambda *a, **kw: pytest.fail("must not invoke wslpath on win32")
+    )
+    assert windows.linux_path(tmp_path) == tmp_path.resolve()
+    assert windows.windows_path(tmp_path) == str(tmp_path.resolve())
+
+
+def test_windows_bridge_call_uses_utf8_and_parses_json_past_vendor_banners(monkeypatch):
+    bridge = object.__new__(windows.WindowsBridge)
+    bridge.application = "cst"
+    bridge.installation = Path("/mnt/c/CST")
+    bridge.python = Path("/mnt/c/Python/python.exe")
+    bridge.runner = Path(runtime.__file__).resolve()
+    bridge._windows_path = lambda p: "C:\\" + str(p).lstrip("/")
+    observed = {}
+    payload = {"protocol": runtime.PROTOCOL, "application": "cst", "ok": True, "label": "μm"}
+
+    def fake_run(command, **kwargs):
+        observed.update(command=command, kwargs=kwargs)
+        stdout = (
+            "Vendor startup banner\r\n"
+            + json.dumps(payload, ensure_ascii=False)
+            + "\r\nVendor shutdown notice\r\n\r\n"
+        )
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(windows.subprocess, "run", fake_run)
+    assert bridge.call("check") == payload
+    assert observed["kwargs"]["encoding"] == "utf-8"
+    assert observed["kwargs"]["errors"] == "replace"
+
+    monkeypatch.setattr(
+        windows.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout="  \r\n\n", stderr=""),
+    )
+    with pytest.raises(RuntimeError, match="no response"):
+        bridge.call("check")
+
+    monkeypatch.setattr(
+        windows.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout="non-json banner\n", stderr=""),
+    )
+    with pytest.raises(ValueError, match="invalid JSON"):
+        bridge.call("check")

@@ -209,28 +209,32 @@ class NativeSupervisorTests(unittest.TestCase):
 
     def stop_active_worker(self, outcome):
         real_popen, real_stopped = subprocess.Popen, RUNNER.stopped
-        now = [self.request["created_at"] + 0.1]
-        deadline = time.monotonic() + 10
+        real_monotonic = time.monotonic
+        elapsed_offset = [0.0]
+        wall_deadline = real_monotonic() + 10
 
         def launch(*args, **kwargs):
             return real_popen(self.worker_command(hold=True), **kwargs)
 
-        def stopped(job, request):
+        def fake_monotonic():
+            return real_monotonic() + elapsed_offset[0]
+
+        def stopped(job, request, *, deadline=None):
             if (job / "descendant.pid").exists():
                 if outcome == "cancelled":
                     (job / "cancel").touch()
                 else:
-                    now[0] = request["created_at"] + request["timeout"] + 1
+                    elapsed_offset[0] = request["timeout"] + 1
             # Bound this fixture even if a child fails before writing its PID.
-            if time.monotonic() > deadline:
-                now[0] = request["created_at"] + request["timeout"] + 1
-            return real_stopped(job, request)
+            if real_monotonic() > wall_deadline:
+                elapsed_offset[0] = request["timeout"] + 1
+            return real_stopped(job, request, deadline=deadline)
 
         with (
             patch.object(RUNNER, "verify_inputs"),
             patch.object(subprocess, "Popen", launch),
             patch.object(RUNNER, "stopped", stopped),
-            patch.object(time, "time", lambda: now[0]),
+            patch.object(time, "monotonic", fake_monotonic),
         ):
             RUNNER.supervise(self.job)
         self.assertEqual(RUNNER.read(self.job / "state.json")["status"], outcome)
@@ -429,6 +433,99 @@ class NativeSupervisorTests(unittest.TestCase):
         self.assertEqual((self.job / "work/output.txt").read_text(), "fixture output")
         self.assertEqual(
             (self.job / "inputs/project.cst").read_bytes(), b"fixture input, not a CST model"
+        )
+
+    def test_coarse_clock_external_activation_adopts_rapid_spawns(self):
+        if not hasattr(RUNNER, "claim_process"):
+            self.skipTest("Legacy CST compatibility entrypoint")
+        for _ in range(5):
+            native = RUNNER.WindowsJob(name=RUNNER.job_name(self.job))
+            before = RUNNER.begin_external_activation(self.job, sys.executable)
+            child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"])
+            try:
+                RUNNER.claim_process(self.job, child.pid, before, sys.executable)
+                activation = RUNNER.read(self.job / "external-activation.json")
+                self.assertEqual(activation["stage"], "owned")
+                native.terminate()
+                child.wait(timeout=10)
+            finally:
+                native.close()
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=10)
+
+    def test_supervisor_handles_skewed_created_at_canonical_lock_and_missing_localappdata(self):
+        real_popen = subprocess.Popen
+
+        def launch_for(target_job):
+            def launch(*args, **kwargs):
+                command = [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(Path(__file__).resolve()),
+                    "--worker-job",
+                    str(target_job),
+                ]
+                return real_popen(command, **kwargs)
+
+            return launch
+
+        # Skew created_at 2 hours into the past and use alternate slash/trailing-slash spelling.
+        alt_installation = self.installation.replace("\\", "/") + "/"
+        request = dict(self.request, created_at=time.time() - 7200, installation=alt_installation)
+        RUNNER.write(self.job / "request.json", request)
+        with (
+            patch.object(RUNNER, "verify_inputs"),
+            patch.object(subprocess, "Popen", launch_for(self.job)),
+        ):
+            RUNNER.supervise(self.job)
+        # Worker exits with code 1 (failed), NOT spurious timed_out.
+        self.assertEqual(RUNNER.read(self.job / "state.json")["status"], "failed")
+        self.assertTrue(self.lock.is_file())
+        self.assertEqual(self.lock.stat().st_size, 1)
+
+        # Re-run a second job with LOCALAPPDATA removed to verify TEMP fallback.
+        fallback_job = self.root / "fallback-job"
+        fallback_job.mkdir()
+        RUNNER.write(fallback_job / "request.json", request)
+        RUNNER.write(fallback_job / "state.json", {"protocol": RUNNER.PROTOCOL, "status": "queued"})
+        env = dict(os.environ)
+        env.pop("LOCALAPPDATA", None)
+        env["TEMP"] = str(self.root / "fallback-temp")
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(RUNNER, "verify_inputs"),
+            patch.object(subprocess, "Popen", launch_for(fallback_job)),
+        ):
+            RUNNER.supervise(fallback_job)
+        self.assertEqual(RUNNER.read(fallback_job / "state.json")["status"], "failed")
+        fallback_locks = list((self.root / "fallback-temp/Simjecture/cst-locks").glob("*.lock"))
+        self.assertEqual(len(fallback_locks), 1)
+        self.assertEqual(fallback_locks[0].stat().st_size, 1)
+
+    def test_fs_atomic_native_windows_locking_and_binary_reads(self):
+        if not hasattr(hashlib, "file_digest"):
+            self.skipTest("fs_atomic requires hashlib.file_digest (Python 3.11+)")
+        fs_path = Path(__file__).resolve().parents[1] / "src/conjecture_solver/fs_atomic.py"
+        spec = importlib.util.spec_from_file_location("simjecture_fs_atomic_win", fs_path)
+        fs_atomic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fs_atomic)
+
+        lock_path = self.root / "native.lock"
+        lock_a = fs_atomic.ReentrantFileLock(lock_path, wait_seconds=0.0)
+        lock_b = fs_atomic.ReentrantFileLock(lock_path, wait_seconds=0.05)
+        with lock_a, self.assertRaises(fs_atomic.LockBusyError):
+            lock_b.acquire()
+        with lock_b:
+            self.assertEqual(lock_b.depth, 1)
+
+        json_path = self.root / "binary.json"
+        raw = b'{"text": "a\\r\\nb"}\r\n'
+        fs_atomic.atomic_write_bytes(json_path, raw)
+        self.assertEqual(
+            fs_atomic.read_json_safe(json_path, max_bytes=len(raw)),
+            {"text": "a\r\nb"},
         )
 
 
