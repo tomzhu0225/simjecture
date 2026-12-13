@@ -285,12 +285,14 @@ def build_full_research_prompt(supervisor: ResearchPromptHost) -> str:
     installed_caps = list(supervisor.service.capability_hashes())
     has_pool = bool(manifest.get("execution_pool"))
     has_capabilities = bool(installed_caps) or bool(manifest.get("capabilities"))
+    solver_dev_allowed = bool((supervisor.service.solver_development_policy() or {}).get("allowed"))
     director_enabled = bool((manifest.get("director_policy") or {}).get("enabled", False))
     swarm_policy = manifest.get("swarm_policy") or {}
     swarm_enabled = bool(swarm_policy.get("enabled", False))
     swarm_cap = swarm_policy.get("max_workers")
     methods_needed = (
         has_capabilities
+        or solver_dev_allowed
         or bool(manifest.get("methods_required"))
         or bool((manifest.get("requirements") or {}).get("require_method_review"))
     )
@@ -390,7 +392,7 @@ def build_full_research_prompt(supervisor: ResearchPromptHost) -> str:
             if director_enabled
             else "\n"
         )
-        if (has_pool or has_capabilities)
+        if (has_pool or has_capabilities or solver_dev_allowed)
         else ""
     )
     director_ack_clause = (
@@ -422,7 +424,7 @@ def build_full_research_prompt(supervisor: ResearchPromptHost) -> str:
         "files=['calc.py'], feedback_requirement='required'|'advisory')`. Check "
         "`lab.help_status(h['id'])` and import verified outputs with "
         "`lab.import_helper_artifact('helper_ID', 'patch.py', 'candidate_patch.py')`.\n"
-        if (director_enabled and swarm_enabled)
+        if director_enabled
         else ""
     )
     optional_api_sections = "".join(

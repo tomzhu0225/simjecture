@@ -674,9 +674,13 @@ def test_research_guide_trims_unused_sections_and_keeps_active_ones(tmp_path: Pa
     inst = tmp_path / "instructions.txt"
     inst.write_text("Verify the claim.")
 
-    # 1. Local Python-only study without director or swarm.
+    # 1. Local Python-only study without director, swarm, or solver development.
     slim_study = ResearchService.create(
-        tmp_path / "slim", "Local Python claim.", wall_seconds=300, swarm_enabled=False
+        tmp_path / "slim",
+        "Local Python claim.",
+        wall_seconds=300,
+        swarm_enabled=False,
+        allow_solver_development=False,
     )
     slim_study.freeze_protocol("Verify the claim.")
     slim_sup = ResearchSupervisor(
@@ -700,6 +704,7 @@ def test_research_guide_trims_unused_sections_and_keeps_active_ones(tmp_path: Pa
         "remote_inputs=",
         "SIMJECTURE_MPI_HELPER",
         "lab.register_capability",
+        "lab.method(",
         "lab.director_ack",
         "lab.request_help",
         "lab.swarm_spawn",
@@ -711,7 +716,48 @@ def test_research_guide_trims_unused_sections_and_keeps_active_ones(tmp_path: Pa
     for required in ("lab.run(", "lab.analyze(", "lab.review(", "lab.commit(", "python-experiment"):
         assert required in slim_guide
 
-    # 2. Full-featured study with remote pool, capability, director, and swarm.
+    # 2. Director + solver-dev enabled, swarm disabled: keeps director/help/register/method,
+    #    omits swarm and remote/MPI sections.
+    dir_study = ResearchService.create(
+        tmp_path / "dir-noswarm",
+        "Director without swarm claim.",
+        wall_seconds=600,
+        swarm_enabled=False,
+        allow_solver_development=True,
+    )
+    dir_study.freeze_protocol("Verify the claim.")
+    dir_sup = ResearchSupervisor(
+        argparse.Namespace(
+            campaign=dir_study.root,
+            state_dir=dir_study.root / "supervisor",
+            instructions_file=inst,
+            wall_seconds=600,
+            turn_seconds=60,
+            backend="agy",
+            executable="unused",
+            model="fixture",
+            judge_model="fixture",
+            director_enabled=True,
+        )
+    )
+    dir_guide = dir_sup._full_prompt()
+    for present in (
+        "lab.director_ack",
+        "lab.request_help",
+        "lab.register_capability",
+        "lab.method(",
+    ):
+        assert present in dir_guide
+    for omitted in (
+        "lab.swarm_spawn",
+        "swarm_workers",
+        "lab.machines()",
+        "lab.fetch_remote",
+        "SIMJECTURE_MPI_HELPER",
+    ):
+        assert omitted not in dir_guide
+
+    # 3. Full-featured study with remote pool, capability, director, and swarm.
     full_study = ResearchService.create(
         tmp_path / "full", "Full remote claim.", wall_seconds=1800, swarm_enabled=True
     )
