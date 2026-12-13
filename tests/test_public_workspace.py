@@ -304,11 +304,11 @@ def test_owner_requires_verified_github_id_and_has_unbounded_runtime(app, tmp_pa
         pytest.skip("process-cooperative backend is unavailable")
     from conjecture_solver.public.worker import execute
 
-    settings = {"public_origin": "http://testserver", "owner_github_ids": [75157161]}
+    settings = {"public_origin": "http://testserver", "owner_github_ids": [12345]}
     (tmp_path / "settings.json").write_text(json.dumps(settings))
     client = session(app)
     visitor = app.state.store.visitor(client.cookies.get(COOKIE))
-    token, row = app.state.store.authorize_identity(visitor["id"], 75157161, "tomzhu0225", "Owner")
+    token, row = app.state.store.authorize_identity(visitor["id"], 12345, "owner-example", "Owner")
     client.cookies.set(COOKIE, token)
     client.headers["X-CSRF-Token"] = row["csrf"]
     boot = client.get("/api/workspace/bootstrap").json()["hosting"]
@@ -323,7 +323,7 @@ def test_owner_requires_verified_github_id_and_has_unbounded_runtime(app, tmp_pa
     assert manifest["hosted_runtime_policy"]["unbounded"] is True
     other = session(app)
     v = app.state.store.visitor(other.cookies.get(COOKIE))
-    token, _ = app.state.store.authorize_identity(v["id"], 456, "tomzhu0225", "Pretend owner")
+    token, _ = app.state.store.authorize_identity(v["id"], 456, "owner-example", "Pretend owner")
     other.cookies.set(COOKIE, token)
     assert other.get("/api/workspace/bootstrap").json()["hosting"]["quota"]["tier"] == "member"
 

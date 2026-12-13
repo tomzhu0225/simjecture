@@ -1,14 +1,48 @@
 """Generate registry templates for hosted public simulation examples."""
 
+from __future__ import annotations
+
+import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 
-ROOT = Path("/opt/simjecture-public/tools")
-WARPX = Path("/opt/simote/radiation-production-features-20260930/warpx")
+DEFAULT_TOOLS_ROOT = Path("/opt/simjecture-public/tools")
 
 
-def digest(path):
+def _env_path(*names: str, default: Path | None = None) -> Path | None:
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return Path(value)
+    return default
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--tools-root",
+        type=Path,
+        default=_env_path("SIMJECTURE_TOOLS_ROOT", default=DEFAULT_TOOLS_ROOT),
+        help="Destination directory for tools and registry.json (env: SIMJECTURE_TOOLS_ROOT).",
+    )
+    parser.add_argument(
+        "--warpx-root",
+        type=Path,
+        default=_env_path("SIMJECTURE_WARPX_ROOT", "WARPX_ROOT"),
+        help="Path to the WarpX source tree (env: SIMJECTURE_WARPX_ROOT or WARPX_ROOT).",
+    )
+    parser.add_argument(
+        "--tool-sources-root",
+        type=Path,
+        default=_env_path("SIMJECTURE_TOOL_SOURCES_ROOT"),
+        help="Path to staged tool-sources tree (default: <tools-root>/../tool-sources).",
+    )
+    return parser
+
+
+def digest(path: Path) -> str:
     value = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -16,13 +50,20 @@ def digest(path):
     return value.hexdigest()
 
 
-def main():
-    templates = ROOT / "templates"
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    if args.warpx_root is None:
+        raise SystemExit("Missing --warpx-root (or SIMJECTURE_WARPX_ROOT / WARPX_ROOT).")
+    tools_root = args.tools_root
+    warpx_root = args.warpx_root
+    tool_sources_root = args.tool_sources_root or (tools_root.parent / "tool-sources")
+
+    templates = tools_root / "templates"
     templates.mkdir(exist_ok=True)
     entries = []
     for dim, ndim in (("1d", 1), ("2d", 2), ("rz", 2), ("3d", 3)):
         name = "inputs_test_1d_langmuir_multi" if dim == "1d" else "inputs_base_" + dim
-        original = WARPX / "Examples/Tests/langmuir" / name
+        original = warpx_root / "Examples/Tests/langmuir" / name
         text = original.read_text().split("# Diagnostics")[0]
         lines = []
         for line in text.splitlines():
@@ -52,7 +93,7 @@ particle.path = reduced/
         )
         template = templates / ("warpx-" + dim + ".txt")
         template.write_text(text)
-        binary = ROOT / ("warpx-" + dim + "-cuda")
+        binary = tools_root / ("warpx-" + dim + "-cuda")
         entries.append(
             {
                 "id": binary.name,
@@ -170,7 +211,7 @@ sim_profFileName = "/dev/null"
         ("2d", "Orszag–Tang MHD vortex"),
         ("rz", "Sedov blast wave"),
     ):
-        binary = ROOT / ("flash-" + dim)
+        binary = tools_root / ("flash-" + dim)
         if not binary.exists():
             continue
         template = templates / ("flash-" + dim + ".txt")
@@ -201,9 +242,9 @@ sim_profFileName = "/dev/null"
             }
         )
 
-    python = ROOT / "iter-pack/bin/python"
-    demo = Path("/opt/simjecture-public/tool-sources/skills/iter-pack/examples/diagnostics_demo.py")
-    if python.exists() and (ROOT / "iter-pack/share/build-record.json").exists():
+    python = tools_root / "iter-pack/bin/python"
+    demo = tool_sources_root / "skills/iter-pack/examples/diagnostics_demo.py"
+    if python.exists() and (tools_root / "iter-pack/share/build-record.json").exists():
         template = templates / "iter.txt"
         template.write_text("Synthetic analytic diagnostics and IMAS round-trip; no user code.\n")
         entries.append(
@@ -225,7 +266,7 @@ sim_profFileName = "/dev/null"
                 "qualification": "Pending native execution",
             }
         )
-    (ROOT / "registry.json").write_text(json.dumps({"tools": entries}, indent=2) + "\n")
+    (tools_root / "registry.json").write_text(json.dumps({"tools": entries}, indent=2) + "\n")
     print("Prepared", len(entries), "native example templates")
 
 
