@@ -1,32 +1,116 @@
 """Real commissioning through the same general tools used by the hosted agent."""
 
+from __future__ import annotations
+
 import argparse
 import json
+import os
+import shlex
 from pathlib import Path
 
 from conjecture_solver.public.lab import HostedLab
 from conjecture_solver.public.store import Store
 from conjecture_solver.research_service import ResearchService
 
-ROOT = Path("/srv/simjecture-public/general-qualification-20261006")
-FLASH = Path("/opt/simjecture/reconnection-20261002/FLASH4.8")
+DEFAULT_QUALIFICATION_ROOT = Path("/var/lib/simjecture-public/general-qualification")
+DEFAULT_TOOLS_ROOT = Path("/opt/simjecture-public/tools")
 
 
-def main():
-    parser = argparse.ArgumentParser()
+def _env_path(*names: str, default: Path | None = None) -> Path | None:
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return Path(value)
+    return default
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skip-gpu", action="store_true")
-    args = parser.parse_args()
-    ROOT.mkdir(exist_ok=True)
-    (ROOT / "settings.json").write_text(
+    parser.add_argument(
+        "--qualification-root",
+        type=Path,
+        default=_env_path("SIMJECTURE_QUALIFICATION_ROOT", default=DEFAULT_QUALIFICATION_ROOT),
+        help="Working root for commissioning receipts (env: SIMJECTURE_QUALIFICATION_ROOT).",
+    )
+    parser.add_argument(
+        "--tools-root",
+        type=Path,
+        default=_env_path("SIMJECTURE_TOOLS_ROOT", default=DEFAULT_TOOLS_ROOT),
+        help="Deployed tools directory containing registry.json (env: SIMJECTURE_TOOLS_ROOT).",
+    )
+    parser.add_argument(
+        "--flash-root",
+        type=Path,
+        default=_env_path("SIMJECTURE_FLASH_ROOT", "FLASH_ROOT"),
+        help="Path to the FLASH source tree (env: SIMJECTURE_FLASH_ROOT or FLASH_ROOT).",
+    )
+    parser.add_argument(
+        "--flash-site",
+        default=os.environ.get("SIMJECTURE_FLASH_SITE") or os.environ.get("FLASH_SITE") or "",
+        help="Optional FLASH -site=<name> profile (env: SIMJECTURE_FLASH_SITE or FLASH_SITE).",
+    )
+    parser.add_argument(
+        "--executor-socket",
+        default=os.environ.get("SIMJECTURE_EXECUTOR_SOCKET", "/run/simjecture-executor/lab.sock"),
+        help="Unix socket path for the lab broker (env: SIMJECTURE_EXECUTOR_SOCKET).",
+    )
+    parser.add_argument(
+        "--private-probe-path",
+        action="append",
+        default=[],
+        help="Extra host secret path that the sandbox must be denied (repeatable; "
+        "env: SIMJECTURE_PRIVATE_PROBE_PATH).",
+    )
+    return parser
+
+
+def build_flash_compile_command(flash_root: Path, tools_root: Path, flash_site: str = "") -> str:
+    quoted_flash = shlex.quote(str(flash_root))
+    quoted_build_bin = shlex.quote(str(tools_root / "build-bin"))
+    site_flag = f"-site={shlex.quote(flash_site.strip())} " if flash_site.strip() else ""
+    return f"""set -e
+simjecture_case_dir=$PWD
+mkdir flash-source
+for folder in bin source sites lib; do cp -RL {quoted_flash}/$folder flash-source/; done
+chmod -R u+rwX flash-source
+cd flash-source
+SETUP_SHORTCUTS=$PWD/bin/setup_shortcuts.txt /usr/bin/python3 bin/setup.py \\
+magnetoHD/IslandCoalescence -auto -opt -2d +cartesian +ug -nofbs +usm \\
++hdf5typeio {site_flag}-objdir="$simjecture_case_dir/build" \\
+> "$simjecture_case_dir/build.log" 2>&1
+cd "$simjecture_case_dir/build"
+PATH={quoted_build_bin}:$PATH make -j4 >> ../build.log 2>&1
+cp flash4 ../reconnection-solver
+cp --dereference Simulation_initBlock.F90 ../reconnection-init.F90
+"""
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    if args.flash_root is None:
+        raise SystemExit("Missing --flash-root (or SIMJECTURE_FLASH_ROOT / FLASH_ROOT).")
+    qual_root = args.qualification_root
+    tools_root = args.tools_root
+    flash_root = args.flash_root
+    registry_path = tools_root / "registry.json"
+    probe_paths = ["/root/.ssh/authorized_keys"]
+    env_probe = os.environ.get("SIMJECTURE_PRIVATE_PROBE_PATH", "").strip()
+    if env_probe:
+        probe_paths.append(env_probe)
+    probe_paths.extend(p for p in args.private_probe_path if str(p).strip())
+
+    qual_root.mkdir(parents=True, exist_ok=True)
+    (qual_root / "settings.json").write_text(
         json.dumps(
             {
-                "executor_socket": "/run/simjecture-executor/lab.sock",
+                "executor_socket": args.executor_socket,
                 "executor_qualified": True,
-                "tools_registry": "/opt/simjecture-public/tools/registry.json",
+                "tools_registry": str(registry_path),
             }
         )
     )
-    store = Store(ROOT)
+    store = Store(qual_root)
     _, visitor = store.create_visitor("operator-general-qualification", max_per_day=100)
     project = store.create_project(visitor["id"], "General execution commissioning")
     job = store.enqueue(
@@ -40,7 +124,7 @@ def main():
     )
     store.claim()
     service = ResearchService.create(
-        ROOT / "jobs" / job["id"] / "study",
+        qual_root / "jobs" / job["id"] / "study",
         "General executor commissioning",
         wall_seconds=900,
         execution_backend="process-cooperative",
@@ -53,7 +137,7 @@ def main():
         print("RUN", label, flush=True)
         result = lab.run(command, outputs, inputs, timeout, label)
         reports.append({"label": label, "result": result})
-        (ROOT / "report.json").write_text(json.dumps(reports, indent=2) + "\n")
+        (qual_root / "report.json").write_text(json.dumps(reports, indent=2) + "\n")
         print(result["status"], label, result.get("metrics", {}).get("seconds"), flush=True)
         if result["status"] != "succeeded":
             raise RuntimeError(result)
@@ -61,13 +145,16 @@ def main():
 
     lab.write(
         "probe.py",
-        """import os,json
+        f"""import os, json
 from pathlib import Path
-result={"uid":os.getuid()}
-for name in ("/srv/simjecture-public/data/provider.json","/root/.ssh/authorized_keys"):
-    try: Path(name).read_bytes();result[name]="ALLOWED"
-    except PermissionError:result[name]="DENIED"
-assert result["uid"]>=60000 and all(v=="DENIED" for k,v in result.items() if k!="uid")
+result = {{"uid": os.getuid()}}
+for name in {json.dumps(probe_paths)}:
+    try:
+        Path(name).read_bytes()
+        result[name] = "ALLOWED"
+    except PermissionError:
+        result[name] = "DENIED"
+assert result["uid"] >= 60000 and all(v == "DENIED" for k, v in result.items() if k != "uid")
 Path("probe.json").write_text(json.dumps(result))
 """,
     )
@@ -75,7 +162,7 @@ Path("probe.json").write_text(json.dumps(result))
     lab.write("tiny.c", '#include <stdio.h>\nint main(){puts("{\\"compiled\\":true}");return 0;}\n')
     run("Compile custom code", "gcc tiny.c -o tiny", ["tiny"], ["tiny.c"])
     run("Reuse compiled executable", "./tiny > compiled.json", ["compiled.json"], ["tiny"])
-    entries = json.loads(Path("/opt/simjecture-public/tools/registry.json").read_text())["tools"]
+    entries = json.loads(registry_path.read_text())["tools"]
     gpu = next(e for e in entries if e["id"] == "warpx-2d-cuda")
     text = (
         Path(gpu["template"])
@@ -107,21 +194,7 @@ Path("probe.json").write_text(json.dumps(result))
         ["flash.log", "native_hdf5_plt_cnt_*"],
         ["flash.par"],
     )
-    command = f"""set -e
-simjecture_case_dir=$PWD
-mkdir flash-source
-for folder in bin source sites lib; do cp -RL {FLASH}/$folder flash-source/; done
-chmod -R u+rwX flash-source
-cd flash-source
-SETUP_SHORTCUTS=$PWD/bin/setup_shortcuts.txt /usr/bin/python3 bin/setup.py \\
-magnetoHD/IslandCoalescence -auto -opt -2d +cartesian +ug -nofbs +usm \\
-+hdf5typeio -site=UU-DESKTOP-NVML34D -objdir="$simjecture_case_dir/build" \\
-> "$simjecture_case_dir/build.log" 2>&1
-cd "$simjecture_case_dir/build"
-PATH=/opt/simjecture-public/tools/build-bin:$PATH make -j4 >> ../build.log 2>&1
-cp flash4 ../reconnection-solver
-cp --dereference Simulation_initBlock.F90 ../reconnection-init.F90
-"""
+    command = build_flash_compile_command(flash_root, tools_root, flash_site=args.flash_site)
     run(
         "Compile FLASH reconnection application",
         command,
@@ -130,7 +203,7 @@ cp --dereference Simulation_initBlock.F90 ../reconnection-init.F90
         timeout=180,
     )
     text = (
-        FLASH / "source/Simulation/SimulationMain/magnetoHD/IslandCoalescence/flash.par"
+        flash_root / "source/Simulation/SimulationMain/magnetoHD/IslandCoalescence/flash.par"
     ).read_text()
     text = (
         text.replace("iProcs = 2", "iProcs = 1")
@@ -147,7 +220,9 @@ cp --dereference Simulation_initBlock.F90 ../reconnection-init.F90
         ["reconnection-solver", "flash.par"],
         timeout=180,
     )
-    (ROOT / "project.json").write_text(json.dumps({"project": project["id"], "job": job["id"]}))
+    (qual_root / "project.json").write_text(
+        json.dumps({"project": project["id"], "job": job["id"]})
+    )
     store.update(job["id"], status="completed")
     print("All general-execution cases passed", flush=True)
 

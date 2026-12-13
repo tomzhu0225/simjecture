@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -5692,22 +5693,52 @@ def test_builtin_flash_skill_has_no_campaign_science_or_flash_distribution() -> 
     )
 
 
-_MATERIAL_SKILL_FORBIDDEN = (
-    "hohlraum",
-    "holhraum",
-    "tungsten",
-    "CH foam",
-    "CH-foam",
-    "tomzhu",
-    "material-physics-deps",
-    "opacity-generator-audit",
-    "W52",
-    "Z-pinch",
-    "z-pinch",
-    "zpinch",
-    "QDSMC",
-    "dynamic hohlraum",
+_MATERIAL_SKILL_SALT = "simjecture-material-skill-denylist-v1:"
+_MATERIAL_SKILL_FORBIDDEN_SHA256 = frozenset(
+    {
+        "0133d2f5833c9269fb7afe07c27a40f53b699a72dd8d5f72677aeabe31794cc3",
+        "0d9359a1a0becf8b36a03d25d51ac7b2a2b11466b1731258264ca2d78270e3d9",
+        "1e19143201413042a7efc077ef88b1dcaf11020878931e5d0bad79071d6277d4",
+        "38444b6a7cf3fa56138d3ffdbd80ac982c605aa92dc3909a76e60186cb6e6e80",
+        "4bd8a6be5bc0665d3d2cc4f69d5ae376b91f50360b9297f49c1cf378fd611e8d",
+        "4f885d9f53cf6172f0ca004c9d2431c2e194420109283f8cd9d71a3491e03820",
+        "58e5ed49b1a830ec4c30edef72d72943f8cff30799289c92ccca4fad24f4bf63",
+        "663d34e8b18eaefab597760e656e60be2b773a3a55a1f22cb9b68c926bc1788d",
+        "6dff32c54a5f4b0e20b3e939401d94f10b9ae440152a236d08b05d16a8ef54bb",
+        "882e80b776e46579dfa32832680f0f2687e193f92e5d772b5412743e51225cf9",
+        "8fbddc2cc6c6dc5173730ca65ba94a046791a78db072f0df74d7afeb7b5e9fe4",
+        "96e6c6c10f420bcc312ec57746d08e82801c659e34d7c7900a6b3ea7e25b9a0f",
+        "9ab378479c353a1b760d6db23a3bb0c22dbf97e84025af96711df269f9cd61d5",
+        "ae7fd29d3fd5d3bb7cfd645d49dcd703977083cef7051edba773cc35540fa2b0",
+        "b3e6e56e1ea17cd174161a7d43b98122c08e505bd4ab8035cbe8f1772133b22d",
+        "f220661decb0fdf8bced14dbbbf664bd839c235ffd6432fe6ac2ec02cd4cc862",
+    }
 )
+_MATERIAL_SKILL_STRUCTURAL_BANS = (
+    (
+        "local_path",
+        re.compile(
+            r"(?:/home/|/Users/|/root/|(?<![A-Za-z0-9_])[A-Za-z]:\\"
+            r"(?:Users|Windows|Program Files|[A-Za-z0-9._-]+\\)|~/src\b)"
+        ),
+    ),
+    ("desktop_hostname", re.compile(r"\b(?:[A-Z0-9]+-)?DESKTOP-[A-Z0-9]{5,}\b")),
+    ("grant_id_pattern", re.compile(r"\b[A-Z]{2,4}20\d{2}[A-Z]{2,}\d{3,}\b")),
+)
+
+
+def _assert_material_skill_depersonalized(content: str) -> None:
+    for label, pattern in _MATERIAL_SKILL_STRUCTURAL_BANS:
+        match = pattern.search(content)
+        assert match is None, f"material skill matched forbidden {label}: {match.group(0)!r}"
+    words = re.findall(r"[a-z0-9]+", content.casefold())
+    for n in (1, 2, 3):
+        for idx in range(len(words) - n + 1):
+            gram = " ".join(words[idx : idx + n])
+            digest = hashlib.sha256(f"{_MATERIAL_SKILL_SALT}{gram}".encode()).hexdigest()
+            assert digest not in _MATERIAL_SKILL_FORBIDDEN_SHA256, (
+                f"material skill matched salted forbidden token digest {digest[:16]}"
+            )
 
 
 def _skill_text(skill_root: Path) -> str:
@@ -5723,8 +5754,7 @@ def test_builtin_eos_skill_states_model_limits_without_campaign_science() -> Non
     skill_root = project_root / "skills" / "eos"
     skills, _capabilities = discover_builtin_mvp_resources(project_root)
     content = _skill_text(skill_root)
-    for phrase in _MATERIAL_SKILL_FORBIDDEN:
-        assert phrase.casefold() not in content.casefold()
+    _assert_material_skill_depersonalized(content)
     assert "demos/" not in content
     assert "eos" in skills
     entry = skills.read("eos", None, max_chars=40_000)["content"]
@@ -5748,8 +5778,7 @@ def test_builtin_opacity_skill_states_model_limits_without_campaign_science() ->
     skill_root = project_root / "skills" / "opacity"
     skills, _capabilities = discover_builtin_mvp_resources(project_root)
     content = _skill_text(skill_root)
-    for phrase in _MATERIAL_SKILL_FORBIDDEN:
-        assert phrase.casefold() not in content.casefold()
+    _assert_material_skill_depersonalized(content)
     assert "demos/" not in content
     assert "opacity" in skills
     entry = skills.read("opacity", None, max_chars=40_000)["content"]

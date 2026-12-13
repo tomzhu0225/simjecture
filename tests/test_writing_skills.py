@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -129,6 +130,39 @@ def test_writing_skills_preserve_scientific_integrity_contract(skill_name: str) 
     assert any(term in content for term in ("quantitative", "evidence", "uncertainty"))
 
 
+_WRITING_SKILL_SALT = "simjecture-writing-skill-denylist-v1:"
+_WRITING_SKILL_BLOCKED_SHA256 = frozenset(
+    {
+        "033435ddc870ac2488c545ae7e07a27b80f991c2faccb8f4741482db7f04b0f9",
+        "1507a1e21f84c7c51d0d700951ceafaedd060d6754cc8fdaa0bc500fd7481271",
+        "2246db5ffdbe99e9365cd6e7bc7894b322ab165c129c2e469bc8e87c92b5ca0d",
+        "4844d7f748dada7c8de671cf373a91f8e9c172aa1fc990f486540bc97a4f0182",
+        "519871ebf697d7a847d1f324fa2ff344a17d1e6e8284e8d265158a4f0ab88d14",
+        "56e45794e8800bf4368eb8d0be873f23d0cbbce67c27f59bf1f34eaf351aaed0",
+        "5d18c53a87ebdfe0cdee32b26392a0a9b2ee3b21c59c52f762d910d70e0ab166",
+        "b4b3e8e19afd02a23d7f73016de831479d6b2da89459d8bb380cbcb964642adf",
+        "d769ba9df04bc2e19d170d3ff671daa4eacbf457ff0b5b8aec6d27ca93584581",
+    }
+)
+
+
+def _find_salted_ngram_match(
+    text: str,
+    *,
+    salt: str,
+    blocked_hashes: frozenset[str],
+    max_ngram: int = 3,
+) -> str | None:
+    words = re.findall(r"[a-z0-9]+", text.casefold())
+    for n in range(1, max_ngram + 1):
+        for idx in range(len(words) - n + 1):
+            gram = " ".join(words[idx : idx + n])
+            digest = hashlib.sha256(f"{salt}{gram}".encode()).hexdigest()
+            if digest in blocked_hashes:
+                return digest
+    return None
+
+
 @pytest.mark.parametrize("skill_name", WRITING_SKILLS)
 def test_writing_skills_are_depersonalized_and_case_agnostic(skill_name: str) -> None:
     """Mirror test_builtin_warpx_skill_has_no_demo_science for bundled writing skills."""
@@ -143,16 +177,14 @@ def test_writing_skills_are_depersonalized_and_case_agnostic(skill_name: str) ->
     regex_bans = (
         ("local_path", re.compile(r"(?:/home/|/Users/|/root/|[A-Za-z]:\\|~/src\b)")),
         ("local_tooling", re.compile(r"(?:\.gemini|\.codex|\.claude|\bantigravity\b)", re.I)),
+        ("desktop_hostname", re.compile(r"\b(?:[A-Z0-9]+-)?DESKTOP-[A-Z0-9]{5,}\b")),
         ("email", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
         ("external_url", re.compile(r"https?://(?!(?:127\.0\.0\.1|localhost)\b)\S+", re.I)),
         ("github_url", re.compile(r"github\.com/[A-Za-z0-9_.-]+", re.I)),
+        ("grant_id_pattern", re.compile(r"\b[A-Z]{2,4}20\d{2}[A-Z]{2,}\d{3,}\b")),
         (
-            "manuscript_or_grant_id",
-            re.compile(
-                r"\b(?:POP26|MRE26|JYB2025|CZ-?15|defense_20\d{2}|figures_20\d{2}|"
-                r"proof_audit_20\d{6})\b",
-                re.I,
-            ),
+            "dated_artifact_id",
+            re.compile(r"\b(?:defense_20\d{2}|figures_20\d{2}|proof_audit_20\d{6})\b", re.I),
         ),
         ("numeric_grant_id", re.compile(r"(?<![.#])\b\d{7,}\b")),
         (
@@ -161,7 +193,7 @@ def test_writing_skills_are_depersonalized_and_case_agnostic(skill_name: str) ->
                 r"\[(?:AUTHOR|AUTHORS|INSTITUTION|LAB|UNIVERSITY|COMPANY|CITY|DEVICE|FACILITY|"
                 r"CODE|SOFTWARE|MANUSCRIPT|PAPER|TITLE|PROPOSAL|GRANT|PROJECT|VENUE|JOURNAL|"
                 r"REVIEWER|EDITOR|HOST|ADVISOR|PERSON|NAME|DATE|YEAR|ID|REDACTED|DATASET|"
-                r"PAPERS|REVISIONS|BENZI|PRESENTATIONS|GENERAL_CRAFT|MUST|AVOID|PREFER)"
+                r"PAPERS|REVISIONS|PRESENTATIONS|GENERAL_CRAFT|MUST|AVOID|PREFER)"
                 r"(?:_[A-Z0-9]+|\d+)?\]"
             ),
         ),
@@ -170,9 +202,6 @@ def test_writing_skills_are_depersonalized_and_case_agnostic(skill_name: str) ->
     forbidden_case_terms = (
         "FuZE",
         "ZaP-HD",
-        "Yingguang",
-        "CPLCoils",
-        "GraphPulse",
         "Sheared-Flow Z-Pinch",
         "Z-pinch",
         "zpinch",
@@ -241,7 +270,33 @@ def test_writing_skills_are_depersonalized_and_case_agnostic(skill_name: str) ->
             assert phrase.casefold() not in lower, (
                 f"{skill_name}/{rel} contains case-specific term {phrase!r}"
             )
+        salted_hit = _find_salted_ngram_match(
+            text,
+            salt=_WRITING_SKILL_SALT,
+            blocked_hashes=_WRITING_SKILL_BLOCKED_SHA256,
+            max_ngram=2,
+        )
+        assert salted_hit is None, (
+            f"{skill_name}/{rel} matched salted denylist digest {salted_hit[:16]}"
+        )
         for _username, pattern in username_patterns:
             assert pattern.search(text) is None, (
                 f"{skill_name}/{rel} leaked runtime username"
             )
+
+
+def test_salted_ngram_denylist_matches_case_and_separators() -> None:
+    salt = "synthetic-denylist-test:"
+    blocked = frozenset(
+        {
+            hashlib.sha256(f"{salt}alpha99".encode()).hexdigest(),
+            hashlib.sha256(f"{salt}beta 42".encode()).hexdigest(),
+            hashlib.sha256(f"{salt}gamma delta eps".encode()).hexdigest(),
+        }
+    )
+    assert _find_salted_ngram_match("clean prose only", salt=salt, blocked_hashes=blocked) is None
+    assert _find_salted_ngram_match("See [ALPHA99] draft", salt=salt, blocked_hashes=blocked)
+    assert _find_salted_ngram_match("Device Beta-42 spec", salt=salt, blocked_hashes=blocked)
+    assert _find_salted_ngram_match(
+        "Use gamma-delta_eps config", salt=salt, blocked_hashes=blocked
+    )

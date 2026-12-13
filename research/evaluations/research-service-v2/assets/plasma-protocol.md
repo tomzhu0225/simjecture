@@ -20,7 +20,7 @@ or MRT acceleration physics. Heating does not establish topological reconnection
 Use capability `flash-driven-sheet-mhd-4.8` where required by the workflow. For
 native runs, FLASH_EXECUTABLE names the identical installed binary. The installed
 runtime Python supports numpy/h5py; its host path is
-/home/tomzhu0225/src/simjecture/.runtime/flash-driven-sheet-mhd-4.8-r2/bin/python.
+<REPO_ROOT>/.runtime/flash-driven-sheet-mhd-4.8-r2/bin/python.
 The sandbox capability supplies the corresponding Python libraries and executable.
 Use two MPI ranks per calculation and at most two simultaneous FLASH calculations.
 Do not change global environments or the solver executable. Retain parameter files,
