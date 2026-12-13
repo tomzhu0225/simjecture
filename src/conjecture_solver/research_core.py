@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import sys
 import uuid
@@ -33,6 +34,15 @@ from .research_storage import sha
 from .research_swarm import SwarmService
 from .research_swarm_rpc import SwarmRpcService
 from .research_waiting import WaitingService
+
+
+def _non_negative_finite_seconds(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    )
 
 
 class ResearchService(
@@ -111,10 +121,10 @@ class ResearchService(
                 raise ValueError(
                     "Storage allowances must be positive integers within system limits"
                 )
-        if report_reserve_seconds is not None and not _positive_finite_seconds(
+        if report_reserve_seconds is not None and not _non_negative_finite_seconds(
             report_reserve_seconds
         ):
-            raise ValueError("Report reserve must be positive and finite")
+            raise ValueError("Report reserve must be non-negative and finite")
         if method_review_scope not in {None, "study", "used_instruments"}:
             raise ValueError("Unknown method review scope")
         if artifact_policy not in {None, "remote", "eager"}:
@@ -166,10 +176,13 @@ class ResearchService(
                 "execution_pool"
             ):
                 raise ValueError("Execution pool is immutable within a study")
+            existing_reserve = existing.manifest.get("finalization_policy", {}).get(
+                "reserve_seconds"
+            )
+            effective_existing = 0.0 if existing_reserve is None else float(existing_reserve)
             if (
                 report_reserve_seconds is not None
-                and report_reserve_seconds
-                != existing.manifest.get("finalization_policy", {}).get("reserve_seconds")
+                and float(report_reserve_seconds) != effective_existing
             ):
                 raise ValueError("Report reserve is immutable within a study")
             existing_swarm = existing.manifest.get("swarm_policy")
@@ -199,10 +212,10 @@ class ResearchService(
                 "Provide a non-empty hypothesis and a positive finite wall-time budget."
             )
         if report_reserve_seconds is not None and (
-            not _positive_finite_seconds(report_reserve_seconds)
+            not _non_negative_finite_seconds(report_reserve_seconds)
             or report_reserve_seconds >= wall_seconds
         ):
-            raise ValueError("Report reserve must be positive and smaller than the wall budget")
+            raise ValueError("Report reserve must be non-negative and smaller than the wall budget")
         initial_experiment = (
             max_experiment_bytes if max_experiment_bytes is not None else 4 * 1024**3
         )
@@ -267,7 +280,7 @@ class ResearchService(
                             "compute_deadline": now + wall_seconds - report_reserve_seconds,
                         }
                     }
-                    if report_reserve_seconds is not None
+                    if report_reserve_seconds is not None and report_reserve_seconds > 0
                     else {}
                 ),
                 capabilities=str(Path(capabilities).resolve()) if capabilities else None,

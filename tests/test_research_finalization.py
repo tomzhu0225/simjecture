@@ -61,8 +61,10 @@ def answer(directory, decision="accepted"):
 
 
 def test_default_reserve_is_bounded_and_legacy_resume_unchanged(tmp_path):
+    assert default_report_reserve(30) == 0
+    assert default_report_reserve(599) == 0
+    assert default_report_reserve(600) == 150
     assert default_report_reserve(1800) == 450
-    assert default_report_reserve(30) == 15
     assert default_report_reserve(43200) == 600
     s = ResearchService.create(tmp_path / "legacy", "old")
     before = (s.root / "research.json").read_bytes()

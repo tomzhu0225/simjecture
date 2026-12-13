@@ -131,9 +131,11 @@ def _build_worker_prompt(
             for m in board_messages[-10:]
         ]
         parts.append("Recent swarm board messages:\n" + "\n".join(board_lines))
-    skills = skill_context()
-    if skills:
-        parts.append(skills)
+    requested_skills = record.get("skills")
+    if isinstance(requested_skills, (list, tuple)) and requested_skills:
+        skills = skill_context(include_skills=requested_skills, include_general=False)
+        if skills:
+            parts.append(skills)
     parts.extend(
         [
             "Before exiting, write HELPER_RESULT.json matching this exact JSON schema:\n"

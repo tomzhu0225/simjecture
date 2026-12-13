@@ -247,22 +247,59 @@ def build_turn_prompt(supervisor: ResearchPromptHost) -> str:
     return supervisor._full_prompt() + feedback + context
 
 
+def _study_skill_names(service: ResearchService) -> list[str]:
+    """Extract explicit skill names declared by installed capability descriptors."""
+    names: list[str] = []
+    cap_dir = service.manifest.get("capabilities")
+    if isinstance(cap_dir, str) and cap_dir:
+        root = Path(cap_dir)
+        if root.is_dir():
+            for path in sorted(root.glob("*.json")):
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                manifest = data.get("manifest")
+                skill = manifest.get("skill") if isinstance(manifest, dict) else data.get("skill")
+                if isinstance(skill, str) and skill.strip():
+                    names.append(skill.strip())
+    return names
+
+
 def build_full_research_prompt(supervisor: ResearchPromptHost) -> str:
     from .agent_skills import skill_context
 
+    manifest = supervisor.service.manifest
     completion_rule = (
         "Independent acceptance of support OR falsification of the original claim "
         "completes this investigation. A negative answer is a valid outcome; "
         "no scientific repair is required."
-        if supervisor.service.manifest.get("completion_policy") == "answer"
+        if manifest.get("completion_policy") == "answer"
         else "Supported original evidence, or accepted falsification followed by an "
         "independently supported repair, completes the study."
     )
     remaining = max(0.0, float(supervisor.state["deadline"]) - _research_time().time())
     limits = supervisor.service.storage_limits()
-    swarm_policy = supervisor.service.manifest.get("swarm_policy") or {}
+    installed_caps = list(supervisor.service.capability_hashes())
+    has_pool = bool(manifest.get("execution_pool"))
+    has_capabilities = bool(installed_caps) or bool(manifest.get("capabilities"))
+    solver_dev_allowed = bool((supervisor.service.solver_development_policy() or {}).get("allowed"))
+    director_enabled = bool((manifest.get("director_policy") or {}).get("enabled", False))
+    swarm_policy = manifest.get("swarm_policy") or {}
     swarm_enabled = bool(swarm_policy.get("enabled", False))
     swarm_cap = swarm_policy.get("max_workers")
+    methods_needed = (
+        has_capabilities
+        or solver_dev_allowed
+        or bool(manifest.get("methods_required"))
+        or bool((manifest.get("requirements") or {}).get("require_method_review"))
+    )
+    skills_block = skill_context(
+        capabilities=installed_caps,
+        include_skills=_study_skill_names(supervisor.service),
+    )
     swarm_section = (
         "- **Swarm coordination (`lab.swarm_*`):** Spawn parallel isolated workers for "
         "analysis, coding, verification, or exploration via "
@@ -285,6 +322,115 @@ def build_full_research_prompt(supervisor: ResearchPromptHost) -> str:
         if swarm_enabled
         else ""
     )
+    machines_section = (
+        "- `lab.machines()` lists execution workers, resource budgets, and machine-scoped "
+        "capability aliases. Pass `machine='worker-id'` and `resources={'cpus': 2, "
+        "'memory_mb': 2048, 'gpus': 1}` to `lab.run`, or omit `machine` for automatic "
+        "placement. Jobs survive SSH disconnects; inspect `transport_status` before "
+        "assuming failure.\n"
+        f"  - Artifact policy: {supervisor.service.artifact_policy()!r}. Under `'remote'`, "
+        "bulk outputs stay on the worker; use `lab.fetch_remote(experiment='exp_ID', "
+        "path='result.json')` to cache compact review files, and pass "
+        "`remote_inputs={'fields.h5': {'experiment': 'exp_ID', 'path': 'case/fields.h5'}}` "
+        "to run follow-up analysis on the same worker without downloading bulk arrays. Fetch "
+        "code/config dependencies needed for source review.\n"
+        "  - `lab.read_instrument(capability='alias', root='runtime', path='.')` reads "
+        "registered instrument files (see `readable_roots` in `lab.machines()`).\n"
+        if has_pool
+        else (
+            "- `lab.read_instrument(capability='alias', root='runtime', path='.')` reads "
+            "registered instrument files.\n"
+            if has_capabilities
+            else ""
+        )
+    )
+    methods_section = (
+        "- **Methods & commissioning (`lab.method`):** Commission installed scientific "
+        "instruments with `stage='exploration'`, then submit `lab.method(source='calculation.py', "
+        "inputs=['helper.py'], capability='instrument-name', model='...', geometry='...', "
+        "observable='...', validation='...', rationale='...', validation_experiments=['exp_ID'], "
+        "blocker_experiments=[], limitations=['...'])` and end the turn for review. Pass "
+        "approved `method='method_ID'` to `lab.run(stage='evidence', ...)`.\n"
+        "  - Use `scope='instrument'` for a solver/reader readiness check (cannot be used for "
+        "`stage='evidence'`), and `scope='production'` (default) to qualify hypothesis "
+        "measurements.\n"
+        "  - `lab.analyze('reader.py', inputs=[...], outputs=[...], parent_experiment='exp_ID')` "
+        "records exploratory postprocessing and diagnostics.\n"
+        if methods_needed
+        else (
+            "- **Exploratory analysis (`lab.analyze`):** `lab.analyze('reader.py', inputs=[...], "
+            "outputs=[...], parent_experiment='exp_ID')` records exploratory postprocessing "
+            "and diagnostics.\n"
+        )
+    )
+    mpi_progress_section = (
+        "- **MPI & progress:** For Open MPI jobs, run "
+        "`[sys.executable, os.environ['SIMJECTURE_MPI_HELPER'], '--ranks', '4', '--launcher', "
+        "'/usr/bin/orterun', '--', './flash4']` with matching "
+        "`resources={'cpus': 4, 'memory_mb': 8192, 'gpus': 0}`. Track physical coverage and "
+        "throughput with `lab.progress(experiment='exp_ID', output='result.json', "
+        "path='actual_end_ns', quantity='...', unit='ns', target=20.5, baseline=0, "
+        "estimate_rate=True, series='...', limitations=[...])` (keep separate grids/restarts "
+        "in separate series).\n"
+        if (has_pool or has_capabilities)
+        else (
+            "- **Progress (`lab.progress`):** Track physical coverage and throughput with "
+            "`lab.progress(experiment='exp_ID', output='result.json', path='...', "
+            "quantity='...', unit='...', target=..., baseline=0, estimate_rate=True, "
+            "series='...', limitations=[...])` (keep separate grids/restarts in separate "
+            "series).\n"
+        )
+    )
+    register_capability_section = (
+        "- **Registering new builds:** Add the descriptor to the tool directory and call "
+        "`lab.register_capability('new-name', machine='worker-id')` (optional `development` "
+        "provenance). Use the returned alias in subsequent calls; new instruments need "
+        "production method approval before `stage='evidence'`."
+        + (
+            " Check `lab.status()['registration']` for probe latency or errors and ask the "
+            "director for `registration_tuning` if a slow probe needs more time.\n"
+            if director_enabled
+            else "\n"
+        )
+        if (has_pool or has_capabilities or solver_dev_allowed)
+        else ""
+    )
+    director_ack_clause = (
+        " If the director requests a replan (`lab.director_status()`), acknowledge via "
+        "`lab.director_ack('director_ID', response='plan', plan=note['id'], reason='...')` "
+        "or `response='challenge'`."
+        if director_enabled
+        else ""
+    )
+    wait_subjects = ["`experiments`"]
+    if methods_needed:
+        wait_subjects.append("`methods`")
+    wait_subjects.append("`reviews`")
+    if director_enabled:
+        wait_subjects.extend(["`help_requests`", "`helpers`"])
+    if swarm_enabled:
+        wait_subjects.append("`swarm_workers`")
+    wait_subjects_text = ", ".join(wait_subjects) + ", or `for_operator=True`"
+    wait_swarm_note = (
+        "\n  `lab.wait(swarm_workers=[...])` accepts `sw_*` or `swarm_*` IDs and wakes as "
+        "soon as any listed worker finishes so you can inspect/retry or wait again for "
+        "remaining workers."
+        if swarm_enabled
+        else ""
+    )
+    request_help_section = (
+        "- **Requesting help (`lab.request_help`):** With the director enabled, call "
+        "`h = lab.request_help('problem and attempts', success_criteria='...', context='...', "
+        "files=['calc.py'], feedback_requirement='required'|'advisory')`. Check "
+        "`lab.help_status(h['id'])` and import verified outputs with "
+        "`lab.import_helper_artifact('helper_ID', 'patch.py', 'candidate_patch.py')`.\n"
+        if director_enabled
+        else ""
+    )
+    optional_api_sections = "".join(
+        (machines_section, methods_section, mpi_progress_section, register_capability_section)
+    )
+    delegation_sections = swarm_section + request_help_section
     header = f"""# Research Guide
 
 You own this investigation in `{supervisor.service.work}` with {remaining:.0f} seconds remaining.
@@ -305,7 +451,7 @@ Original hypothesis (immutable):
 - The host supplies current journal state every turn (`RESEARCH_BRIEF.md` links to full
   receipts). Do not spend budget auditing host internals unless diagnosing an API error.
 
-{skill_context()}
+{skills_block}
 {development_guidance(supervisor.service.solver_development_policy())}
 
 ## Lab API (`from lab import lab`)
@@ -319,46 +465,9 @@ Original hypothesis (immutable):
     per file), {limits["max_total_bytes"]} bytes total across active/retained runs. Check
     `lab.status()`; if storage blocks work, record the needed size and reason in `lab.note`
     (a delegated director can raise limits for future runs).
-  - Installed capabilities: {list(supervisor.service.capability_hashes())}.
-- `lab.machines()` lists execution workers, resource budgets, and machine-scoped capability
-  aliases. Pass `machine='worker-id'` and `resources={{'cpus': 2, 'memory_mb': 2048,
-  'gpus': 1}}` to `lab.run`, or omit `machine` for automatic placement. Jobs survive SSH
-  disconnects; inspect `transport_status` before assuming failure.
-  - Artifact policy: {supervisor.service.artifact_policy()!r}. Under `'remote'`, bulk outputs
-    stay on the worker; use `lab.fetch_remote(experiment='exp_ID', path='result.json')` to
-    cache compact review files, and pass
-    `remote_inputs={{'fields.h5': {{'experiment': 'exp_ID', 'path': 'case/fields.h5'}}}}`
-    to run follow-up analysis on the same worker without downloading bulk arrays. Fetch
-    code/config dependencies needed for source review.
-  - `lab.read_instrument(capability='alias', root='runtime', path='.')` reads registered
-    instrument files (see `readable_roots` in `lab.machines()`).
-- **Methods & commissioning (`lab.method`):** Commission installed scientific instruments
-  with `stage='exploration'`, then submit `lab.method(source='calculation.py',
-  inputs=['helper.py'], capability='instrument-name', model='...', geometry='...',
-  observable='...', validation='...', rationale='...', validation_experiments=['exp_ID'],
-  blocker_experiments=[], limitations=['...'])` and end the turn for review. Pass approved
-  `method='method_ID'` to `lab.run(stage='evidence', ...)`.
-  - Use `scope='instrument'` for a solver/reader readiness check (cannot be used for
-    `stage='evidence'`), and `scope='production'` (default) to qualify hypothesis
-    measurements.
-  - `lab.analyze('reader.py', inputs=[...], outputs=[...], parent_experiment='exp_ID')`
-    records exploratory postprocessing and diagnostics.
-- **MPI & progress:** For Open MPI jobs, run
-  `[sys.executable, os.environ['SIMJECTURE_MPI_HELPER'], '--ranks', '4', '--launcher',
-  '/usr/bin/orterun', '--', './flash4']` with matching
-  `resources={{'cpus': 4, 'memory_mb': 8192, 'gpus': 0}}`. Track physical coverage and
-  throughput with `lab.progress(experiment='exp_ID', output='result.json',
-  path='actual_end_ns', quantity='...', unit='ns', target=20.5, baseline=0,
-  estimate_rate=True, series='...', limitations=[...])` (keep separate grids/restarts in
-  separate series).
-- **Registering new builds:** Add the descriptor to the tool directory and call
-  `lab.register_capability('new-name', machine='worker-id')` (optional `development`
-  provenance). Use the returned alias in subsequent calls; new instruments need production
-  method approval before `stage='evidence'`. Check `lab.status()['registration']` for probe
-  latency or errors and ask the director for `registration_tuning` if a slow probe needs
-  more time.
-- **Outputs & notes:** Keep compact `result.json` summaries alongside raw arrays
-  (`review_documents=['result.json']`), use strict JSON (no NaN/Inf) and numeric arrays,
+  - Installed capabilities: {installed_caps}.
+{optional_api_sections}- **Outputs & notes:** Keep compact `result.json` summaries alongside raw
+  arrays (`review_documents=['result.json']`), use strict JSON (no NaN/Inf) and numeric arrays,
   and check `lab.status()` (files live under `{supervisor.root}/experiments/ID/workspace/`,
   read-only). Record notes with `lab.note(..., kind='observation'|'interpretation'|
   'implementation'|'question'|'next_test', experiments=['exp_ID'], supersedes='note_ID')`
@@ -367,10 +476,7 @@ Original hypothesis (immutable):
 - **Live monitoring & control:** Pass
   `monitor={{'path': 'case/execution.log', 'format': 'flash', 'unit': 'ns', 'target': 30.0,
   'baseline': 0.0}}` (or `format='json'`, `value_key='...'`) to `lab.run` for live timing
-  estimates. Stop an individual run with `lab.cancel('exp_ID', reason='...')`. If the
-  director requests a replan (`lab.director_status()`), acknowledge via
-  `lab.director_ack('director_ID', response='plan', plan=note['id'], reason='...')` or
-  `response='challenge'`.
+  estimates. Stop an individual run with `lab.cancel('exp_ID', reason='...')`.{director_ack_clause}
 - **Independent review (`lab.review`):** Call `lab.review(['exp_ID', ...],
   'argument with scope and limitations', claim='root',
   disposition='supported'|'falsified'|'unresolved', challenge=None)` and end the turn.
@@ -381,16 +487,8 @@ Original hypothesis (immutable):
   findings, quantitative comparisons, reasoned judgment, and open questions) and call
   `r = lab.assess_report(report='RESULTS.md', reason='...')`, then
   `lab.wait('Await report feedback', reports=[r['id']])` and end the turn. `lab.wait` also
-  accepts `experiments`, `methods`, `reviews`, `help_requests`, `helpers`, `swarm_workers`,
-  or `for_operator=True`; do not poll unchanged status in a loop.
-  `lab.wait(swarm_workers=[...])` accepts `sw_*` or `swarm_*` IDs and wakes as soon as any
-  listed worker finishes so you can inspect/retry or wait again for remaining workers.
-{swarm_section}- **Requesting help (`lab.request_help`):** With the director enabled, call
-  `h = lab.request_help('problem and attempts', success_criteria='...', context='...',
-  files=['calc.py'], feedback_requirement='required'|'advisory')`. Check
-  `lab.help_status(h['id'])` and import verified outputs with
-  `lab.import_helper_artifact('helper_ID', 'patch.py', 'candidate_patch.py')`.
-- **Repairs (`lab.commit`):** Before testing a repaired claim, call
+  accepts {wait_subjects_text}; do not poll unchanged status in a loop.{wait_swarm_note}
+{delegation_sections}- **Repairs (`lab.commit`):** Before testing a repaired claim, call
   `lab.commit('repaired statement', source='calc.py', cases=[['case1'], ['case2']],
   acceptance='quantitative rule', inputs=[], capability=None, parent='root',
   rationale='smallest justified change',

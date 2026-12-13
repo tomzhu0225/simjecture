@@ -60,7 +60,7 @@ class NativeStudyRequest(MVPLaunchRequest):
     max_experiment_bytes: int | None = Field(default=None, strict=True, gt=0, le=sys.maxsize)
     max_total_bytes: int | None = Field(default=None, strict=True, gt=0, le=sys.maxsize)
     report_reserve_seconds: float | None = Field(
-        default=None, strict=True, gt=0, allow_inf_nan=False
+        default=None, strict=True, ge=0, allow_inf_nan=False
     )
 
     @model_validator(mode="after")
