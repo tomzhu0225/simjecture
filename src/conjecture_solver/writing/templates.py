@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .paths import _atomic_write_text, _sha256_bytes, resolve_writing_path
+from .reviews import _latex_escape
 from .snapshots import create_snapshot
 from .toolchain import _has_revtex42, detect_writing_toolchain
 from .types import _facade_attr
@@ -64,6 +65,7 @@ def _template_contents() -> dict[str, dict[str, Any]]:
         )
     if cjk_fonts:
         cjk_font = cjk_fonts[0]
+        cjk_font_tex = _latex_escape(cjk_font)
         cjk_tex = (
             "\\documentclass[11pt]{article}\n"
             "\\usepackage[margin=1in]{geometry}\n"
@@ -77,7 +79,7 @@ def _template_contents() -> dict[str, dict[str, Any]]:
             "\\maketitle\n"
             "\\section{摘要与背景}\n"
             "本模板使用 \\texttt{xeCJK} 与本机已检测字体 "
-            f"\\texttt{{{cjk_font}}} 编译，适用于中文技术报告与实验笔记。\n\n"
+            f"\\texttt{{{cjk_font_tex}}} 编译，适用于中文技术报告与实验笔记。\n\n"
             "\\section{数值结果}\n"
             "\\begin{equation}\n"
             "  \\frac{\\partial \\mathbf{B}}{\\partial t} = "

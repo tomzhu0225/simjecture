@@ -10,6 +10,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -17,6 +18,7 @@ from collections import deque
 from pathlib import Path
 from typing import IO, Any
 
+from ..process_identity import is_self_or_own_session
 from ..web.steering import format_steering_injection
 from .types import (
     BoolCheck,
@@ -49,7 +51,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{12,}\b"), "[redacted]"),
     (
         re.compile(
-            r"((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret)\s*[=:]\s*)\S+",
+            r"""((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret)["']?\s*[=:]\s*["']?)[^\s"',}]+""",
             re.IGNORECASE,
         ),
         r"\1[redacted]",
@@ -279,6 +281,7 @@ class CodexAppServerTransport:
 
         self._lock = threading.RLock()
         self._proc: subprocess.Popen[str] | None = None
+        self._close_gen: int = 0
         self._msg_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._stdout_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
@@ -451,6 +454,8 @@ class CodexAppServerTransport:
         resume_cursor = self._cursor or self._initial_cursor
         if self._proc is not None:
             self.close()
+        with self._lock:
+            gen = self._close_gen
 
         cmd, model_provider = _resolve_app_server_command(self.backend, self._executable)
         try:
@@ -478,12 +483,20 @@ class CodexAppServerTransport:
 
         msg_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
         with self._lock:
-            self._proc = proc
-            self._msg_queue = msg_queue
-            self._req_seq = 0
-            self._active_turn_id = None
-            self._interrupted_turn_id = None
-            self._model_provider = model_provider
+            if self._close_gen != gen:
+                self._proc = proc
+                aborted = True
+            else:
+                self._proc = proc
+                self._msg_queue = msg_queue
+                self._req_seq = 0
+                self._active_turn_id = None
+                self._interrupted_turn_id = None
+                self._model_provider = model_provider
+                aborted = False
+        if aborted:
+            self.close()
+            raise PersistentFallbackError(f"{self.backend} app-server closed during startup")
         with self._stderr_lock:
             self._stderr_chunks.clear()
             self._stderr_bytes = 0
@@ -1004,7 +1017,9 @@ class CodexAppServerTransport:
             raise RuntimeError(f"{self.backend} app-server has no active thread")
 
         deadline = (
-            time.monotonic() + request.wall_seconds if request.wall_seconds is not None else None
+            time.monotonic() + request.wall_seconds
+            if request.wall_seconds is not None and request.wall_seconds > 0
+            else None
         )
         total_usage: dict[str, int] = {}
         current_prompt = request.prompt
@@ -1073,6 +1088,7 @@ class CodexAppServerTransport:
     def close(self) -> None:
         """Gracefully close stdin, wait briefly, then terminate/kill the child process group."""
         with self._lock:
+            self._close_gen += 1
             proc = self._proc
             self._proc = None
             self._active_turn_id = None
@@ -1089,13 +1105,25 @@ class CodexAppServerTransport:
         try:
             proc.wait(timeout=_CLOSE_WAIT_SECONDS)
         except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.killpg(proc.pid, signal.SIGTERM)
+            if not is_self_or_own_session(proc.pid):
+                if sys.platform == "win32":
+                    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                        proc.terminate()
+                else:
+                    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                        if proc.pid != os.getpgrp():
+                            os.killpg(proc.pid, signal.SIGTERM)
             try:
                 proc.wait(timeout=_CLOSE_WAIT_SECONDS)
             except subprocess.TimeoutExpired:
-                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                    os.killpg(proc.pid, signal.SIGKILL)
+                if not is_self_or_own_session(proc.pid):
+                    if sys.platform == "win32":
+                        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                            proc.kill()
+                    else:
+                        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                            if proc.pid != os.getpgrp():
+                                os.killpg(proc.pid, signal.SIGKILL)
                 with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                     proc.wait(timeout=2.0)
         for stream in (proc.stdout, proc.stderr):

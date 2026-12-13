@@ -189,7 +189,7 @@ def select_worker(
         pruned = _prune_allocations(book, now)
         pruned[reservation] = {
             "machine": selected,
-            "receipt": str(receipt),
+            "receipt": str(receipt) if receipt is not None else None,
             "deadline": deadline,
             "created_at": clock.time(),
         }

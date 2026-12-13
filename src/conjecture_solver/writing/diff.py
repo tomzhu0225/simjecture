@@ -243,7 +243,11 @@ def _try_latexdiff_compile(
             str(old_file),
             str(new_file),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+        except subprocess.TimeoutExpired:
+            last_err = "latexdiff timed out after 30s"
+            continue
         if proc.returncode != 0 or not proc.stdout.strip():
             continue
         diff_tex = diff_dir / "diff.tex"
@@ -251,9 +255,13 @@ def _try_latexdiff_compile(
         chosen_name, chosen_bin = _choose_engine(proc.stdout, "auto", tc)
         if not chosen_name or not chosen_bin:
             return {"available": True, "used": True, "compiled": False, "mode": mode}
-        rc, _, stderr = _run_tex_engine(
-            chosen_name, chosen_bin, diff_tex, diff_dir, timeout_seconds=60, tc=tc
-        )
+        try:
+            rc, _, stderr = _run_tex_engine(
+                chosen_name, chosen_bin, diff_tex, diff_dir, timeout_seconds=60, tc=tc
+            )
+        except subprocess.TimeoutExpired:
+            last_err = "latexdiff compilation timed out after 60s"
+            continue
         if rc == 0 and diff_pdf.is_file():
             rendered = _render_pdf_file_cached(
                 files_root, diff_pdf, dpi=DEFAULT_RENDER_DPI, state_root=state_root

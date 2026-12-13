@@ -97,14 +97,29 @@ class MachineRegistry:
                 and "machine" in old
                 and any(old["machine"][key] != value[key] for key in routing)
             ):
+                now = clock.time()
                 for entry in load(self.root / "allocations.json").values():
-                    if entry.get("machine") == machine.id:
-                        receipt_state = _safe_load_receipt(entry["receipt"])
-                        if receipt_state.get("status") in {"queued", "running"} or (
-                            not Path(entry["receipt"]).exists()
-                            and clock.time() - entry.get("created_at", 0) < 60
-                        ):
-                            raise ValueError("Drain active studies before changing machine routing")
+                    if not isinstance(entry, Mapping) or entry.get("machine") != machine.id:
+                        continue
+                    entry_deadline = entry.get("deadline")
+                    if (
+                        isinstance(entry_deadline, (int, float))
+                        and not isinstance(entry_deadline, bool)
+                        and float(entry_deadline) <= now
+                    ):
+                        continue
+                    receipt = entry.get("receipt")
+                    receipt_state = _safe_load_receipt(receipt) if receipt else {}
+                    created = entry.get("created_at", 0)
+                    recent = (
+                        isinstance(created, (int, float))
+                        and not isinstance(created, bool)
+                        and (now - float(created)) < 60
+                    )
+                    if receipt_state.get("status") in {"queued", "running"} or (
+                        not receipt_state and recent
+                    ):
+                        raise ValueError("Drain active studies before changing machine routing")
             unchanged = (
                 bool(old)
                 and "machine" in old

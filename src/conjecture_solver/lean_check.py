@@ -70,7 +70,7 @@ def check(source, theorems, *, output="lean-result", timeout=60, memory_mb=2048)
     library_paths = [root / "mathlib/.lake/build/lib/lean"]
     library_paths += sorted((root / "mathlib/.lake/packages").glob("*/.lake/build/lib/lean"))
     env["LEAN_PATH"] = ":".join(map(str, library_paths))
-    text = frozen.read_text()
+    text = frozen.read_text(encoding="utf-8", errors="replace")
     started = time.monotonic()
     report = {
         "schema_version": "0.1.0",
@@ -137,9 +137,11 @@ def check(source, theorems, *, output="lean-result", timeout=60, memory_mb=2048)
             try:
                 return proc.wait(timeout=remaining)
             except BaseException:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
+                if proc.poll() is None:
+                    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=5)
                 raise
 
     try:
@@ -166,10 +168,10 @@ def check(source, theorems, *, output="lean-result", timeout=60, memory_mb=2048)
                 "  let axioms ← collectAxioms n",
                 f'  logInfo m!"SIMJECTURE_AXIOMS {name}: {{axioms.toList}}"',
             ]
-        (out / "Audit.lean").write_text("\n".join(lines) + "\n")
+        (out / "Audit.lean").write_text("\n".join(lines) + "\n", encoding="utf-8")
         code = run("audit", [*flags, "Audit.lean"], extra_path=True)
         report["audit_returncode"] = code
-        audit = (out / "audit.log").read_text()
+        audit = (out / "audit.log").read_text(encoding="utf-8", errors="replace")
         for name in theorems:
             matches = re.findall(r"SIMJECTURE_AXIOMS " + re.escape(name) + r": \[([^\]]*)\]", audit)
             if len(matches) == 1:
@@ -183,7 +185,7 @@ def check(source, theorems, *, output="lean-result", timeout=60, memory_mb=2048)
         report["status"] = "proved" if report["checked"] else "undecided"
     except subprocess.TimeoutExpired:
         report["status"] = "timeout"
-    except OSError as error:
+    except (OSError, subprocess.CalledProcessError) as error:
         report["status"] = "unavailable"
         report["diagnostic"] = str(error)
     return finish()

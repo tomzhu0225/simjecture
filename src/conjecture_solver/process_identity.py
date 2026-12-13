@@ -182,15 +182,25 @@ def process_identity_matches(
     expected: ProcessIdentity, *, proc_root: Path = PROC_ROOT
 ) -> bool:
     """Return True iff *expected* still matches a live non-zombie process."""
-    if not is_valid_pid(expected.pid):
+    if not is_valid_pid(expected.pid) or not proc_available(proc_root):
         return False
     current = read_process_identity(expected.pid, proc_root=proc_root)
     if current is None:
         return False
     if current.starttime != expected.starttime or current.argv != expected.argv:
         return False
-    state = _state_from_stat_path(expected.pid, proc_root=proc_root)
-    return state not in {None, "Z", "X"}
+    # Re-verify both state and starttime after cmdline read to close PID-reuse TOCTOU.
+    stat_path = proc_root / str(expected.pid) / "stat"
+    try:
+        recheck = _stat_fields(stat_path.read_text())
+    except OSError:
+        return False
+    return (
+        recheck is not None
+        and len(recheck) >= 20
+        and recheck[0] not in {"Z", "X"}
+        and recheck[19] == expected.starttime
+    )
 
 
 def request_graceful_cancel(
@@ -247,9 +257,12 @@ def _cancel_active_campaign_jobs(
     except OSError:
         return ()
     if (root / "research.json").exists():
-        from .research_service import ResearchService
+        try:
+            from .research_service import ResearchService
 
-        ResearchService(root).cancel_active()
+            ResearchService(root).cancel_active()
+        except Exception:  # noqa: BLE001 - parent cancellation must still proceed
+            pass
     jobs_root = root / "jobs"
     if not (jobs_root / "jobs").is_dir():
         return ()

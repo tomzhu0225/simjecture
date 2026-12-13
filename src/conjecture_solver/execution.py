@@ -207,7 +207,8 @@ def local_compute_slot(
             raise TimeoutError(f"Timed out waiting for local {kind} compute slot")
         for idx in range(count):
             lock_path = slot_dir / f"{kind}-{idx}.lock"
-            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+            flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(lock_path, flags, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:

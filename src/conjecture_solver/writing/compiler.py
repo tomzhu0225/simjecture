@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
+from ..path_safety import assert_no_symlink_ancestors, resolve_contained_path
 from .paths import (
     _atomic_write_bytes,
     _sha256_bytes,
@@ -38,6 +40,88 @@ _WARN_RE = re.compile(
     r"|^warning:\s*(.+)$",
     re.IGNORECASE,
 )
+_BWRAP_TEX_OK: bool | None = None
+_TEX_PATH_CMD_RE = re.compile(
+    r"\\(?:input|include|verbatiminput|lstinputlisting|includegraphics|"
+    r"bibliography|addbibresource)\s*(?:\[[^\]]*\]\s*)?(?:\{([^}\n]+)\}|([^\s%\\{}]+))",
+)
+_TEX_OPEN_IO_RE = re.compile(
+    r"\\open(?:in|out)\s*(?:\\[A-Za-z@]+|\d+)\s*=?\s*([^\s%\\{}]+)",
+)
+
+
+def _strip_tex_comments(source: str) -> str:
+    lines: list[str] = []
+    for line in source.splitlines():
+        out: list[str] = []
+        escaped = False
+        for ch in line:
+            if ch == "%" and not escaped:
+                break
+            escaped = ch == "\\" and not escaped
+            out.append(ch)
+        lines.append("".join(out))
+    return "\n".join(lines)
+
+
+def _check_tex_source_containment(
+    tex_path: Path, files_root: Path | None
+) -> str | None:
+    """Defense-in-depth static path guard when bwrap filesystem isolation is unavailable."""
+    root = (files_root or tex_path.parent).resolve()
+    base = tex_path.parent.resolve()
+    text = _strip_tex_comments(tex_path.read_text(encoding="utf-8", errors="replace"))
+    for match in _TEX_PATH_CMD_RE.finditer(text):
+        raw_target = (match.group(1) or match.group(2) or "").strip()
+        if not raw_target:
+            continue
+        for item in raw_target.split(","):
+            target = item.strip()
+            if not target:
+                continue
+            cand = Path(target)
+            if cand.is_absolute() or "\x00" in target:
+                return f"Disallowed absolute path in TeX source: {target}"
+            resolved = (base / cand).resolve()
+            if not resolved.is_relative_to(root):
+                return f"TeX path escapes workspace root: {target}"
+    for match in _TEX_OPEN_IO_RE.finditer(text):
+        target = match.group(1).strip().strip('"').strip("'")
+        if not target:
+            continue
+        cand = Path(target)
+        if cand.is_absolute() or ".." in cand.parts or "\x00" in target:
+            return f"Disallowed file I/O path in TeX source: {target}"
+    return None
+
+
+def _bwrap_tex_available() -> str | None:
+    global _BWRAP_TEX_OK
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        return None
+    if _BWRAP_TEX_OK is None:
+        probe = [
+            bwrap,
+            "--unshare-user-try",
+            "--unshare-pid",
+            "--die-with-parent",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind",
+            "/lib",
+            "/lib",
+            *(["--ro-bind", "/lib64", "/lib64"] if Path("/lib64").exists() else []),
+            "/usr/bin/true",
+        ]
+        try:
+            _BWRAP_TEX_OK = (
+                subprocess.run(probe, capture_output=True, timeout=5, check=False).returncode == 0
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            _BWRAP_TEX_OK = False
+    return bwrap if _BWRAP_TEX_OK else None
 
 
 def parse_latex_log(
@@ -133,6 +217,126 @@ def _needs_tex_rerun(log_txt: str, *, ran_bibtex: bool, pass_idx: int) -> bool:
     )
 
 
+def _build_bwrap_tectonic_cmd(
+    bwrap: str,
+    engine_bin: str,
+    tex_path: Path,
+    build_dir: Path,
+    *,
+    mount_root: Path,
+    offline: bool,
+) -> list[str]:
+    resolved_bin = Path(engine_bin).resolve()
+    bin_prefix = (
+        resolved_bin.parents[1] if resolved_bin.parent.name == "bin" else resolved_bin.parent
+    )
+    rel_tex = tex_path.resolve().relative_to(mount_root).as_posix()
+    rel_chdir = (Path("/work") / Path(rel_tex).parent).as_posix()
+    cache_env = os.environ.get("TECTONIC_CACHE_DIR", "").strip()
+    if cache_env:
+        cache_dir = Path(cache_env).expanduser().resolve()
+    else:
+        xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+        cache_base = Path(xdg).expanduser() if xdg else (Path.home() / ".cache")
+        cache_dir = (cache_base / "Tectonic").resolve()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        bwrap,
+        "--unshare-user-try",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-cgroup-try",
+        "--die-with-parent",
+        "--new-session",
+        "--clearenv",
+        *(["--unshare-net"] if offline else []),
+        "--ro-bind",
+        "/usr",
+        "/usr",
+        "--ro-bind",
+        "/lib",
+        "/lib",
+    ]
+    if Path("/lib64").exists():
+        cmd.extend(["--ro-bind", "/lib64", "/lib64"])
+    if Path("/bin").is_symlink():
+        cmd.extend(["--symlink", "usr/bin", "/bin"])
+    elif Path("/bin").is_dir():
+        cmd.extend(["--ro-bind", "/bin", "/bin"])
+    cmd.extend(["--dir", "/etc"])
+    for etc_dir in ("/etc/fonts", "/etc/alternatives", "/etc/ssl", "/etc/ca-certificates"):
+        if Path(etc_dir).exists():
+            cmd.extend(["--ro-bind", etc_dir, etc_dir])
+    if not offline:
+        for net_file in ("/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/hosts"):
+            if Path(net_file).exists():
+                cmd.extend(["--ro-bind", net_file, net_file])
+    if not bin_prefix.is_relative_to(Path("/usr")):
+        cmd.extend(["--ro-bind", str(bin_prefix), str(bin_prefix)])
+    for font_dir in (Path.home() / ".local/share/fonts", Path.home() / ".fonts"):
+        if font_dir.is_dir() and not font_dir.is_symlink():
+            cmd.extend(["--ro-bind", str(font_dir.resolve()), str(font_dir.resolve())])
+    cmd.extend(
+        [
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--dir",
+            "/tmp/tex-home",
+            "--dir",
+            "/tmp/tex-home/.cache",
+            "--bind",
+            str(cache_dir),
+            "/tmp/tex-home/.cache/Tectonic",
+            "--ro-bind",
+            str(mount_root),
+            "/work",
+            "--bind",
+            str(build_dir.resolve()),
+            "/build",
+            "--chdir",
+            rel_chdir,
+            "--setenv",
+            "HOME",
+            "/tmp/tex-home",
+            "--setenv",
+            "XDG_CACHE_HOME",
+            "/tmp/tex-home/.cache",
+            "--setenv",
+            "PATH",
+            f"{resolved_bin.parent}:/usr/local/bin:/usr/bin",
+            "--setenv",
+            "LANG",
+            "C.UTF-8",
+        ]
+    )
+    for key, val in TEX_SECURITY_ENV.items():
+        cmd.extend(["--setenv", key, val])
+    if not offline:
+        for proxy_key in (
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ):
+            proxy_val = os.environ.get(proxy_key)
+            if proxy_val:
+                cmd.extend(["--setenv", proxy_key, proxy_val])
+    cmd.extend([str(resolved_bin), TECTONIC_UNTRUSTED_FLAG, "--color", "never", "--keep-logs"])
+    if offline:
+        cmd.append("--only-cached")
+    cmd.extend(["-o", "/build", "--", f"/work/{rel_tex}"])
+    return cmd
+
+
 def _run_tex_engine(
     engine_name: str,
     engine_bin: str,
@@ -141,14 +345,42 @@ def _run_tex_engine(
     *,
     timeout_seconds: int,
     tc: dict[str, Any],
+    files_root: Path | None = None,
 ) -> tuple[int, str, str]:
     env = os.environ.copy()
     env.update(TEX_SECURITY_ENV)
     if engine_name == "tectonic":
+        offline = os.environ.get("SIMJECTURE_TEX_OFFLINE") == "1"
+        resolved_tex = tex_path.resolve()
+        candidate_root = files_root.resolve() if files_root is not None else resolved_tex.parent
+        mount_root = (
+            candidate_root if resolved_tex.is_relative_to(candidate_root) else resolved_tex.parent
+        )
+        bwrap = _bwrap_tex_available()
+        if bwrap is not None:
+            cmd = _build_bwrap_tectonic_cmd(
+                bwrap,
+                engine_bin,
+                resolved_tex,
+                build_dir,
+                mount_root=mount_root,
+                offline=offline,
+            )
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+            return proc.returncode, proc.stdout, proc.stderr
+        violation = _check_tex_source_containment(resolved_tex, mount_root)
+        if violation is not None:
+            return 1, "", f"error: {violation}\n"
         cmd = [engine_bin, TECTONIC_UNTRUSTED_FLAG, "--color", "never", "--keep-logs"]
-        if os.environ.get("SIMJECTURE_TEX_OFFLINE") == "1":
+        if offline:
             cmd.append("--only-cached")
-        cmd.extend(["-o", str(build_dir), str(tex_path)])
+        cmd.extend(["-o", str(build_dir), "--", str(tex_path)])
         proc = subprocess.run(
             cmd,
             cwd=str(tex_path.parent),
@@ -166,7 +398,8 @@ def _run_tex_engine(
         "-halt-on-error",
         "-file-line-error",
         f"-output-directory={build_dir}",
-        str(tex_path.name),
+        "--",
+        f"./{tex_path.name}",
     ]
     out_all: list[str] = []
     err_all: list[str] = []
@@ -189,7 +422,7 @@ def _run_tex_engine(
     if aux_path.is_file() and bibtex_bin and "\\bibdata{" in aux_path.read_text(errors="replace"):
         bib_env = env | {"BIBINPUTS": f"{tex_path.parent}:{env.get('BIBINPUTS', '')}"}
         bib_proc = subprocess.run(
-            [bibtex_bin, str(aux_path.name)],
+            [bibtex_bin, "--", f"./{aux_path.name}"],
             cwd=str(build_dir),
             env=bib_env,
             capture_output=True,
@@ -266,14 +499,25 @@ def compile_tex(
     with tempfile.TemporaryDirectory(prefix="compile-", dir=build_parent) as td:
         build_dir = Path(td)
         try:
-            rc, stdout, stderr = run_engine(
-                chosen_name,
-                chosen_bin,
-                tex_path,
-                build_dir,
-                timeout_seconds=timeout_seconds,
-                tc=tc,
-            )
+            if run_engine is _run_tex_engine:
+                rc, stdout, stderr = run_engine(
+                    chosen_name,
+                    chosen_bin,
+                    tex_path,
+                    build_dir,
+                    timeout_seconds=timeout_seconds,
+                    tc=tc,
+                    files_root=Path(files_root).resolve(),
+                )
+            else:
+                rc, stdout, stderr = run_engine(
+                    chosen_name,
+                    chosen_bin,
+                    tex_path,
+                    build_dir,
+                    timeout_seconds=timeout_seconds,
+                    tc=tc,
+                )
         except subprocess.TimeoutExpired:
             return {
                 "ok": False,
@@ -340,10 +584,18 @@ def compile_tex(
                 if state_root is None:
                     raise
         if not wrote_in_place or pdf_dest is None:
-            compiled_root = (state / "compiled").resolve()
-            pdf_dest = (compiled_root / pdf_rel).resolve()
-            if not pdf_dest.is_relative_to(compiled_root):
+            compiled_root = state / "compiled"
+            if compiled_root.is_symlink():
                 raise ValueError("Invalid compiled PDF destination")
+            compiled_root.mkdir(parents=True, exist_ok=True)
+            assert_no_symlink_ancestors(compiled_root, pdf_rel, check_root=True)
+            pdf_dest = resolve_contained_path(
+                compiled_root,
+                pdf_rel,
+                allow_root=False,
+                allow_hidden=False,
+                allow_symlinks=False,
+            )
             _atomic_write_bytes(pdf_dest, pdf_bytes)
             clean_pdf = pdf_rel
     rendered = (

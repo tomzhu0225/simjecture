@@ -298,7 +298,10 @@ def reconcile_locked(
                 finished_at=worker_time().time(),
                 cancellation_confirmed=True,
             )
-        elif record["status"] == "staging" and worker_time().time() >= record["deadline"]:
+        elif (
+            record["status"] == "staging"
+            or (record["status"] == "queued" and not record.get("process"))
+        ) and worker_time().time() >= record["deadline"]:
             record.update(status="timed_out", finished_at=worker_time().time())
         elif record.get("process") and not mvp_launch.process_identity_matches(
             mvp_launch.ProcessIdentity.model_validate(record["process"])

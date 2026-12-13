@@ -712,11 +712,13 @@ class WorkspaceSessionPool:
         if transport is None:
             raise PersistentFallbackError(f"Missing transport for {entry.key.backend}")
         if was_ready and entry.warm_done.is_set():
+            if entry.stop_event.is_set() or self._closed:
+                return False
             if not self._safe_is_alive(transport):
                 raise PersistentFallbackError(
                     f"Warm {entry.key.backend} transport is no longer alive"
                 )
-            return not entry.stop_event.is_set()
+            return True
         emit_event(
             {
                 "type": "activity",
@@ -740,8 +742,10 @@ class WorkspaceSessionPool:
                 _persist_session_cursor(project_dir, request.config, cursor or transport.cursor)
             return not entry.stop_event.is_set()
         while not entry.warm_done.wait(timeout=0.05):
-            if entry.stop_event.is_set():
+            if entry.stop_event.is_set() or self._closed:
                 return False
+        if entry.stop_event.is_set() or self._closed:
+            return False
         if entry.warm_error is not None:
             raise entry.warm_error
         if not self._safe_is_alive(transport):
@@ -821,6 +825,18 @@ class WorkspaceSessionPool:
             )
         except PersistentFallbackError:
             self._safe_close(entry.transport)
+            if entry.stop_event.is_set() or self._closed:
+                turn_errored = True
+                emit_event(
+                    {
+                        "type": "result",
+                        "subtype": "error",
+                        "is_error": True,
+                        "result": "The agent turn was stopped.",
+                    }
+                )
+                self._discard_entry(pool_id, entry)
+                return
             if pre_warm_brief_path is not None and not pre_warm_brief_path.is_symlink():
                 with contextlib.suppress(OSError):
                     if pre_warm_brief is None:
@@ -993,6 +1009,11 @@ class WorkspaceSessionPool:
                     entry.state = "closed"
                     if entry.transport is not None:
                         to_close.append(entry.transport)
+            else:
+                entry.state = "closed"
+                entry.stop_event.set()
+                if entry.transport is not None:
+                    to_close.append(entry.transport)
         for transport in to_close:
             self._safe_close(transport)
         if workspace is not None:

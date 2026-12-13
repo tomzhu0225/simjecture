@@ -28,6 +28,7 @@ from .execution_transport import (
     _pool_attr,
     _redact,
 )
+from .process_identity import is_self_or_own_session
 from .worker_protocol import CHUNK_BYTES, checksum, fingerprint
 
 # Runs against the installed worker's existing fetch method, including old workers.
@@ -159,20 +160,31 @@ def _stream_fetch(
                     selector.close()
         finally:
             if process is not None:
-                if process.stdin is not None:
-                    with contextlib.suppress(OSError):
-                        process.stdin.close()
-                if process.poll() is None:
-                    try:
-                        os.killpg(process.pid, signal.SIGTERM)
-                        process.wait(timeout=2)
-                    except (ProcessLookupError, subprocess.TimeoutExpired):
-                        if process.poll() is None:
-                            with contextlib.suppress(ProcessLookupError):
-                                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-                if process.stdout is not None:
-                    process.stdout.close()
+                try:
+                    if process.stdin is not None:
+                        with contextlib.suppress(OSError):
+                            process.stdin.close()
+                    if process.poll() is None and not is_self_or_own_session(process.pid):
+                        try:
+                            os.killpg(process.pid, signal.SIGTERM)
+                            process.wait(timeout=2)
+                        except (
+                            ProcessLookupError,
+                            PermissionError,
+                            OSError,
+                            subprocess.TimeoutExpired,
+                        ):
+                            if process.poll() is None:
+                                with contextlib.suppress(
+                                    ProcessLookupError, PermissionError, OSError
+                                ):
+                                    os.killpg(process.pid, signal.SIGKILL)
+                    with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                        process.wait(timeout=5)
+                finally:
+                    if process.stdout is not None:
+                        with contextlib.suppress(OSError):
+                            process.stdout.close()
 
 
 def _partial_path(
