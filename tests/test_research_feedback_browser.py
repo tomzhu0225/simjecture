@@ -63,6 +63,8 @@ def test_budget_dialog_extends_the_clock_and_retains_job_limits(
             f"/workspace#project={project['id']}&study={campaign}&view=autonomous"
         )
         page.goto(base + route, wait_until="domcontentloaded")
+        if surface == "workspace" and width <= 1000:
+            page.locator("#mobile-pane-inspector").click()
         page.get_by_role("button", name="Extend time", exact=True).click()
         dialog = page.get_by_role("dialog", name="Extend study time")
         dialog.get_by_role("button", name="+12 h", exact=True).click()

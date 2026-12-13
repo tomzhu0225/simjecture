@@ -247,8 +247,9 @@ def test_refresh_preserves_inspector_and_tool_details_and_dark_math(
           WorkspaceRich.render(math,
             String.raw`\[A=-0.05\ln\cosh(x/0.05)+0.05\cos(\pi x/2)\cos(\pi y)\]`,project);
           const equation=math.querySelector('math');
+          const equationBox=equation?.closest('.katex') || equation;
           kept.math=!!equation;
-          kept.background=getComputedStyle(equation).backgroundColor;
+          kept.background=getComputedStyle(equationBox).backgroundColor;
           kept.color=getComputedStyle(equation).color;
           return kept;
         }""")
