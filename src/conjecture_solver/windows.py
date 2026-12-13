@@ -141,7 +141,7 @@ class WindowsBridge:
     def _windows_path(self, value):
         return windows_path(value)
 
-    def call(self, action, *args, timeout=60, runner=None):
+    def call(self, action, *args, timeout: float = 60, runner=None):
         command = [
             str(self.python),
             "-I",

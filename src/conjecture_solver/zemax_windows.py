@@ -700,6 +700,8 @@ def inspect_project(installation, project=None, paths=(), allow_open=False, *, e
     )
     if extension:
         return _inspect_interactive_extension(installation)
+    if project is None:
+        raise ValueError("OpticStudio inspect requires a project path unless --extension is set")
     target = Path(project)
     if not target.is_file():
         raise ValueError("OpticStudio project file not found: " + str(project))
