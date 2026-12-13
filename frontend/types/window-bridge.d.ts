@@ -62,15 +62,18 @@ export interface WorkspaceThemeApi {
 
 export type PanelSide = "left" | "right";
 export type InspectorWidthMode = "normal" | "wide" | "focus";
+export type MobilePane = "conversation" | "inspector";
 
 export interface WorkspacePanelsApi {
-  set(side: PanelSide, collapsed: boolean): void;
+  set(side: PanelSide, collapsed: boolean, options?: { persist?: boolean }): void;
   resize(): void;
   restore(): void;
   toggleWide(): false | InspectorWidthMode;
   cycleWide(): false | InspectorWidthMode;
   setWideMode(next: InspectorWidthMode | string, options?: { persist?: boolean }): InspectorWidthMode;
   getWideMode(): InspectorWidthMode;
+  setMobilePane(pane: MobilePane | string): MobilePane;
+  getMobilePane(): MobilePane;
 }
 
 export interface WorkspaceRichApi {

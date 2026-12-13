@@ -1217,7 +1217,7 @@ def test_study_tab_zh_cn_dark_theme_and_mobile_layout(tmp_path, monkeypatch, mak
         expect(swarm_slot.locator(".study-live-stop-swarm")).to_have_text("停止蜂群")
         assert "集群" not in swarm_slot.inner_text()
 
-        # Dark theme + 390px mobile zero horizontal overflow across Right Bar study tabs
+        # Dark theme + 390px mobile zero horizontal overflow across Chat & Right Bar study tabs
         page.evaluate("WorkspaceTheme.set('dark')")
         assert page.evaluate("document.documentElement.dataset.theme") == "dark"
         page.set_viewport_size({"width": 390, "height": 844})
@@ -1225,6 +1225,11 @@ def test_study_tab_zh_cn_dark_theme_and_mobile_layout(tmp_path, monkeypatch, mak
         page.evaluate(
             "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
         )
+        expect(page.locator("#mobile-pane-chat")).to_have_text("对话")
+        expect(page.locator("#mobile-pane-inspector")).to_have_text("文件与运行")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.locator("#mobile-pane-inspector").click()
+        expect(page.locator("#research-inspector")).to_be_visible()
         for tab in ("study", "files", "swarm", "simulations"):
             page.locator(f'#inspector-tabs wa-tab[panel="{tab}"]').click()
             expect(page.locator("#inspector-tabs")).to_have_attribute("active", tab)

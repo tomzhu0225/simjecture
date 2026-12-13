@@ -231,3 +231,21 @@
   font-size: var(--text-xs, 12px);
   color: var(--text-muted, var(--muted));
 }
+
+@media (max-width: 600px) {
+  .showcase-banner {
+    padding: 6px 10px;
+    margin-bottom: 6px;
+  }
+  .showcase-banner-top {
+    gap: 6px;
+  }
+  .showcase-banner-desc {
+    font-size: var(--text-2xs, 11px);
+    line-height: 1.35;
+  }
+  .showcase-chat-footer {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+}
