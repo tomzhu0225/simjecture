@@ -229,7 +229,17 @@ def main():
     )
 
 
-def serve(service, *, socket_path, status_path, auth_token, wall_seconds, idle_seconds, status):
+def serve(
+    service,
+    *,
+    socket_path,
+    status_path,
+    auth_token,
+    wall_seconds,
+    idle_seconds,
+    status,
+    stop_event=None,
+):
     """Serve one model call at a time, including adapter selection and receipt binding."""
     socket_path = Path(socket_path)
     if socket_path.exists() or socket_path.is_symlink():
@@ -241,11 +251,12 @@ def serve(service, *, socket_path, status_path, auth_token, wall_seconds, idle_s
         server.bind(str(socket_path))
         socket_path.chmod(0o600)
         server.listen(4)
-        server.settimeout(1.0)
+        server.settimeout(0.05 if stop_event is not None else 1.0)
         put(status_path, status)
         try:
             while (
-                time.monotonic() - started < wall_seconds
+                not (stop_event is not None and stop_event.is_set())
+                and time.monotonic() - started < wall_seconds
                 and time.monotonic() - last < idle_seconds
             ):
                 try:

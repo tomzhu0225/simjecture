@@ -47,6 +47,7 @@ def test_attention_server_survives_nan_response_reset_and_non_ascii_token(socket
     token = "a" * 36
     status = {"stage": "ready", "requests": 0}
     errors = []
+    stop_event = threading.Event()
 
     def run_server():
         try:
@@ -58,37 +59,43 @@ def test_attention_server_survives_nan_response_reset_and_non_ascii_token(socket
                 wall_seconds=10,
                 idle_seconds=10,
                 status=status,
+                stop_event=stop_event,
             )
         except BaseException as exc:  # pragma: no cover
             errors.append(exc)
 
     thread = threading.Thread(target=run_server, daemon=True)
     thread.start()
-    deadline = time.monotonic() + 3.0
-    while not sock_path.exists() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert sock_path.exists()
+    try:
+        deadline = time.monotonic() + 3.0
+        while not sock_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert sock_path.exists()
 
-    # 1. Non-ASCII auth_token must fail cleanly as Unauthorized, not TypeError.
-    with pytest.raises(RuntimeError, match="Unauthorized"):
-        request(sock_path, {"auth_token": "é" * 36, "operation": "health"})
+        # 1. Non-ASCII auth_token must fail cleanly as Unauthorized, not TypeError.
+        with pytest.raises(RuntimeError, match="Unauthorized"):
+            request(sock_path, {"auth_token": "é" * 36, "operation": "health"})
 
-    # 2. Abrupt client disconnect (RST / premature close) must not crash server.
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw_client:
-        raw_client.connect(str(sock_path))
-        raw_client.sendall(
-            json.dumps({"auth_token": token, "operation": "health"}).encode() + b"\n"
-        )
-        raw_client.shutdown(socket.SHUT_RD)
+        # 2. Abrupt client disconnect (RST / premature close) must not crash server.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw_client:
+            raw_client.connect(str(sock_path))
+            raw_client.sendall(
+                json.dumps({"auth_token": token, "operation": "health"}).encode() + b"\n"
+            )
+            raw_client.shutdown(socket.SHUT_RD)
 
-    # 3. Prediction returning NaN must produce an error reply, NOT crash server.
-    with pytest.raises(RuntimeError):
-        request(sock_path, {"auth_token": token, "mode": "nan"})
+        # 3. Prediction returning NaN must produce an error reply, NOT crash server.
+        with pytest.raises(RuntimeError):
+            request(sock_path, {"auth_token": token, "mode": "nan"})
 
-    # 4. Server must still be alive and serving valid requests; unauthorized did not bump count.
-    healthy = request(sock_path, {"auth_token": token, "operation": "health"})
-    assert healthy["status"]["stage"] == "ready"
-    assert not errors
+        # 4. Server must still be alive and serving valid requests; unauthorized did not bump count.
+        healthy = request(sock_path, {"auth_token": token, "operation": "health"})
+        assert healthy["status"]["stage"] == "ready"
+        assert not errors
+    finally:
+        stop_event.set()
+        thread.join(timeout=3.0)
+        assert not thread.is_alive()
 
 
 def test_attention_server_refuses_existing_socket_and_ignores_unauth_idle(socket_dir):
