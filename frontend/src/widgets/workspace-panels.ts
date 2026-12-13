@@ -1,6 +1,7 @@
 import type { WaSplitPanelElement } from "../../types/webawesome.d.ts";
 import type {
   InspectorWidthMode,
+  MobilePane,
   PanelSide,
   WorkspacePanelsApi,
 } from "../../types/window-bridge.d.ts";
@@ -12,6 +13,8 @@ export function createWorkspacePanels(): WorkspacePanelsApi {
   const collapsed: Record<PanelSide, boolean> = { left: false, right: false };
   const sizes: Record<PanelSide, number> = { left: 224, right: 380 };
   const mobileNavigation = matchMedia("(max-width: 600px)");
+  const narrowLayout = matchMedia("(max-width: 1000px)");
+  let mobilePane: MobilePane = "conversation";
   const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 
   const store = (key: string, value: string | number | boolean): void => {
@@ -94,24 +97,37 @@ export function createWorkspacePanels(): WorkspacePanelsApi {
     SimjectureI18n.attribute(btn, "aria-label", () => SimjectureI18n.t(key));
   }
 
+  function syncMobilePaneButtons(): void {
+    document.documentElement.dataset.mobilePane = mobilePane;
+    const switcher = $("mobile-pane-switch");
+    if (!switcher) return;
+    for (const btn of switcher.querySelectorAll<HTMLButtonElement>("button[data-mobile-pane]")) {
+      const active = btn.dataset.mobilePane === mobilePane;
+      btn.classList.toggle("selected", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+  }
+
   function apply(): void {
     document.documentElement.style.setProperty("--navigation-width", `${sizes.left}px`);
     for (const side of ["left", "right"] as const) {
-      document.documentElement.toggleAttribute(`data-${side}-collapsed`, collapsed[side]);
+      const effectiveCollapsed =
+        side === "right" && narrowLayout.matches ? mobilePane !== "inspector" : collapsed[side];
+      document.documentElement.toggleAttribute(`data-${side}-collapsed`, effectiveCollapsed);
       const button = $(`${side}-sidebar-toggle`);
       if (button) {
         const label = SimjectureI18n.live(() =>
-          SimjectureI18n.t(`panels.${collapsed[side] ? "expand" : "collapse"}.${side}`),
+          SimjectureI18n.t(`panels.${effectiveCollapsed ? "expand" : "collapse"}.${side}`),
         );
         SimjectureI18n.attribute(button, "aria-label", () => label);
-        button.setAttribute("aria-expanded", String(!collapsed[side]));
+        button.setAttribute("aria-expanded", String(!effectiveCollapsed));
         SimjectureI18n.attribute(button, "title", () =>
           SimjectureI18n.t("ui.drag-to-resize", { p0: label }),
         );
         const span = button.querySelector("span");
         if (span) {
           span.replaceChildren(
-            icon((side === "left") === collapsed[side] ? "chevron-right" : "chevron-left", {
+            icon((side === "left") === effectiveCollapsed ? "chevron-right" : "chevron-left", {
               size: 14,
             }),
           );
@@ -127,6 +143,7 @@ export function createWorkspacePanels(): WorkspacePanelsApi {
         collapsed.left ? "0" : String(Math.round(sizes.left)),
       );
     }
+    syncMobilePaneButtons();
     syncWideButton();
     positionTabScheduler.schedule();
   }
@@ -190,7 +207,22 @@ export function createWorkspacePanels(): WorkspacePanelsApi {
     return widthMode;
   }
 
+  function setMobilePane(pane: MobilePane | string): MobilePane {
+    mobilePane = pane === "inspector" ? "inspector" : "conversation";
+    apply();
+    return mobilePane;
+  }
+
+  function getMobilePane(): MobilePane {
+    return mobilePane;
+  }
+
   function set(side: PanelSide, value: boolean, options: { persist?: boolean } = {}): void {
+    if (side === "right" && narrowLayout.matches) {
+      mobilePane = value ? "conversation" : "inspector";
+      apply();
+      return;
+    }
     const persist = options.persist !== false;
     collapsed[side] = value;
     if (persist) store(`simjecture-${side}-collapsed`, value);
@@ -440,6 +472,16 @@ export function createWorkspacePanels(): WorkspacePanelsApi {
       });
     });
 
+    const mobileSwitcher = $("mobile-pane-switch");
+    if (mobileSwitcher) {
+      for (const btn of mobileSwitcher.querySelectorAll<HTMLButtonElement>(
+        "button[data-mobile-pane]",
+      )) {
+        btn.addEventListener("click", () => {
+          setMobilePane(btn.dataset.mobilePane || "conversation");
+        });
+      }
+    }
     if (mobileNavigation.matches) collapsed.left = true;
     mobileNavigation.addEventListener("change", () => {
       if (mobileNavigation.matches) collapsed.left = true;
@@ -452,9 +494,29 @@ export function createWorkspacePanels(): WorkspacePanelsApi {
       }
       apply();
     });
+    narrowLayout.addEventListener("change", () => {
+      if (narrowLayout.matches) mobilePane = "conversation";
+      apply();
+      if (!narrowLayout.matches && !collapsed.right) {
+        resize();
+        requestAnimationFrame(() => {
+          if (!collapsed.right) resize();
+        });
+      }
+    });
     window.addEventListener("resize", () => positionTabScheduler.schedule());
     apply();
   });
 
-  return { set, resize, restore, toggleWide, cycleWide: toggleWide, setWideMode, getWideMode };
+  return {
+    set,
+    resize,
+    restore,
+    toggleWide,
+    cycleWide: toggleWide,
+    setWideMode,
+    getWideMode,
+    setMobilePane,
+    getMobilePane,
+  };
 }

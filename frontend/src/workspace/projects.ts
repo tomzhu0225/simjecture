@@ -496,6 +496,7 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
 
   const sameProjectBefore = currentState.project?.id === id;
   if (!sameProjectBefore) {
+    window.WorkspacePanels?.setMobilePane?.("conversation");
     closeHostedProjectStream({ resetCooldown: true });
     currentState.loadingProjectId = id;
     const summary =

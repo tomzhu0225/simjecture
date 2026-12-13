@@ -323,3 +323,103 @@ def test_swarm_gui_launcher_dag_board_and_inline_artifact_import(v08_site, page_
     page.locator("#file-viewer-pane .file-viewer-back").click()
     expect(page.locator('#project-files a[data-view-file="verdict.md"]')).to_be_visible()
     assert (pdir / "files/verdict.md").is_file()
+
+
+def test_mobile_vertical_pane_switcher_and_long_equations(v08_server, v08_site, page_expect):
+    _, app = v08_server
+    base, pid, pdir, _, _ = v08_site
+    page, expect = page_expect
+
+    long_eq = (
+        r"\frac{\partial \mathbf{B}}{\partial t} + \nabla \times \mathbf{E} = 0, \quad "
+        r"\mu_0 \mathbf{J} = \nabla \times \mathbf{B} - \mu_0 \varepsilon_0 "
+        r"\frac{\partial \mathbf{E}}{\partial t}, \quad "
+        r"\int_{\Omega} \left(\frac{\varepsilon_0 |\mathbf{E}|^2}{2} + "
+        r"\frac{|\mathbf{B}|^2}{2\mu_0}\right) dV = E_{\text{tot}}"
+    )
+    (pdir / "files/derivation.md").write_text(
+        f"# Energy balance\n\nShort $E = mc^2$ and long inline ${long_eq}$ here.\n\n"
+        f"$$\n{long_eq}\n$$\n",
+        encoding="utf-8",
+    )
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{base}/workspace#project={pid}&view=interactive", wait_until="domcontentloaded")
+    expect(page.locator("#mobile-pane-switch")).to_be_visible(timeout=8000)
+    expect(page.locator("#right-sidebar-toggle")).not_to_be_visible()
+    expect(page.locator("#inspector-wide-toggle")).not_to_be_visible()
+    expect(page.locator(".conversation-column")).to_be_visible()
+    expect(page.locator("#research-inspector")).not_to_be_visible()
+
+    chat_md = f"See [derivation.md](derivation.md). Inline: ${long_eq}$ end.\n\n$$\n{long_eq}\n$$\n"
+    page.evaluate(
+        """([text, project]) => {
+          const article = document.createElement('article');
+          article.className = 'message assistant';
+          const body = document.createElement('div');
+          body.className = 'message-content';
+          article.append(body);
+          document.getElementById('messages').append(article);
+          WorkspaceRich.render(body, text, project);
+        }""",
+        [chat_md, app.workspace.project(pid)],
+    )
+
+    # Wait for MathML rendering in chat and verify inner scroll without breaking column width.
+    chat_display_wrap = page.locator('#messages .markdown-body .katex:has(> math[display="block"])')
+    expect(chat_display_wrap.last).to_be_visible(timeout=8000)
+    chat_metrics = page.evaluate("""() => {
+      const msgBox = document.getElementById('messages');
+      const wraps = [...document.querySelectorAll('#messages .markdown-body .katex')];
+      const dispWrap = wraps.find(w => w.querySelector('math[display="block"]'));
+      const inlMath = document.querySelector(
+        '#messages .markdown-body math:not([display="block"])'
+      );
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        msgOverflow: msgBox.scrollWidth > msgBox.clientWidth,
+        dispScrollable: dispWrap ? dispWrap.scrollWidth > dispWrap.clientWidth : false,
+        inlScrollable: inlMath ? inlMath.scrollWidth > inlMath.clientWidth : false,
+      };
+    }""")
+    assert chat_metrics == {
+        "pageOverflow": False,
+        "msgOverflow": False,
+        "dispScrollable": True,
+        "inlScrollable": True,
+    }
+
+    # Opening a file programmatically from Chat switches to Files & runs full-height pane.
+    page.evaluate("WorkspaceFiles.open('derivation.md')")
+    expect(page.locator("#research-inspector")).to_be_visible(timeout=8000)
+    expect(page.locator(".conversation-column")).not_to_be_visible()
+    expect(page.locator("#mobile-pane-inspector")).to_have_attribute("aria-pressed", "true")
+    md_disp = page.locator(
+        '#file-viewer-pane .file-viewer-markdown .katex:has(> math[display="block"])'
+    )
+    expect(md_disp).to_be_visible(timeout=8000)
+
+    viewer_metrics = page.evaluate("""() => {
+      const md = document.querySelector('#file-viewer-pane .file-viewer-markdown');
+      const disp = md.querySelector('.katex:has(> math[display="block"])');
+      const inl = [...md.querySelectorAll('math:not([display="block"])')].at(-1);
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        mdOverflow: md.scrollWidth > md.clientWidth,
+        dispScrollable: disp ? disp.scrollWidth > disp.clientWidth : false,
+        inlScrollable: inl ? inl.scrollWidth > inl.clientWidth : false,
+      };
+    }""")
+    assert viewer_metrics == {
+        "pageOverflow": False,
+        "mdOverflow": False,
+        "dispScrollable": True,
+        "inlScrollable": True,
+    }
+
+    # Switch back to Chat and verify dark mode + zero overflow.
+    page.evaluate("WorkspaceTheme.set('dark')")
+    page.locator("#mobile-pane-chat").click()
+    expect(page.locator(".conversation-column")).to_be_visible()
+    expect(page.locator("#research-inspector")).not_to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

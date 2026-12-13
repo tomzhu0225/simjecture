@@ -1863,6 +1863,9 @@ export interface I18nKeyParamMap {
   readonly "workspace.modelNote.noApi": never;
   readonly "workspace.noCommandSelected": never;
   readonly "workspace.noSimulationSelected": never;
+  readonly "workspace.panels.mobileChat": never;
+  readonly "workspace.panels.mobileSwitcher": never;
+  readonly "workspace.panels.mobileWorkspace": never;
   readonly "workspace.panels.widthFocus": never;
   readonly "workspace.panels.widthWide": never;
   readonly "workspace.plugins.heading": never;

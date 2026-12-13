@@ -220,10 +220,15 @@ html[data-left-collapsed] .has-account-rail #left-sidebar-toggle {
 
 @media (max-width: 600px) {
   :root {
-    --account-rail-width: 48px;
+    --account-rail-width: 44px;
   }
   .account-rail {
-    padding: 14px 6px;
+    padding: 12px 4px;
+  }
+  .rail-action,
+  .account-avatar {
+    width: 34px;
+    height: 34px;
   }
   .has-account-rail .sidebar {
     max-width: calc(100vw - var(--account-rail-width) - 12px);

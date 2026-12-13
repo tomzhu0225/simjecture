@@ -357,6 +357,10 @@ html[data-inspector-width="focus"] .conversation-column .prompt-composer .compos
 .file-viewer-body .file-viewer-code code.hljs { padding: 0; background: transparent; }
 
 .file-viewer-markdown { padding: 16px 18px; max-width: 78ch; font-size: 15.5px; line-height: 1.7; }
+.file-viewer-markdown h1 { font-family: inherit; font-size: 21px; letter-spacing: -0.3px; line-height: 1.3; margin: 0 0 12px; }
+.file-viewer-markdown h2 { font-family: inherit; font-size: 18px; letter-spacing: -0.2px; line-height: 1.35; margin: 16px 0 8px; }
+.file-viewer-markdown h3,
+.file-viewer-markdown h4 { font-family: inherit; font-size: 15.5px; letter-spacing: normal; line-height: 1.4; margin: 14px 0 6px; }
 .file-viewer-table-wrap { overflow: auto; max-height: 420px; }
 .file-viewer-body .file-viewer-table-wrap { max-height: none; height: 100%; }
 .file-viewer-table {
@@ -463,11 +467,21 @@ html[data-inspector-width="focus"] .conversation-column .prompt-composer .compos
   font-size: var(--text-2xs, 11px); text-align: center;
 }
 
+@media (max-width: 1000px) {
+  #research-inspector.project-context #inspector-tabs::part(nav) {
+    padding-right: 0;
+  }
+  #research-inspector.project-context:has(#inspector-edited-pill:not([hidden])) #inspector-tabs::part(nav) {
+    padding-right: 84px;
+  }
+}
 @media (max-width: 600px) {
   #research-inspector.project-context #inspector-tabs wa-tab {
     font-size: var(--text-2xs, 11px); padding-inline: 4px;
   }
   #inspector-tabs wa-tab::part(tab) { padding: 8px 1px; }
+  .file-viewer-markdown { padding: 12px; max-width: 100%; font-size: 14.5px; line-height: 1.65; }
+  .file-viewer-code { padding: 10px; font-size: 13px; line-height: 1.55; }
 }
 @media (max-width: 480px) {
   .file-viewer-head { flex-wrap: wrap; row-gap: 6px; }

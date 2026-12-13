@@ -398,17 +398,40 @@
 }
 
 @media (max-width: 600px) {
-  .agent-picker-button {
-    max-width: 112px;
-    padding: 8px 6px;
-    font-size: var(--text-2xs, 11px);
-    gap: 4px;
-  }
   :is(.composer, .start-box).prompt-composer {
-    gap: 6px;
-    padding-right: 8px;
+    border-radius: 20px;
+    gap: 8px 6px;
+    padding: 10px 10px 8px 14px;
   }
   :is(.composer, .start-box).prompt-composer textarea {
+    grid-column: 1 / -1;
+    grid-row: 1;
     font-size: var(--text-md, 16px);
+  }
+  .prompt-composer .composer-attach {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .prompt-composer :is(.composer-bottom, .start-bottom) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: flex-end;
+  }
+  .prompt-composer.has-attachments :is(.composer-bottom, .start-bottom) {
+    grid-column: 2 / -1;
+  }
+  .prompt-composer .composer-attachments {
+    grid-row: 3;
+  }
+  .agent-picker-button {
+    max-width: 150px;
+    padding: 6px 8px;
+    font-size: var(--text-xs, 12px);
+    gap: 4px;
+  }
+  .prompt-composer .composer-send {
+    width: 34px;
+    height: 34px;
+    min-width: 34px;
   }
 }

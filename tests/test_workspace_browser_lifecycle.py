@@ -117,6 +117,8 @@ def test_long_run_histories_scroll_separately_from_details(tmp_path, monkeypatch
                 page.goto(f"{base}/#project=" + project["id"], wait_until="domcontentloaded")
             page.locator("#chat-input").wait_for()
             page.evaluate("theme => WorkspaceTheme.set(theme)", theme)
+            if width <= 1000:
+                page.locator("#mobile-pane-inspector").click()
             inspector = page.locator("#research-inspector")
             inspector.scroll_into_view_if_needed()
             saved_scroll = {}

@@ -907,8 +907,19 @@ dialog summary { color: var(--text-soft); font-size: var(--text-sm, 13px); font-
 .markdown-body a { color: var(--accent-strong); text-underline-offset: 2px; }
 .markdown-body hr { border: 0; border-top: 1px solid var(--border, var(--line)); }
 .markdown-body .katex { display: inline-block; max-width: 100%; }
+.markdown-body .katex:has(> math[display="block"]) {
+  display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden;
+  overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch;
+  margin: 0.8em 0; padding: 0.25em 0; scrollbar-width: thin;
+}
 .markdown-body .katex-display,
-.markdown-body math[display="block"] { overflow-x: auto; margin: 0.8em 0; padding: 0.25em 0; }
+.markdown-body math[display="block"] {
+  display: block math; width: max-content; min-width: 100%; margin: 0 auto;
+}
+.markdown-body math:not([display="block"]) {
+  max-width: 100%; overflow-x: auto; overflow-y: hidden;
+  overscroll-behavior-x: contain; padding-block: 2px; margin-block: -2px;
+}
 .markdown-list { margin: 8px 0 0; padding-left: 20px; }
 .markdown-list .markdown-body { display: inline; }
 

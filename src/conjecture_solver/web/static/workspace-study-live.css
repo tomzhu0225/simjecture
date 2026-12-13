@@ -948,10 +948,6 @@ a.study-import-name:hover { color: var(--accent); text-decoration: underline; }
 .study-live-remote-row button { min-height: 30px; padding: 4px 10px; font-size: var(--text-xs, 12px); }
 
 /* Responsive (390px zero horizontal overflow + compact mobile composer) */
-@media (max-width: 1000px) {
-  .study-live-center { height: auto; overflow: visible; }
-  .study-live-slot-stream { max-height: min(56dvh, 520px); }
-}
 @media (max-width: 720px) {
   .study-slim-bar { gap: 6px; }
   .study-live-slot-stream { padding: 12px 0 14px; }
