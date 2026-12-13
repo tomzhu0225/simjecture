@@ -506,7 +506,7 @@ class CodexAppServerTransport:
         try:
             self._rpc_call(
                 "initialize",
-                {"clientInfo": {"name": "simjecture", "version": "0.9.0"}},
+                {"clientInfo": {"name": "simjecture", "version": "0.9.1"}},
                 timeout=_INIT_TIMEOUT_SECONDS,
                 reject_non_json=True,
             )

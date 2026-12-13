@@ -4,6 +4,67 @@ This project follows semantic versioning. Dates use ISO 8601.
 
 ## Unreleased
 
+## 0.9.1 - 2026-12-13
+
+- **Quantum ESPRESSO & DFT onboarding and runtime reliability:** wire
+  `quantum-espresso` into the Web UI Research tools catalog, agent inventory,
+  and study capability freeze (`#146`). Auto-detect the default WSL2
+  distribution and convert WSL UNC paths in `scripts/deploy_qe.ps1`, add
+  `~/.local/bin/uv` fallback and native `.runtime` reuse in `deploy.sh`, add
+  China/firewall/offline mirror and cache support (`SIMJECTURE_CONDA_FORGE_MIRROR`,
+  `SIMJECTURE_MICROMAMBA_URL`, `SIMJECTURE_QE_PACKAGE_CACHE`,
+  `SIMJECTURE_PSEUDO_CACHE`) with strict SHA-256 verification, support
+  `process-cooperative` execution context, wire `--repair` end-to-end, ship a
+  self-contained starter case in `skills/quantum-espresso/examples/`, and fix
+  Fortran 3-digit exponent underflow, merged eigenvalue parsing, CRLF protocol
+  hashing, relativistic PDOS parsing, `scf-only --convergence`, and `2Dxy`
+  relaxation options.
+
+- **Knowledge Base CJK search, indexing throughput, and FTS5 retrieval:** fix
+  hosted Chinese/CJK search (`0/5 -> 5/5`) with automatic v3→v4 SQLite
+  migration and FTS5 rebuild (`#147`). Batch folder indexing into 200-document
+  SQLite transactions and reuse single connections per search query, fail fast
+  before writing when exceeding `MAX_FILES`, purge deactivated documents from
+  FTS5 while preserving version provenance, strip `.ipynb` outputs before the
+  2 MiB text cap, index `.csv`/`.tsv`/`.in`/`.cu`/`.cc`/`.lean`/`.xml`/`.html`,
+  and add Porter stemming, camelCase/LaTeX normalization, `AND`-first ranking,
+  composite indexes, and Windows-safe locking/PPTX path handling.
+
+- **Frontier harness (`AGY-1..5`) fixes and prompt slimming:** persist and
+  resume `worker_cursor` via `--conversation`/`--resume` in autonomous frontier
+  studies, parse deduplicated cumulative AGY token usage and interrupted step
+  deltas, inspect `step_update` events in oversight stall tracking, enforce a
+  fail-closed read-only tool allowlist for AGY reviewers, allow
+  `--report-reserve-seconds 0` with zero default reserve on short (<600s)
+  budgets, and slim `skill_context()`, `RESEARCH_GUIDE.md`, and swarm worker
+  prompts to active capabilities and enabled policies (`#148`).
+
+- **Windows boundary hardening and CI release gates:** fix coarse-vs-precise
+  Windows process-activation clock race, switch supervisor deadlines to local
+  monotonic clocks (immune to WSL2 clock drift), canonicalize installation lock
+  keys with `LOCALAPPDATA` fallback, deduplicate and harden `wslpath`
+  resolution and UTF-8 JSON parsing, harden `path_safety.normalize_relative_path`
+  against backslashes/ADS/DOS device names/trailing dots, add native Windows
+  `O_BINARY`/retry/`msvcrt` hardening in `fs_atomic`, and gate CI and releases
+  on `windows-application-boundary` + PowerShell wrapper tests (`#145`).
+
+- **Security & repository zero-leakage hygiene:** remove internal showcase
+  scrubber script from the repository, replace plaintext internal identifiers
+  in skill-hygiene denylists with structural checks and salted SHA-256 digests,
+  parameterize public operator scripts, drive showcase `cost_note` from bundle
+  metadata, and add a repository leakage-hygiene regression test (`#144`).
+
+- **Optical capabilities, mobile Web UI, and hosted workspace upgrades:** add
+  `optics-prt` and `mitsuba-polarized` capabilities (`#129`), hosted
+  primary/backup model failover and thinking-effort selector (`#130`), IP-based
+  default UI language (`#131`), hosted PDF/XeLaTeX/BibTeX fixes (`#132`,
+  `#133`), initial-screen attachments and standalone conversations (`#134`),
+  persistent hosted multi-turn history (`#135`), read-only Showcase Mode with
+  clone-to-workspace and minimal footer bar (`#137`, `#142`, `#143`),
+  collapsible project file tree (`#139`), incremental streaming Markdown/KaTeX
+  (`#140`), and mobile vertical pane switcher with responsive MathML scrolling
+  (`#141`).
+
 ## 0.9.0 - 2026-12-07
 
 - **Persistent warm agent sessions and hosted responsiveness:** keep agent
