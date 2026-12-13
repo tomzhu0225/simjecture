@@ -6,10 +6,10 @@ identity; a search result never becomes accepted scientific evidence.
 
 from __future__ import annotations
 
-import fcntl as fcntl
 import subprocess as subprocess
 import threading as threading
 import time as time
+from types import ModuleType
 
 from .knowledge_extract import (
     DOCUMENT_SUFFIXES,
@@ -33,13 +33,26 @@ from .knowledge_store import (
     _KNOWLEDGE_SCHEMA_STATEMENTS as _KNOWLEDGE_SCHEMA_STATEMENTS,
 )
 from .knowledge_store import (
+    LOCAL_SCHEMA_VERSION,
     MAX_FILE_BYTES,
+    MAX_NOTEBOOK_BYTES,
+    MAX_TEXT_FILE_BYTES,
     PARSER_VERSION,
     KnowledgeStore,
     digest,
+    index_text,
+    is_single_symbol_query,
     read_json,
     tokens,
 )
+
+fcntl: ModuleType | None
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
+else:
+    fcntl = _fcntl
 
 
 class Knowledge(KnowledgeIndexerMixin, KnowledgeQueryMixin):
@@ -50,8 +63,11 @@ __all__ = [
     "DEFAULT_EXCLUDES",
     "DOCUMENT_SUFFIXES",
     "EXCLUDED_DIRS",
+    "LOCAL_SCHEMA_VERSION",
     "MAX_FILES",
     "MAX_FILE_BYTES",
+    "MAX_NOTEBOOK_BYTES",
+    "MAX_TEXT_FILE_BYTES",
     "PARSER_VERSION",
     "SPECIAL_NAMES",
     "STOP_WORDS",
@@ -64,6 +80,8 @@ __all__ = [
     "digest",
     "document_title",
     "extract",
+    "index_text",
+    "is_single_symbol_query",
     "read_json",
     "tokens",
 ]

@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import posixpath
 import sys
 import zipfile
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
 MAX_TEXT = 500_000
 MAX_PAGES = 400
+MAX_EXTRACTED_NOTEBOOK_BYTES = 2 * 1024**2
 TEXT_SUFFIXES = {
     ".md",
     ".rst",
@@ -23,6 +26,12 @@ TEXT_SUFFIXES = {
     ".c",
     ".h",
     ".hpp",
+    ".cc",
+    ".cxx",
+    ".hh",
+    ".hxx",
+    ".cu",
+    ".cuh",
     ".f90",
     ".f",
     ".sh",
@@ -38,6 +47,12 @@ TEXT_SUFFIXES = {
     ".rs",
     ".js",
     ".ts",
+    ".csv",
+    ".tsv",
+    ".in",
+    ".lean",
+    ".xml",
+    ".html",
 }
 DOCUMENT_SUFFIXES = {".pdf", ".pptx", ".docx"}
 SPECIAL_NAMES = {"README", "Makefile", "CMakeLists.txt", "Dockerfile"}
@@ -47,6 +62,12 @@ CODE_SUFFIXES = {
     ".c",
     ".h",
     ".hpp",
+    ".cc",
+    ".cxx",
+    ".hh",
+    ".hxx",
+    ".cu",
+    ".cuh",
     ".f90",
     ".f",
     ".sh",
@@ -55,6 +76,7 @@ CODE_SUFFIXES = {
     ".rs",
     ".js",
     ".ts",
+    ".lean",
 }
 
 
@@ -178,21 +200,26 @@ def extract(path: str | Path) -> dict[str, Any]:
                 for number, item in enumerate(ids[:MAX_PAGES], 1):
                     key = next(v for k, v in item.attrib.items() if k.endswith("}id"))
                     target = targets[key]
-                    name = target.lstrip("/") if target.startswith("/") else "ppt/" + target
+                    name = posixpath.normpath(
+                        target.lstrip("/")
+                        if target.startswith("/")
+                        else posixpath.join("ppt", target)
+                    )
                     content = xml_text(archive, name)
-                    rel = str(Path(name).parent / "_rels" / (Path(name).name + ".rels"))
+                    slide_dir = posixpath.dirname(name)
+                    slide_base = posixpath.basename(name)
+                    rel = posixpath.join(slide_dir, "_rels", slide_base + ".rels")
                     if rel in names:
                         data = archive.read(rel)
                         if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
                             raise ValueError("Document XML entities are not supported")
                         for relation in ET.fromstring(data):
                             if relation.attrib.get("Type", "").endswith("/notesSlide"):
-                                import posixpath
-
+                                note_target = relation.attrib["Target"]
                                 note = posixpath.normpath(
-                                    posixpath.join(
-                                        str(Path(name).parent), relation.attrib["Target"]
-                                    )
+                                    note_target.lstrip("/")
+                                    if note_target.startswith("/")
+                                    else posixpath.join(slide_dir, note_target)
                                 )
                                 if note in names:
                                     content += "\nSpeaker notes:\n" + xml_text(archive, note)
@@ -206,12 +233,26 @@ def extract(path: str | Path) -> dict[str, Any]:
         text = raw.decode("utf-8", errors="replace")
         if suffix == ".ipynb":
             data = json.loads(text)
+            if not isinstance(data, dict):
+                raise ValueError("Invalid notebook JSON")
             # Notebook outputs often contain large encoded images or repeated arrays.
-            text = "\n\n".join(
-                f"Cell {i + 1} ({cell.get('cell_type', 'text')})\n"
-                + "".join(cell.get("source", []))
-                for i, cell in enumerate(data.get("cells", []))
-            )
+            extracted_cells: list[str] = []
+            for i, cell in enumerate(data.get("cells", [])):
+                if not isinstance(cell, dict):
+                    continue
+                src = cell.get("source", [])
+                cell_text = (
+                    src
+                    if isinstance(src, str)
+                    else "".join(str(part) for part in src)
+                    if isinstance(src, list)
+                    else ""
+                )
+                cell_type = cell.get("cell_type", "text")
+                extracted_cells.append(f"Cell {i + 1} ({cell_type})\n{cell_text}")
+            text = "\n\n".join(extracted_cells)
+            if len(text.encode("utf-8")) > MAX_EXTRACTED_NOTEBOOK_BYTES:
+                raise ValueError("File exceeds the indexing size limit")
         add(text)
     if not sections:
         sections = [{"location": "Document", "text": ""}]
@@ -228,12 +269,22 @@ def extract(path: str | Path) -> dict[str, Any]:
     return {"title": title, "kind": kind, "sections": sections, "warning": "; ".join(warnings)}
 
 
+def _apply_resource_limits() -> None:
+    try:
+        import resource
+    except ImportError:  # pragma: no cover - Windows
+        return
+    if hasattr(resource, "RLIMIT_AS"):
+        with suppress(OSError, ValueError):
+            resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024**2, 1536 * 1024**2))
+    if hasattr(resource, "RLIMIT_CPU"):
+        with suppress(OSError, ValueError):
+            resource.setrlimit(resource.RLIMIT_CPU, (25, 25))
+
+
 if __name__ == "__main__":
     # Expensive parsers run outside the HTTP server and have memory/time budgets.
-    import resource
-
-    resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024**2, 1536 * 1024**2))
-    resource.setrlimit(resource.RLIMIT_CPU, (25, 25))
+    _apply_resource_limits()
     try:
         print(json.dumps(extract(sys.argv[1])))
     except Exception as error:

@@ -2,22 +2,41 @@
 
 from __future__ import annotations
 
-import fcntl
+import errno
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import sys
 import threading
+import time
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from types import ModuleType
 from typing import Any, TypeVar
 
 from .research_storage import dispatch_put
 
+fcntl: ModuleType | None
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
+else:
+    fcntl = _fcntl
+
 MAX_FILE_BYTES = 64 * 1024**2
+MAX_TEXT_FILE_BYTES = 2 * 1024**2
+MAX_NOTEBOOK_BYTES = 32 * 1024**2
 PARSER_VERSION = "1"
+LOCAL_SCHEMA_VERSION = 2
+
+_SEARCH_TABLE_SQL = (
+    "CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5("
+    "title,path,body,tokenize=\"porter unicode61 tokenchars '_'\")"
+)
 
 _KNOWLEDGE_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """CREATE TABLE IF NOT EXISTS sources(
@@ -35,6 +54,7 @@ _KNOWLEDGE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         stamp TEXT NOT NULL, indexed REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1,
         metadata TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS documents_source ON documents(source,active)",
+    "CREATE INDEX IF NOT EXISTS documents_source_indexed ON documents(source,active,indexed DESC)",
     """CREATE TABLE IF NOT EXISTS versions(
         document TEXT NOT NULL, revision TEXT NOT NULL, content TEXT NOT NULL,
         PRIMARY KEY(document,revision))""",
@@ -43,8 +63,12 @@ _KNOWLEDGE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         id INTEGER PRIMARY KEY, document TEXT NOT NULL, ordinal INTEGER NOT NULL,
         location TEXT NOT NULL, text TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS passages_document ON passages(document)",
-    "CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(title,path,body)",
+    "CREATE INDEX IF NOT EXISTS passages_document_ordinal ON passages(document,ordinal)",
+    _SEARCH_TABLE_SQL,
 )
+
+_SOURCE_THREAD_LOCKS_GUARD = threading.Lock()
+_SOURCE_THREAD_LOCKS: dict[str, threading.Lock] = {}
 
 _T = TypeVar("_T")
 
@@ -61,12 +85,72 @@ def digest(value: str | bytes) -> str:
     return hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
 
 
+_LATEX_WRAPPER_RE = re.compile(
+    r"\\(?:mathrm|texttt|textbf|textit|text|mathbf|mathit|mathcal|operatorname)\{([^}]*)\}"
+)
+_LATEX_SUB_NUM_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z]+)_\{?(\d+)\}?([A-Za-z]*)(?![A-Za-z0-9_])"
+)
+_LATEX_SUB_BRACE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z0-9]+)_\{([A-Za-z0-9]+)\}(?![A-Za-z0-9_])"
+)
+_COMPOUND_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*")
+_CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+")
+_CJK_RE = re.compile(r"[\u3400-\u9fff]+")
+_SINGLE_SYMBOL_RE = re.compile(r"^(?:[A-Za-z0-9_.:/\\-]+|[\u3400-\u9fff]+)$")
+
+
+def _append_segment_tokens(segment: str, out: list[str]) -> None:
+    low = segment.lower()
+    out.append(low)
+    if "_" in segment:
+        for part in segment.split("_"):
+            if not part:
+                continue
+            part_low = part.lower()
+            if part_low != low:
+                out.append(part_low)
+            camel = _CAMEL_RE.findall(part)
+            if len(camel) > 1:
+                for item in camel:
+                    item_low = item.lower()
+                    if item_low != part_low:
+                        out.append(item_low)
+    else:
+        camel = _CAMEL_RE.findall(segment)
+        if len(camel) > 1:
+            for item in camel:
+                item_low = item.lower()
+                if item_low != low:
+                    out.append(item_low)
+
+
 def tokens(value: str) -> list[str]:
-    result = re.findall(r"[a-zA-Z0-9_]+", value.lower())
-    result.extend(part for word in result.copy() if "_" in word for part in word.split("_") if part)
-    for word in re.findall(r"[\u3400-\u9fff]+", value):
+    cleaned = _LATEX_WRAPPER_RE.sub(r" \1", value)
+    cleaned = _LATEX_SUB_NUM_RE.sub(r"\1\2\3 \1_\2\3", cleaned)
+    cleaned = _LATEX_SUB_BRACE_RE.sub(r"\1_\2 \1 \2", cleaned)
+    result: list[str] = []
+    for raw in _COMPOUND_TOKEN_RE.findall(cleaned):
+        if "-" in raw:
+            parts = [p for p in raw.split("-") if p]
+            if len(parts) > 1:
+                result.append("".join(parts).lower())
+            for part in parts:
+                _append_segment_tokens(part, result)
+        else:
+            _append_segment_tokens(raw, result)
+    for word in _CJK_RE.findall(value):
         result.extend(word[i : i + 2] for i in range(max(1, len(word) - 1)))
     return result
+
+
+def index_text(value: str) -> str:
+    return " ".join(tokens(value))
+
+
+def is_single_symbol_query(query: str) -> bool:
+    stripped = query.strip()
+    return bool(stripped and _SINGLE_SYMBOL_RE.fullmatch(stripped))
 
 
 def read_json(path: Path, default: Any = None) -> Any:
@@ -116,6 +200,7 @@ class KnowledgeStore:
             db.execute("BEGIN IMMEDIATE")
             for statement in schema_statements:
                 db.execute(statement)
+            self._migrate_local_schema(db)
             for kind, name in (
                 ("conversations", "Workspace conversations"),
                 ("studies", "Study reports"),
@@ -129,6 +214,43 @@ class KnowledgeStore:
                     "INSERT OR IGNORE INTO bindings(scope,source) VALUES(?,?)",
                     (self.scope, source),
                 )
+
+    def _migrate_local_schema(self, db: sqlite3.Connection) -> None:
+        version_row = db.execute("PRAGMA user_version").fetchone()
+        current_version = int(version_row[0]) if version_row else 0
+        search_row = db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='search'"
+        ).fetchone()
+        search_sql = (search_row[0] or "").lower() if search_row else ""
+        if current_version >= LOCAL_SCHEMA_VERSION and "porter" in search_sql:
+            return
+        db.execute(
+            "DELETE FROM passages WHERE document IN (SELECT id FROM documents WHERE active=0)"
+        )
+        has_active = db.execute("SELECT 1 FROM passages LIMIT 1").fetchone() is not None
+        if "porter" not in search_sql or has_active:
+            db.execute("DROP TABLE IF EXISTS search")
+            db.execute(_SEARCH_TABLE_SQL)
+            if has_active:
+                tokens_fn = _facade_attr("tokens", tokens)
+                rows = db.execute(
+                    "SELECT p.id, d.title, d.path, p.text "
+                    "FROM passages p JOIN documents d ON d.id = p.document "
+                    "WHERE d.active = 1"
+                ).fetchall()
+                db.executemany(
+                    "INSERT INTO search(rowid,title,path,body) VALUES(?,?,?,?)",
+                    (
+                        (
+                            row["id"],
+                            " ".join(tokens_fn(row["title"])),
+                            " ".join(tokens_fn(row["path"])),
+                            " ".join(tokens_fn(row["text"])),
+                        )
+                        for row in rows
+                    ),
+                )
+        db.execute(f"PRAGMA user_version = {LOCAL_SCHEMA_VERSION}")
 
     @contextmanager
     def db(self) -> Iterator[sqlite3.Connection]:
@@ -145,37 +267,88 @@ class KnowledgeStore:
     @contextmanager
     def _source_lock(self, source_id: str, *, blocking: bool = True) -> Iterator[bool]:
         fcntl_mod = _facade_attr("fcntl", fcntl)
-        flags = fcntl_mod.LOCK_EX if blocking else (fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
-        with (self.root / (source_id + ".lock")).open("a") as lock:
+        lock_path = self.root / (source_id + ".lock")
+        if fcntl_mod is not None:
+            flags = fcntl_mod.LOCK_EX if blocking else (fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
+            with lock_path.open("a") as lock:
+                try:
+                    fcntl_mod.flock(lock, flags)
+                except BlockingIOError:
+                    yield False
+                    return
+                try:
+                    yield True
+                finally:
+                    fcntl_mod.flock(lock, fcntl_mod.LOCK_UN)
+            return
+        key = str(lock_path.resolve())
+        with _SOURCE_THREAD_LOCKS_GUARD:
+            thread_lock = _SOURCE_THREAD_LOCKS.setdefault(key, threading.Lock())
+        if not thread_lock.acquire(blocking=blocking):
+            yield False
+            return
+        try:
             try:
-                fcntl_mod.flock(lock, flags)
-            except BlockingIOError:
-                yield False
-                return
-            try:
+                import msvcrt
+            except ImportError:
                 yield True
-            finally:
-                fcntl_mod.flock(lock, fcntl_mod.LOCK_UN)
+                return
+            with lock_path.open("a+b") as lock:
+                lock.seek(0, os.SEEK_END)
+                if lock.tell() == 0:
+                    lock.write(b"0")
+                    lock.flush()
+                busy_errnos = {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
+                busy_winerrors = {32, 33, 36}
+                while True:
+                    lock.seek(0)
+                    try:
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as error:
+                        if not blocking:
+                            yield False
+                            return
+                        if (
+                            error.errno in busy_errnos
+                            or getattr(error, "winerror", None) in busy_winerrors
+                        ):
+                            time.sleep(0.01)
+                            continue
+                        raise
+                try:
+                    yield True
+                finally:
+                    with suppress(OSError):
+                        lock.seek(0)
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            thread_lock.release()
 
     def refresh(self) -> dict[str, str]:
         raise NotImplementedError("KnowledgeStore subclasses must implement refresh()")
 
-    def sources(self) -> list[dict[str, Any]]:
-        with self.db() as db:
-            return [
-                dict(row)
-                | {"excludes": json.loads(row["excludes"]), "issues": json.loads(row["issues"])}
-                for row in db.execute(
-                    """
-                        SELECT s.*,b.enabled,
-                        (SELECT count(*) FROM documents d
-                         WHERE d.source=s.id AND d.active=1) AS documents
-                        FROM sources s JOIN bindings b ON b.source=s.id WHERE b.scope=?
-                        ORDER BY CASE s.kind WHEN 'folder' THEN 0 ELSE 1 END,s.name
-                    """,
-                    (self.scope,),
-                )
-            ]
+    def _sources_with_db(self, db: sqlite3.Connection) -> list[dict[str, Any]]:
+        return [
+            dict(row)
+            | {"excludes": json.loads(row["excludes"]), "issues": json.loads(row["issues"])}
+            for row in db.execute(
+                """
+                    SELECT s.*,b.enabled,
+                    (SELECT count(*) FROM documents d
+                     WHERE d.source=s.id AND d.active=1) AS documents
+                    FROM sources s JOIN bindings b ON b.source=s.id WHERE b.scope=?
+                    ORDER BY CASE s.kind WHEN 'folder' THEN 0 ELSE 1 END,s.name
+                """,
+                (self.scope,),
+            )
+        ]
+
+    def sources(self, *, db: sqlite3.Connection | None = None) -> list[dict[str, Any]]:
+        if db is not None:
+            return self._sources_with_db(db)
+        with self.db() as conn:
+            return self._sources_with_db(conn)
 
     def status(self) -> dict[str, Any]:
         return {
@@ -265,12 +438,21 @@ class KnowledgeStore:
             self.refresh()
         return self.status()
 
-    def allowed(
-        self, selection: list[str] | None = None, conversation: str | None = None
+    def _allowed_with_db(
+        self,
+        db: sqlite3.Connection,
+        selection: list[str] | None = None,
+        conversation: str | None = None,
     ) -> list[str]:
         read_json_fn = _facade_attr("read_json", read_json)
-        rows = self.sources()
-        available = {r["id"] for r in rows if r["enabled"]}
+        available = {
+            row["source"]
+            for row in db.execute(
+                "SELECT b.source FROM bindings b JOIN sources s ON s.id=b.source "
+                "WHERE b.scope=? AND b.enabled=1",
+                (self.scope,),
+            )
+        }
         if conversation:
             record = read_json_fn(self.workspace.directory(conversation) / "project.json")
             configured = record.get("knowledge_sources")
@@ -283,6 +465,18 @@ class KnowledgeStore:
                 raise ValueError("One or more sources are disabled or outside this workspace")
             available &= set(selection)
         return sorted(available)
+
+    def allowed(
+        self,
+        selection: list[str] | None = None,
+        conversation: str | None = None,
+        *,
+        db: sqlite3.Connection | None = None,
+    ) -> list[str]:
+        if db is not None:
+            return self._allowed_with_db(db, selection, conversation)
+        with self.db() as conn:
+            return self._allowed_with_db(conn, selection, conversation)
 
     def set_selection(self, conversation: str, selection: list[str] | None) -> dict[str, Any]:
         if selection is not None:
@@ -297,12 +491,27 @@ class KnowledgeStore:
             dispatch_put(path, record)
         return {"knowledge_sources": selection}
 
-    def _set_state(self, source: str, **values: Any) -> None:
-        with self.db() as db:
-            db.execute(
-                "UPDATE sources SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?",
-                (*values.values(), source),
-            )
+    def _set_state(
+        self,
+        source: str,
+        *,
+        db: sqlite3.Connection | None = None,
+        **values: Any,
+    ) -> None:
+        sql = "UPDATE sources SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?"
+        params = (*values.values(), source)
+        if db is not None:
+            db.execute(sql, params)
+            return
+        with self.db() as conn:
+            conn.execute(sql, params)
+
+    @staticmethod
+    def _deactivate_document(db: sqlite3.Connection, document: str) -> None:
+        for row in db.execute("SELECT id FROM passages WHERE document=?", (document,)).fetchall():
+            db.execute("DELETE FROM search WHERE rowid=?", (row["id"],))
+        db.execute("DELETE FROM passages WHERE document=?", (document,))
+        db.execute("UPDATE documents SET active=0 WHERE id=?", (document,))
 
     @staticmethod
     def _purge(db: sqlite3.Connection, document: str) -> None:

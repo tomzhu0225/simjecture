@@ -6,6 +6,7 @@ import fnmatch
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -25,6 +26,8 @@ from .knowledge_extract import (
 )
 from .knowledge_store import (
     MAX_FILE_BYTES,
+    MAX_NOTEBOOK_BYTES,
+    MAX_TEXT_FILE_BYTES,
     PARSER_VERSION,
     KnowledgeStore,
     _facade_attr,
@@ -55,6 +58,11 @@ EXCLUDED_DIRS = {
 }
 DEFAULT_EXCLUDES = ["**/plt[0-9]*", "**/chk[0-9]*", "**/*_checkpoint*", "**/output.log"]
 MAX_FILES = 20_000
+SYNC_BATCH_SIZE = 200
+_SECRET_NAME_RE = re.compile(
+    r"(^|[_.-])(credentials?|secrets?|tokens?|private[-_]key)([_.-]|$)", re.I
+)
+_SIM_OUTPUT_DIR_RE = re.compile(r"^(plt|chk)\d")
 
 
 class KnowledgeIndexerMixin(KnowledgeStore):
@@ -86,7 +94,7 @@ class KnowledgeIndexerMixin(KnowledgeStore):
 
     def _folder_records(
         self, source: Mapping[str, Any]
-    ) -> Iterator[tuple[Path, dict[str, Any] | None]]:
+    ) -> list[tuple[Path, dict[str, Any] | None]]:
         root = Path(source["path"])
         if not root.is_dir() or root.is_symlink():
             raise ValueError("Source folder is unavailable; previous indexed versions are retained")
@@ -96,22 +104,27 @@ class KnowledgeIndexerMixin(KnowledgeStore):
         document_suffixes = _facade_attr("DOCUMENT_SUFFIXES", DOCUMENT_SUFFIXES)
         special_names = _facade_attr("SPECIAL_NAMES", SPECIAL_NAMES)
         max_files = _facade_attr("MAX_FILES", MAX_FILES)
-        patterns = list(default_excludes) + list(source["excludes"])
+        eligible_suffixes = text_suffixes | document_suffixes
+        compiled_patterns = [
+            (p, p.rstrip("/") + "/*") for p in (*default_excludes, *source["excludes"])
+        ]
 
         def ignored(path: Path) -> bool:
             relative = path.relative_to(root).as_posix()
+            rel_slash = relative + "/"
+            name = path.name
             return any(
                 fnmatch.fnmatch(relative, p)
-                or fnmatch.fnmatch(relative + "/", p)
-                or fnmatch.fnmatch(relative + "/", p.rstrip("/") + "/*")
-                or fnmatch.fnmatch(path.name, p)
-                for p in patterns
+                or fnmatch.fnmatch(rel_slash, p)
+                or fnmatch.fnmatch(rel_slash, p_dir)
+                or fnmatch.fnmatch(name, p)
+                for p, p_dir in compiled_patterns
             )
 
         def fail(error: OSError) -> None:
             raise error
 
-        count = 0
+        collected: list[tuple[Path, dict[str, Any] | None]] = []
         for base, dirs, files in os.walk(root, followlinks=False, onerror=fail):
             parent = Path(base)
             dirs[:] = sorted(
@@ -121,27 +134,24 @@ class KnowledgeIndexerMixin(KnowledgeStore):
                 and d not in excluded_dirs
                 and not (parent / d).is_symlink()
                 and not ignored(parent / d)
-                and not re.match(r"^(plt|chk)\d", d)
+                and not _SIM_OUTPUT_DIR_RE.match(d)
             )
             for name in sorted(files):
+                if name.startswith("."):
+                    continue
                 path = parent / name
-                if name.startswith(".") or path.is_symlink() or ignored(path):
+                if path.suffix.lower() not in eligible_suffixes and name not in special_names:
                     continue
-                if (
-                    path.suffix.lower() not in text_suffixes | document_suffixes
-                    and name not in special_names
-                ):
+                if _SECRET_NAME_RE.search(name):
                     continue
-                if re.search(
-                    r"(^|[_.-])(credentials?|secrets?|tokens?|private[-_]key)([_.-]|$)", name, re.I
-                ):
+                if path.is_symlink() or ignored(path):
                     continue
-                count += 1
-                if count > max_files:
+                if len(collected) >= max_files:
                     raise ValueError(
                         f"Source exceeds {max_files:,} eligible files; connect a smaller folder"
                     )
-                yield path, None
+                collected.append((path, None))
+        return collected
 
     def _workspace_records(
         self, source: Mapping[str, Any]
@@ -228,20 +238,34 @@ class KnowledgeIndexerMixin(KnowledgeStore):
                                 },
                             )
 
-    def _extract_folder_document(self, path: Path, revision: str) -> dict[str, Any]:
+    def _extract_folder_document(
+        self,
+        path: Path,
+        revision: str,
+        *,
+        db: sqlite3.Connection | None = None,
+    ) -> dict[str, Any]:
         document_suffixes = _facade_attr("DOCUMENT_SUFFIXES", DOCUMENT_SUFFIXES)
         document_title_fn = _facade_attr("document_title", document_title)
         extract_fn = _facade_attr("extract", extract)
         subprocess_mod = _facade_attr("subprocess", subprocess)
-        with self.db() as db:
+        if db is not None:
             cached = db.execute(
                 "SELECT content FROM versions WHERE revision=? LIMIT 1", (revision,)
             ).fetchone()
+        else:
+            with self.db() as conn:
+                cached = conn.execute(
+                    "SELECT content FROM versions WHERE revision=? LIMIT 1", (revision,)
+                ).fetchone()
         if cached:
             prepared: dict[str, Any] = json.loads(cached["content"])
             prepared["title"] = document_title_fn(path, prepared["sections"])
             return prepared
         if path.suffix.lower() in document_suffixes:
+            # Never hold a SQLite write lock across an external parser subprocess.
+            if db is not None and db.in_transaction:
+                db.commit()
             process = subprocess_mod.run(
                 [
                     sys.executable,
@@ -271,131 +295,186 @@ class KnowledgeIndexerMixin(KnowledgeStore):
         seen: set[str],
         issues: list[dict[str, str]],
         complete: bool,
+        *,
+        db: sqlite3.Connection | None = None,
     ) -> None:
         time_mod = _facade_attr("time", time)
-        if complete:
-            with self.db() as db:
-                for row in db.execute(
+
+        def _finish(conn: sqlite3.Connection) -> None:
+            now = time_mod.time()
+            if complete:
+                for row in conn.execute(
                     "SELECT id FROM documents WHERE source=? AND active=1", (key,)
                 ).fetchall():
                     if row["id"] not in seen:
                         if source["kind"] in {"conversations", "studies"}:
                             # Deleting a conversation must also erase its derived memories.
-                            self._purge(db, row["id"])
+                            self._purge(conn, row["id"])
                         else:
-                            db.execute("UPDATE documents SET active=0 WHERE id=?", (row["id"],))
-            self._set_state(key, state="attention" if issues else "ready", indexed=time_mod.time())
-        self._set_state(
-            key, checked=time_mod.time(), progress=len(seen), issues=json.dumps(issues[:30])
-        )
+                            self._deactivate_document(conn, row["id"])
+                self._set_state(
+                    key,
+                    db=conn,
+                    state="attention" if issues else "ready",
+                    indexed=now,
+                    checked=now,
+                    progress=len(seen),
+                    issues=json.dumps(issues[:30]),
+                )
+            else:
+                self._set_state(
+                    key,
+                    db=conn,
+                    checked=now,
+                    progress=len(seen),
+                    issues=json.dumps(issues[:30]),
+                )
+
+        if db is not None:
+            _finish(db)
+            return
+        with self.db() as conn:
+            _finish(conn)
 
     def _sync_source(self, source: Mapping[str, Any]) -> None:
         time_mod = _facade_attr("time", time)
         digest_fn = _facade_attr("digest", digest)
         parser_version = _facade_attr("PARSER_VERSION", PARSER_VERSION)
         max_file_bytes = _facade_attr("MAX_FILE_BYTES", MAX_FILE_BYTES)
+        max_text_file_bytes = _facade_attr("MAX_TEXT_FILE_BYTES", MAX_TEXT_FILE_BYTES)
+        max_notebook_bytes = _facade_attr("MAX_NOTEBOOK_BYTES", MAX_NOTEBOOK_BYTES)
         document_suffixes = _facade_attr("DOCUMENT_SUFFIXES", DOCUMENT_SUFFIXES)
         key, now = source["id"], time_mod.time()
-        self._set_state(key, state="indexing", checked=now, error="", progress=0)
         seen: set[str] = set()
         issues: list[dict[str, str]] = []
         complete = False
-        try:
-            records = (
-                self._folder_records(source)
-                if source["kind"] == "folder"
-                else self._workspace_records(source)
-            )
-            with self.db() as db:
+        with self.db() as db:
+            self._set_state(key, db=db, state="indexing", checked=now, error="", progress=0)
+            db.commit()
+            pending_writes = 0
+
+            def flush_if_needed() -> None:
+                nonlocal pending_writes
+                if pending_writes >= SYNC_BATCH_SIZE:
+                    self._set_state(
+                        key, db=db, progress=len(seen), issues=json.dumps(issues[:30])
+                    )
+                    db.commit()
+                    pending_writes = 0
+
+            try:
+                records = (
+                    self._folder_records(source)
+                    if source["kind"] == "folder"
+                    else self._workspace_records(source)
+                )
                 existing: dict[str, dict[str, Any]] = {
                     row["path"]: dict(row)
                     for row in db.execute("SELECT * FROM documents WHERE source=?", (key,))
                 }
-            for path, prepared in records:
-                relative = (
-                    str(path.relative_to(Path(source["path"])))
-                    if source["kind"] != "studies"
-                    else str(path.relative_to(self.runs_root))
-                )
-                document = digest_fn(key + ":" + relative)[:32]
-                seen.add(document)
-                previous = existing.get(relative)
-                try:
-                    stat = path.stat()
-                    if prepared is not None:
-                        revision = digest_fn(json.dumps(prepared, sort_keys=True) + parser_version)
-                        stamp = revision + ":" + parser_version
-                    else:
-                        revision = ""
-                        stamp = f"{stat.st_mtime_ns}:{stat.st_size}:{parser_version}"
-                    if previous and previous["stamp"] == stamp and previous["active"]:
-                        warning = json.loads(previous["metadata"]).get("warning")
-                        if warning and source["kind"] == "folder":
-                            issues.append({"path": relative, "message": warning})
-                        continue
-                    size_limit = (
-                        max_file_bytes if path.suffix.lower() in document_suffixes else 2 * 1024**2
+                existing_by_revision: dict[str, list[dict[str, Any]]] = {}
+                for existing_row in existing.values():
+                    existing_by_revision.setdefault(existing_row["revision"], []).append(
+                        existing_row
                     )
-                    if stat.st_size > size_limit:
-                        raise ValueError("File exceeds the indexing size limit")
-                    if prepared is None:
-                        source_root = Path(source["path"])
-                        if not path.resolve().is_relative_to(source_root) or path.is_symlink():
-                            raise ValueError("File moved outside the source")
-                        source_sha256 = digest_fn(path.read_bytes())
-                        revision = digest_fn(
-                            source_sha256 + ":" + path.suffix.lower() + ":" + parser_version
+                for path, prepared in records:
+                    relative = (
+                        str(path.relative_to(Path(source["path"])))
+                        if source["kind"] != "studies"
+                        else str(path.relative_to(self.runs_root))
+                    )
+                    document = digest_fn(key + ":" + relative)[:32]
+                    seen.add(document)
+                    previous = existing.get(relative)
+                    try:
+                        stat = path.stat()
+                        if prepared is not None:
+                            revision = digest_fn(
+                                json.dumps(prepared, sort_keys=True) + parser_version
+                            )
+                            stamp = revision + ":" + parser_version
+                        else:
+                            revision = ""
+                            stamp = f"{stat.st_mtime_ns}:{stat.st_size}:{parser_version}"
+                        if previous and previous["stamp"] == stamp and previous["active"]:
+                            warning = json.loads(previous["metadata"]).get("warning")
+                            if warning and source["kind"] == "folder":
+                                issues.append({"path": relative, "message": warning})
+                            continue
+                        suffix = path.suffix.lower()
+                        size_limit = (
+                            max_file_bytes
+                            if suffix in document_suffixes
+                            else min(max_file_bytes, max_notebook_bytes)
+                            if suffix == ".ipynb"
+                            else max_text_file_bytes
                         )
-                        if previous is None:
-                            moved = [
-                                old
-                                for old in existing.values()
-                                if old["revision"] == revision
-                                and not (source_root / old["path"]).exists()
-                            ]
-                            if len(moved) == 1:
-                                seen.discard(document)
-                                previous = moved[0]
-                                document = previous["id"]
-                                seen.add(document)
-                        if (
-                            previous
-                            and previous["path"] == relative
-                            and previous["revision"] == revision
-                            and previous["active"]
-                            and previous["stamp"].endswith(":" + parser_version)
-                        ):
-                            with self.db() as db:
+                        if stat.st_size > size_limit:
+                            raise ValueError("File exceeds the indexing size limit")
+                        if prepared is None:
+                            source_root = Path(source["path"])
+                            if not path.resolve().is_relative_to(source_root) or path.is_symlink():
+                                raise ValueError("File moved outside the source")
+                            source_sha256 = digest_fn(path.read_bytes())
+                            revision = digest_fn(
+                                source_sha256 + ":" + suffix + ":" + parser_version
+                            )
+                            if previous is None:
+                                moved = [
+                                    old
+                                    for old in existing_by_revision.get(revision, ())
+                                    if not (source_root / old["path"]).exists()
+                                ]
+                                if len(moved) == 1:
+                                    seen.discard(document)
+                                    previous = moved[0]
+                                    document = previous["id"]
+                                    seen.add(document)
+                            if (
+                                previous
+                                and previous["path"] == relative
+                                and previous["revision"] == revision
+                                and previous["active"]
+                                and previous["stamp"].endswith(":" + parser_version)
+                            ):
                                 db.execute(
                                     "UPDATE documents SET stamp=? WHERE id=?", (stamp, document)
                                 )
-                            continue
-                        prepared = self._extract_folder_document(path, revision)
-                        prepared["source_sha256"] = source_sha256
-                        after = path.stat()
-                        if (stat.st_mtime_ns, stat.st_size) != (after.st_mtime_ns, after.st_size):
-                            raise ValueError("File is still changing; it will be retried")
-                    self._store(document, key, relative, revision, stamp, prepared)
-                    if prepared.get("warning") and source["kind"] == "folder":
-                        issues.append({"path": relative, "message": prepared["warning"]})
-                except (
-                    OSError,
-                    ValueError,
-                    subprocess.TimeoutExpired,
-                    KeyError,
-                    zipfile.BadZipFile,
-                ) as error:
-                    issues.append({"path": relative, "message": str(error)[:300]})
-                    # Never silently serve an old extraction as the current file.
-                    with self.db() as db:
-                        db.execute("UPDATE documents SET active=0 WHERE id=?", (document,))
-                if len(seen) % 25 == 0:
-                    self._set_state(key, progress=len(seen), issues=json.dumps(issues[:30]))
-            complete = True
-        except (OSError, ValueError) as error:
-            self._set_state(key, state="unavailable", error=str(error)[:500])
-        finally:
-            self._finalize_sync(source, key, seen, issues, complete)
+                                pending_writes += 1
+                                flush_if_needed()
+                                continue
+                            prepared = self._extract_folder_document(path, revision, db=db)
+                            prepared["source_sha256"] = source_sha256
+                            after = path.stat()
+                            if (stat.st_mtime_ns, stat.st_size) != (
+                                after.st_mtime_ns,
+                                after.st_size,
+                            ):
+                                raise ValueError("File is still changing; it will be retried")
+                        self._store(document, key, relative, revision, stamp, prepared, db=db)
+                        pending_writes += 1
+                        if prepared.get("warning") and source["kind"] == "folder":
+                            issues.append({"path": relative, "message": prepared["warning"]})
+                    except (
+                        OSError,
+                        ValueError,
+                        subprocess.TimeoutExpired,
+                        KeyError,
+                        zipfile.BadZipFile,
+                    ) as error:
+                        issues.append({"path": relative, "message": str(error)[:300]})
+                        # Never silently serve an old extraction as the current file.
+                        self._deactivate_document(db, document)
+                        pending_writes += 1
+                    flush_if_needed()
+                complete = True
+            except (OSError, ValueError) as error:
+                if db.in_transaction:
+                    db.rollback()
+                self._set_state(key, db=db, state="unavailable", error=str(error)[:500])
+            finally:
+                self._finalize_sync(source, key, seen, issues, complete, db=db)
+                db.commit()
 
     def _store(
         self,
@@ -405,22 +484,28 @@ class KnowledgeIndexerMixin(KnowledgeStore):
         revision: str,
         stamp: str,
         parsed: dict[str, Any],
+        *,
+        db: sqlite3.Connection | None = None,
     ) -> None:
         time_mod = _facade_attr("time", time)
         tokens_fn = _facade_attr("tokens", tokens)
-        parsed = parsed | {"indexed_at": time_mod.time()}
+        now = time_mod.time()
+        parsed = parsed | {"indexed_at": now}
         metadata = {k: v for k, v in parsed.items() if k != "sections"}
-        with self.db() as db:
-            for row in db.execute(
+        title_tokens = " ".join(tokens_fn(parsed["title"]))
+        path_tokens = " ".join(tokens_fn(path))
+
+        def _write(conn: sqlite3.Connection) -> None:
+            for row in conn.execute(
                 "SELECT id FROM passages WHERE document=?", (document,)
             ).fetchall():
-                db.execute("DELETE FROM search WHERE rowid=?", (row["id"],))
-            db.execute("DELETE FROM passages WHERE document=?", (document,))
-            db.execute(
+                conn.execute("DELETE FROM search WHERE rowid=?", (row["id"],))
+            conn.execute("DELETE FROM passages WHERE document=?", (document,))
+            conn.execute(
                 "INSERT OR IGNORE INTO versions VALUES(?,?,?)",
                 (document, revision, json.dumps(parsed, ensure_ascii=False)),
             )
-            db.execute(
+            conn.execute(
                 """
                 INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,1,?)
                 ON CONFLICT(id) DO UPDATE SET path=excluded.path,title=excluded.title,
@@ -435,21 +520,27 @@ class KnowledgeIndexerMixin(KnowledgeStore):
                     parsed["kind"],
                     revision,
                     stamp,
-                    time_mod.time(),
+                    now,
                     json.dumps(metadata),
                 ),
             )
             for number, section in enumerate(parsed["sections"]):
-                cursor = db.execute(
+                cursor = conn.execute(
                     "INSERT INTO passages(document,ordinal,location,text) VALUES(?,?,?,?)",
                     (document, number, section["location"], section["text"]),
                 )
-                db.execute(
+                conn.execute(
                     "INSERT INTO search(rowid,title,path,body) VALUES(?,?,?,?)",
                     (
                         cursor.lastrowid,
-                        " ".join(tokens_fn(parsed["title"])),
-                        " ".join(tokens_fn(path)),
+                        title_tokens,
+                        path_tokens,
                         " ".join(tokens_fn(section["text"])),
                     ),
                 )
+
+        if db is not None:
+            _write(db)
+            return
+        with self.db() as conn:
+            _write(conn)
