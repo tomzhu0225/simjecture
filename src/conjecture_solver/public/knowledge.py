@@ -4,7 +4,7 @@ import json
 import time
 from urllib.parse import urlencode
 
-from ..knowledge import STOP_WORDS, digest, tokens
+from ..knowledge import STOP_WORDS, digest, index_text, is_single_symbol_query, tokens
 from ..knowledge_extract import chunks
 from .organization import Organization
 from .store import TERMINAL
@@ -111,10 +111,12 @@ class HostedKnowledge:
                 excerpt = body[:200_000]
                 if len(body) > len(excerpt):
                     excerpt += "\n[Indexed excerpt: this turn exceeds 200,000 characters.]"
+                search_title = index_text(row["name"])
                 for ordinal, section in enumerate(chunks(excerpt)):
                     db.execute(
                         "INSERT INTO knowledge_passages(document,project,message,revision,ordinal,"
-                        "title,body,created,indexed) VALUES(?,?,?,?,?,?,?,?,?)",
+                        "title,body,search_title,search_body,created,indexed) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             document,
                             row["project"],
@@ -123,6 +125,8 @@ class HostedKnowledge:
                             ordinal,
                             row["name"],
                             section["text"],
+                            search_title,
+                            index_text(section["text"]),
                             row["created"],
                             time.time(),
                         ),
@@ -226,17 +230,28 @@ class HostedKnowledge:
             return result
         self.sync_if_needed()
         scope, parameters = self._scope()
+        max_results = max(1, min(30, int(limit)))
         words = list(dict.fromkeys(t for t in tokens(query) if t not in STOP_WORDS))[:24]
+        rows = []
         with self.store.connect() as db:
             if words:
-                match = " OR ".join('"' + word + '"' for word in words)
-                rows = db.execute(
+                search_sql = (
                     "SELECT k.*,bm25(hosted_search,5,1) AS rank FROM hosted_search "
                     "JOIN knowledge_passages k ON k.id=hosted_search.rowid "
                     "JOIN projects p ON p.id=k.project "
-                    f"WHERE hosted_search MATCH ? AND {scope} ORDER BY rank LIMIT 250",
-                    (match, *parameters),
-                ).fetchall()
+                    f"WHERE hosted_search MATCH ? AND {scope} ORDER BY rank LIMIT 250"
+                )
+                and_match = " AND ".join('"' + word + '"' for word in words[:8])
+                or_match = " OR ".join('"' + word + '"' for word in words)
+                rows = db.execute(search_sql, (and_match, *parameters)).fetchall()
+                and_docs = {row["document"] for row in rows}
+                skip_fallback = (
+                    and_match == or_match
+                    or len(and_docs) >= min(5, max_results)
+                    or (bool(and_docs) and is_single_symbol_query(query))
+                )
+                if not skip_fallback:
+                    rows.extend(db.execute(search_sql, (or_match, *parameters)).fetchall())
             else:
                 rows = db.execute(
                     "SELECT k.* FROM knowledge_passages k JOIN projects p ON p.id=k.project "
@@ -249,17 +264,14 @@ class HostedKnowledge:
                 continue
             seen.add(row["document"])
             value = self._projection(row)
-            offset = max(
-                0,
-                min(
-                    [row["body"].lower().find(w) for w in words if w in row["body"].lower()],
-                    default=0,
-                )
-                - 100,
-            )
+            body_low = row["body"].lower()
+            offsets = [body_low.find(w) for w in words if w in body_low]
+            if not offsets:
+                offsets = [body_low.find(w[:5]) for w in words if len(w) >= 6 and w[:5] in body_low]
+            offset = max(0, min(offsets, default=0) - 100)
             value.update(snippet=row["body"][offset : offset + 380])
             result["results"].append(value)
-            if len(result["results"]) >= max(1, min(30, int(limit))):
+            if len(result["results"]) >= max_results:
                 break
         return result
 

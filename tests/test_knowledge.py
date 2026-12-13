@@ -384,3 +384,369 @@ def test_real_mcp_search_and_read(library):
             assert "Cooling" in response.content[0].text
 
     asyncio.run(exercise())
+
+
+def test_batched_indexing_500_docs_and_single_connection_search(tmp_path, monkeypatch):
+    import time
+
+    folder = tmp_path / "batch500"
+    folder.mkdir()
+    for i in range(500):
+        (folder / f"doc_{i:04d}.md").write_text(
+            f"# Plasma run {i}\nMagnetic reconnection stability metric value_{i}.\n"
+        )
+    spaces = WorkspaceDirectory(tmp_path / "artifacts")
+    kb = spaces.open().knowledge
+    real_db = kb.db
+    sync_opens = 0
+
+    def counting_db():
+        nonlocal sync_opens
+        sync_opens += 1
+        return real_db()
+
+    monkeypatch.setattr(kb, "db", counting_db)
+    monkeypatch.setattr(kb, "refresh", lambda: {"message": "deferred"})
+    source = kb.add({"path": str(folder), "name": "batch500"})
+    sync_opens = 0
+    t0 = time.perf_counter()
+    kb.sync(force=True)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 1.0, f"500-doc batched sync took {elapsed:.3f}s (expected < 1.0s)"
+    # sync() touches sources() + _source() + 1 reused connection per source in _sync_source().
+    assert sync_opens <= 10
+    assert kb.sources()[0]["documents"] == 500
+
+    # Verify kb.search() opens only a single SQLite connection across allowed() + search().
+    search_opens = 0
+
+    def counting_search_db():
+        nonlocal search_opens
+        search_opens += 1
+        return real_db()
+
+    monkeypatch.setattr(kb, "db", counting_search_db)
+    hits = kb.search("value_499")["results"]
+    assert hits and hits[0]["path"] == "doc_0499.md"
+    assert search_opens == 1
+    assert source["kind"] == "folder"
+
+
+def test_fail_fast_max_files_leaves_zero_partial_rows(tmp_path, monkeypatch):
+    import conjecture_solver.knowledge as knowledge_module
+
+    spaces = WorkspaceDirectory(tmp_path / "artifacts")
+    workspace = spaces.open()
+    folder = tmp_path / "too_many"
+    folder.mkdir()
+    for i in range(51):
+        (folder / f"item_{i:03d}.md").write_text(f"Document {i}\n")
+    kb = workspace.knowledge
+    monkeypatch.setattr(knowledge_module, "MAX_FILES", 50)
+    monkeypatch.setattr(kb, "refresh", lambda: {"message": "deferred"})
+    store_calls = 0
+    real_store = kb._store
+
+    def spy_store(*args, **kwargs):
+        nonlocal store_calls
+        store_calls += 1
+        return real_store(*args, **kwargs)
+
+    monkeypatch.setattr(kb, "_store", spy_store)
+    source = kb.add({"path": str(folder), "name": "too_many"})
+    kb.sync(force=True)
+    info = kb._source(source["id"])
+    assert info["state"] == "unavailable"
+    assert "exceeds 50 eligible files" in info["error"]
+    assert store_calls == 0
+    with kb.db() as db:
+        assert (
+            db.execute("SELECT count(*) FROM documents WHERE source=?", (source["id"],)).fetchone()[
+                0
+            ]
+            == 0
+        )
+
+
+def test_soft_delete_purges_passages_and_fts_while_preserving_versions(library):
+    _, workspace, folder, _ = library
+    kb = workspace.knowledge
+    for idx in range(3):
+        (folder / f"ephemeral_{idx}.md").write_text(f"# Note {idx}\nUnique deleted_marker_{idx}.\n")
+    kb.sync(force=True)
+    target = hit(kb, "deleted_marker_1")
+    for idx in range(3):
+        (folder / f"ephemeral_{idx}.md").unlink()
+    kb.sync(force=True)
+    assert not kb.search("deleted_marker_1")["results"]
+    with kb.db() as db:
+        inactive_passages = db.execute(
+            "SELECT count(*) FROM passages p JOIN documents d ON d.id=p.document WHERE d.active=0"
+        ).fetchone()[0]
+        assert inactive_passages == 0
+        fts_hits = db.execute(
+            "SELECT count(*) FROM search WHERE search MATCH '\"deleted_marker_1\"'"
+        ).fetchone()[0]
+        assert fts_hits == 0
+    historical = kb.read(target["id"], revision=target["revision"])
+    assert historical["current"] is False
+    assert "deleted_marker_1" in historical["text"]
+
+    # Restoring the file makes it active and searchable again.
+    (folder / "ephemeral_1.md").write_text("# Note 1\nUnique deleted_marker_1.\n")
+    kb.sync(force=True)
+    restored = hit(kb, "deleted_marker_1")
+    assert restored["id"] == target["id"]
+
+
+def test_ipynb_over_2mib_strips_base64_outputs_before_cap(library):
+    _, workspace, folder, source = library
+    kb = workspace.knowledge
+    big_png = "A" * (2_400_000)
+    notebook = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {
+                "cell_type": "code",
+                "source": ["def compute_dispersion_relation(k):\n", "    return k * k\n"],
+                "outputs": [{"output_type": "display_data", "data": {"image/png": big_png}}],
+            }
+        ],
+    }
+    nb_path = folder / "inline_plots.ipynb"
+    nb_path.write_text(json.dumps(notebook))
+    assert nb_path.stat().st_size > 2 * 1024**2
+    kb.sync(force=True)
+    assert kb._source(source["id"])["state"] == "ready"
+    found = hit(kb, "compute_dispersion_relation")
+    assert found["path"] == "inline_plots.ipynb"
+
+    # A notebook whose stripped code cells themselves exceed 2 MiB is still rejected.
+    huge_code_nb = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [{"cell_type": "code", "source": ["x = 'a'\n" * 300_000], "outputs": []}],
+    }
+    (folder / "huge_code.ipynb").write_text(json.dumps(huge_code_nb))
+    kb.sync(force=True)
+    info = kb._source(source["id"])
+    assert info["state"] == "attention"
+    assert any(
+        item["path"] == "huge_code.ipynb" and "size limit" in item["message"]
+        for item in json.loads(info["issues"])
+    )
+
+
+def test_scientific_text_formats_indexed_with_expected_kinds(library):
+    _, workspace, folder, _ = library
+    kb = workspace.knowledge
+    samples = {
+        "calibration.csv": (
+            "documents",
+            "CSV_CALIBRATION_MARKER_991",
+            "param,value\nCSV_CALIBRATION_MARKER_991,42.0\n",
+        ),
+        "spectrum.tsv": (
+            "documents",
+            "TSV_SPECTRUM_MARKER_992",
+            "wl\tflux\nTSV_SPECTRUM_MARKER_992\t1.5\n",
+        ),
+        "scf.in": (
+            "documents",
+            "QE_INPUT_MARKER_993",
+            "&CONTROL\n  prefix = 'QE_INPUT_MARKER_993'\n/\n",
+        ),
+        "kernel.cu": (
+            "code",
+            "CUDA_KERNEL_MARKER_994",
+            "__global__ void CUDA_KERNEL_MARKER_994() {}\n",
+        ),
+        "kernel.cuh": ("code", "CUDA_HEADER_MARKER_995", "void CUDA_HEADER_MARKER_995();\n"),
+        "solver.cc": ("code", "CC_SOLVER_MARKER_996", "int CC_SOLVER_MARKER_996() { return 0; }\n"),
+        "mesh.cxx": ("code", "CXX_MESH_MARKER_997", "int CXX_MESH_MARKER_997() { return 0; }\n"),
+        "fields.hh": ("code", "HH_FIELD_MARKER_998", "struct HH_FIELD_MARKER_998 {};\n"),
+        "grid.hxx": ("code", "HXX_GRID_MARKER_999", "struct HXX_GRID_MARKER_999 {};\n"),
+        "proof.lean": (
+            "code",
+            "LEAN_PROOF_MARKER_1000",
+            "theorem LEAN_PROOF_MARKER_1000 : True := trivial\n",
+        ),
+        "config.xml": (
+            "documents",
+            "XML_CONFIG_MARKER_1001",
+            "<cfg><tag>XML_CONFIG_MARKER_1001</tag></cfg>\n",
+        ),
+        "report.html": (
+            "documents",
+            "HTML_REPORT_MARKER_1002",
+            "<html><body>HTML_REPORT_MARKER_1002</body></html>\n",
+        ),
+    }
+    for name, (_, _, content) in samples.items():
+        (folder / name).write_text(content)
+    kb.sync(force=True)
+    for name, (expected_kind, marker, _) in samples.items():
+        found = hit(kb, marker)
+        assert found["path"] == name
+        assert found["kind"] == expected_kind
+
+
+def test_porter_camelcase_latex_hyphen_and_two_phase_search(library):
+    _, workspace, folder, _ = library
+    kb = workspace.knowledge
+    (folder / "optics.tex").write_text(
+        "\\section{Achromat}\nOptimize achromatic radius with computeWavefrontZernike "
+        "and \\mathrm{TiO_2} non-equilibrium coatings.\n"
+    )
+    (folder / "plasmoid.md").write_text("# Reconnection\nPlasmoid tearing instability rate.\n")
+    (folder / "galilean.py").write_text(
+        "def apply_galilean_psatd_shift(field):\n    return field\n"
+    )
+    for i in range(6):
+        (folder / f"noise_{i}.md").write_text(f"# Shift {i}\nApply generic phase shift {i}.\n")
+    kb.sync(force=True)
+
+    # Porter stemming
+    assert hit(kb, "optimizing achromatic radius")["path"] == "optics.tex"
+    assert hit(kb, "plasmoids reconnection")["path"] == "plasmoid.md"
+    # camelCase / PascalCase splitting
+    assert hit(kb, "Wavefront Zernike")["path"] == "optics.tex"
+    # LaTeX subscript + hyphen normalization
+    assert hit(kb, "TiO2 nonequilibrium")["path"] == "optics.tex"
+    # Single exact symbol skips noisy OR fallback
+    sym_hits = kb.search("apply_galilean_psatd_shift")["results"]
+    assert len(sym_hits) == 1
+    assert sym_hits[0]["path"] == "galilean.py"
+    # Multi-word query with <5 AND hits falls back to OR while keeping exact AND hit #1
+    multi_hits = kb.search("plasmoids tearing unmatched_rare_word")["results"]
+    assert multi_hits and multi_hits[0]["path"] == "plasmoid.md"
+
+
+def test_legacy_local_index_migrates_fts_purges_dead_rows_and_uses_indexes(tmp_path):
+    import sqlite3
+
+    spaces = WorkspaceDirectory(tmp_path / "artifacts")
+    workspace = spaces.open()
+    folder = tmp_path / "legacy_docs"
+    folder.mkdir()
+    (folder / "active.py").write_text(
+        "def computeWavefrontZernike():\n    # optimizing\n    pass\n"
+    )
+    (folder / "deleted.md").write_text("# Gone\nObsolete dead_fts_token.\n")
+    kb = workspace.knowledge
+    source = kb.add({"path": str(folder), "name": "legacy"})
+    kb._thread.join(10)
+    db_path = kb.db_path
+
+    # Simulate a pre-upgrade local index.sqlite (user_version=0, raw FTS5 without porter,
+    # missing composite indexes, and dead passages/search rows for an inactive document).
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    dead_doc = conn.execute("SELECT id FROM documents WHERE path='deleted.md'").fetchone()["id"]
+    conn.executescript(
+        f"""
+        DROP INDEX IF EXISTS documents_source_indexed;
+        DROP INDEX IF EXISTS passages_document_ordinal;
+        DROP TABLE IF EXISTS search;
+        CREATE VIRTUAL TABLE search USING fts5(title,path,body);
+        UPDATE documents SET active=0 WHERE id='{dead_doc}';
+        PRAGMA user_version = 0;
+        """
+    )
+    for row in conn.execute(
+        "SELECT p.id, d.title, d.path, p.text FROM passages p JOIN documents d ON d.id=p.document"
+    ).fetchall():
+        conn.execute(
+            "INSERT INTO search(rowid,title,path,body) VALUES(?,?,?,?)",
+            (row["id"], row["title"].lower(), row["path"].lower(), row["text"].lower()),
+        )
+    conn.commit()
+    conn.close()
+
+    # Re-opening Knowledge migrates FTS5, creates composite indexes, and purges dead passages.
+    migrated = WorkspaceDirectory(tmp_path / "artifacts").open().knowledge
+    with migrated.db() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert (
+            db.execute("SELECT count(*) FROM passages WHERE document=?", (dead_doc,)).fetchone()[0]
+            == 0
+        )
+        assert (
+            db.execute("SELECT count(*) FROM versions WHERE document=?", (dead_doc,)).fetchone()[0]
+            == 1
+        )
+        plan = " | ".join(
+            r["detail"]
+            for r in db.execute(
+                "EXPLAIN QUERY PLAN "
+                "SELECT d.*,p.ordinal,p.location,p.text,s.name,s.state "
+                "FROM documents d JOIN passages p ON p.document=d.id AND p.ordinal=0 "
+                "JOIN sources s ON s.id=d.source "
+                "WHERE d.active=1 AND d.source IN (?) ORDER BY d.indexed DESC LIMIT 30",
+                (source["id"],),
+            )
+        )
+        assert "documents_source_indexed" in plan
+        assert "passages_document_ordinal" in plan
+
+    # Immediately supports camelCase + Porter search without re-syncing.
+    assert hit(migrated, "Wavefront Zernike")["path"] == "active.py"
+    assert hit(migrated, "optimize")["path"] == "active.py"
+    assert not migrated.search("dead_fts_token")["results"]
+
+
+def test_windows_guards_and_pptx_posix_speaker_notes(tmp_path, monkeypatch):
+    import conjecture_solver.knowledge as knowledge_module
+    import conjecture_solver.knowledge_extract as extract_module
+
+    # 1) _source_lock falls back cleanly when fcntl is unavailable (Windows).
+    spaces = WorkspaceDirectory(tmp_path / "artifacts")
+    kb = spaces.open().knowledge
+    monkeypatch.setattr(knowledge_module, "fcntl", None)
+    with kb._source_lock("win-src", blocking=True) as first:
+        assert first is True
+        with kb._source_lock("win-src", blocking=False) as second:
+            assert second is False
+    with kb._source_lock("win-src", blocking=False) as after:
+        assert after is True
+
+    # 2) _apply_resource_limits is a safe no-op when resource is unavailable (Windows).
+    monkeypatch.setitem(sys.modules, "resource", None)
+    extract_module._apply_resource_limits()
+
+    # 3) PPTX speaker notes ZIP lookup uses posixpath (never OS-dependent Path on ZIP members).
+    pptx = tmp_path / "windows_notes.pptx"
+    with zipfile.ZipFile(pptx, "w") as archive:
+        archive.writestr(
+            "ppt/presentation.xml",
+            '<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst>'
+            '<p:sldId id="1" r:id="s1"/></p:sldIdLst></p:presentation>',
+        )
+        archive.writestr(
+            "ppt/_rels/presentation.xml.rels",
+            '<Relationships><Relationship Id="s1" Target="slides/slide1.xml"/></Relationships>',
+        )
+        archive.writestr("ppt/slides/slide1.xml", "<root><p><t>Main slide</t></p></root>")
+        archive.writestr(
+            "ppt/slides/_rels/slide1.xml.rels",
+            '<Relationships><Relationship Id="n1" Type="example/notesSlide" '
+            'Target="../notesSlides/notesSlide1.xml"/></Relationships>',
+        )
+        archive.writestr(
+            "ppt/notesSlides/notesSlide1.xml",
+            "<root><p><t>POSIX speaker notes marker</t></p></root>",
+        )
+
+    real_path = extract_module.Path
+
+    def guard_path(arg):
+        if isinstance(arg, str) and arg.startswith("ppt/"):
+            raise AssertionError(f"ZIP member lookup must use posixpath, not Path({arg!r})")
+        return real_path(arg)
+
+    monkeypatch.setattr(extract_module, "Path", guard_path)
+    parsed = extract_module.extract(pptx)
+    assert "POSIX speaker notes marker" in parsed["sections"][0]["text"]

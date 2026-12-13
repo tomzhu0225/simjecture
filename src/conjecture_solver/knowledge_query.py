@@ -14,6 +14,7 @@ from .knowledge_store import (
     KnowledgeStore,
     _facade_attr,
     digest,
+    is_single_symbol_query,
     read_json,
     tokens,
 )
@@ -91,31 +92,38 @@ class KnowledgeQueryMixin(KnowledgeStore):
         if kind not in {"all", "papers", "slides", "code", "documents", "conversations", "studies"}:
             raise ValueError("Unknown knowledge category")
         max_results = max(1, min(50, int(limit)))
-        allowed = self.allowed(sources, conversation)
-        if not allowed:
-            return {"results": [], "query": query, "search_mode": "local_full_text"}
-        parameters: list[Any] = [*allowed]
-        condition = "d.active=1 AND d.source IN (" + ",".join("?" for _ in allowed) + ")"
-        if kind != "all":
-            condition += " AND d.kind=?"
-            parameters.append(kind)
         tokens_fn = _facade_attr("tokens", tokens)
         stop_words = _facade_attr("STOP_WORDS", STOP_WORDS)
         words = list(dict.fromkeys(t for t in tokens_fn(query) if t not in stop_words))[:24]
         with self.db() as db:
+            allowed = self.allowed(sources, conversation, db=db)
+            if not allowed:
+                return {"results": [], "query": query, "search_mode": "local_full_text"}
+            parameters: list[Any] = [*allowed]
+            condition = "d.active=1 AND d.source IN (" + ",".join("?" for _ in allowed) + ")"
+            if kind != "all":
+                condition += " AND d.kind=?"
+                parameters.append(kind)
             if words:
-                match = " OR ".join('"' + w + '"' for w in words)
-                rows = db.execute(
-                    f"""
+                search_sql = f"""
                     SELECT d.*,p.ordinal,p.location,p.text,bm25(search,5,3,1) AS rank,
                     s.name AS source_name,s.state AS source_state
                     FROM search JOIN passages p ON p.id=search.rowid
                     JOIN documents d ON d.id=p.document
                     JOIN sources s ON s.id=d.source WHERE search MATCH ? AND {condition}
                     ORDER BY rank LIMIT 250
-                """,
-                    [match, *parameters],
-                ).fetchall()
+                """
+                and_match = " AND ".join('"' + w + '"' for w in words[:8])
+                or_match = " OR ".join('"' + w + '"' for w in words)
+                rows = db.execute(search_sql, [and_match, *parameters]).fetchall()
+                and_revisions = {row["revision"] for row in rows}
+                skip_fallback = (
+                    and_match == or_match
+                    or len(and_revisions) >= min(5, max_results)
+                    or (bool(and_revisions) and is_single_symbol_query(query))
+                )
+                if not skip_fallback:
+                    rows.extend(db.execute(search_sql, [or_match, *parameters]).fetchall())
             else:
                 rows = db.execute(
                     f"""
@@ -134,7 +142,10 @@ class KnowledgeQueryMixin(KnowledgeStore):
                 continue
             found.add(row["revision"])
             body = row["text"]
-            offsets = [body.lower().find(w) for w in words if w in body.lower()]
+            body_low = body.lower()
+            offsets = [body_low.find(w) for w in words if w in body_low]
+            if not offsets:
+                offsets = [body_low.find(w[:5]) for w in words if len(w) >= 6 and w[:5] in body_low]
             offset = max(0, min(offsets, default=0) - 100)
             results.append(
                 {
@@ -171,8 +182,8 @@ class KnowledgeQueryMixin(KnowledgeStore):
         chunk: int | str = 0,
         conversation: str | None = None,
     ) -> dict[str, Any]:
-        allowed = self.allowed(conversation=conversation)
         with self.db() as db:
+            allowed = self.allowed(conversation=conversation, db=db)
             row = db.execute(
                 "SELECT d.*,s.name AS source_name,s.path AS root,s.state AS source_state,"
                 "s.kind AS source_kind FROM documents d JOIN sources s ON s.id=d.source "
@@ -273,8 +284,9 @@ class KnowledgeQueryMixin(KnowledgeStore):
         return results
 
     def agent_context(self, conversation: str) -> str:
-        selected = self.allowed(conversation=conversation)
-        sources = [s for s in self.sources() if s["id"] in selected]
+        with self.db() as db:
+            selected = self.allowed(conversation=conversation, db=db)
+            sources = [s for s in self.sources(db=db) if s["id"] in selected]
         command = " ".join(
             shlex.quote(x)
             for x in [
