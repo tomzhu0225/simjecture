@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import runpy
 import shutil
 from pathlib import Path
 
+from conjecture_solver.execution import BACKENDS, select_execution_backend
 from conjecture_solver.mvp_agent import BubblewrapSandbox, MVPAgentConfig, MVPArtifactInput
 from conjecture_solver.mvp_skills import MVPCapabilityRegistry, MVPSkillCatalog
 
@@ -33,6 +35,7 @@ def main():
     parser.add_argument("--wall-seconds", type=int)
     parser.add_argument("--memory-mib", type=int)
     parser.add_argument("--workspace-mib", type=int)
+    parser.add_argument("--execution-backend", choices=BACKENDS)
     args = parser.parse_args()
     functions = runpy.run_path(
         str(args.project / "skills/quantum-espresso/examples/dft_workflow.py")
@@ -120,11 +123,18 @@ def main():
         argv += ("--smoke",)
     if args.convergence:
         argv += ("--convergence",)
+    execution_backend = (
+        args.execution_backend
+        or select_execution_backend(os.environ.get("SIMJECTURE_DEFAULT_EXECUTION_BACKEND", "auto"))[
+            "backend"
+        ]
+    )
     record = {
         "scope": "model-free exploratory integration qualification",
         "approved_plan_sha256": approved["plan_sha256"],
         "confirmation": consent,
         "scientific_evidence_eligible": False,
+        "execution_backend": execution_backend,
         "argv": argv,
         "skill": skill,
         "workflow_resource": descriptor,
@@ -137,15 +147,15 @@ def main():
             "omp_threads": 1,
         },
     }
-    (output / "discovery.json").write_text(json.dumps(record, indent=2) + "\n")
+    (output / "discovery.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     sandbox = BubblewrapSandbox(
         workspace,
         MVPAgentConfig(
-            execution_backend="bubblewrap",
+            execution_backend=execution_backend,
             max_wall_seconds=args.wall_seconds,
             max_command_seconds=args.wall_seconds,
             max_workspace_bytes=args.workspace_mib * 1024**2,
-            max_file_bytes=min(128, args.workspace_mib) * 1024**2,
+            max_file_bytes=min(512, args.workspace_mib) * 1024**2,
             max_memory_bytes=args.memory_mib * 1024**2,
         ),
         registry,

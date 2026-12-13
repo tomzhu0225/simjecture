@@ -1,0 +1,56 @@
+{
+  "schema_version": "1",
+  "description": "Minimal diamond-Si PBE/GBRV v1 starter case for quick SCF-only or compact full smoke checks",
+  "functional": "PBE",
+  "spin": "nonmagnetic",
+  "occupations": "fixed",
+  "cell_angstrom": [
+    [0, 2.735, 2.735],
+    [2.735, 0, 2.735],
+    [2.735, 2.735, 0]
+  ],
+  "species": [
+    {
+      "label": "Si",
+      "mass": 28.0855,
+      "pseudo": "si_pbe_v1.uspp.F.UPF",
+      "url": "https://www.physics.rutgers.edu/gbrv/si_pbe_v1.uspp.F.UPF",
+      "sha256": "2c4b1bce6f4e3fa41dd4381f20760fe142399a42784b697712339d0b6b31c316",
+      "license": "GPL-3.0; author site links gpl-3.0.txt",
+      "source": "GBRV Si PBE v1 (2013-05-13), scalar relativistic USPP/NLCC, four valence electrons"
+    }
+  ],
+  "atoms": [
+    {"species": "Si", "fractional": [0, 0, 0]},
+    {"species": "Si", "fractional": [0.25, 0.25, 0.25]}
+  ],
+  "ecutwfc_ry": 40,
+  "ecutrho_ry": 200,
+  "conv_thr_ry": 1e-8,
+  "forc_conv_thr_ry_bohr": 0.0002,
+  "etot_conv_thr_ry": 1e-6,
+  "press_conv_thr_kbar": 0.5,
+  "cell_dofree": "all",
+  "relax_k": [4, 4, 4],
+  "scf_k": [4, 4, 4],
+  "dos_k": [6, 6, 6],
+  "nbnd": 12,
+  "path": [
+    {"label": "\u0393", "k": [0, 0, 0], "points": 12},
+    {"label": "X", "k": [0.5, 0, 0.5], "points": 1}
+  ],
+  "dos_delta_ev": 0.05,
+  "plot_energy_ev": [-12, 8],
+  "command_timeout_seconds": 900,
+  "acceptance": {},
+  "convergence": [
+    {"ecutwfc_ry": 50, "ecutrho_ry": 250},
+    {"scf_k": [6, 6, 6]}
+  ],
+  "convergence_acceptance": {},
+  "launcher_limits": {
+    "memory_mib": 1024,
+    "workspace_mib": 1024,
+    "wall_seconds": 1800
+  }
+}

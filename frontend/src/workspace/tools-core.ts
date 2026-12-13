@@ -122,6 +122,12 @@ export function getToolLabels(): Record<string, [unknown, unknown, string, strin
     "MP",
     "Materials & radiation",
   ],
+  "quantum-espresso": [
+    "Quantum ESPRESSO",
+    SimjectureI18n.message("ui.plane-wave-dft"),
+    "QE",
+    "Materials & radiation",
+  ],
   cst: [CST_TITLE, SimjectureI18n.message("ui.connected-tool"), CST_MONOGRAM, "Connected tools"],
   };
   return cachedToolLabels;

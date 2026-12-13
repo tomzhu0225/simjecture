@@ -4,8 +4,12 @@ project_root=""
 runtime_base=""
 uv="uv"
 bubblewrap_dir=""
+usage() {
+    echo "usage: $0 --project-root DIR [--runtime-base DIR] [--uv PATH] [--bubblewrap-dir DIR]"
+}
 while (($#)); do
     case "$1" in
+        -h|--help) usage; exit 0 ;;
         --project-root|--runtime-base|--uv|--bubblewrap-dir)
             [[ $# -ge 2 && -n "$2" ]] || { echo "Missing value for $1" >&2; exit 2; }
             case "$1" in
@@ -24,6 +28,14 @@ source "$project_root/skills/quantum-espresso/scripts/prerequisites.sh"
 qe_platform
 if [[ "$uv" == */* && "$uv" != /* && ! -x "$uv" && -x "$project_root/$uv" ]]; then
     uv="$project_root/$uv"
+fi
+if [[ "$uv" == "uv" ]] && ! command -v "$uv" >/dev/null; then
+    for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv"; do
+        if [[ -x "$candidate" ]]; then
+            uv="$candidate"
+            break
+        fi
+    done
 fi
 command -v "$uv" >/dev/null || qe_fail "Missing uv: $uv. Prepare uv/Python with the Simjecture base installer (docs/getting-started/installation.md), add uv to PATH or pass --uv /absolute/path/to/uv (PowerShell: -Uv), then retry."
 uv="$(command -v "$uv")"
@@ -45,6 +57,11 @@ if [[ -z "${UV_PROJECT_ENVIRONMENT:-}" ]]; then
     export UV_PROJECT_ENVIRONMENT="${selected_bin%/bin}"
 fi
 application_python="$UV_PROJECT_ENVIRONMENT/bin/python"
+execution_backend="${SIMJECTURE_DEFAULT_EXECUTION_BACKEND:-bubblewrap}"
+case "$execution_backend" in
+    bubblewrap|proot-cooperative|process-cooperative|auto) ;;
+    *) qe_fail "Unsupported SIMJECTURE_DEFAULT_EXECUTION_BACKEND: $execution_backend (expected bubblewrap, proot-cooperative, process-cooperative, or auto)." ;;
+esac
 if [[ -n "$bubblewrap_dir" ]]; then
     if [[ "$bubblewrap_dir" != /* && ! -x "$bubblewrap_dir/bwrap" && -x "$project_root/$bubblewrap_dir/bwrap" ]]; then
         bubblewrap_dir="$project_root/$bubblewrap_dir"
@@ -53,18 +70,36 @@ if [[ -n "$bubblewrap_dir" ]]; then
     bubblewrap_dir="$(cd "$bubblewrap_dir" && pwd -P)"
     export PATH="$bubblewrap_dir:$PATH"
 fi
-command -v bwrap >/dev/null || qe_fail "Missing Bubblewrap. Install your distribution's bubblewrap package (Debian/Ubuntu: sudo apt install bubblewrap), or pass --bubblewrap-dir /existing/bin. Ask the administrator if installation is restricted; retry after setup."
+if [[ "$execution_backend" == "bubblewrap" ]]; then
+    command -v bwrap >/dev/null || qe_fail "Missing Bubblewrap. Install your distribution's bubblewrap package (Debian/Ubuntu: sudo apt install bubblewrap), or pass --bubblewrap-dir /existing/bin, or set SIMJECTURE_DEFAULT_EXECUTION_BACKEND=process-cooperative on an unprivileged host. Ask the administrator if installation is restricted; retry after setup."
+elif [[ "$execution_backend" == "proot-cooperative" ]]; then
+    command -v proot >/dev/null || qe_fail "Missing proot for proot-cooperative execution. Install proot or set SIMJECTURE_DEFAULT_EXECUTION_BACKEND=process-cooperative."
+fi
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export SIMJECTURE_DEFAULT_EXECUTION_BACKEND="$execution_backend"
 cd "$project_root"
 "$application_python" -c 'import conjecture_solver.cli' ||
     qe_fail "Application packages are unavailable. Run uv sync --frozen in this checkout (with UV_PROJECT_ENVIRONMENT set to your chosen environment), then retry."
 # Reuse the application's package and namespace diagnostics; no solver or install.
-SIMJECTURE_DEFAULT_EXECUTION_BACKEND=bubblewrap "$application_python" -m conjecture_solver doctor --profile core --project-root "$project_root" ||
+"$application_python" -m conjecture_solver doctor --profile core --project-root "$project_root" ||
     qe_fail "Core prerequisites failed; follow the doctor remedies above and retry. For namespace restrictions ask your administrator; this wrapper does not change host policy."
 local_prefix="$project_root/.runtime/quantum-espresso-7.4"
 if [[ -e "$local_prefix" || -L "$local_prefix" ]]; then
     if [[ -n "$runtime_base" && "$(readlink -m "$local_prefix")" != "$(readlink -m "$runtime_base/quantum-espresso-7.4")" ]]; then
         qe_fail "Existing QE runtime left unchanged; choose its current runtime base."
+    fi
+elif [[ -z "$runtime_base" && -L "$project_root/.runtime" ]]; then
+    resolved_runtime="$(readlink -m "$project_root/.runtime")"
+    probe_dir="$resolved_runtime"
+    while [[ ! -e "$probe_dir" && "$probe_dir" != "/" ]]; do
+        probe_dir="${probe_dir%/*}"
+        [[ -n "$probe_dir" ]] || probe_dir="/"
+    done
+    runtime_fs="$(findmnt -n -o FSTYPE -T "$probe_dir" 2>/dev/null || true)"
+    if [[ "$runtime_fs" != "9p" && "$runtime_fs" != "drvfs" ]]; then
+        runtime_base="$resolved_runtime"
+    else
+        runtime_base="$HOME/.local/share/simjecture/$(basename "$project_root")/runtime"
     fi
 else
     runtime_base="${runtime_base:-$HOME/.local/share/simjecture/$(basename "$project_root")/runtime}"
@@ -77,8 +112,11 @@ if [[ ! -e "$local_prefix" && ! -L "$local_prefix" ]]; then
 fi
 "$bootstrap_python" "$project_root/skills/quantum-espresso/scripts/finalize_runtime.py" --check-disk "$check_prefix"
 if [[ ! -e "$local_prefix" && ! -L "$local_prefix" ]]; then
-    mkdir -p "$runtime_base" "$project_root/.runtime"
-    ln -s "$runtime_base/quantum-espresso-7.4" "$local_prefix"
+    mkdir -p "$runtime_base"
+    if [[ "$(readlink -m "$local_prefix")" != "$(readlink -m "$runtime_base/quantum-espresso-7.4")" ]]; then
+        mkdir -p "$project_root/.runtime"
+        ln -s "$runtime_base/quantum-espresso-7.4" "$local_prefix"
+    fi
 fi
 "$uv" run --frozen simjecture install quantum-espresso --project-root "$project_root" --jobs 1
 "$uv" run --frozen simjecture doctor --profile quantum-espresso --project-root "$project_root"

@@ -154,10 +154,23 @@ ssh -p 22 -N -L 8766:127.0.0.1:8765 YOUR_USER@YOUR_SERVER
 | 常微分方程、参数扫描、一般数据分析 | 默认 Python 数值环境 |
 | MHD、辐射流体等 FLASH 计算 | 自行取得 FLASH 源码，选择物理配置并构建对应应用 |
 | PIC / Hybrid-PIC 等 WarpX 计算 | 对应维度、物理模块和 CPU / CUDA 运行环境 |
+| 第一性原理平面波 DFT（Quantum ESPRESSO） | 在 **科研工具 → Materials & radiation** 一键安装 QE 7.4（Linux / WSL2 x86_64），或运行 `simjecture install quantum-espresso` |
 | EOS、opacity、合成诊断等 | 对应工具及其需要的数据、材料和接口 |
 | 课题组自己的程序 | 一个能运行的例子、输入输出说明和数值验证 |
 
 在 **科研工具（Research tools）** 中查看安装和就绪状态，也可以让智能体协助构建、接入和检查。FLASH 不随 Simjecture 分发，需从官方渠道获取源码并按其许可使用。编译好的 FLASH 程序对应特定应用和物理配置，需要其他初值或模块时可能要重新构建。
+
+### 4.1 首次使用 Quantum ESPRESSO（Linux / WSL2 / 国内镜像）
+
+Quantum ESPRESSO 7.4 已接入网页端 **科研工具** 与命令行（需 Linux 或 WSL2 x86_64）：
+
+- **网页端安装**：在 **科研工具（Research tools）** 中选择 **Quantum ESPRESSO** 点击安装并检查；若环境异常可用命令行 `simjecture install quantum-espresso --repair` 修复。
+- **Windows / WSL2**：先按第 2.1 节准备默认 WSL2 发行版（如 `wsl --install -d Ubuntu`），源码目录可在 Windows PowerShell 中直接运行 `.\scripts\deploy_qe.ps1`（自动识别默认 WSL2 发行版并校验磁盘空间）。
+- **国内网络 / 离线镜像**（保持全部软件包与赝势的 SHA-256 精确校验）：安装与获取赝势前可按需设置环境变量：
+  - `SIMJECTURE_CONDA_FORGE_MIRROR`（如清华 TUNA `https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge` 或中科大镜像）
+  - `SIMJECTURE_MICROMAMBA_URL`（Micromamba 镜像地址）或 `SIMJECTURE_MICROMAMBA`（复用本机已有 `micromamba`）
+  - `SIMJECTURE_QE_PACKAGE_CACHE`（离线包目录）与 `SIMJECTURE_PSEUDO_CACHE` / `ESPRESSO_PSEUDO`（本地赝势缓存目录）
+- **最小入门算例**：发布版与源码仓库均内置 `skills/quantum-espresso/examples/si_smoke_case.json` 及 `si_smoke_protocol.md`，适合首次运行 `--mode scf-only --convergence` 快速验证安装。详见 [Quantum ESPRESSO 指南](https://drawingsword.com/simjecture/how-to/quantum-espresso.html)。
 
 没有 GPU 的电脑也能参与多数文档、界面、证据服务和基础 Python 开发；需要 GPU 的测试再放到组内已配置的服务器上运行。接入 SSH 计算节点后，先通过相同的实验启动路径跑通一个已知算例。
 

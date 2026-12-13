@@ -13,7 +13,13 @@ all packages isolated inside `.runtime/`. See
 and disk-space requirements.
 
 The `quantum-espresso-7.4` capability launches Python and exposes `pw.x`,
-`dos.x`, `bands.x`, and `projwfc.x` via `QE_BIN`.
+`dos.x`, `bands.x`, and `projwfc.x` via `QE_BIN` (additional conda-forge QE 7.4
+executables such as `ph.x` and `pp.x` are also present in `QE_BIN` for scripted
+use; note that gfortran's benign `IEEE_INVALID_FLAG` exit note in `projwfc.x`
+logs is harmless when all parsed tables pass finite checks). For a quick starter
+smoke case available in both source checkouts and release installs, see
+[si_smoke_case.json](examples/si_smoke_case.json) and
+[si_smoke_protocol.md](examples/si_smoke_protocol.md).
 
 ## Confirm the research plan before running
 

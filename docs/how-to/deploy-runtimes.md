@@ -148,6 +148,27 @@ The hydrogen probe verifies execution and table units, and the bundled LTE helpe
 generates E1/M1 line spectra. See `skills/atomic-physics/references/local-deployment.md`
 and `skills/atomic-physics/references/execution-output.md`.
 
+## Quantum ESPRESSO
+
+Quantum ESPRESSO 7.4 is an optional plane-wave DFT runtime on Linux and WSL2
+x86_64, installable from **Research tools** (**Materials & radiation → Quantum
+ESPRESSO**) or via the CLI:
+
+```bash
+uv run simjecture install quantum-espresso --jobs 1
+uv run simjecture doctor --profile quantum-espresso
+```
+
+The installer provisions the SHA-256-locked `conda-forge` environment at
+`.runtime/quantum-espresso-7.4` and verifies `pw.x`, `dos.x`, `bands.x`, and
+`projwfc.x`. Use `--repair` to cleanly rebuild an unhealthy managed prefix.
+On Windows, run `scripts/deploy_qe.ps1` (which auto-detects the default WSL2
+distribution and places `.runtime` on a Linux-native filesystem). For mirror or
+offline environments, set `SIMJECTURE_CONDA_FORGE_MIRROR`,
+`SIMJECTURE_MICROMAMBA_URL` (or `SIMJECTURE_MICROMAMBA`),
+`SIMJECTURE_QE_PACKAGE_CACHE`, and `SIMJECTURE_PSEUDO_CACHE` while preserving
+exact SHA-256 verification. See [Quantum ESPRESSO DFT](quantum-espresso.md).
+
 ## Inspect without installing
 
 ```bash
@@ -158,6 +179,7 @@ uv run simjecture doctor --profile flash --json
 uv run simjecture doctor --profile atomec --json
 uv run simjecture doctor --profile optab --json
 uv run simjecture doctor --profile fac --json
+uv run simjecture doctor --profile quantum-espresso --json
 uv run simjecture install warpx-cpu --dry-run
 ```
 

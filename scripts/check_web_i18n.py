@@ -79,6 +79,7 @@ FIXED = {
     "FAC",
     "Optics PRT",
     "Mitsuba Polarized",
+    "Quantum ESPRESSO",
     "Lean",
     "LN",  # Lean tool-card monogram.
     "Math",
@@ -139,6 +140,7 @@ FIXED = {
     "FA",
     "PR",
     "MP",
+    "QE",
     "RS",
     "C1",
     "noopener noreferrer",

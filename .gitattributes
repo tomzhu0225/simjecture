@@ -1,4 +1,6 @@
 *.sh text eol=lf
+*.lock text eol=lf
+skills/quantum-espresso/references/linux64.lock text eol=lf
 
 # Preserve autonomous run artifacts byte-for-byte, including model-authored
 # formatting. Generated figures likewise need not satisfy source whitespace
