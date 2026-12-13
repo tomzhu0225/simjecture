@@ -1047,3 +1047,353 @@ def test_validate_case_rejects_invalid_plot_and_projection_settings_early(
     path.write_text(json.dumps(case))
     with pytest.raises(ValueError, match=field):
         qe.load_case(path)
+
+
+def test_qe_wired_into_web_catalogue_inventory_install_and_available_tools(tmp_path, monkeypatch):
+    from conjecture_solver.web import workspace as ws_mod
+    from conjecture_solver.web.workspace import CATALOGUE, Workspace
+
+    cards = {row[0]: row for row in CATALOGUE}
+    assert "quantum-espresso" in cards
+    assert cards["quantum-espresso"][1] == "Quantum ESPRESSO"
+    assert cards["quantum-espresso"][3] == "install"
+
+    ws = Workspace(tmp_path / "ws")
+    inv = json.loads(ws.inventory_context())
+    qe_entry = next((item for item in inv if item["id"] == "quantum-espresso"), None)
+    assert qe_entry is not None and qe_entry["name"] == "Quantum ESPRESSO"
+
+    spawned = []
+    monkeypatch.setattr(
+        ws_mod,
+        "spawn",
+        lambda cmd, directory, log, extra_env=None: (
+            spawned.append(cmd) or {"pid": 12345, "started": 0.0}
+        ),
+    )
+    job = ws.start_install({"name": "quantum-espresso", "action": "install"})
+    assert job["message"] == "Install started for quantum-espresso" and spawned
+
+    # Register a fake installed QE capability and confirm _available_tools freezes it.
+    fake_project = tmp_path / "proj"
+    rt = fake_project / ".runtime/quantum-espresso-7.4"
+    for rel in (
+        "bin/python",
+        "bin/pw.x",
+        "bin/dos.x",
+        "bin/bands.x",
+        "bin/projwfc.x",
+        "share/build-record.json",
+    ):
+        p = rt / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("synthetic", encoding="utf-8")
+        if rel.startswith("bin/"):
+            p.chmod(0o755)
+    cap_dir = fake_project / "capabilities"
+    cap_dir.mkdir(parents=True)
+    cap_file = cap_dir / "quantum-espresso-7.4.json"
+    cap_file.write_bytes((ROOT / "capabilities/quantum-espresso-7.4.json").read_bytes())
+    (fake_project / "pyproject.toml").write_text("[project]\nname='simjecture'\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "conjecture_solver.deployment.resolve_project_root",
+        lambda _root=None: fake_project,
+    )
+    frozen = Path(ws._available_tools())
+    assert any(frozen.glob("*-quantum-espresso-7.4.json"))
+    frozen_inv = json.loads((frozen.parent / "inventory.json").read_text(encoding="utf-8"))
+    assert "quantum-espresso-7.4" in frozen_inv["installed"]
+
+
+def test_fetch_cache_fallback_retries_and_missing_url(case, tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import urllib.error
+
+    payload = b"verified UPF content"
+    sha = hashlib.sha256(payload).hexdigest()
+    cfg = copy.deepcopy(case)
+    cfg["species"] = [{"label": "Si", "mass": 28.0855, "pseudo": "si.UPF", "sha256": sha}]
+
+    # Missing URL gives actionable error rather than raw KeyError.
+    monkeypatch.delenv("SIMJECTURE_PSEUDO_CACHE", raising=False)
+    monkeypatch.delenv("ESPRESSO_PSEUDO", raising=False)
+    with pytest.raises(ValueError, match="No download URL configured"):
+        qe.fetch(cfg, tmp_path / "no-url")
+
+    # Hash-verified lookup in SIMJECTURE_PSEUDO_CACHE avoids network.
+    cache_bad = tmp_path / "cache-bad"
+    cache_good = tmp_path / "cache-good"
+    cache_bad.mkdir()
+    cache_good.mkdir()
+    (cache_bad / "si.UPF").write_bytes(b"corrupt")
+    (cache_good / "si.UPF").write_bytes(payload)
+    monkeypatch.setenv("SIMJECTURE_PSEUDO_CACHE", f"{cache_bad}:{cache_good}")
+    qe.fetch(cfg, tmp_path / "from-cache")
+    assert (tmp_path / "from-cache/si.UPF").read_bytes() == payload
+
+    # Fallback URLs + User-Agent + retries on failure.
+    monkeypatch.delenv("SIMJECTURE_PSEUDO_CACHE")
+    monkeypatch.setattr(qe, "_FETCH_BACKOFF_SECONDS", 0.0)
+    cfg["species"][0]["url"] = "https://primary.example/si.UPF"
+    cfg["species"][0]["urls"] = ["https://mirror.example/si.UPF"]
+    seen = []
+
+    def fake_open(req, timeout=60):
+        seen.append((req.full_url, req.get_header("User-agent")))
+        if req.full_url.startswith("https://primary.example"):
+            raise urllib.error.HTTPError(req.full_url, 503, "Unavailable", {}, None)
+        return io.BytesIO(payload)
+
+    monkeypatch.setattr(qe.urllib.request, "urlopen", fake_open)
+    qe.fetch(cfg, tmp_path / "from-mirror")
+    assert (tmp_path / "from-mirror/si.UPF").read_bytes() == payload
+    assert seen[-1][0] == "https://mirror.example/si.UPF"
+    assert seen[-1][1] and "simjecture" in seen[-1][1]
+
+
+def test_process_cooperative_context_and_starter_case(tmp_path, monkeypatch):
+    qe_bin = tmp_path / "qe-bin"
+    qe_bin.mkdir()
+    pw = qe_bin / "pw.x"
+    pw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    pw.chmod(0o755)
+    monkeypatch.setenv("QE_BIN", str(qe_bin))
+    monkeypatch.setenv("SIMJECTURE_EXECUTION_BACKEND", "process-cooperative")
+    assert qe.current_execution_context() == "simjecture"
+    monkeypatch.setenv("SIMJECTURE_EXECUTION_BACKEND", "bubblewrap")
+    assert qe.current_execution_context() == "standalone"
+
+    starter = ROOT / "skills/quantum-espresso/examples/si_smoke_case.json"
+    proto = ROOT / "skills/quantum-espresso/examples/si_smoke_protocol.md"
+    cfg = qe.load_case(starter)
+    for mode, conv in (("scf-only", False), ("scf-only", True), ("full", False)):
+        plan = qe.build_plan(cfg, qe.read_protocol(proto), mode=mode, convergence=conv)
+        assert plan["schema_version"] == "qe-plan-1"
+
+
+def test_fortran_underflow_merged_filband_relativistic_pdos_and_crlf_protocol(case, tmp_path):
+    # P1-3: Fortran 3-digit dropped-E exponent underflow.
+    dos_dir = tmp_path / "dos"
+    dos_dir.mkdir()
+    (dos_dir / "dos.dat").write_text("-5.0  0.1986-105  0.0000+000\n-4.0  1.2500E-02  0.5\n")
+    (dos_dir / "pdos.pdos_tot").write_text(
+        "-5.0  0.1986-105  0.1000-102\n-4.0  1.2500E-02  1.1000E-02\n"
+    )
+    (dos_dir / "projwfc.out").write_text(
+        "state #   1: atom   1 (Bi ), wfc  1 (l=1 j=0.5 m_j=-0.5)\n"
+        "state #   2: atom   1 (Bi ), wfc  1 (l=1 j=0.5 m_j= 0.5)\n"
+    )
+    (dos_dir / "pdos.pdos_atm#1(Bi)_wfc#1(p_j0.5)").write_text(
+        "-5.0  0.1986-105  0.0993-105  0.0993-105\n-4.0  0.2  0.1  0.1\n"
+    )
+    dos, pdos = qe.validate_tables(tmp_path, nspin=1)
+    assert dos[0, 1] == pytest.approx(0.1986e-105)
+    assert pdos.shape == (2, 3)
+
+    # P1-6: Fixed-width merged eigenvalues <= -1000.000 eV.
+    band_file = tmp_path / "bands.dat"
+    band_file.write_text(
+        " &plot nbnd= 2, nks= 1 /\n0.000000 0.000000 0.000000\n-1023.456-1000.123\n"
+    )
+    k, eigs = qe.read_filband(band_file)
+    np.testing.assert_allclose(eigs, [[-1023.456, -1000.123]])
+
+    # P1-6: CRLF vs LF PROTOCOL.md yields identical plan hash.
+    p_lf = tmp_path / "lf.md"
+    p_crlf = tmp_path / "crlf.md"
+    p_lf.write_bytes(b"Line 1\nLine 2\n")
+    p_crlf.write_bytes(b"Line 1\r\nLine 2\r\n")
+    assert qe.build_plan(case, qe.read_protocol(p_lf)) == qe.build_plan(
+        case, qe.read_protocol(p_crlf)
+    )
+
+
+def test_p1_physics_validation_merge_acceptance_diagnostics_and_wfc_skip(
+    case, metallic_case, tmp_path, monkeypatch
+):
+    # P1-4/P1-6: Expanded cell_dofree, terminal points=0, ecutrho >= 4*ecutwfc.
+    cfg = copy.deepcopy(case)
+    cfg["cell_dofree"] = "2Dxy"
+    cfg["path"][-1]["points"] = 0
+    assert qe.validate_case(qe.resolve_case(cfg))["cell_dofree"] == "2Dxy"
+    bad_dual = copy.deepcopy(case)
+    bad_dual.update(ecutwfc_ry=120, ecutrho_ry=400)
+    with pytest.raises(ValueError, match="4 \\* ecutwfc_ry"):
+        qe.validate_case(qe.resolve_case(bad_dual))
+
+    # P1-9: evaluate_acceptance marks failed when check fails; _merge_control preserves species.
+    acc_case = copy.deepcopy(case)
+    acc_case["acceptance"] = {"max_force_ry_bohr": [0, 0.0002]}
+    summary = {
+        "checks": {},
+        "max_force_ry_bohr": 0.5,
+        "path_gap_ev": 0.5,
+        "magnetization": {"mean_total_muB_per_atom": None, "total_muB_per_cell": None},
+    }
+    qe.evaluate_acceptance(summary, qe.resolve_case(acc_case))
+    assert summary["physical_acceptance"] == "failed"
+    merged = qe._merge_control(metallic_case, {"starting_magnetization": {"A": 0.6}})
+    assert merged["starting_magnetization"] == {"A": 0.6, "B": -0.1}
+
+    # P1-8: run_command surfaces Error in routine / CRASH and OOM hints.
+    monkeypatch.setenv("QE_BIN", str(tmp_path))
+    exe = tmp_path / "pw.x"
+    exe.write_text(
+        "#!/bin/sh\necho 'Error in routine c_bands (1):'\necho 'S matrix not positive definite'\n"
+        "echo 'crash detail' > CRASH\nexit 137\n",
+        encoding="utf-8",
+    )
+    exe.chmod(0o755)
+    with pytest.raises(RuntimeError, match=r"(?s)Error in routine c_bands.*CRASH.*memory_mib"):
+        qe.run_command("pw.x", "test", tmp_path / "failrun", 10, [])
+
+
+def test_in_progress_summary_written_before_stage1_and_wfc_skipped(
+    metallic_case, tmp_path, monkeypatch
+):
+    import hashlib
+    import re
+    import shutil
+    import xml.etree.ElementTree as ET
+
+    template = tmp_path / "synthetic_pw.xml"
+    bands = synthetic_spin_xml(template)
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir()
+    for species in metallic_case["species"]:
+        payload = ("synthetic " + species["label"]).encode()
+        (pseudo / species["pseudo"]).write_bytes(payload)
+        species["sha256"] = hashlib.sha256(payload).hexdigest()
+    saw_running_summary = []
+
+    def fake_command(binary, text, directory, timeout, receipts, label=None):
+        root_dir = directory.parent
+        if not saw_running_summary:
+            in_prog = json.loads((root_dir / "summary.json").read_text(encoding="utf-8"))
+            saw_running_summary.append(in_prog["status"])
+        directory.mkdir(parents=True, exist_ok=True)
+        stem = label or binary.replace(".x", "")
+        (directory / (stem + ".in")).write_text(text, encoding="utf-8")
+        (directory / (stem + ".out")).write_text(
+            "End of BFGS Geometry Optimization\nJOB DONE.\n", encoding="utf-8"
+        )
+        receipts.append({"binary": binary, "stem": stem})
+        if binary == "pw.x":
+            saved = directory / "out/sample.save/data-file-schema.xml"
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(template, saved)
+            if directory.name == "scf":
+                (directory / "out/sample.save/wfc1.dat").write_bytes(b"big-wfc")
+                (directory / "out/sample.wfc1").write_bytes(b"big-wfc-flat")
+            tree = ET.parse(saved)
+            tree.getroot().find("input/control_variables/calculation").text = re.search(
+                r"calculation='([^']+)'", text
+            ).group(1)
+            if directory.name == "relax":
+                opt = ET.SubElement(tree.getroot().find("output/convergence_info"), "opt_conv")
+                ET.SubElement(opt, "convergence_achieved").text = "true"
+            tree.write(saved)
+        elif binary == "bands.x":
+            spin = int(re.search(r"spin_component=(\d)", text).group(1))
+            ch = bands["channels"][spin - 1]
+            lines = [" &plot nbnd= 3, nks= 2 /"]
+            for k, e in zip(bands["k"], ch["energies_ev"], strict=True):
+                lines.extend([" ".join(map(str, k)), " ".join(f"{x:.3f}" for x in e)])
+            (directory / f"bands_{ch['label']}.dat").write_text("\n".join(lines) + "\n")
+        elif binary == "dos.x":
+            np.savetxt(directory / "dos.dat", [[-1, 0.2, 0.1, 0], [1, 0.3, 0.4, 2]])
+        elif directory.name == "dos":
+            (directory / "projwfc.out").write_text("state # 1: atom 1 (A), wfc 1 (l=0 m=1)\n")
+            np.savetxt(
+                directory / "pdos.pdos_tot",
+                [[-1, 0.2, 0.1, 0.1, 0.05], [1, 0.3, 0.4, 0.2, 0.3]],
+            )
+            np.savetxt(
+                directory / "pdos.pdos_atm#1(A)_wfc#1(s)",
+                [[-1, 0.2, 0.1, 0.2, 0.1], [1, 0.3, 0.4, 0.3, 0.4]],
+            )
+        else:
+            synthetic_spin_projections(directory / "out/sample.save/atomic_proj.xml", bands)
+
+    monkeypatch.setattr(qe, "run_command", fake_command)
+    out = tmp_path / "run"
+    consent = approved_run_args(metallic_case, tmp_path / "consent")
+    summary = qe.run(metallic_case, pseudo, out, **consent)
+    assert summary["status"] == "passed"
+    assert saw_running_summary == ["running"]
+    assert (out / "scf/out/sample.save/wfc1.dat").is_file()
+    for branch in ("dos", "bands"):
+        assert not (out / branch / "out/sample.save/wfc1.dat").exists()
+        assert not (out / branch / "out/sample.wfc1").exists()
+
+
+def test_launcher_execution_backend_override_and_512mib_file_cap(case, tmp_path, monkeypatch):
+    import hashlib
+    import sys
+    from types import SimpleNamespace
+
+    spec = importlib.util.spec_from_file_location(
+        "qe_launcher_coop", ROOT / "scripts/run_qe_in_simjecture.py"
+    )
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    pseudo_dir = tmp_path / "pseudo"
+    pseudo_dir.mkdir()
+    for s in case["species"]:
+        payload = b"synthetic PP"
+        (pseudo_dir / s["pseudo"]).write_bytes(payload)
+        s["sha256"] = hashlib.sha256(payload).hexdigest()
+    case["launcher_limits"] = {"memory_mib": 1024, "workspace_mib": 1024, "wall_seconds": 1800}
+    case["acceptance"] = {}
+    case_path = tmp_path / "case.json"
+    case_path.write_text(json.dumps(case), encoding="utf-8")
+    approved_cfg = qe.load_case(case_path, mode="scf-only")
+    consent = approved_run_args(
+        approved_cfg, tmp_path / "consent", smoke=True, backend="simjecture"
+    )
+    captured = {}
+
+    class Registry:
+        def __contains__(self, name):
+            return name == "quantum-espresso-7.4"
+
+        def get(self, name):
+            return SimpleNamespace(runtime_root=tmp_path / "rt")
+
+        def descriptors(self):
+            return [{"name": "quantum-espresso-7.4"}]
+
+    class Sandbox:
+        def __init__(self, workspace, config, registry):
+            captured.update(workspace=workspace, config=config)
+
+        def run_capability(self, name, argv, **kwargs):
+            folder = captured["workspace"] / "result"
+            folder.mkdir()
+            plan_sha = json.loads((captured["workspace"] / "plan.json").read_text())["plan_sha256"]
+            (folder / "summary.json").write_text(
+                json.dumps({"status": "passed", "approved_plan_sha256": plan_sha})
+            )
+            return SimpleNamespace(returncode=0, model_dump_json=lambda **k: "{}")
+
+    monkeypatch.setattr(
+        launcher.MVPCapabilityRegistry, "discover", classmethod(lambda cls, *a, **k: Registry())
+    )
+    monkeypatch.setattr(launcher, "BubblewrapSandbox", Sandbox)
+    out = tmp_path / "out"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "launcher", "--project", str(ROOT), "--case", str(case_path),
+            "--protocol", str(consent["protocol"]), "--plan", str(consent["plan"]),
+            "--confirmation", str(consent["confirmation"]), "--pseudo-dir", str(pseudo_dir),
+            "--output", str(out), "--execution-backend", "process-cooperative",
+        ],
+    )
+    assert launcher.main() == 0
+    assert captured["config"].execution_backend == "process-cooperative"
+    assert captured["config"].max_file_bytes == 512 * 1024**2
+    disc = json.loads((out / "discovery.json").read_text())
+    assert disc["execution_backend"] == "process-cooperative"

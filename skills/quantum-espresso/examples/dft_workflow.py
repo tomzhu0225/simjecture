@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import io
 import json
 import math
 import os
@@ -17,7 +18,9 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
+import warnings
 import xml.etree.ElementTree as ET
 from datetime import UTC
 from pathlib import Path
@@ -27,6 +30,30 @@ import numpy as np
 HARTREE_EV = 27.211386245988
 BOHR_ANGSTROM = 0.529177210903
 HARTREE_BOHR3_KBAR = 294210.156965221
+_FORTRAN_EXPONENT_RE = re.compile(r"(?<=\d)([+-]\d{3})(?=\s|$)")
+_FILBAND_TOKEN_RE = re.compile(
+    r"[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[EeDd][+-]?\d+)?|[+-]?(?:NaN|Infinity|Inf)\b",
+    re.I,
+)
+_FETCH_RETRIES = 3
+_FETCH_BACKOFF_SECONDS = 0.5
+VALID_CELL_DOFREE = frozenset(
+    {
+        "all",
+        "shape",
+        "x",
+        "y",
+        "z",
+        "xy",
+        "xz",
+        "yz",
+        "2Dxy",
+        "2Dshape",
+        "epitaxial_a",
+        "epitaxial_b",
+        "epitaxial_c",
+    }
+)
 
 
 def digest(path):
@@ -34,7 +61,27 @@ def digest(path):
 
 
 def dump(path, value):
-    Path(path).write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    Path(path).write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def read_protocol(path):
+    return Path(path).read_bytes().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def load_qe_table(path):
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    normalized = _FORTRAN_EXPONENT_RE.sub(r"E\1", text)
+    return np.loadtxt(io.StringIO(normalized))
+
+
+def _merge_control(cfg, control):
+    merged = dict(cfg, **control)
+    if "starting_magnetization" in control and isinstance(cfg.get("starting_magnetization"), dict):
+        merged["starting_magnetization"] = {
+            **cfg["starting_magnetization"],
+            **control["starting_magnetization"],
+        }
+    return merged
 
 
 SMEARING_CODES = {
@@ -210,10 +257,31 @@ def load_case(path, profile=None, mode=None):
         defaults = cfg.get("profiles", {}).get(profile)
         if defaults is None:
             raise ValueError(f"Unknown profile {profile}")
+        shadowed = []
         for key, value in defaults.items():
             if key not in cfg:
                 cfg[key] = copy.deepcopy(value)
                 sources[key] = f"profile {profile} (fill missing only)"
+            else:
+                shadowed.append(key)
+        if shadowed:
+            names = ", ".join(sorted(shadowed))
+            if len(shadowed) == len(defaults):
+                warnings.warn(
+                    f"Profile {profile!r} had no effect because all its keys ({names}) are "
+                    "already set at the top level of the case file (profiles fill missing fields "
+                    "only). Use a separate case file or remove top-level keys to apply profile "
+                    "defaults.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            else:
+                warnings.warn(
+                    f"Profile {profile!r} keys shadowed by explicit case fields "
+                    f"(fill-missing-only): {names}.",
+                    UserWarning,
+                    stacklevel=2,
+                )
     cfg["_parameter_sources"] = sources
     cfg = resolve_case(cfg)
     return validate_case(cfg, mode)
@@ -258,8 +326,11 @@ def validate_case(cfg, mode=None):
     electronic_settings(cfg)
     if not isinstance(cfg.get("pdos", True), bool):
         raise ValueError("pdos must be a boolean")
-    if cfg.get("cell_dofree") not in {"all", "shape"}:
-        raise ValueError("Explicit ibrav=0 cells support cell_dofree all or shape in this driver")
+    if cfg.get("cell_dofree") not in VALID_CELL_DOFREE:
+        raise ValueError(
+            "Explicit ibrav=0 cells support cell_dofree in "
+            f"{sorted(VALID_CELL_DOFREE)} in this driver"
+        )
     cell = np.asarray(cfg["cell_angstrom"], dtype=float)
     if cell.shape != (3, 3) or not np.all(np.isfinite(cell)) or np.linalg.det(cell) <= 0:
         raise ValueError("cell_angstrom must be a finite right-handed 3x3 lattice")
@@ -276,6 +347,10 @@ def validate_case(cfg, mode=None):
             raise ValueError("Each PP requires a SHA256")
         if not math.isfinite(s["mass"]) or s["mass"] <= 0:
             raise ValueError("Invalid species mass")
+        if "urls" in s and (
+            not isinstance(s["urls"], list) or any(not isinstance(u, str) for u in s["urls"])
+        ):
+            raise ValueError("Species urls must be a list of URL strings")
     if not cfg["atoms"]:
         raise ValueError("Empty structure")
     for atom in cfg["atoms"]:
@@ -297,6 +372,11 @@ def validate_case(cfg, mode=None):
     ):
         if not math.isfinite(cfg[field]) or cfg[field] <= 0:
             raise ValueError(f"Invalid {field}")
+    if cfg["ecutrho_ry"] < 4 * cfg["ecutwfc_ry"]:
+        raise ValueError(
+            f"ecutrho_ry ({cfg['ecutrho_ry']}) must be at least 4 * ecutwfc_ry "
+            f"({4 * cfg['ecutwfc_ry']}); use 4x for norm-conserving and 8x-12x for USPP/PAW"
+        )
     if not math.isfinite(cfg.get("mixing_beta", 0.5)) or not 0 < cfg.get("mixing_beta", 0.5) <= 1:
         raise ValueError("mixing_beta must be in (0, 1]")
     if (
@@ -338,10 +418,15 @@ def validate_case(cfg, mode=None):
         raise ValueError("plot_energy_ev must be finite ordered [lower, upper] bounds")
     if len(cfg["path"]) < 2:
         raise ValueError("A band path requires at least two vertices")
-    for point in cfg["path"]:
+    for idx, point in enumerate(cfg["path"]):
         if len(point["k"]) != 3 or not np.all(np.isfinite(point["k"])):
             raise ValueError("Invalid path coordinate")
-        if not isinstance(point["points"], int) or point["points"] < 1:
+        min_points = 0 if idx == len(cfg["path"]) - 1 else 1
+        if (
+            isinstance(point["points"], bool)
+            or not isinstance(point["points"], int)
+            or point["points"] < min_points
+        ):
             raise ValueError("Invalid path sampling")
     return cfg
 
@@ -383,10 +468,9 @@ def build_plan(cfg, protocol, mode="full", convergence=False, backend="simjectur
     cfg = validate_case(resolve_case(cfg), mode)
     sources = cfg.pop("_parameter_sources")
     cfg.pop("profiles", None)
+    protocol = protocol.replace("\r\n", "\n").replace("\r", "\n")
     if not protocol.strip():
         raise ValueError("A nonempty research protocol is required")
-    if mode == "scf-only" and convergence:
-        raise ValueError("SCF-only with controls is not implemented; use a full plan")
     steps = (
         ["scf"]
         if mode == "scf-only"
@@ -425,7 +509,7 @@ def build_plan(cfg, protocol, mode="full", convergence=False, backend="simjectur
             raise ValueError("Smearing control is inactive for selected SCF occupations")
         if cfg["nspin"] == 1 and "starting_magnetization" in control:
             raise ValueError("Magnetic control requires collinear spin")
-        validate_case(resolve_case(dict(cfg, **control)), "scf-only")
+        validate_case(resolve_case(_merge_control(cfg, control)), "scf-only")
     targets = cfg["convergence_acceptance"]
     if targets and not convergence:
         raise ValueError("Convergence acceptance requires controls in the plan")
@@ -465,8 +549,8 @@ def build_plan(cfg, protocol, mode="full", convergence=False, backend="simjectur
         )
         if cfg["pdos"]:
             products += ["dos/pdos.pdos_tot", "dos/projwfc.out"]
-        if convergence:
-            products.append("convergence.json")
+    if convergence:
+        products.append("convergence.json")
     body = {
         "schema_version": "qe-plan-1",
         "execution_backend": backend,
@@ -560,7 +644,7 @@ def require_confirmation(
     plan = read_plan(plan_path)
     mode = mode if mode is not None else plan["mode"]
     convergence = convergence if convergence is not None else plan["convergence"]
-    protocol = Path(protocol_path).read_bytes().decode("utf-8")
+    protocol = read_protocol(protocol_path)
     expected = build_plan(cfg, protocol, mode, convergence, backend=execution_context)
     receipt = json.loads(Path(confirmation_path).read_text(encoding="utf-8-sig"))
     if (
@@ -578,9 +662,16 @@ def require_confirmation(
 
 def current_execution_context():
     mount = Path("/opt/acs-capabilities/quantum-espresso-7.4/bin")
-    return (
-        "simjecture" if os.environ.get("QE_BIN") == str(mount) and mount.is_dir() else "standalone"
-    )
+    qe_bin = os.environ.get("QE_BIN", "")
+    if qe_bin == str(mount) and mount.is_dir():
+        return "simjecture"
+    if (
+        os.environ.get("SIMJECTURE_EXECUTION_BACKEND") == "process-cooperative"
+        and qe_bin
+        and os.access(Path(qe_bin) / "pw.x", os.X_OK)
+    ):
+        return "simjecture"
+    return "standalone"
 
 
 def evaluate_acceptance(summary, cfg):
@@ -602,7 +693,11 @@ def evaluate_acceptance(summary, cfg):
             summary["checks"][prefix + name] = limits[0] <= value <= limits[1]
 
     check(cfg["acceptance"], observed, "acceptance_")
-    summary["physical_acceptance"] = "passed" if cfg["acceptance"] else "not_requested"
+    if cfg["acceptance"]:
+        passed = all(summary["checks"][f"acceptance_{k}"] for k in cfg["acceptance"])
+        summary["physical_acceptance"] = "passed" if passed else "failed"
+    else:
+        summary["physical_acceptance"] = "not_requested"
     for index, ranges in cfg["convergence_acceptance"].items():
         row = summary["convergence"][int(index)]
         values = {"delta_mev_per_atom": row["delta_mev_per_atom"]}
@@ -623,21 +718,97 @@ def verify_pseudos(cfg, directory):
             raise ValueError(f"Pseudopotential missing or hash mismatch: {path}")
 
 
+def _pseudo_cache_dirs():
+    dirs = []
+    for var in ("SIMJECTURE_PSEUDO_CACHE", "ESPRESSO_PSEUDO"):
+        raw = os.environ.get(var, "").strip()
+        if not raw:
+            continue
+        for entry in raw.split(os.pathsep):
+            entry = entry.strip()
+            if entry:
+                dirs.append(Path(entry).expanduser())
+    return dirs
+
+
 def fetch(cfg, directory):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
+    cache_dirs = _pseudo_cache_dirs()
     for s in cfg["species"]:
         path = directory / s["pseudo"]
+        expected = s["sha256"]
         if path.exists():
-            if digest(path) != s["sha256"]:
-                raise ValueError(f"Refusing to replace mismatched pseudopotential {path}")
+            actual = digest(path)
+            if actual != expected:
+                raise ValueError(
+                    f"Refusing to replace mismatched pseudopotential {path} "
+                    f"(expected sha256={expected}, actual={actual})"
+                )
             continue
-        if not s["url"].startswith("https://"):
-            raise ValueError("Use an HTTPS pseudopotential source")
-        with urllib.request.urlopen(s["url"], timeout=60) as response:
-            content = response.read(16 * 1024**2 + 1)
-        if len(content) > 16 * 1024**2 or hashlib.sha256(content).hexdigest() != s["sha256"]:
-            raise ValueError("Pseudopotential download size/hash mismatch")
+        cached = next(
+            (
+                cand
+                for root_dir in cache_dirs
+                if (cand := root_dir / s["pseudo"]).is_file() and digest(cand) == expected
+            ),
+            None,
+        )
+        if cached is not None:
+            shutil.copy2(cached, path)
+            continue
+        candidates = []
+        if s.get("url"):
+            candidates.append(s["url"])
+        for extra in s.get("urls", []):
+            if extra not in candidates:
+                candidates.append(extra)
+        if not candidates:
+            raise ValueError(
+                f"No download URL configured for pseudopotential {s['pseudo']!r}; "
+                f"place the verified UPF (sha256={expected}) in {directory} or set "
+                "SIMJECTURE_PSEUDO_CACHE / ESPRESSO_PSEUDO."
+            )
+        for url in candidates:
+            if not url.startswith("https://"):
+                raise ValueError("Use an HTTPS pseudopotential source")
+        diagnostics = []
+        content = None
+        for url in candidates:
+            for attempt in range(1, _FETCH_RETRIES + 1):
+                try:
+                    req = urllib.request.Request(
+                        url, headers={"User-Agent": "simjecture-qe-workflow/1.0"}
+                    )
+                    with urllib.request.urlopen(req, timeout=60) as response:
+                        blob = response.read(16 * 1024**2 + 1)
+                    if len(blob) > 16 * 1024**2:
+                        diagnostics.append(
+                            f"{url}: download size mismatch ({len(blob)} bytes > 16 MiB)"
+                        )
+                        break
+                    actual = hashlib.sha256(blob).hexdigest()
+                    if actual != expected:
+                        diagnostics.append(
+                            f"{url}: sha256 hash mismatch "
+                            f"(bytes={len(blob)}, expected={expected}, actual={actual})"
+                        )
+                        break
+                    content = blob
+                    break
+                except urllib.error.HTTPError as error:
+                    diagnostics.append(f"{url}: HTTP {error.code} {error.reason}")
+                except (urllib.error.URLError, TimeoutError, OSError) as error:
+                    diagnostics.append(f"{url}: {error}")
+                if attempt < _FETCH_RETRIES:
+                    time.sleep(_FETCH_BACKOFF_SECONDS * (2 ** (attempt - 1)))
+            if content is not None:
+                break
+        if content is None:
+            raise ValueError(
+                f"Pseudopotential download failed for {s['pseudo']!r} (sha256={expected}): "
+                + "; ".join(diagnostics)
+            )
         path.write_bytes(content)
     verify_pseudos(cfg, directory)
 
@@ -966,14 +1137,20 @@ def verify_band_files(directory, bands):
 
 
 def read_filband(path):
-    lines = Path(path).read_text().splitlines()
+    lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    if not lines:
+        raise ValueError("Invalid bands.x header")
     header = re.search(r"nbnd=\s*(\d+),\s*nks=\s*(\d+)", lines[0])
     if not header:
         raise ValueError("Invalid bands.x header")
     nbnd, nk = map(int, header.groups())
-    values = np.fromstring(" ".join(lines[1:]), sep=" ")
-    if len(values) != nk * (nbnd + 3):
+    body = "\n".join(lines[1:])
+    if _FILBAND_TOKEN_RE.sub("", body).strip():
+        raise ValueError("Invalid non-numeric token in bands.x table")
+    tokens = _FILBAND_TOKEN_RE.findall(body)
+    if len(tokens) != nk * (nbnd + 3):
         raise ValueError("Truncated bands.x table")
+    values = np.array([float(t.replace("D", "E").replace("d", "e")) for t in tokens], dtype=float)
     table = values.reshape(nk, nbnd + 3)
     if not np.isfinite(table).all():
         raise ValueError("Nonfinite bands.x k points or energies")
@@ -1029,12 +1206,43 @@ def read_projections(path, reference):
     return weights
 
 
+def _format_qe_failure(binary, out_path, directory, returncode, out_text):
+    snippets = []
+    lines = out_text.splitlines()
+    for idx, line in enumerate(lines):
+        if "Error in routine" in line or re.search(r"from\s+\S+\s*:\s*error\s*#", line):
+            snippets.append("\n".join(lines[idx : idx + 4]).strip())
+            break
+    crash = directory / "CRASH"
+    if crash.is_file():
+        crash_text = crash.read_text(encoding="utf-8", errors="replace").strip()
+        if crash_text:
+            snippets.append("CRASH:\n" + "\n".join(crash_text.splitlines()[:15]))
+    if not snippets:
+        tail = [ln for ln in lines if ln.strip()][-12:]
+        if tail:
+            snippets.append("tail:\n" + "\n".join(tail))
+    hints = []
+    if returncode in (-9, 137):
+        hints.append("process killed (likely OOM/memory limit; raise launcher_limits.memory_mib)")
+    if returncode in (-25, 153) or "davcio" in out_text:
+        hints.append("I/O or file-size limit hit (raise launcher_limits.workspace_mib)")
+    if "S matrix not positive definite" in out_text:
+        hints.append("check atomic overlaps, pseudopotentials, or raise ecutrho_ry")
+    if "not enough space" in out_text or "cell_factor" in out_text:
+        hints.append("large cell change during relaxation; start closer to equilibrium")
+    detail = " | ".join(snippets)
+    hint_text = (" Hints: " + "; ".join(hints)) if hints else ""
+    suffix = f": {detail}" if detail else ""
+    return f"{binary} failed (rc={returncode}); inspect {out_path}{suffix}{hint_text}"
+
+
 def run_command(binary, text, directory, timeout, receipts, label=None):
     directory.mkdir(parents=True, exist_ok=True)
     print(f"QE stage {directory.name}: {binary}", flush=True)
     filename = label or binary.replace(".x", "")
     inp = directory / (filename + ".in")
-    inp.write_text(text)
+    inp.write_text(text, encoding="utf-8")
     bindir = Path(os.environ.get("QE_BIN", Path(sys.executable).parent))
     executable = bindir / binary
     start = time.time()
@@ -1045,8 +1253,9 @@ def run_command(binary, text, directory, timeout, receipts, label=None):
         "start_unix": start,
     }
     receipts.append(receipt)
+    out_path = directory / (filename + ".out")
     try:
-        with (directory / (filename + ".out")).open("w") as output:
+        with out_path.open("w", encoding="utf-8", errors="replace") as output:
             result = subprocess.run(
                 receipt["command"],
                 cwd=directory,
@@ -1058,15 +1267,17 @@ def run_command(binary, text, directory, timeout, receipts, label=None):
         receipt.update(
             returncode=result.returncode,
             wall_seconds=time.time() - start,
-            output_sha256=digest(directory / (filename + ".out")),
+            output_sha256=digest(out_path),
         )
-        out = (directory / (filename + ".out")).read_text()
+        out = out_path.read_text(encoding="utf-8", errors="replace")
         if (
             result.returncode
             or "JOB DONE." not in out
             or re.search(r"convergence\s+not\s+achieved", out, re.I)
         ):
-            raise RuntimeError(f"{binary} failed; inspect {directory / (filename + '.out')}")
+            raise RuntimeError(
+                _format_qe_failure(binary, out_path, directory, result.returncode, out)
+            )
         if binary == "pw.x":
             calculation = re.search(r"calculation\s*=\s*['\"]([^'\"]+)", text)
             if calculation is None:
@@ -1090,7 +1301,7 @@ def xml_at(directory):
 def reference_qualification(root, relax_xml=None):
     """Reassess completion from evidence, never promote a cached summary alone."""
     root = Path(root)
-    summary = json.loads((root / "summary.json").read_text())
+    summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
     evidence = {}
     checks = summary.get("checks", {})
     if (
@@ -1110,7 +1321,7 @@ def reference_qualification(root, relax_xml=None):
             "reason": "Missing final_structure.json evidence",
             "evidence": evidence,
         }
-    geometry = json.loads(structure_path.read_text())
+    geometry = json.loads(structure_path.read_text(encoding="utf-8"))
     for stage, path in (
         ("vc-relax", Path(relax_xml) if relax_xml else xml_at(root / "relax")),
         ("scf", xml_at(root / "scf")),
@@ -1146,21 +1357,22 @@ def reference_qualification(root, relax_xml=None):
 
 def atomic_pdos_files(root):
     """Resolve the complete atom/radial-wavefunction inventory from projwfc states."""
-    log = (root / "dos/projwfc.out").read_text()
+    log = (root / "dos/projwfc.out").read_text(encoding="utf-8", errors="replace")
     rows = re.findall(
-        r"state #\s*(\d+):\s*atom\s+(\d+)\s*\(\s*([^\s)]+)\s*\),?\s*wfc\s+(\d+)\s*\(l=\s*(\d+)",
+        r"state #\s*(\d+):\s*atom\s+(\d+)\s*\(\s*([^\s)]+)\s*\),?\s*wfc\s+(\d+)\s*"
+        r"\(l=\s*(\d+)(?:\s+j=\s*([0-9]+(?:\.[0-9]+)?))?",
         log,
     )
     if not rows or len({x[0] for x in rows}) != len(rows):
         raise ValueError("Missing or duplicate projwfc atomic-state inventory")
     expected = set()
-    for _, atom, species, wfc, angular in rows:
+    for _, atom, species, wfc, angular, j_val in rows:
         angular_index = int(angular)
         if angular_index >= len("spdfghi"):
             raise ValueError("Unsupported PDOS angular channel")
-        expected.add(
-            f"pdos.pdos_atm#{int(atom)}({species})_wfc#{int(wfc)}({'spdfghi'[angular_index]})"
-        )
+        orbital = "spdfghi"[angular_index]
+        suffix = f"{orbital}_j{j_val}" if j_val else orbital
+        expected.add(f"pdos.pdos_atm#{int(atom)}({species})_wfc#{int(wfc)}({suffix})")
     actual = {p.name for p in (root / "dos").glob("pdos.pdos_atm*")}
     if actual != expected:
         raise ValueError(
@@ -1171,8 +1383,8 @@ def atomic_pdos_files(root):
 
 
 def validate_tables(root, nspin=None, *, pdos_requested=True):
-    dos = np.loadtxt(root / "dos/dos.dat")
-    pdos = np.loadtxt(root / "dos/pdos.pdos_tot") if pdos_requested else None
+    dos = load_qe_table(root / "dos/dos.dat")
+    pdos = load_qe_table(root / "dos/pdos.pdos_tot") if pdos_requested else None
     if nspin is None:
         nspin = 2 if dos.ndim == 2 and dos.shape[1] == 4 else 1
     if (
@@ -1183,10 +1395,18 @@ def validate_tables(root, nspin=None, *, pdos_requested=True):
         raise ValueError("DOS/PDOS columns do not match scalar/collinear spin layout")
     tables = [dos] + ([pdos] if pdos_requested else [])
     for file in atomic_pdos_files(root) if pdos_requested else []:
-        table = np.loadtxt(file)
-        # QE columns: E, LDOS per spin, then every m component per spin.
-        angular = re.search(r"\(([spdfghi])\)$", file.name).group(1)
-        expected_columns = 1 + nspin * (1 + 2 * "spdfghi".index(angular) + 1)
+        table = load_qe_table(file)
+        # QE columns: E, LDOS per spin, then every m (or m_j) component per spin.
+        match = re.search(r"\(([spdfghi])(?:_j([0-9]+(?:\.[0-9]+)?))?\)$", file.name)
+        if not match:
+            raise ValueError(f"Unrecognized atomic PDOS filename: {file.name}")
+        angular, j_val = match.groups()
+        degeneracy = (
+            int(round(2 * float(j_val) + 1))
+            if j_val is not None
+            else 2 * "spdfghi".index(angular) + 1
+        )
+        expected_columns = 1 + nspin * (1 + degeneracy)
         if table.ndim != 2 or table.shape[1] != expected_columns:
             raise ValueError("Invalid atomic PDOS spin columns")
         if table.shape[0] != pdos.shape[0] or not np.allclose(
@@ -1209,7 +1429,18 @@ def plot_results(root, bands, proj, dos, pdos, cfg, energy_reference):
     import matplotlib.pyplot as plt
 
     k = bands["k"]
-    distance = np.r_[0, np.cumsum(np.linalg.norm(np.diff(k, axis=0), axis=1))]
+    indices = [0]
+    jump_after = set()
+    for vertex in cfg["path"][:-1]:
+        if len(cfg["path"]) > 2 and vertex["points"] == 1:
+            jump_after.add(indices[-1])
+        indices.append(indices[-1] + vertex["points"])
+    if indices[-1] != len(k) - 1:
+        raise ValueError("Path point count does not match configured vertices")
+    steps = np.linalg.norm(np.diff(k, axis=0), axis=1)
+    for jump_idx in jump_after:
+        steps[jump_idx] = 0.0
+    distance = np.r_[0, np.cumsum(steps)]
     zero = energy_reference["value_ev"]
     eigen = bands["energies_ev"] - zero
     channels = spin_channels(bands)
@@ -1218,13 +1449,23 @@ def plot_results(root, bands, proj, dos, pdos, cfg, energy_reference):
         raise ValueError("projection_states must be valid one-based atomic projector indices")
     fig, axes = plt.subplots(1, 3, figsize=(13, 5), gridspec_kw={"width_ratios": [1.4, 1, 1]})
     labels = []
+    # Split line segments on discontinuous k-path jumps (e.g., K|U) without changing CSV rows.
+    segments = []
+    seg_start = 0
+    for jump_idx in sorted(jump_after):
+        segments.append(slice(seg_start, jump_idx + 1))
+        seg_start = jump_idx + 1
+    segments.append(slice(seg_start, len(k)))
     for spin, channel in enumerate(channels):
         start, stop = channel["band_slice"]
         color = ["#127c92", "#b54538"][spin]
         style = "-" if spin == 0 else "--"
         axes[0].plot([], [], color=color, linestyle=style, label=channel["label"])
         for ib in range(start, stop):
-            axes[0].plot(distance, eigen[:, ib], color=color, linestyle=style, linewidth=0.7)
+            for seg in segments:
+                axes[0].plot(
+                    distance[seg], eigen[seg, ib], color=color, linestyle=style, linewidth=0.7
+                )
             size = 10 * proj[:, np.array(states) - 1, ib].sum(axis=1)
             axes[0].scatter(distance, eigen[:, ib], s=size, color=color, alpha=0.7)
             labels.append(f"{channel['label']}_band_{ib - start + 1}_ev_minus_reference")
@@ -1242,13 +1483,17 @@ def plot_results(root, bands, proj, dos, pdos, cfg, energy_reference):
                 linestyle=style,
                 label=f"atomic PDOS {channel['label']}",
             )
-    indices = [0]
-    for vertex in cfg["path"][:-1]:
-        indices.append(indices[-1] + vertex["points"])
-    if indices[-1] != len(k) - 1:
-        raise ValueError("Path point count does not match configured vertices")
-    axes[0].set_xticks(distance[indices], [p["label"] for p in cfg["path"]])
-    for x in distance[indices]:
+    tick_pos = []
+    tick_labels = []
+    for idx, pos in enumerate(indices):
+        label = cfg["path"][idx]["label"]
+        if tick_pos and idx - 1 >= 0 and indices[idx - 1] in jump_after:
+            tick_labels[-1] = f"{tick_labels[-1]}|{label}"
+        else:
+            tick_pos.append(distance[pos])
+            tick_labels.append(label)
+    axes[0].set_xticks(tick_pos, tick_labels)
+    for x in tick_pos:
         axes[0].axvline(x, color="0.8", linewidth=0.4)
     reference_label = energy_reference["origin"]
     axes[0].set_ylabel(f"Energy relative to {reference_label} (eV)")
@@ -1260,7 +1505,7 @@ def plot_results(root, bands, proj, dos, pdos, cfg, energy_reference):
     if pdos is None:
         axes[2].text(0.5, 0.5, "PDOS not requested", ha="center")
     for file in atomic_pdos_files(root) if pdos is not None else []:
-        table = np.loadtxt(file)
+        table = load_qe_table(file)
         for spin, channel in enumerate(channels):
             axes[2].plot(
                 table[:, 1 + spin],
@@ -1337,6 +1582,7 @@ def run(
     }
     dump(root / "effective_case.json", cfg)
     dump(root / "approved_plan.json", approved)
+    dump(root / "summary.json", summary)
     (root / "pseudo").mkdir()
     for s in cfg["species"]:
         shutil.copy2(Path(pseudo_dir) / s["pseudo"], root / "pseudo" / s["pseudo"])
@@ -1377,11 +1623,14 @@ def run(
                 timeout,
                 receipts,
             )
-            if "End of BFGS Geometry Optimization" not in (relax / "pw.out").read_text():
+            if "End of BFGS Geometry Optimization" not in (relax / "pw.out").read_text(
+                encoding="utf-8", errors="replace"
+            ):
                 raise ValueError("Relaxation did not reach BFGS completion")
             geometry = read_pw_xml(xml_at(relax), "vc-relax")
             cell, atoms = geometry["cell_angstrom"], geometry["atoms"]
             dump(root / "final_structure.json", {"cell_angstrom": cell.tolist(), "atoms": atoms})
+            dump(root / "summary.json", summary)
             run_command(
                 "pw.x",
                 pw_input(cfg, "scf", cell, atoms, cfg["scf_k"]),
@@ -1390,11 +1639,16 @@ def run(
                 receipts,
             )
             scf = read_pw_xml(xml_at(root / "scf"))
+            dump(root / "summary.json", summary)
             checkpoint_hash = digest(xml_at(root / "scf"))
             for name in ("dos", "bands"):
                 branch = root / name
                 branch.mkdir()
-                shutil.copytree(root / "scf/out", branch / "out")
+                shutil.copytree(
+                    root / "scf/out",
+                    branch / "out",
+                    ignore=shutil.ignore_patterns("wfc*.dat", "*.wfc*"),
+                )
                 run_command(
                     "pw.x",
                     pw_input(cfg, "nscf" if name == "dos" else "bands", cell, atoms, cfg["dos_k"]),
@@ -1491,35 +1745,36 @@ def run(
                     ("dos_pdos_finite" if cfg.get("pdos", True) else "dos_finite"): True,
                 },
             )
-            if convergence:
-                rows = []
-                for i, control in enumerate(cfg["convergence"]):
-                    alternative = dict(cfg, **control)
-                    directory = root / f"control_{i:02d}"
-                    run_command(
-                        "pw.x",
-                        pw_input(alternative, "scf", cell, atoms, alternative["scf_k"]),
-                        directory,
-                        timeout,
-                        receipts,
-                    )
-                    data = read_pw_xml(xml_at(directory))
-                    rows.append(
-                        {
-                            "settings": control,
-                            "energy_ev": data["total_energy_ev"],
-                            "magnetization": data["magnetization"],
-                            "smearing_term_ev": data["smearing_term_ev"],
-                            "fermi_energy_ev": data["fermi_energy_ev"],
-                            "delta_mev_per_atom": (data["total_energy_ev"] - scf["total_energy_ev"])
-                            * 1000
-                            / len(atoms),
-                            "max_force_ry_bohr": data["max_force_ry_bohr"],
-                            "pressure_kbar": data["pressure_kbar"],
-                        }
-                    )
-                summary["convergence"] = rows
-                dump(root / "convergence.json", rows)
+        if convergence:
+            dump(root / "summary.json", summary)
+            rows = []
+            for i, control in enumerate(cfg["convergence"]):
+                alternative = _merge_control(cfg, control)
+                directory = root / f"control_{i:02d}"
+                run_command(
+                    "pw.x",
+                    pw_input(alternative, "scf", cell, atoms, alternative["scf_k"]),
+                    directory,
+                    timeout,
+                    receipts,
+                )
+                data = read_pw_xml(xml_at(directory))
+                rows.append(
+                    {
+                        "settings": control,
+                        "energy_ev": data["total_energy_ev"],
+                        "magnetization": data["magnetization"],
+                        "smearing_term_ev": data["smearing_term_ev"],
+                        "fermi_energy_ev": data["fermi_energy_ev"],
+                        "delta_mev_per_atom": (data["total_energy_ev"] - scf["total_energy_ev"])
+                        * 1000
+                        / len(atoms),
+                        "max_force_ry_bohr": data["max_force_ry_bohr"],
+                        "pressure_kbar": data["pressure_kbar"],
+                    }
+                )
+            summary["convergence"] = rows
+            dump(root / "convergence.json", rows)
         evaluate_acceptance(summary, cfg)
         summary["checks"]["requested_products_present"] = all(
             (root / name).is_file()
@@ -1582,7 +1837,7 @@ def main():
             parser.error("plan requires plan output and research protocol")
         proposed = build_plan(
             cfg,
-            Path(args.protocol).read_bytes().decode("utf-8"),
+            read_protocol(args.protocol),
             mode or "full",
             bool(args.convergence),
             backend=args.backend or "simjecture",

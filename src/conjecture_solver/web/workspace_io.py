@@ -78,6 +78,12 @@ CATALOGUE: list[tuple[str, str, str, str]] = [
         "Differentiable 3D polarized spectral path tracing and radiometry",
         "install",
     ),
+    (
+        "quantum-espresso",
+        "Quantum ESPRESSO",
+        "Plane-wave DFT for electronic structure, DOS, and bands",
+        "install",
+    ),
 ]
 
 _TERMINAL_CONTROL = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*\x07|[@-Z\\-_])")

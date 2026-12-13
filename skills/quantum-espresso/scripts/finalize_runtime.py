@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -20,8 +21,9 @@ if "--check-disk" in sys.argv:
         ).strip()
         if fs in {"9p", "drvfs"}:
             raise SystemExit(
-                "QE requires a Linux-native runtime filesystem; "
-                "choose a WSL path backed by sufficient Windows disk space."
+                f"QE requires a Linux-native runtime filesystem (detected {fs}); "
+                'run \'bash skills/quantum-espresso/scripts/deploy.sh --project-root "$PWD"\' '
+                "or choose a Linux-native WSL path backed by sufficient Windows disk space."
             )
     required = (1 if (prefix / "conda-meta/history").is_file() else 3) * 1024**3
     free = shutil.disk_usage(target).free
@@ -36,15 +38,23 @@ for name in ("pw.x", "dos.x", "bands.x", "projwfc.x"):
     binaries[name] = hashlib.sha256(path.read_bytes()).hexdigest()
 # QE 7.4 does not implement -h: use a bounded EOF startup probe and
 # require its exact missing-input diagnostic, rather than accepting arbitrary rc=1.
+probe_env = os.environ.copy() | {
+    "OPAL_PREFIX": str(prefix),
+    "OMPI_MCA_btl": "self,tcp",
+    "OMPI_MCA_pml": "ob1",
+}
 with tempfile.TemporaryDirectory(prefix="qe-startup-", dir=prefix.parent) as temporary:
     result = subprocess.run(
         [str(prefix / "bin/pw.x")],
         input="",
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         check=False,
         cwd=temporary,
+        env=probe_env,
     )
 probe_text = result.stdout + result.stderr
 if not (
@@ -54,7 +64,10 @@ if not (
     and "could not find namelist &control" in probe_text
 ):
     raise SystemExit(f"QE startup probe failed (rc={result.returncode}): {probe_text}")
-packages = [json.loads(p.read_text()) for p in sorted((prefix / "conda-meta").glob("*.json"))]
+packages = [
+    json.loads(p.read_text(encoding="utf-8"))
+    for p in sorted((prefix / "conda-meta").glob("*.json"))
+]
 record = {
     "profile": "quantum-espresso",
     "version": "7.4",
@@ -65,4 +78,6 @@ record = {
     ],
 }
 (prefix / "share").mkdir(exist_ok=True)
-(prefix / "share/build-record.json").write_text(json.dumps(record, indent=2) + "\n")
+(prefix / "share/build-record.json").write_text(
+    json.dumps(record, indent=2) + "\n", encoding="utf-8"
+)

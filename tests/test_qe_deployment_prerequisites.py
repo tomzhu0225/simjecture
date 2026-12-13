@@ -390,3 +390,107 @@ def test_relative_bootstrap_uv_and_bubblewrap_from_external_cwd(isolated, tmp_pa
     assert Path(str(f.log) + ".uv-environments").read_text().splitlines() == [
         str(external / "rel app")
     ] * 2
+
+
+def test_deploy_and_bootstrap_help_and_home_uv_fallback(isolated):
+    f = isolated
+    for script in ("deploy.sh", "bootstrap.sh"):
+        res = subprocess.run(
+            ["/bin/bash", str(f.scripts / script), "--help"],
+            env=f.env, text=True, capture_output=True, timeout=10,
+        )
+        assert res.returncode == 0, res.stderr
+        assert "usage:" in res.stdout
+    # Fallback to $HOME/.local/bin/uv when uv is not on minimal PATH (e.g. wsl.exe --exec).
+    local_bin = Path(f.env["HOME"]) / ".local/bin"
+    local_bin.mkdir(parents=True)
+    (f.tools / "uv").rename(local_bin / "uv")
+    assert shutil.which("uv", path=f.env["PATH"]) is None
+    result = deploy(f)
+    assert result.returncode == 0, result.stderr
+
+
+def test_deploy_respects_cooperative_backend_and_reuses_native_runtime_symlink(isolated, tmp_path):
+    f = isolated
+    (f.tools / "bwrap").unlink()
+    f.env["SIMJECTURE_DEFAULT_EXECUTION_BACKEND"] = "process-cooperative"
+    shared_rt = tmp_path / "shared-runtime"
+    shared_rt.mkdir()
+    (f.project / ".runtime").symlink_to(shared_rt)
+    result = subprocess.run(
+        ["/bin/bash", str(f.scripts / "deploy.sh"), "--project-root", str(f.project)],
+        env=f.env, text=True, capture_output=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    # Must NOT create a self-referencing or version-named nested symlink inside shared_rt.
+    assert not (shared_rt / "quantum-espresso-7.4").is_symlink()
+
+
+def test_bootstrap_forwards_repair_and_finalize_sets_openmpi_env(isolated, tmp_path, monkeypatch):
+    import runpy
+
+    f = isolated
+    f.python.unlink()
+    f.python.symlink_to(sys.executable)
+    (f.scripts / "finalize_runtime.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    (f.project / "scripts").mkdir()
+    (f.project / "scripts/runtime_environment.sh").write_text(
+        'printf "repair=%s\\n" "${runtime_repair:-0}" >> "$CALLS"\npython="$bootstrap_python"\n',
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        [
+            "/bin/bash", str(f.scripts / "bootstrap.sh"), "--prefix", str(f.runtime),
+            "--project-root", str(f.project), "--repair",
+        ],
+        env=f.env, text=True, capture_output=True, timeout=20,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "repair=1" in f.log.read_text()
+
+    # finalize_runtime.py host probe must set OPAL_PREFIX and OMPI_MCA_* env vars.
+    prefix = tmp_path / "qe-prefix"
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / "conda-meta").mkdir(parents=True)
+    for name in ("pw.x", "dos.x", "bands.x", "projwfc.x"):
+        (prefix / "bin" / name).write_bytes(b"synthetic")
+    captured_env = {}
+
+    def fake_probe(cmd, **kwargs):
+        captured_env.update(kwargs.get("env") or {})
+        return SimpleNamespace(
+            returncode=1,
+            stdout=(
+                "Program PWSCF v.7.4\nError in routine  read_namelists (2):\n"
+                "could not find namelist &control\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(sys, "argv", ["finalize_runtime.py", str(prefix)])
+    monkeypatch.setattr(subprocess, "run", fake_probe)
+    runpy.run_path(str(SCRIPTS / "finalize_runtime.py"))
+    assert captured_env["OPAL_PREFIX"] == str(prefix.resolve())
+    assert captured_env["OMPI_MCA_btl"] == "self,tcp"
+    assert captured_env["OMPI_MCA_pml"] == "ob1"
+
+
+def test_qe_lockfile_preserves_lf_under_autocrlf(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for rel in (".gitattributes", "skills/quantum-espresso/references/linux64.lock"):
+        dst = repo / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes((ROOT / rel).read_bytes())
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.autocrlf=true", "add", "."], check=True
+    )
+    checkout = tmp_path / "checkout"
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.autocrlf=true", "checkout-index", "--all",
+         f"--prefix={checkout}/"],
+        check=True,
+    )
+    lock_bytes = (checkout / "skills/quantum-espresso/references/linux64.lock").read_bytes()
+    assert b"\r\n" not in lock_bytes
