@@ -1277,3 +1277,171 @@ def test_worker_execute_exits_promptly_on_cancelling_and_llm_timeout_validation(
         launched_at="2026-01-01T00:00:00+00:00",
     )
     assert process_identity.process_identity_matches(ident, proc_root=fake_proc) is False
+
+
+def test_bwrap_tectonic_never_mounts_home_cargo_local_or_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from conjecture_solver.writing.compiler import _build_bwrap_tectonic_cmd
+
+    fake_home = (tmp_path / "userhome").resolve()
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(fake_home / ".cache"))
+    monkeypatch.delenv("TECTONIC_CACHE_DIR", raising=False)
+
+    files = tmp_path / "proj"
+    files.mkdir()
+    tex_path = files / "main.tex"
+    tex_path.write_text("\\documentclass{article}\\begin{document}ok\\end{document}\n")
+    build_dir = tmp_path / "build"
+    build_dir.mkdir()
+
+    def ro_bind_sources(cmd: list[str]) -> set[str]:
+        out: set[str] = set()
+        for i, tok in enumerate(cmd):
+            if tok == "--ro-bind" and i + 1 < len(cmd):
+                out.add(cmd[i + 1])
+        return out
+
+    # 1. ~/bin/tectonic, ~/.cargo/bin/tectonic, ~/.local/bin/tectonic must NEVER mount
+    #    $HOME, ~/.cargo, ~/.local, or their /lib directories.
+    sensitive_cases = [
+        (fake_home / "bin" / "tectonic", fake_home),
+        (fake_home / ".cargo" / "bin" / "tectonic", fake_home / ".cargo"),
+        (fake_home / ".local" / "bin" / "tectonic", fake_home / ".local"),
+    ]
+    for bin_path, forbidden_prefix in sensitive_cases:
+        bin_path.parent.mkdir(parents=True, exist_ok=True)
+        bin_path.write_text("#!/bin/sh\n")
+        (forbidden_prefix / "lib").mkdir(parents=True, exist_ok=True)
+        cmd = _build_bwrap_tectonic_cmd(
+            "/usr/bin/bwrap",
+            str(bin_path),
+            tex_path,
+            build_dir,
+            mount_root=files,
+            offline=True,
+        )
+        mounts = ro_bind_sources(cmd)
+        assert str(bin_path.resolve()) in mounts
+        assert str(fake_home) not in mounts
+        assert str(forbidden_prefix.resolve()) not in mounts
+        assert str((forbidden_prefix / "lib").resolve()) not in mounts
+        assert "/" not in mounts
+
+    # 2. Dedicated prefix (e.g. conda/miniforge) binds only the binary and prefix/lib,
+    #    never the whole prefix directory.
+    conda_prefix = fake_home / "miniforge3"
+    conda_bin = conda_prefix / "bin" / "tectonic"
+    conda_bin.parent.mkdir(parents=True)
+    conda_bin.write_text("#!/bin/sh\n")
+    (conda_prefix / "lib").mkdir()
+    cmd_conda = _build_bwrap_tectonic_cmd(
+        "/usr/bin/bwrap",
+        str(conda_bin),
+        tex_path,
+        build_dir,
+        mount_root=files,
+        offline=True,
+    )
+    mounts_conda = ro_bind_sources(cmd_conda)
+    assert str(conda_bin.resolve()) in mounts_conda
+    assert str((conda_prefix / "lib").resolve()) in mounts_conda
+    assert str(conda_prefix.resolve()) not in mounts_conda
+    assert str(fake_home) not in mounts_conda
+
+    # 3. Root-level /bin/tectonic (simulated non-usrmerge) must never ro-bind "/".
+    real_resolve = Path.resolve
+    monkeypatch.setattr(
+        Path,
+        "resolve",
+        lambda self, strict=False: Path("/bin/tectonic")
+        if str(self) == "/bin/tectonic"
+        else real_resolve(self, strict=strict),
+    )
+    cmd_root = _build_bwrap_tectonic_cmd(
+        "/usr/bin/bwrap",
+        "/bin/tectonic",
+        tex_path,
+        build_dir,
+        mount_root=files,
+        offline=True,
+    )
+    assert "/" not in ro_bind_sources(cmd_root)
+
+
+def test_static_tex_containment_blocks_braced_openio_and_nested_inputs(tmp_path: Path) -> None:
+    from conjecture_solver.writing.compiler import _check_tex_source_containment
+
+    outside = tmp_path / "secret.txt"
+    outside.write_text("SECRET\n")
+    root = tmp_path / "ws"
+    (root / "sub").mkdir(parents=True)
+
+    # 1. Braced \openout and \openin traversal paths must be rejected
+    for tex_body in (
+        r"\immediate\openout\f={../escaped.txt}",
+        r"\openin\f={../secret.txt}",
+        r"\immediate\openout15 {/etc/passwd}",
+    ):
+        p = root / "braced.tex"
+        p.write_text(f"\\documentclass{{article}}\\begin{{document}}\n{tex_body}\n\\end{{document}}\n")
+        assert _check_tex_source_containment(p, root) is not None, tex_body
+
+    # 2. Nested \input{sub/ch} containing traversal in sub/ch.tex must be rejected
+    (root / "sub" / "ch.tex").write_text(r"\input{../../secret.txt}" + "\n")
+    main_nested = root / "main_nested.tex"
+    main_nested.write_text("\\documentclass{article}\\begin{document}\\input{sub/ch}\\end{document}\n")
+    assert _check_tex_source_containment(main_nested, root) is not None
+
+    # 3. Nested \include containing braced \openout escape must be rejected
+    (root / "sub" / "ch2.tex").write_text(r"\immediate\openout\outf={../escaped.txt}" + "\n")
+    main_inc = root / "main_inc.tex"
+    main_inc.write_text("\\documentclass{article}\\begin{document}\\include{sub/ch2}\\end{document}\n")
+    assert _check_tex_source_containment(main_inc, root) is not None
+
+    # 4. Symlinked included .tex file without explicit .tex extension must be rejected
+    (root / "sub" / "sneaky.tex").symlink_to(outside)
+    main_sym = root / "main_sym.tex"
+    main_sym.write_text("\\documentclass{article}\\begin{document}\\input{sub/sneaky}\\end{document}\n")
+    assert _check_tex_source_containment(main_sym, root) is not None
+
+    # 5. Cyclic in-root includes and clean local \openout terminate cleanly with None
+    (root / "a.tex").write_text("\\input{b}\n")
+    (root / "b.tex").write_text("\\input{a}\n\\openout\\f={local.aux}\n")
+    assert _check_tex_source_containment(root / "a.tex", root) is None
+
+
+def test_collect_session_members_rejects_reused_leader_and_mpi_rejects_dash_launcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_proc = tmp_path / "proc_sess"
+
+    def add_proc(pid: int, sid: int, start: int) -> None:
+        pdir = fake_proc / str(pid)
+        pdir.mkdir(parents=True, exist_ok=True)
+        fields = ["S", "1", str(sid), str(sid), "0", "-1", "0"] + ["0"] * 12 + [str(start)]
+        (pdir / "stat").write_text(f"{pid} (worker) {' '.join(fields)}\n")
+
+    # 1. Reused session leader PID 4200 with newer starttime=2000 (and its child 4201)
+    #    must NOT match target (4200, 1000).
+    add_proc(4200, 4200, 2000)
+    add_proc(4201, 4200, 2005)
+    assert process_identity.collect_session_members([(4200, 1000)], proc_root=fake_proc) == []
+
+    # 2. Dead leader 4300 with surviving orphaned grandchild 4301 MUST still be collected.
+    add_proc(4301, 4300, 1005)
+    found_orphan = process_identity.collect_session_members([(4300, 1000)], proc_root=fake_proc)
+    assert [m["pid"] for m in found_orphan] == [4301]
+
+    # 3. Live original leader 4400 (exact starttime=1000) + child 4401 MUST both be collected.
+    add_proc(4400, 4400, 1000)
+    add_proc(4401, 4400, 1010)
+    found_live = process_identity.collect_session_members([(4400, 1000)], proc_root=fake_proc)
+    assert sorted(m["pid"] for m in found_live) == [4400, 4401]
+
+    # 4. mpi_launch rejects leading-dash launcher option injection
+    monkeypatch.setenv("SIMJECTURE_CPU_SLOTS", "4")
+    with pytest.raises(ValueError):
+        mpi_launch.mpi_command(2, "./app", launcher="--evil")

@@ -378,6 +378,19 @@ def collect_session_members(
     ]
     if not safe_targets or not proc_available(proc_root):
         return []
+    active_targets: list[tuple[int, int]] = []
+    for target_pid, min_start in safe_targets:
+        leader = read_process_stat(target_pid, proc_root=proc_root)
+        if leader is not None:
+            try:
+                leader_start = int(leader["starttime"])
+            except (TypeError, ValueError):
+                continue
+            if leader_start != min_start:
+                continue
+        active_targets.append((target_pid, min_start))
+    if not active_targets:
+        return []
     members: list[dict[str, Any]] = []
     try:
         entries = list(proc_root.iterdir())
@@ -396,8 +409,14 @@ def collect_session_members(
             current_start = int(current["starttime"])
         except (TypeError, ValueError):
             continue
-        for target_pid, min_start in safe_targets:
-            if current["session"] == target_pid and current_start >= min_start:
+        for target_pid, min_start in active_targets:
+            if current["session"] != target_pid:
+                continue
+            if pid == target_pid:
+                if current_start == min_start:
+                    members.append(current)
+                    break
+            elif current_start >= min_start:
                 members.append(current)
                 break
     return members

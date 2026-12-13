@@ -42,12 +42,17 @@ _WARN_RE = re.compile(
 )
 _BWRAP_TEX_OK: bool | None = None
 _TEX_PATH_CMD_RE = re.compile(
-    r"\\(?:input|include|verbatiminput|lstinputlisting|includegraphics|"
-    r"bibliography|addbibresource)\s*(?:\[[^\]]*\]\s*)?(?:\{([^}\n]+)\}|([^\s%\\{}]+))",
+    r"\\(?P<cmd>input|include|InputIfFileExists|subfile|verbatiminput|"
+    r"lstinputlisting|includegraphics|bibliography|addbibresource)"
+    r"\s*(?:\[[^\]]*\]\s*)?(?:\{(?P<braced>[^}\n]+)\}|(?P<bare>[^\s%\\{}]+))",
 )
+_TEX_INCLUDE_CMDS = frozenset({"input", "include", "InputIfFileExists", "subfile"})
 _TEX_OPEN_IO_RE = re.compile(
-    r"\\open(?:in|out)\s*(?:\\[A-Za-z@]+|\d+)\s*=?\s*([^\s%\\{}]+)",
+    r"\\open(?:in|out)\s*(?:\\[A-Za-z@]+|\d+)\s*=?\s*"
+    r"(?:\{(?P<braced>[^}\n]+)\}|(?P<bare>[^\s%\\{}]+))",
 )
+_TEX_MAX_SCAN_FILES = 128
+_TEX_MAX_SCAN_DEPTH = 16
 
 
 def _strip_tex_comments(source: str) -> str:
@@ -70,28 +75,78 @@ def _check_tex_source_containment(
     """Defense-in-depth static path guard when bwrap filesystem isolation is unavailable."""
     root = (files_root or tex_path.parent).resolve()
     base = tex_path.parent.resolve()
-    text = _strip_tex_comments(tex_path.read_text(encoding="utf-8", errors="replace"))
-    for match in _TEX_PATH_CMD_RE.finditer(text):
-        raw_target = (match.group(1) or match.group(2) or "").strip()
-        if not raw_target:
+    start_file = tex_path.resolve()
+    if not start_file.is_relative_to(root):
+        return f"TeX source escapes workspace root: {tex_path}"
+    queue: list[tuple[Path, int]] = [(start_file, 0)]
+    visited: set[Path] = {start_file}
+    while queue:
+        current_file, depth = queue.pop(0)
+        if depth > _TEX_MAX_SCAN_DEPTH:
+            return "TeX include depth limit exceeded"
+        current_dir = current_file.parent.resolve()
+        try:
+            raw_bytes = current_file.read_bytes()
+        except OSError:
             continue
-        for item in raw_target.split(","):
-            target = item.strip()
+        text = _strip_tex_comments(
+            raw_bytes[:MAX_SOURCE_BYTES].decode("utf-8", errors="replace")
+        )
+        for match in _TEX_PATH_CMD_RE.finditer(text):
+            cmd_name = match.group("cmd")
+            raw_target = (match.group("braced") or match.group("bare") or "").strip()
+            if not raw_target:
+                continue
+            for item in raw_target.split(","):
+                target = item.strip().strip('"').strip("'")
+                if not target:
+                    continue
+                cand = Path(target)
+                if cand.is_absolute() or "\x00" in target:
+                    return f"Disallowed absolute path in TeX source: {target}"
+                variants = [cand]
+                if not target.endswith(".tex"):
+                    variants.append(Path(f"{target}.tex"))
+                for variant in variants:
+                    if not (base / variant).resolve().is_relative_to(root) or not (
+                        current_dir / variant
+                    ).resolve().is_relative_to(root):
+                        return f"TeX path escapes workspace root: {target}"
+                if cmd_name not in _TEX_INCLUDE_CMDS:
+                    continue
+                for anchor in (base, current_dir):
+                    for variant in variants:
+                        try:
+                            resolved_child = (anchor / variant).resolve()
+                        except OSError:
+                            continue
+                        if not resolved_child.is_relative_to(root):
+                            return f"TeX path escapes workspace root: {target}"
+                        if resolved_child.is_file() and resolved_child not in visited:
+                            if len(visited) >= _TEX_MAX_SCAN_FILES:
+                                return "TeX include file limit exceeded"
+                            visited.add(resolved_child)
+                            queue.append((resolved_child, depth + 1))
+        for match in _TEX_OPEN_IO_RE.finditer(text):
+            target = (
+                (match.group("braced") or match.group("bare") or "")
+                .strip()
+                .strip('"')
+                .strip("'")
+            )
             if not target:
                 continue
             cand = Path(target)
-            if cand.is_absolute() or "\x00" in target:
-                return f"Disallowed absolute path in TeX source: {target}"
-            resolved = (base / cand).resolve()
-            if not resolved.is_relative_to(root):
-                return f"TeX path escapes workspace root: {target}"
-    for match in _TEX_OPEN_IO_RE.finditer(text):
-        target = match.group(1).strip().strip('"').strip("'")
-        if not target:
-            continue
-        cand = Path(target)
-        if cand.is_absolute() or ".." in cand.parts or "\x00" in target:
-            return f"Disallowed file I/O path in TeX source: {target}"
+            if cand.is_absolute() or ".." in cand.parts or "\x00" in target:
+                return f"Disallowed file I/O path in TeX source: {target}"
+            variants = [cand]
+            if not target.endswith(".tex"):
+                variants.append(Path(f"{target}.tex"))
+            for variant in variants:
+                if not (base / variant).resolve().is_relative_to(root) or not (
+                    current_dir / variant
+                ).resolve().is_relative_to(root):
+                    return f"Disallowed file I/O path in TeX source: {target}"
     return None
 
 
@@ -230,16 +285,31 @@ def _build_bwrap_tectonic_cmd(
     bin_prefix = (
         resolved_bin.parents[1] if resolved_bin.parent.name == "bin" else resolved_bin.parent
     )
-    rel_tex = tex_path.resolve().relative_to(mount_root).as_posix()
+    resolved_mount_root = mount_root.resolve()
+    resolved_build_dir = build_dir.resolve()
+    home_dir = Path.home().resolve()
+    rel_tex = tex_path.resolve().relative_to(resolved_mount_root).as_posix()
     rel_chdir = (Path("/work") / Path(rel_tex).parent).as_posix()
     cache_env = os.environ.get("TECTONIC_CACHE_DIR", "").strip()
     if cache_env:
         cache_dir = Path(cache_env).expanduser().resolve()
     else:
         xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
-        cache_base = Path(xdg).expanduser() if xdg else (Path.home() / ".cache")
+        cache_base = Path(xdg).expanduser() if xdg else (home_dir / ".cache")
         cache_dir = (cache_base / "Tectonic").resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
+    disallowed_lib_prefixes = {
+        Path("/"),
+        Path("/tmp"),
+        Path("/tmp").resolve(),
+        Path("/var/tmp"),
+        Path("/var/tmp").resolve(),
+        Path("/usr"),
+        Path("/usr").resolve(),
+        home_dir,
+        (home_dir / ".local").resolve(),
+        (home_dir / ".cargo").resolve(),
+    }
     cmd = [
         bwrap,
         "--unshare-user-try",
@@ -272,9 +342,7 @@ def _build_bwrap_tectonic_cmd(
         for net_file in ("/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/hosts"):
             if Path(net_file).exists():
                 cmd.extend(["--ro-bind", net_file, net_file])
-    if not bin_prefix.is_relative_to(Path("/usr")):
-        cmd.extend(["--ro-bind", str(bin_prefix), str(bin_prefix)])
-    for font_dir in (Path.home() / ".local/share/fonts", Path.home() / ".fonts"):
+    for font_dir in (home_dir / ".local/share/fonts", home_dir / ".fonts"):
         if font_dir.is_dir() and not font_dir.is_symlink():
             cmd.extend(["--ro-bind", str(font_dir.resolve()), str(font_dir.resolve())])
     cmd.extend(
@@ -293,10 +361,10 @@ def _build_bwrap_tectonic_cmd(
             str(cache_dir),
             "/tmp/tex-home/.cache/Tectonic",
             "--ro-bind",
-            str(mount_root),
+            str(resolved_mount_root),
             "/work",
             "--bind",
-            str(build_dir.resolve()),
+            str(resolved_build_dir),
             "/build",
             "--chdir",
             rel_chdir,
@@ -314,6 +382,35 @@ def _build_bwrap_tectonic_cmd(
             "C.UTF-8",
         ]
     )
+    already_bound = resolved_bin.is_relative_to(Path("/usr")) or (
+        not Path("/bin").is_symlink() and resolved_bin.is_relative_to(Path("/bin"))
+    )
+    if not already_bound and not resolved_bin.is_relative_to(Path("/tmp/tex-home")):
+        cmd.extend(["--ro-bind", str(resolved_bin), str(resolved_bin)])
+        lib_dir = bin_prefix / "lib"
+        if (
+            bin_prefix not in disallowed_lib_prefixes
+            and lib_dir.is_dir()
+            and not lib_dir.is_symlink()
+        ):
+            resolved_lib = lib_dir.resolve()
+            if (
+                resolved_lib.is_relative_to(bin_prefix)
+                and not resolved_lib.is_relative_to(Path("/usr"))
+                and resolved_lib != Path("/lib")
+                and not resolved_mount_root.is_relative_to(resolved_lib)
+                and not resolved_build_dir.is_relative_to(resolved_lib)
+            ):
+                cmd.extend(["--ro-bind", str(resolved_lib), str(resolved_lib)])
+    if Path("/etc/fonts/fonts.conf").is_file():
+        cmd.extend(["--setenv", "FONTCONFIG_FILE", "/etc/fonts/fonts.conf"])
+    if Path("/etc/fonts").is_dir():
+        cmd.extend(["--setenv", "FONTCONFIG_PATH", "/etc/fonts"])
+    if not offline:
+        if Path("/etc/ssl/certs").is_dir():
+            cmd.extend(["--setenv", "SSL_CERT_DIR", "/etc/ssl/certs"])
+        if Path("/etc/ssl/certs/ca-certificates.crt").is_file():
+            cmd.extend(["--setenv", "SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt"])
     for key, val in TEX_SECURITY_ENV.items():
         cmd.extend(["--setenv", key, val])
     if not offline:

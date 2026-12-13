@@ -41,6 +41,7 @@ def mpi_command(ranks, executable, args=(), *, launcher="/usr/bin/orterun", slot
         or "\x00" in executable
         or "\x00" in launcher
         or executable.startswith("-")
+        or launcher.startswith("-")
         or any(not isinstance(arg, str) or "\x00" in arg for arg in args)
     ):
         raise ValueError("Choose a valid MPI launcher and executable")
