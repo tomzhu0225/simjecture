@@ -148,6 +148,7 @@ how-to/iter-pack
 how-to/optics-and-polarized-raytracing
 how-to/windows-applications
 how-to/cst-windows
+how-to/zemax-windows
 how-to/cylinder-flow
 how-to/ssh-workers
 how-to/restricted-containers

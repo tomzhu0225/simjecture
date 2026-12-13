@@ -116,5 +116,17 @@
     "skill": "cst",
     "read": [],
     "focus": "Check the Windows CST installation and compatible Windows Python from WSL (`simjecture cst check`)."
+  },
+  "solidworks": {
+    "skill": "windows-applications",
+    "read": [],
+    "focus": "Verify desktop SOLIDWORKS COM registration and Windows Python with pywin32 from WSL (`simjecture windows check --application solidworks`).",
+    "ask": "where my Windows SOLIDWORKS installation and Windows Python with pywin32 are located"
+  },
+  "zemax": {
+    "skill": "zemax-opticstudio",
+    "read": ["references/zos-api-windows.md", "references/optical-invariants.md"],
+    "focus": "Prepare a Windows Python venv with pythonnet (.NET Framework 4.8 netfx), verify the ZOS-API installation without consuming a seat (`simjecture windows check --application zemax`), and validate results with optical physics oracles.",
+    "ask": "where my Windows OpticStudio installation and Windows Python venv with pythonnet are located"
   }
 }

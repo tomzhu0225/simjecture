@@ -15,6 +15,13 @@ docs/_static/demos/*.svg -whitespace
 *.png binary
 *.pdf binary
 
+# Zemax OpticStudio binary and UTF-16LE lens/archive/config/ray-database files.
+*.zmx binary
+*.zos binary
+*.zar binary
+*.cfg binary
+*.zrd binary
+
 demos/resistive_mhd_island_coalescence/continuation_record/** -text -whitespace
 demos/flash_warpx_kinetic_patch/continuation_record/** -text -whitespace
 

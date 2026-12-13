@@ -1531,6 +1531,7 @@ export interface I18nKeyParamMap {
   readonly "ui.tool-access": never;
   readonly "ui.tool-description.atomec": never;
   readonly "ui.tool-description.conjecture-1": never;
+  readonly "ui.tool-description.cst": never;
   readonly "ui.tool-description.dina": never;
   readonly "ui.tool-description.elmer": never;
   readonly "ui.tool-description.fac": never;
@@ -1548,10 +1549,12 @@ export interface I18nKeyParamMap {
   readonly "ui.tool-description.optics-prt": never;
   readonly "ui.tool-description.quantum-espresso": never;
   readonly "ui.tool-description.singularity-eos": never;
+  readonly "ui.tool-description.solidworks": never;
   readonly "ui.tool-description.solps": never;
   readonly "ui.tool-description.warp-lbm": never;
   readonly "ui.tool-description.warpx-cpu": never;
   readonly "ui.tool-description.warpx-cuda": never;
+  readonly "ui.tool-description.zemax": never;
   readonly "ui.tool-details": never;
   readonly "ui.tool-setup-running": "p0" | "p1";
   readonly "ui.tool-setup-running.one": "p0";

@@ -10,6 +10,7 @@ import argparse
 import ctypes
 import hashlib
 import importlib.util
+import inspect
 import json
 import math
 import os
@@ -24,8 +25,15 @@ from pathlib import Path
 
 PROTOCOL = "simjecture-windows/1"
 TERMINAL = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
-ADAPTERS = {"cst": "cst_windows.py", "solidworks": "solidworks_windows.py"}
+ADAPTERS = {
+    "cst": "cst_windows.py",
+    "solidworks": "solidworks_windows.py",
+    "zemax": "zemax_windows.py",
+}
 BUNDLE = ("windows_runtime.py", *ADAPTERS.values())
+LOCK_SCOPES = ("installation", "application", "seat-pool")
+DEFAULT_MAX_SEATS = 1
+MAX_SEATS_LIMIT = 64
 # Margin (~1-2 coarse 15.625 ms Windows timer ticks) to tolerate tick
 # quantization and float conversion between GetSystemTimeAsFileTime and
 # GetProcessTimes when adopting a freshly spawned process.
@@ -111,6 +119,69 @@ def describe(application=None):
         "evidence_eligible": False,
         "applications": [adapter(name).describe() for name in applications],
     }
+
+
+def _adapters_accepting_inspect_kwarg(kwarg_name):
+    supported = []
+    for name in ADAPTERS:
+        try:
+            module = adapter(name)
+        except Exception:
+            continue
+        fn = getattr(module, "inspect_project", None)
+        if fn is None:
+            continue
+        params = inspect.signature(fn).parameters
+        if kwarg_name in params:
+            supported.append(name)
+    return supported
+
+
+def validate_inspect_args(
+    application,
+    *,
+    project=None,
+    results=(),
+    allow_open=False,
+    pid=None,
+    extension=False,
+    module=None,
+):
+    """Delegate inspect argument checks to the target adapter without hardcoded names."""
+    target = module if module is not None else adapter(application)
+    custom = getattr(target, "validate_inspect_args", None)
+    if callable(custom):
+        custom(
+            project=project,
+            results=results,
+            allow_open=allow_open,
+            pid=pid,
+            extension=extension,
+        )
+        return target
+    if not hasattr(target, "inspect_project"):
+        raise ValueError("This adapter exposes inspection through submitted jobs")
+    params = inspect.signature(target.inspect_project).parameters
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if pid is not None:
+        if "pid" not in params and not has_var_kw:
+            pid_apps = _adapters_accepting_inspect_kwarg("pid")
+            if pid_apps:
+                labels = ", ".join(name.upper() for name in pid_apps)
+                raise ValueError("--pid is supported only for " + labels + " inspection")
+            raise ValueError("--pid is not supported for " + str(application) + " inspection")
+        if type(pid) is not int or pid <= 0 or pid > 0xFFFFFFFF:
+            raise ValueError("Choose a positive Windows process ID with --pid")
+    if extension and "extension" not in params and not has_var_kw:
+        raise ValueError("--extension is not supported for " + str(application) + " inspection")
+    project_param = params.get("project")
+    if (
+        project_param is not None
+        and project_param.default is inspect.Parameter.empty
+        and project is None
+    ):
+        raise ValueError(str(application).upper() + " inspection requires --project")
+    return target
 
 
 def _manifest(value, prefix):
@@ -242,6 +313,98 @@ def lock_directory(application):
     return Path(base) / ("Simjecture/" + application + "-locks")
 
 
+def adapter_lock_scope(application_adapter):
+    scope = getattr(application_adapter, "LOCK_SCOPE", None)
+    if scope is None and hasattr(application_adapter, "describe"):
+        scope = application_adapter.describe().get("lock_scope")
+    if scope is None:
+        scope = "installation"
+    if scope not in LOCK_SCOPES:
+        raise ValueError("Unsupported Windows adapter lock_scope: " + str(scope))
+    return scope
+
+
+def adapter_max_seats(application_adapter, application):
+    env_name = getattr(
+        application_adapter,
+        "MAX_SEATS_ENV",
+        "SIMJECTURE_" + application.upper() + "_MAX_SEATS",
+    )
+    default_seats = getattr(application_adapter, "DEFAULT_MAX_SEATS", DEFAULT_MAX_SEATS)
+    raw = os.environ.get(env_name)
+    if raw is None or not raw.strip():
+        seats = default_seats
+    else:
+        try:
+            seats = int(raw.strip())
+        except ValueError as error:
+            raise ValueError(env_name + " must be a positive integer") from error
+    if type(seats) is not int or seats < 1 or seats > MAX_SEATS_LIMIT:
+        raise ValueError(
+            env_name + " must be an integer between 1 and " + str(MAX_SEATS_LIMIT)
+        )
+    return seats
+
+
+def adapter_shutdown_policy(application_adapter):
+    grace = getattr(application_adapter, "GRACE_SECONDS", 0.0)
+    cooldown = getattr(application_adapter, "POST_KILL_COOLDOWN_SECONDS", 0.0)
+    for label, value in (("GRACE_SECONDS", grace), ("POST_KILL_COOLDOWN_SECONDS", cooldown)):
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError("Invalid adapter " + label + ": " + str(value))
+    return float(grace), float(cooldown)
+
+
+def lock_candidates(application, installation, *, lock_scope="installation", max_seats=1):
+    if lock_scope not in LOCK_SCOPES:
+        raise ValueError("Unsupported Windows adapter lock_scope: " + str(lock_scope))
+    locks = lock_directory(application)
+    if lock_scope == "installation":
+        return locks, [locks / (installation_lock_key(installation) + ".lock")]
+    if lock_scope == "application":
+        return locks, [locks / (application + ".lock")]
+    if type(max_seats) is not int or max_seats < 1 or max_seats > MAX_SEATS_LIMIT:
+        raise ValueError("max_seats must be between 1 and " + str(MAX_SEATS_LIMIT))
+    return locks, [locks / ("seat-" + str(slot) + ".lock") for slot in range(max_seats)]
+
+
+def _msvcrt_try_lock(handle):
+    import msvcrt
+
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+
+def acquire_lock_slot(
+    resources,
+    lock_paths,
+    stop_fn,
+    job,
+    request,
+    deadline,
+    *,
+    try_lock=None,
+    poll_seconds=0.2,
+):
+    locker = try_lock if try_lock is not None else _msvcrt_try_lock
+    while not _check_stopped(stop_fn, job, request, deadline):
+        for slot, path in enumerate(lock_paths):
+            handle = path.open("a+b")
+            try:
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b"0")
+                    handle.flush()
+                locker(handle)
+            except OSError:
+                handle.close()
+                continue
+            resources.enter_context(handle)
+            return slot, path
+        time.sleep(poll_seconds)
+    return None
+
+
 def job_name(job):
     identity = hashlib.sha256(str(Path(job).resolve()).casefold().encode()).hexdigest()
     return "Local\\Simjecture-" + identity
@@ -364,6 +527,7 @@ def worker(job):
             job, pid, start, executable
         ),
         "begin_external_activation": lambda executable: begin_external_activation(job, executable),
+        "stop_requested": lambda: bool((job / "cancel").exists() or (job / "soft-stop").exists()),
     }
     result = application.execute(job, request, context)
     verify_inputs(job, request)
@@ -408,6 +572,7 @@ def main(default_application="cst"):
     parser.add_argument("--result", action="append", default=[])
     parser.add_argument("--allow-open", action="store_true")
     parser.add_argument("--pid", type=int)
+    parser.add_argument("--extension", action="store_true")
     args = parser.parse_args()
     if args.job is not None:
         args.job = args.job.resolve()
@@ -418,17 +583,25 @@ def main(default_application="cst"):
         result = adapter(application).check(args.installation)
         result.update(protocol=PROTOCOL, application=application)
     elif args.action == "inspect":
-        if args.pid is not None and application != "solidworks":
-            raise ValueError("--pid is supported only for SOLIDWORKS inspection")
-        module = adapter(application)
-        if not hasattr(module, "inspect_project"):
-            raise ValueError("This adapter exposes inspection through submitted jobs")
+        module = validate_inspect_args(
+            application,
+            project=args.project,
+            results=args.result,
+            allow_open=args.allow_open,
+            pid=args.pid,
+            extension=args.extension,
+        )
+        inspect_kwargs = {}
+        if args.pid is not None:
+            inspect_kwargs["pid"] = args.pid
+        if args.extension:
+            inspect_kwargs["extension"] = True
         result = module.inspect_project(
             args.installation,
             args.project,
             args.result,
             args.allow_open,
-            **({"pid": args.pid} if args.pid is not None else {}),
+            **inspect_kwargs,
         )
         result.update(protocol=PROTOCOL, application=application)
     elif args.action == "submit":
@@ -557,9 +730,21 @@ class WindowsJob:
         raise TimeoutError("Windows job termination is unconfirmed")
 
 
-def supervise(job, *, _compat=None):
-    import msvcrt
+def _resolve_supervise_policy(job, request, state, application, _compat):
+    if _compat:
+        return "installation", 1, 0.0, 0.0
+    if "request_sha256" in state and sha(job / "request.json") != state["request_sha256"]:
+        raise ValueError("Windows application request changed since submission")
+    if (job / "runtime").is_dir() and inventory(job / "runtime", "runtime") != request["runtime"]:
+        raise ValueError("Windows runtime inventory changed")
+    application_adapter = adapter(application)
+    scope = adapter_lock_scope(application_adapter)
+    seats = adapter_max_seats(application_adapter, application) if scope == "seat-pool" else 1
+    grace_seconds, cooldown_seconds = adapter_shutdown_policy(application_adapter)
+    return scope, seats, grace_seconds, cooldown_seconds
 
+
+def supervise(job, *, _compat=None, _try_lock=None):
     read_state = _compat.read if _compat else read
     write_state = _compat.write if _compat else write
     validate = (
@@ -588,29 +773,38 @@ def supervise(job, *, _compat=None):
     application = "cst" if _compat else request["application"]
     native_job = None
     child = None
-    # One job per canonicalized application installation, including across job roots.
-    locks = lock_directory(application)
-    key = installation_lock_key(request["installation"])
-    # ExitStack closes the lock only after cleanup and the terminal receipt,
-    # including when either execution or final-state writing raises.
+    job_terminated = False
+    # ExitStack closes the lock only after cleanup, optional cooldown, and the
+    # terminal receipt, including when execution or final-state writing raises.
     with ExitStack() as resources:
         try:
+            scope, max_seats, grace_seconds, cooldown_seconds = _resolve_supervise_policy(
+                job, request, state, application, _compat
+            )
+            locks, candidates = lock_candidates(
+                application,
+                request["installation"],
+                lock_scope=scope,
+                max_seats=max_seats,
+            )
             locks.mkdir(parents=True, exist_ok=True)
-            lock = resources.enter_context((locks / (key + ".lock")).open("a+b"))
-            lock.seek(0, os.SEEK_END)
-            if lock.tell() == 0:
-                lock.write(b"0")
-                lock.flush()
-            while not _check_stopped(stop, job, request, deadline):
-                try:
-                    lock.seek(0)
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(0.2)
-            else:
+            acquired = acquire_lock_slot(
+                resources,
+                candidates,
+                stop,
+                job,
+                request,
+                deadline,
+                try_lock=_try_lock,
+            )
+            if acquired is None:
                 state["status"] = _check_stopped(stop, job, request, deadline)
                 return
+            slot_index, _slot_path = acquired
+            if scope != "installation":
+                state["lock_scope"] = scope
+                if scope == "seat-pool":
+                    state["lock_slot"] = slot_index
             verify(job, request)
             if not _compat:
                 application_adapter = adapter(application)
@@ -641,7 +835,7 @@ def supervise(job, *, _compat=None):
                     stdout=log,
                     stderr=log,
                     cwd=str(job),
-                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
                 )
                 native_job.assign(child)
                 (job / "assigned").touch()
@@ -651,9 +845,22 @@ def supervise(job, *, _compat=None):
                     time.sleep(0.1)
                 outcome = _check_stopped(stop, job, request, deadline)
                 if outcome:
-                    native_job.terminate()
-                    child.wait(timeout=30)
-                    state["status"] = outcome
+                    if grace_seconds > 0 and child.poll() is None:
+                        with suppress(OSError):
+                            (job / "soft-stop").touch()
+                        grace_deadline = time.monotonic() + grace_seconds
+                        while child.poll() is None and time.monotonic() < grace_deadline:
+                            time.sleep(0.1)
+                    hard_killed = child.poll() is None
+                    try:
+                        job_terminated = True
+                        native_job.terminate()
+                        child.wait(timeout=30)
+                        if hard_killed and cooldown_seconds > 0:
+                            time.sleep(cooldown_seconds)
+                        state["status"] = outcome
+                    except Exception as error:
+                        state.update(status="interrupted", error="Stop unconfirmed: " + str(error))
                 elif child.returncode == 0 and (job / "results.json").is_file():
                     state.update(status="succeeded", results_sha256=sha(job / "results.json"))
                 else:
@@ -667,7 +874,9 @@ def supervise(job, *, _compat=None):
         finally:
             if native_job:
                 try:
-                    native_job.terminate()
+                    if not job_terminated:
+                        job_terminated = True
+                        native_job.terminate()
                 except Exception as error:
                     state.update(status="interrupted", error="Stop unconfirmed: " + str(error))
                 finally:

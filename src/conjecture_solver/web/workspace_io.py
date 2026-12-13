@@ -84,6 +84,24 @@ CATALOGUE: list[tuple[str, str, str, str]] = [
         "Plane-wave DFT for electronic structure, DOS, and bands",
         "install",
     ),
+    (
+        "cst",
+        "CST Studio",
+        "Windows electromagnetic simulation and VBA/Python automation from WSL",
+        "agent",
+    ),
+    (
+        "solidworks",
+        "SOLIDWORKS",
+        "Windows parametric part rebuild and STEP/IGES/STL export via COM",
+        "agent",
+    ),
+    (
+        "zemax",
+        "Zemax OpticStudio",
+        "Windows optical ray tracing and ZOS-API analysis with physics oracles",
+        "agent",
+    ),
 ]
 
 _TERMINAL_CONTROL = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*\x07|[@-Z\\-_])")

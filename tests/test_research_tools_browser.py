@@ -274,6 +274,27 @@ def test_catalog_search_filters_keyboard_and_setup_permissions(
             expect(search).to_be_focused()
             expect(visible).to_have_count(len(catalog) + 1)
 
+            # Connected Windows applications appear under "Connected tools".
+            category.select_option("Connected tools")
+            expect(visible).to_have_count(4)
+            assert set(visible.evaluate_all("nodes => nodes.map(n => n.dataset.tool)")) == {
+                "cst",
+                "solidworks",
+                "zemax",
+                "custom-spectrometer",
+            }
+            search.fill("zemax")
+            expect(visible).to_have_count(1)
+            expect(visible).to_have_attribute("data-tool", "zemax")
+            visible.click()
+            expect(page.locator("#tool-details-dialog")).to_contain_text(
+                "ZOS-API analysis with physics oracles"
+            )
+            page.keyboard.press("Escape")
+            search.fill("")
+            category.select_option("all")
+            expect(visible).to_have_count(len(catalog) + 1)
+
             # Included tools have details too, with no installer offered.
             search.fill("numpy")
             opener = page.get_by_role("button", name="View Python research stack details")
