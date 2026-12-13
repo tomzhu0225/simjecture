@@ -71,7 +71,11 @@ class WorkspaceDispatchMixin(_DispatchBase):
             lock = self._upload_locks.get(project_id)
             if lock is None:
                 if len(self._upload_locks) >= 256:
-                    self._upload_locks.clear()
+                    idle = [
+                        k for k, existing in self._upload_locks.items() if not existing.locked()
+                    ]
+                    for k in idle[: len(idle) // 2 + 1]:
+                        self._upload_locks.pop(k, None)
                 lock = threading.Lock()
                 self._upload_locks[project_id] = lock
             return lock
@@ -156,10 +160,9 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 if job["project"] != p["id"]:
                     raise LookupError("Simulation not found")
                 path = self.artifact(job_id, f"experiments/{exp_id}/workspace/{rel_path}", owner)
-                root = path.parent
-                while root != self.store.root and root.name != "workspace":
-                    root = root.parent
-                rel = path.relative_to(root).as_posix()
+                study_dir = self.store.root / "jobs" / job_id / "study"
+                root = (study_dir / "experiments" / exp_id / "workspace").resolve()
+                rel = path.resolve().relative_to(root).as_posix()
                 from urllib.parse import urlencode
 
                 from ..web.file_viewer import (
@@ -169,6 +172,7 @@ class WorkspaceDispatchMixin(_DispatchBase):
                     TABLE_SUFFIXES,
                     _is_binary_bytes,
                     _parse_table,
+                    _trim_incomplete_utf8_tail,
                     file_category,
                     file_language,
                 )
@@ -208,9 +212,14 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 with path.open("rb") as fh:
                     raw = fh.read(MAX_INLINE_BYTES + 1)
                 truncated = len(raw) > MAX_INLINE_BYTES
-                if _is_binary_bytes(raw[:MAX_INLINE_BYTES]):
+                payload_bytes = (
+                    _trim_incomplete_utf8_tail(raw[:MAX_INLINE_BYTES])
+                    if truncated
+                    else raw[:MAX_INLINE_BYTES]
+                )
+                if _is_binary_bytes(payload_bytes):
                     return base | {"kind": "binary", "truncated": truncated}
-                text_content = raw[:MAX_INLINE_BYTES].decode("utf-8", errors="replace")
+                text_content = payload_bytes.decode("utf-8", errors="replace")
                 kind = (
                     "markdown"
                     if suffix in MARKDOWN_SUFFIXES
@@ -412,8 +421,16 @@ class WorkspaceDispatchMixin(_DispatchBase):
             p = conv if conv is not None else self.require_project(values["project"], owner)
             from .lab_broker import safe_name
 
-            safe_target = safe_name(values["name"])
-            if len(safe_target.parts) != 1:
+            raw_name = values["name"]
+            if (
+                not isinstance(raw_name, str)
+                or "\\" in raw_name
+                or "/" in raw_name
+                or raw_name.startswith(".")
+            ):
+                raise ValueError("Upload a simple non-hidden filename")
+            safe_target = safe_name(raw_name)
+            if len(safe_target.parts) != 1 or safe_target.parts[0].startswith("."):
                 raise ValueError("Upload a filename, not a directory path")
             if not isinstance(values["data"], str) or len(values["data"]) > 90 * 1024**2:
                 raise ValueError("File exceeds 64 MiB")

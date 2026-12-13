@@ -415,17 +415,32 @@ class ToolWorkspaceMixin(_ToolBase):
                 directory / "result.json",
                 dict(ready=False, cancelled=True, error="Setup was stopped before it finished."),
             )
-            with suppress(ProcessLookupError, PermissionError):
-                ws_os().killpg(process["pid"], signal.SIGTERM)
+            from ..process_identity import is_self_or_own_session
+
+            pid = process.get("pid")
+            if (
+                isinstance(pid, int)
+                and not isinstance(pid, bool)
+                and pid > 1
+                and not is_self_or_own_session(pid)
+            ):
+                with suppress(ProcessLookupError, PermissionError, OSError):
+                    ws_os().killpg(pid, signal.SIGTERM)
             with (directory / "install.log").open("a") as stream:
                 stream.write("\n[Simjecture] Setup stopped from Research tools.\n")
 
         def escalate() -> None:
             # Build tools occasionally ignore SIGTERM; do not leave them running.
             ws_time().sleep(8)
-            if ws_alive(process):
-                with suppress(ProcessLookupError, PermissionError):
-                    ws_os().killpg(process["pid"], signal.SIGKILL)
+            if (
+                isinstance(pid, int)
+                and not isinstance(pid, bool)
+                and pid > 1
+                and not is_self_or_own_session(pid)
+                and ws_alive(process)
+            ):
+                with suppress(ProcessLookupError, PermissionError, OSError):
+                    ws_os().killpg(pid, signal.SIGKILL)
 
         ws_threading().Thread(target=escalate, daemon=True).start()
         return {"message": f"Stopping setup for {name}"}
@@ -453,7 +468,11 @@ class ToolWorkspaceMixin(_ToolBase):
             raise ValueError("Source directory does not exist on this machine")
         descriptor = None
         if action == "check":
-            card = next(t for t in self._catalogue_cards(include_logs=False) if t["id"] == name)
+            card = next(
+                (t for t in self._catalogue_cards(include_logs=False) if t["id"] == name), None
+            )
+            if card is None:
+                raise ValueError("Unknown research tool")
             descriptor = card.get("path")
             if name in {"solps", "jorek", "dina"} and not descriptor:
                 raise ValueError("No registered runtime yet; use Install with agent")

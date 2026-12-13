@@ -233,7 +233,15 @@ def submit_steering(
                 "request_key": validated_key,
             }
             items.append(record)
-            put(_queue_path(project_dir), {"items": items[-64:]})
+            # Preserve all still-queued items when compacting queue history.
+            queued_items = [item for item in items if item.get("status") == "queued"]
+            history_items = [item for item in items if item.get("status") != "queued"]
+            history_budget = max(0, 64 - len(queued_items))
+            keep_ids = {id(item) for item in queued_items} | {
+                id(item) for item in history_items[-history_budget:]
+            }
+            compacted = [item for item in items if id(item) in keep_ids]
+            put(_queue_path(project_dir), {"items": compacted})
             return record
 
     if not turn_name or not re.fullmatch(r"[0-9]+", turn_name):
@@ -388,6 +396,10 @@ def promote_steering(
 ) -> dict[str, Any]:
     """Promote a queued follow-up immediately into active mid-turn steering."""
     validated_mode = "interrupt" if mode == "interrupt" else "steer"
+    if not turn_name or not re.fullmatch(r"[0-9]+", turn_name):
+        raise ValueError("No active turn to steer")
+    if not (project_dir / "turns" / turn_name).is_dir():
+        raise ValueError("Active turn directory not found")
     message = None
     with _lock_file(project_dir):
         data = _load_json(_queue_path(project_dir), {"items": []})
@@ -400,7 +412,18 @@ def promote_steering(
                 break
     if not message:
         raise ValueError("Queued follow-up not found")
-    return submit_steering(project_dir, turn_name, message, mode=validated_mode)
+    try:
+        return submit_steering(project_dir, turn_name, message, mode=validated_mode)
+    except Exception:
+        with _lock_file(project_dir):
+            data = _load_json(_queue_path(project_dir), {"items": []})
+            items = data.get("items", []) if isinstance(data, dict) else []
+            for item in items:
+                if item.get("id") == steer_id and item.get("status") == "promoted":
+                    item["status"] = "queued"
+                    put(_queue_path(project_dir), {"items": items})
+                    break
+        raise
 
 
 def pop_next_queued(project_dir: Path) -> dict[str, Any] | None:

@@ -3,6 +3,7 @@
 import json
 import shutil
 import time
+from contextlib import suppress
 
 from ..mvp_launch import read_process_identity
 from ..research_service import ResearchService, put
@@ -100,7 +101,8 @@ class ProjectDeletion:
             self.store.root / "projects" / identifier,
         ]:
             if path.exists():
-                shutil.rmtree(path)
+                with suppress(FileNotFoundError):
+                    shutil.rmtree(path)
         with self.store.connect(write=True) as db:
             for start in range(0, len(ids), 500):
                 batch = ids[start : start + 500]

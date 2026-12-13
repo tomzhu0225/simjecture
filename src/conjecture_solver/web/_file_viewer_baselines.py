@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import difflib
+import os
+import re
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -19,12 +23,15 @@ from ._file_viewer_paths import (
     _iter_study_files,
     _load_json,
     _study_file_sort_key,
+    _trim_incomplete_utf8_tail,
     file_category,
     file_language,
     is_visible_study_file,
 )
 
+_DIFF_STAT_CACHE_LOCK = threading.Lock()
 _DIFF_STAT_CACHE: dict[tuple[str, int, int, str], tuple[int, int]] = {}
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 def _capture_dir_baseline(
@@ -55,7 +62,12 @@ def _capture_dir_baseline(
                 if not _is_binary_bytes(raw):
                     snap = snapshots_root / digest
                     if not snap.exists():
-                        snap.write_bytes(raw)
+                        tmp = snapshots_root / f".{digest}.{uuid.uuid4().hex}.tmp"
+                        try:
+                            tmp.write_bytes(raw)
+                            os.replace(tmp, snap)
+                        finally:
+                            tmp.unlink(missing_ok=True)
                     entry["snapshot"] = digest
             manifest[rel.as_posix()] = entry
         except OSError:
@@ -111,13 +123,20 @@ def _latest_baseline(
 
 
 def _snapshot_text(project_dir: Path, digest: str | None) -> str | None:
-    if not digest or len(digest) != 64:
+    if not isinstance(digest, str) or not _SHA256_HEX_RE.fullmatch(digest):
         return None
     snap = project_dir / "file_snapshots" / digest
     if not snap.is_file() or snap.is_symlink():
         return None
     try:
-        return snap.read_bytes()[:MAX_INLINE_BYTES].decode("utf-8", errors="replace")
+        with snap.open("rb") as stream:
+            raw_full = stream.read(MAX_INLINE_BYTES + 1)
+        payload = (
+            _trim_incomplete_utf8_tail(raw_full[:MAX_INLINE_BYTES])
+            if len(raw_full) > MAX_INLINE_BYTES
+            else raw_full
+        )
+        return payload.decode("utf-8", errors="replace")
     except OSError:
         return None
 
@@ -235,7 +254,8 @@ def _describe_single_root(
                 change = "created"
                 if stat.st_size <= MAX_INLINE_BYTES:
                     cache_key = (str(path), stat.st_mtime_ns, stat.st_size, "created")
-                    cached = _DIFF_STAT_CACHE.get(cache_key)
+                    with _DIFF_STAT_CACHE_LOCK:
+                        cached = _DIFF_STAT_CACHE.get(cache_key)
                     if cached is None:
                         try:
                             raw = path.read_bytes()
@@ -246,9 +266,10 @@ def _describe_single_root(
                                 cached = (0, 0)
                         except OSError:
                             cached = (0, 0)
-                        if len(_DIFF_STAT_CACHE) > 2048:
-                            _DIFF_STAT_CACHE.clear()
-                        _DIFF_STAT_CACHE[cache_key] = cached
+                        with _DIFF_STAT_CACHE_LOCK:
+                            if len(_DIFF_STAT_CACHE) > 2048:
+                                _DIFF_STAT_CACHE.clear()
+                            _DIFF_STAT_CACHE[cache_key] = cached
                     added_lines, removed_lines = cached
             elif (
                 stat.st_size != base.get("bytes")
@@ -262,7 +283,8 @@ def _describe_single_root(
                     change = "modified"
                     if stat.st_size <= MAX_INLINE_BYTES and base.get("snapshot"):
                         cache_key = (str(path), stat.st_mtime_ns, stat.st_size, base["snapshot"])
-                        cached = _DIFF_STAT_CACHE.get(cache_key)
+                        with _DIFF_STAT_CACHE_LOCK:
+                            cached = _DIFF_STAT_CACHE.get(cache_key)
                         if cached is None:
                             old_text = _snapshot_text(project_dir, base.get("snapshot"))
                             try:
@@ -274,9 +296,10 @@ def _describe_single_root(
                                     cached = (0, 0)
                             except OSError:
                                 cached = (0, 0)
-                            if len(_DIFF_STAT_CACHE) > 2048:
-                                _DIFF_STAT_CACHE.clear()
-                            _DIFF_STAT_CACHE[cache_key] = cached
+                            with _DIFF_STAT_CACHE_LOCK:
+                                if len(_DIFF_STAT_CACHE) > 2048:
+                                    _DIFF_STAT_CACHE.clear()
+                                _DIFF_STAT_CACHE[cache_key] = cached
                         added_lines, removed_lines = cached
         record = {
             "name": name,

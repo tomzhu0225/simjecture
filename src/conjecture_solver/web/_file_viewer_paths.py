@@ -106,6 +106,34 @@ def _file_sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _trim_incomplete_utf8_tail(sample: bytes) -> bytes:
+    """Drop at most 3 trailing bytes belonging to a truncated multi-byte UTF-8 sequence."""
+    if not sample:
+        return sample
+    # Walk back over up to 3 UTF-8 continuation bytes (10xxxxxx) to inspect the lead byte.
+    end = len(sample)
+    scan_start = max(0, end - 4)
+    idx = end - 1
+    while idx >= scan_start and (sample[idx] & 0xC0) == 0x80:
+        idx -= 1
+    if idx < scan_start:
+        return sample
+    lead = sample[idx]
+    if lead < 0x80:
+        return sample
+    if (lead & 0xE0) == 0xC0:
+        expected = 2
+    elif (lead & 0xF0) == 0xE0:
+        expected = 3
+    elif (lead & 0xF8) == 0xF0:
+        expected = 4
+    else:
+        return sample
+    if end - idx < expected:
+        return sample[:idx]
+    return sample
+
+
 def _is_binary_bytes(sample: bytes) -> bool:
     if not sample:
         return False

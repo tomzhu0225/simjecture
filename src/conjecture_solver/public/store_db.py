@@ -121,6 +121,8 @@ class StoreBase:
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.root / "public.sqlite3"
+        self._capacity_lock = threading.Lock()
+        self._capacity_cache: tuple[tuple[int, int, int] | None, int] = (None, 1024**3)
         if initialize:
             with self.connect() as db:
                 initialize_schema(db)
@@ -275,6 +277,8 @@ class StoreBase:
     def quota(self, owner: str, limits: dict[str, int | None]) -> dict[str, Any]:
         with self.connect() as db:
             visitor = db.execute("SELECT * FROM visitors WHERE id=?", (owner,)).fetchone()
+            if not visitor:
+                raise PermissionError("Session expired")
             key = (
                 "account:" + visitor["account_id"]
                 if visitor["account_id"]

@@ -64,8 +64,9 @@ def selected_inputs(project, selection):
 
 def read(path):
     try:
-        return json.loads(path.read_text())
-    except FileNotFoundError:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, OSError, ValueError):
         return {}
 
 
@@ -239,6 +240,8 @@ def workspace_files(work, request):
 def snapshot(project, identifier, *, include_files=False, summary=False):
     root = resolve(Path(project), identifier)
     request, state = read(root / "request.json"), read(root / "state.json")
+    if not request or "created_at" not in request:
+        raise ValueError("Corrupt simulation metadata")
     live = is_live(read(root / "process.json"))
     status = state.get("status", "queued")
     if status not in TERMINAL and not live and time.time() - request["created_at"] > 3:
@@ -317,9 +320,15 @@ def ordered_jobs(records):
 
 def list_jobs(project, *, summary=False):
     directory = Path(project) / "simulations"
-    return ordered_jobs(
-        snapshot(project, p.parent.name, summary=summary) for p in directory.glob("*/request.json")
-    )
+    rows = []
+    for p in directory.glob("*/request.json"):
+        if p.is_symlink() or p.parent.is_symlink():
+            continue
+        try:
+            rows.append(snapshot(project, p.parent.name, summary=summary))
+        except (ValueError, OSError, KeyError):
+            continue
+    return ordered_jobs(rows)
 
 
 def classify(project, identifier, kind):

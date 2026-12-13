@@ -423,7 +423,7 @@ class SimjectureRequestHandler(BaseHTTPRequestHandler):
             raise WebApplicationError("mutating requests require application/json", status=415)
         origin = self.headers.get("Origin")
         host = self.headers.get("Host")
-        if origin and host and origin != f"http://{host}":
+        if origin and (not host or origin != f"http://{host}"):
             raise WebApplicationError("cross-origin control request rejected", status=403)
 
     def _read_json_body(self) -> dict[str, Any]:

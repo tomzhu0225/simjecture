@@ -24,6 +24,7 @@ from ._file_viewer_paths import (
     _file_sha256,
     _is_binary_bytes,
     _normalize_study_rel_path,
+    _trim_incomplete_utf8_tail,
     file_category,
     file_language,
     is_visible_study_file,
@@ -165,7 +166,13 @@ def _read_snapshot_version_text(
         raise ValueError("Invalid snapshot file path")
     if not resolved_target.is_file():
         return clean_name, None, False
-    raw = resolved_target.read_bytes()[:MAX_BASELINE_BYTES]
+    with resolved_target.open("rb") as stream:
+        raw_full = stream.read(MAX_BASELINE_BYTES + 1)
+    raw = (
+        _trim_incomplete_utf8_tail(raw_full[:MAX_BASELINE_BYTES])
+        if len(raw_full) > MAX_BASELINE_BYTES
+        else raw_full
+    )
     if _is_binary_bytes(raw):
         return clean_name, None, True
     return clean_name, raw.decode("utf-8", errors="replace"), True
@@ -321,7 +328,9 @@ def read_file_view(
     with resolved.open("rb") as stream:
         raw = stream.read(MAX_INLINE_BYTES + 1)
     truncated = len(raw) > MAX_INLINE_BYTES
-    payload_bytes = raw[:MAX_INLINE_BYTES]
+    payload_bytes = (
+        _trim_incomplete_utf8_tail(raw[:MAX_INLINE_BYTES]) if truncated else raw[:MAX_INLINE_BYTES]
+    )
     if _is_binary_bytes(payload_bytes):
         return base_info | {
             "kind": "binary",

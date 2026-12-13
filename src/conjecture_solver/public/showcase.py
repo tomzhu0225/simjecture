@@ -315,8 +315,6 @@ class ShowcaseLibrary:
         if not writing_enabled:
             return fallback
         from ..writing.paths import _sha256_file, _state_root
-        from ..writing.pdf_render import _render_pdf_file_cached
-        from ..writing.types import DEFAULT_RENDER_DPI
 
         files_root = self.files_root(identifier)
         sha = _sha256_file(path)
@@ -338,10 +336,8 @@ class ShowcaseLibrary:
             except (OSError, ValueError, KeyError, TypeError):
                 rendered = None
         if rendered is None:
-            try:
-                rendered = _render_pdf_file_cached(files_root, path, dpi=DEFAULT_RENDER_DPI)
-            except Exception:
-                return fallback
+            # Read-only showcase bundles never write new render artifacts to disk.
+            return fallback
         if not rendered.get("ok") or not rendered.get("pages"):
             return fallback
         render_sha = str(rendered.get("sha256") or sha)
@@ -392,6 +388,7 @@ class ShowcaseLibrary:
             TABLE_SUFFIXES,
             _is_binary_bytes,
             _parse_table,
+            _trim_incomplete_utf8_tail,
             file_category,
             file_language,
             read_file_view,
@@ -441,9 +438,14 @@ class ShowcaseLibrary:
             with path.open("rb") as fh:
                 raw = fh.read(MAX_INLINE_BYTES + 1)
             truncated = len(raw) > MAX_INLINE_BYTES
-            if _is_binary_bytes(raw[:MAX_INLINE_BYTES]):
+            payload_bytes = (
+                _trim_incomplete_utf8_tail(raw[:MAX_INLINE_BYTES])
+                if truncated
+                else raw[:MAX_INLINE_BYTES]
+            )
+            if _is_binary_bytes(payload_bytes):
                 return base | {"kind": "binary", "truncated": truncated}
-            text_content = raw[:MAX_INLINE_BYTES].decode("utf-8", errors="replace")
+            text_content = payload_bytes.decode("utf-8", errors="replace")
             kind = (
                 "markdown"
                 if suffix in MARKDOWN_SUFFIXES
@@ -673,7 +675,7 @@ class ShowcaseLibrary:
         for sim in proj.get("simulations") or []:
             sim_id = str(sim.get("id") or "")
             for f in sim.get("files") or []:
-                rel = str(f.get("path") or "")
+                rel = str(f.get("path") or f.get("name") or "")
                 if not rel:
                     continue
                 q = urlencode({"id": pid, "simulation": sim_id, "path": rel})

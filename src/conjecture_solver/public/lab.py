@@ -66,7 +66,8 @@ if metrics["returncode"] != 0 or metrics["stop_reason"] or metrics["missing"]: s
 class HostedLab:
     def __init__(self, store, job, service):
         self.store, self.job, self.service = store, job, service
-        self.settings = json.loads((store.root / "settings.json").read_text())
+        settings_path = store.root / "settings.json"
+        self.settings = json.loads(settings_path.read_text()) if settings_path.exists() else {}
         self.files = store.root / "projects" / job["project"] / "files"
         self.files.mkdir(parents=True, exist_ok=True, mode=0o700)
 
@@ -133,9 +134,11 @@ class HostedLab:
             inputs
             if inputs is not None
             else [
-                str(p.relative_to(self.files))
-                for p in self.files.rglob("*")
-                if p.is_file() and not p.is_symlink()
+                p.relative_to(self.files).as_posix()
+                for p in sorted(self.files.rglob("*"))
+                if p.is_file()
+                and not p.is_symlink()
+                and not any(part.startswith(".") for part in p.relative_to(self.files).parts)
             ]
         )
         if not isinstance(names, list) or len(names) > 4096:
@@ -233,7 +236,8 @@ def agent_tools(store, job, service):
 
     if not job.get("project"):
         return []
-    settings = json.loads((store.root / "settings.json").read_text())
+    settings_path = store.root / "settings.json"
+    settings = json.loads(settings_path.read_text()) if settings_path.exists() else {}
     if not settings.get("executor_qualified") or not settings.get("executor_socket"):
         return []
     lab = HostedLab(store, job, service)

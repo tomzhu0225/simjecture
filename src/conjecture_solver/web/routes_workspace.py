@@ -134,7 +134,7 @@ def _handle_study_get(
             steering=steering(root),
             continuation=continuation,
             report=load(root / "research_report.json") | {"status": status["status"]},
-            results=result.read_text()[:100000] if result else "",
+            results=result.read_text(encoding="utf-8", errors="replace")[:100000] if result else "",
             results_path=result.relative_to(root).as_posix() if result else None,
         )
     )
@@ -180,15 +180,21 @@ def _handle_workspace_download(
             name = requested_path.removeprefix("__console__/")
             if name != "output.log" and not re.fullmatch(r"output\.[0-9]{6}\.log\.gz", name):
                 raise ValueError("Unknown console archive")
-            root, requested_path = job, name
-        if root.is_symlink() or not root.resolve().is_relative_to(project.resolve()):
-            raise ValueError("Invalid artifact directory")
-        path = contained(root, requested_path)
+            if job.is_symlink() or not job.resolve().is_relative_to(project.resolve()):
+                raise ValueError("Invalid artifact directory")
+            candidate = job / name
+            if candidate.is_symlink():
+                raise ValueError("Symlinked workspace files cannot be served")
+            path = contained(job, name)
+        else:
+            if root.is_symlink() or not root.resolve().is_relative_to(project.resolve()):
+                raise ValueError("Invalid artifact directory")
+            path, _ = resolve_safe_file(root, requested_path)
     elif endpoint == "collection-download":
         root = project / "files"
         if root.is_symlink() or not root.resolve().is_relative_to(project.resolve()):
             raise ValueError("Invalid artifact directory")
-        path = contained(root, requested_path)
+        path, _ = resolve_safe_file(root, requested_path)
     else:
         resolved_root = resolve_conversation_root(workspace, target_id, root_param)
         if resolved_root.root_id.startswith(STUDY_ROOT_PREFIX):

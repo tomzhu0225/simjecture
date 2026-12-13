@@ -135,6 +135,12 @@ class ConversationTurnMixin(_TurnsBase):
         if payload.get("confirm") != identifier:
             raise ValueError("Confirm the conversation before deleting its files")
         with self.lock():
+            if (
+                isinstance(identifier, str)
+                and re.fullmatch(r"[\w-]{1,100}", identifier)
+                and (self.projects_root / identifier).is_symlink()
+            ):
+                raise ValueError("Refusing to delete a linked conversation directory")
             directory = self.directory(identifier)
             if directory.is_symlink() or directory.resolve().parent != self.projects_root.resolve():
                 raise ValueError("Refusing to delete a linked conversation directory")
@@ -996,16 +1002,34 @@ class ConversationTurnMixin(_TurnsBase):
 
 
     def stop(self, identifier: Any) -> dict[str, Any]:
+        from ..process_identity import is_self_or_own_session
+
         directory = self.directory(identifier)
         if self._session_pool is not None:
             with suppress(Exception):
                 self._session_pool.stop(self.root, str(identifier))
-        for turn in (directory / "turns").iterdir():
-            record = ws_load(turn / "process.json")
-            if not isinstance(record, dict) or record.get("persistent") or record.get("completed"):
-                continue
-            if ws_alive(record):
-                ws_os().killpg(record["pid"], signal.SIGTERM)
+        turns_dir = directory / "turns"
+        if turns_dir.is_dir():
+            for turn in turns_dir.iterdir():
+                if not turn.is_dir() or turn.is_symlink():
+                    continue
+                record = ws_load(turn / "process.json")
+                if (
+                    not isinstance(record, dict)
+                    or record.get("persistent")
+                    or record.get("completed")
+                ):
+                    continue
+                pid = record.get("pid")
+                if (
+                    isinstance(pid, int)
+                    and not isinstance(pid, bool)
+                    and pid > 1
+                    and not is_self_or_own_session(pid)
+                    and ws_alive(record)
+                ):
+                    with suppress(ProcessLookupError, PermissionError, OSError):
+                        ws_os().killpg(pid, signal.SIGTERM)
         return {"message": "Stop requested"}
 
     def upload(self, identifier: Any, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1018,10 +1042,22 @@ class ConversationTurnMixin(_TurnsBase):
                 f"Folder '{resolved_root.label}' is attached read-only", status=403
             )
         root = resolved_root.base_dir
+        if root.is_symlink():
+            raise ValueError("Workspace root cannot be a symlink")
         name = text(payload, "name", 240)
-        if not name or Path(name).name != name:
+        if (
+            not name
+            or Path(name).name != name
+            or name.startswith(".")
+            or "/" in name
+            or "\\" in name
+            or "\x00" in name
+        ):
             raise ValueError("Choose a simple filename")
-        data = base64.b64decode(payload.get("data", ""), validate=True)
+        raw_b64 = payload.get("data", "")
+        if not isinstance(raw_b64, str):
+            raise ValueError("File data must be base64 text")
+        data = base64.b64decode(raw_b64, validate=True)
         if len(data) > 64 * 1024**2:
             raise ValueError("Files may be at most 64 MB; copy larger data to the project folder")
         path = contained(root, name)
@@ -1195,21 +1231,22 @@ class ConversationTurnMixin(_TurnsBase):
     def steer(self, identifier: Any, payload: dict[str, Any]) -> dict[str, Any]:
         from .steering import submit_steering
 
-        directory = self.directory(identifier)
-        active = self._active_live_turn(directory)
-        default_mode = ws_load(self.settings_path).get("steering_mode", "steer")
-        mode = payload.get("mode") or default_mode
-        if not active:
-            # Turn finished before steering arrived: smoothly start a new turn.
-            started = self.send(identifier, {"message": payload.get("message", "")})
-            return started | {"mode": "new_turn", "status": "dispatched"}
-        record = submit_steering(
-            directory,
-            active,
-            payload.get("message") or "",
-            mode=mode,
-            request_key=payload.get("request_key"),
-        )
+        with self.lock():
+            directory = self.directory(identifier)
+            active = self._active_live_turn(directory)
+            default_mode = ws_load(self.settings_path).get("steering_mode", "steer")
+            mode = payload.get("mode") or default_mode
+            if not active:
+                # Turn finished before steering arrived: smoothly start a new turn.
+                started = self.send(identifier, {"message": payload.get("message", "")})
+                return started | {"mode": "new_turn", "status": "dispatched"}
+            record = submit_steering(
+                directory,
+                active,
+                payload.get("message") or "",
+                mode=mode,
+                request_key=payload.get("request_key"),
+            )
         return {"project": identifier, "steering": record, "mode": record["mode"]}
 
     def save_steering_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1236,16 +1273,17 @@ class ConversationTurnMixin(_TurnsBase):
     def promote_steer(self, identifier: Any, payload: dict[str, Any]) -> dict[str, Any]:
         from .steering import promote_steering
 
-        directory = self.directory(identifier)
-        active = self._active_live_turn(directory)
-        if not active:
-            return self.dispatch_queued_steering(identifier) or {"message": "No active turn"}
-        record = promote_steering(
-            directory,
-            payload.get("id") or "",
-            active,
-            mode=payload.get("mode", "steer"),
-        )
+        with self.lock():
+            directory = self.directory(identifier)
+            active = self._active_live_turn(directory)
+            if not active:
+                return self.dispatch_queued_steering(identifier) or {"message": "No active turn"}
+            record = promote_steering(
+                directory,
+                payload.get("id") or "",
+                active,
+                mode=payload.get("mode", "steer"),
+            )
         return {"project": identifier, "steering": record, "mode": record["mode"]}
 
     def dispatch_queued_steering(

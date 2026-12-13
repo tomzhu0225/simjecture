@@ -577,9 +577,10 @@ class WorkspaceFilesMixin(_FilesBase):
         if hasattr(self.store, "connect"):
             with self.store.connect() as db:
                 row = db.execute(
-                    "SELECT id FROM projects WHERE id=? AND deleting=0 AND "
-                    + self.store.owner_clause(),
-                    (project_id, owner, owner),
+                    "SELECT id FROM projects WHERE id=? AND deleting=0 "
+                    "AND EXISTS (SELECT 1 FROM visitors WHERE id=? AND expired=0 AND retiring=0) "
+                    "AND " + self.store.owner_clause(),
+                    (project_id, owner, owner, owner),
                 ).fetchone()
                 if not row:
                     raise LookupError("Project not found")
@@ -778,26 +779,43 @@ class WorkspaceFilesMixin(_FilesBase):
 
     def project_files(self, identifier: str) -> list[dict[str, Any]]:
         root = self.store.root / "projects" / identifier / "files"
-        return [
-            {"name": str(p.relative_to(root)), "size": p.stat().st_size}
-            for p in sorted(root.rglob("*"))
-            if p.is_file()
-            and not p.is_symlink()
-            and ".simjecture_writing" not in p.relative_to(root).parts
-        ]
+        if not root.is_dir() or root.is_symlink():
+            return []
+        rows: list[dict[str, Any]] = []
+        for p in sorted(root.rglob("*")):
+            if p.is_symlink():
+                continue
+            rel = p.relative_to(root)
+            if any(part.startswith(".") for part in rel.parts):
+                continue
+            try:
+                if not p.is_file():
+                    continue
+                size = p.stat().st_size
+            except OSError:
+                continue
+            rows.append({"name": rel.as_posix(), "size": size})
+        return rows
 
     def _resolve_project_file(self, identifier: str, name: str) -> Path:
         from .lab_broker import safe_name
 
-        root = self.store.root / "projects" / identifier / "files"
-        path = root / safe_name(name)
-        if (
-            not path.resolve().is_relative_to(root.resolve())
-            or path.is_symlink()
-            or not path.is_file()
-        ):
+        if not isinstance(name, str) or "\\" in name or "\x00" in name:
             raise LookupError("Project file not found")
-        return path
+        rel = safe_name(name)
+        if any(part.startswith(".") for part in rel.parts):
+            raise LookupError("Project file not found")
+        root = self.store.root / "projects" / identifier / "files"
+        if root.is_symlink():
+            raise LookupError("Project file not found")
+        cursor = root
+        for part in rel.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise LookupError("Project file not found")
+        if not cursor.resolve().is_relative_to(root.resolve()) or not cursor.is_file():
+            raise LookupError("Project file not found")
+        return cursor
 
     def project_file(self, identifier: str, name: str, owner: str) -> Path:
         self.require_project(identifier, owner)
@@ -808,7 +826,12 @@ class WorkspaceFilesMixin(_FilesBase):
         service = self.service(j)
         if not service:
             raise LookupError("Artifact not found")
-        parts = Path(relative).parts
+        if not isinstance(relative, str) or "\x00" in relative or "\\" in relative:
+            raise LookupError("Artifact not found")
+        rel_path = Path(relative)
+        parts = rel_path.parts
+        if rel_path.is_absolute() or ".." in parts:
+            raise LookupError("Artifact not found")
         if (
             len(parts) >= 4
             and parts[0] == "experiments"
@@ -816,17 +839,20 @@ class WorkspaceFilesMixin(_FilesBase):
             and (parts[3] in OUTPUTS and len(parts) == 4 or parts[3] == "generated")
         ):
             record = service._read("experiments", parts[1])
-            if ".." in parts or Path(relative).is_absolute():
-                raise LookupError("Artifact not found")
             meta = record.get("artifacts", {}).get("/".join(parts[3:]))
-            path = service.root / relative
+            if not meta:
+                raise LookupError("Artifact not found")
+            cursor = service.root
+            for part in parts:
+                cursor = cursor / part
+                if cursor.is_symlink():
+                    raise LookupError("Artifact not found")
             if (
-                meta
-                and path.is_file()
-                and not path.is_symlink()
-                and _cached_sha(path) == meta["sha256"]
+                cursor.resolve().is_relative_to(service.root.resolve())
+                and cursor.is_file()
+                and _cached_sha(cursor) == meta["sha256"]
             ):
-                return path
+                return cursor
         if relative in {
             "STUDY_LEDGER.md",
             "RESULTS_INDEX.md",
