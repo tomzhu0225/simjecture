@@ -110,10 +110,14 @@ class MVPCapabilityConfig(StrictModel):
             raise ValueError("capability identity files must be unique")
         if executable in identity_files:
             raise ValueError("capability executable is already part of runtime identity")
-        if any("\x00" in key or "\x00" in value for key, value in self.environment.items()):
-            raise ValueError("capability environment cannot contain NUL bytes")
+        if any(
+            not key or "=" in key or "\x00" in key or "\x00" in value
+            for key, value in self.environment.items()
+        ):
+            raise ValueError("capability environment names and values are invalid")
         reserved = {
             "HOME",
+            "LD_PRELOAD",
             "PATH",
             "SIMJECTURE_CPU_SLOTS",
             "SIMJECTURE_MPI_HELPER",
@@ -124,21 +128,29 @@ class MVPCapabilityConfig(StrictModel):
                 f"capability environment cannot override sandbox variables: {sorted(reserved)}"
             )
         for destination, source in self.read_only_mounts.items():
+            if "\x00" in destination:
+                raise ValueError("capability dependency mounts must target /opt/acs-dependencies")
             destination_path = Path(destination)
             if (
                 not destination_path.is_absolute()
                 or not destination_path.is_relative_to("/opt/acs-dependencies")
+                or destination_path == Path("/opt/acs-dependencies")
                 or ".." in destination_path.parts
+                or "." in destination_path.parts
             ):
                 raise ValueError("capability dependency mounts must target /opt/acs-dependencies")
             if not source or "\x00" in source:
                 raise ValueError("capability dependency source is invalid")
         for device in self.device_paths:
+            if "\x00" in device:
+                raise ValueError("capability device paths must be contained under /dev")
             device_path = Path(device)
             if (
                 not device_path.is_absolute()
                 or not device_path.is_relative_to("/dev")
+                or device_path == Path("/dev")
                 or ".." in device_path.parts
+                or "." in device_path.parts
             ):
                 raise ValueError("capability device paths must be contained under /dev")
         return self
@@ -160,6 +172,16 @@ def _python_distribution_records(runtime_root: Path) -> tuple[Path, ...]:
     return tuple(sorted({path for pattern in patterns for path in runtime_root.glob(pattern)}))
 
 
+def _read_contained_metadata_bytes(root: Path, path: Path, *, label: str) -> bytes:
+    resolved_root = root.resolve()
+    resolved = path.resolve(strict=True)
+    if not resolved.is_relative_to(resolved_root):
+        raise ValueError(f"{label} escapes its runtime root: {path}")
+    if not resolved.is_file():
+        raise ValueError(f"{label} is not a regular file: {path}")
+    return resolved.read_bytes()
+
+
 def _runtime_identity(
     runtime_root: Path,
     executable: Path,
@@ -170,26 +192,34 @@ def _runtime_identity(
     digest = hashlib.sha256()
     relative = executable.relative_to(runtime_root).as_posix().encode()
     digest.update(relative)
-    digest.update(executable.read_bytes())
+    digest.update(
+        _read_contained_metadata_bytes(runtime_root, executable, label="capability executable")
+    )
     for path in sorted(identity_files, key=lambda item: item.relative_to(runtime_root).as_posix()):
         relative_identity = path.relative_to(runtime_root).as_posix().encode()
-        content = path.read_bytes()
+        content = _read_contained_metadata_bytes(
+            runtime_root, path, label="capability identity file"
+        )
         digest.update(len(relative_identity).to_bytes(8, "big"))
         digest.update(relative_identity)
         digest.update(len(content).to_bytes(8, "big"))
         digest.update(content)
     metadata = runtime_root / "conda-meta"
-    if metadata.is_dir():
+    if metadata.is_dir() and not metadata.is_symlink():
         for path in sorted(metadata.glob("*.json")):
             name = path.name.encode()
             digest.update(len(name).to_bytes(8, "big"))
             digest.update(name)
-            digest.update(path.read_bytes())
+            digest.update(
+                _read_contained_metadata_bytes(runtime_root, path, label="conda metadata")
+            )
     for path in _python_distribution_records(runtime_root):
         relative_record = path.relative_to(runtime_root).as_posix().encode()
         digest.update(len(relative_record).to_bytes(8, "big"))
         digest.update(relative_record)
-        digest.update(path.read_bytes())
+        digest.update(
+            _read_contained_metadata_bytes(runtime_root, path, label="python distribution record")
+        )
     return digest.hexdigest()
 
 
@@ -222,16 +252,15 @@ def _dependency_identity(root: Path) -> str:
         digest.update(raw)
         return digest.hexdigest()
     metadata = root / "conda-meta"
-    if metadata.is_dir():
+    if metadata.is_dir() and not metadata.is_symlink():
         for path in sorted(metadata.glob("*.json")):
             name = path.name.encode()
             digest.update(len(name).to_bytes(8, "big"))
             digest.update(name)
-            digest.update(path.read_bytes())
+            digest.update(_read_contained_metadata_bytes(root, path, label="dependency metadata"))
     else:
         stat = root.stat()
-        digest.update(str(stat.st_dev).encode())
-        digest.update(str(stat.st_ino).encode())
+        digest.update(f"{stat.st_dev}:{stat.st_ino}".encode())
     return digest.hexdigest()
 
 
@@ -303,7 +332,13 @@ class MVPCapabilityInstallation:
         executable = (runtime_root / config.executable).absolute()
         if not executable.is_relative_to(runtime_root):
             raise ValueError("capability executable escapes its runtime")
-        if not executable.is_file() or not os.access(executable, os.X_OK):
+        try:
+            resolved_executable = executable.resolve(strict=True)
+        except FileNotFoundError as error:
+            raise ValueError("capability executable is unavailable or not executable") from error
+        if not resolved_executable.is_relative_to(runtime_root):
+            raise ValueError("capability executable escapes its runtime")
+        if not resolved_executable.is_file() or not os.access(resolved_executable, os.X_OK):
             raise ValueError("capability executable is unavailable or not executable")
         identity_files = _resolve_identity_files(runtime_root, config.identity_files)
         mounts: list[tuple[Path, str]] = []
@@ -315,8 +350,11 @@ class MVPCapabilityInstallation:
             mounts.append((source, destination))
             dependency_identities.append((destination, _dependency_identity(source)))
         for device in config.device_paths:
-            if not Path(device).exists():
+            device_path = Path(device)
+            if not device_path.exists():
                 raise FileNotFoundError(f"capability device is unavailable: {device}")
+            if not device_path.resolve().is_relative_to("/dev"):
+                raise ValueError(f"capability device path escapes /dev: {device}")
         return cls(
             manifest=config.manifest,
             runtime_root=runtime_root,

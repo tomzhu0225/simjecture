@@ -148,16 +148,22 @@ class AttentionService:
         return result
 
 
+def _reject_nonfinite(constant):
+    raise ValueError(f"Non-finite JSON constant: {constant}")
+
+
 def request(path, payload, *, timeout=30):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(timeout)
         client.connect(str(path))
         client.sendall((json.dumps(payload, allow_nan=False) + "\n").encode())
-        stream = client.makefile("rb")
-        raw = stream.readline(2_000_001)
-        if not raw or len(raw) > 2_000_000:
+        with client.makefile("rb") as stream:
+            raw = stream.readline(2_000_001)
+        if not raw or not raw.endswith(b"\n") or len(raw) > 2_000_000:
             raise ValueError("Missing or oversized attention response")
-        result = json.loads(raw)
+        result = json.loads(raw, parse_constant=_reject_nonfinite)
+        if not isinstance(result, dict):
+            raise ValueError("Attention response must be a JSON object")
         if "error" in result:
             raise RuntimeError(result["error"])
         return result
@@ -179,10 +185,12 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.temperature) or args.temperature <= 0:
         parser.error("--temperature must be finite and positive")
+    if args.maximum_tokens <= 0 or args.wall_seconds <= 0 or args.idle_seconds <= 0:
+        parser.error("--maximum-tokens, --wall-seconds, and --idle-seconds must be positive")
     auth_token = args.auth_token_file.read_text().strip() if args.auth_token_file else None
     if auth_token is not None and len(auth_token) < 32:
         raise ValueError("The optional forwarding credential must have at least 32 characters")
-    if args.socket.exists():
+    if args.socket.exists() or args.socket.is_symlink():
         raise ValueError("Refuse to replace an existing server socket")
     from .decision_model import DecisionModel
 
@@ -223,7 +231,10 @@ def main():
 
 def serve(service, *, socket_path, status_path, auth_token, wall_seconds, idle_seconds, status):
     """Serve one model call at a time, including adapter selection and receipt binding."""
-    started = last = time.time()
+    socket_path = Path(socket_path)
+    if socket_path.exists() or socket_path.is_symlink():
+        raise ValueError("Refuse to replace an existing server socket")
+    started = last = time.monotonic()
     count = 0
     socket_path.parent.mkdir(parents=True, exist_ok=True)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
@@ -233,35 +244,53 @@ def serve(service, *, socket_path, status_path, auth_token, wall_seconds, idle_s
         server.settimeout(1.0)
         put(status_path, status)
         try:
-            while time.time() - started < wall_seconds and time.time() - last < idle_seconds:
+            while (
+                time.monotonic() - started < wall_seconds
+                and time.monotonic() - last < idle_seconds
+            ):
                 try:
                     client, _ = server.accept()
                 except TimeoutError:
                     continue
+                authorized = False
                 with client:
                     client.settimeout(30)
                     try:
-                        raw = client.makefile("rb").readline(2_000_001)
-                        if not raw or len(raw) > 2_000_000:
+                        with client.makefile("rb") as stream:
+                            raw = stream.readline(2_000_001)
+                        if not raw or not raw.endswith(b"\n") or len(raw) > 2_000_000:
                             raise ValueError("Invalid request size")
-                        value = json.loads(raw)
-                        if auth_token is not None and not secrets.compare_digest(
-                            str(value.pop("auth_token", "")), auth_token
-                        ):
-                            raise ValueError("Unauthorized attention request")
+                        value = json.loads(raw, parse_constant=_reject_nonfinite)
+                        if not isinstance(value, dict):
+                            raise ValueError("Attention request must be a JSON object")
+                        if auth_token is not None:
+                            provided = value.pop("auth_token", None)
+                            if not isinstance(provided, str) or not secrets.compare_digest(
+                                provided.encode("utf-8"), auth_token.encode("utf-8")
+                            ):
+                                raise ValueError("Unauthorized attention request")
+                        authorized = True
                         result = (
                             {"status": status}
                             if value.get("operation") == "health"
                             else service.predict(value)
                         )
+                        encoded_reply = (json.dumps(result, allow_nan=False) + "\n").encode()
                     except Exception as error:
-                        result = {"error": type(error).__name__ + ": " + str(error)}
-                    with contextlib.suppress(BrokenPipeError, TimeoutError):
-                        client.sendall((json.dumps(result, allow_nan=False) + "\n").encode())
-                count += 1
-                last = time.time()
-                status.update(requests=count, updated_at=last)
-                put(status_path, status)
+                        encoded_reply = (
+                            json.dumps(
+                                {"error": type(error).__name__ + ": " + str(error)},
+                                allow_nan=False,
+                            )
+                            + "\n"
+                        ).encode()
+                    with contextlib.suppress(OSError):
+                        client.sendall(encoded_reply)
+                if authorized:
+                    count += 1
+                    last = time.monotonic()
+                    status.update(requests=count, updated_at=time.time())
+                    put(status_path, status)
         finally:
             socket_path.unlink(missing_ok=True)
             status.update(stage="stopped", ended_at=time.time())

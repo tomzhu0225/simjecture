@@ -112,8 +112,13 @@ class SamplingTrace:
         view = protocol.PackedView.model_validate(result["view"])
         row = scientific_request(packet, view)
         answers, logp = replay(behavior, row)
-        if answers != behavior["sampled_answers"] or not math.isclose(
-            logp, behavior["sampled_joint_log_probability"], abs_tol=1e-10, rel_tol=1e-10
+        recorded_logp = behavior.get("sampled_joint_log_probability")
+        if (
+            answers != behavior["sampled_answers"]
+            or isinstance(recorded_logp, bool)
+            or not isinstance(recorded_logp, (int, float))
+            or not math.isfinite(recorded_logp)
+            or not math.isclose(logp, recorded_logp, abs_tol=1e-10, rel_tol=1e-10)
         ):
             raise ValueError("Logged action is not the assigned categorical draw")
         row.update(

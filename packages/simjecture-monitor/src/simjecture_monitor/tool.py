@@ -258,7 +258,18 @@ class AttentionObserver:
         self.pending = None
         self.next_poll = 0.0
         self.closed = False
-        self.save()
+        try:
+            self.save()
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+        return False
 
     def save(self):
         put(self.path, self.state)

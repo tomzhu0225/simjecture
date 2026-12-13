@@ -56,7 +56,7 @@ class MVPClaimLedgerStore:
 
     def _load_or_create(self) -> MVPClaimLedger:
         if self.path.exists():
-            ledger = MVPClaimLedger.model_validate_json(self.path.read_text())
+            ledger = MVPClaimLedger.model_validate_json(self.path.read_text(encoding="utf-8"))
             if ledger.root_hypothesis != self.root_hypothesis:
                 raise ValueError("claim ledger belongs to a different root hypothesis")
             return ledger
