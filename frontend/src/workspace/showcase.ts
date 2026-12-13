@@ -106,30 +106,18 @@ export function renderShowcaseBanner(project: ProjectDetail | null): void {
   if (footer) {
     footer.hidden = false;
     footer.replaceChildren();
-    const info = el("div", undefined, "showcase-footer-info");
-    const badge = el(
-      "span",
-      SimjectureI18n.message("workspace.showcase.readonlyBadge"),
-      "showcase-pill",
-    );
-    const note = el(
-      "span",
-      SimjectureI18n.message("workspace.showcase.bannerHelp"),
-      "showcase-footer-desc",
-    );
-    info.append(badge, note);
-
+    const note = el("span", SimjectureI18n.message("workspace.showcase.chatFooterHelp"));
     const footerClone = el(
       "button",
       SimjectureI18n.message("workspace.showcase.cloneButton"),
-      "primary showcase-clone-btn",
+      "secondary showcase-clone-btn",
     );
     footerClone.type = "button";
     footerClone.disabled = Boolean(ws().readonly);
     footerClone.onclick = () => {
       void cloneShowcaseProject(showcase.id, footerClone);
     };
-    footer.append(info, footerClone);
+    footer.append(note, footerClone);
   }
 }
 

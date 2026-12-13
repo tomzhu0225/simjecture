@@ -180,7 +180,7 @@
 }
 
 .showcase-clone-btn {
-  padding: 6px 12px;
+  padding: 5px 12px;
   font-size: var(--text-xs, 12px);
   white-space: nowrap;
 }
@@ -191,42 +191,19 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 8px 10px;
   margin-top: 8px;
-  padding: 10px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border, var(--line)));
+  padding: 9px 14px;
+  border: 1px solid var(--border, var(--line));
   border-radius: var(--radius-md, 10px);
-  background: color-mix(in srgb, var(--accent) 4%, var(--surface, var(--white, #fff)));
+  background: var(--surface, var(--white, #fff));
   font-size: var(--text-xs, 12px);
-  color: var(--text-muted, var(--muted));
-}
-
-.showcase-footer-info {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  min-width: 0;
-  flex: 1 1 180px;
-}
-
-.showcase-footer-desc {
-  font-size: var(--text-xs, 12px);
-  line-height: 1.45;
   color: var(--text-muted, var(--muted));
 }
 
 @media (max-width: 600px) {
   .showcase-chat-footer {
-    padding: 8px 10px;
-    gap: 8px;
-  }
-  .showcase-footer-desc {
-    font-size: var(--text-2xs, 11px);
-    line-height: 1.35;
-  }
-  .showcase-chat-footer .showcase-clone-btn {
-    width: 100%;
-    text-align: center;
+    padding: 7px 10px;
+    gap: 6px;
   }
 }
