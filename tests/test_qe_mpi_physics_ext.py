@@ -1067,3 +1067,317 @@ def test_parse_upf_malformed_and_collinear_nbnd_check(base_case, tmp_path):
     )
     with pytest.raises(ValueError, match="collinear spin-polarized"):
         qe.verify_pseudos(qe.resolve_case(mag_case), p_dir)
+
+
+# --- 7. Regression Tests for QA Review Items ---
+
+
+@pytest.mark.parametrize("pass_cli_flags_on_run", [True, False])
+def test_cli_plan_confirm_run_roundtrip_with_cli_mpi_omp_flags(
+    base_case, tmp_path, monkeypatch, pass_cli_flags_on_run
+):
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir()
+    for sp in base_case["species"]:
+        blob = b"synthetic PP"
+        (pseudo / sp["pseudo"]).write_bytes(blob)
+        sp["sha256"] = hashlib.sha256(blob).hexdigest()
+    case_path = tmp_path / "case.json"
+    case_path.write_text(json.dumps(base_case), encoding="utf-8")
+    proto_path = tmp_path / "PROTOCOL.md"
+    proto_path.write_text("CLI MPI/OMP end-to-end roundtrip protocol\n", encoding="utf-8")
+    plan_path = tmp_path / "plan.json"
+    conf_path = tmp_path / "conf.json"
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "dft_workflow.py", "plan", "--case", str(case_path), "--protocol", str(proto_path),
+            "--plan", str(plan_path), "--mode", "scf-only", "--backend", "standalone",
+            "--mpi-ranks", "4", "--omp-threads", "2",
+        ],
+    )
+    qe.main()
+    plan = qe.read_plan(plan_path)
+    qe.confirm_plan(plan_path, conf_path, plan["plan_sha256"], "qa-roundtrip")
+
+    observed = {}
+
+    def fake_run_command(binary, text, directory, timeout, receipts, label=None, **kw):
+        observed.update(binary=binary, kw=kw)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "pw.in").write_text(text, encoding="utf-8")
+        (directory / "pw.out").write_text("JOB DONE.\n", encoding="utf-8")
+        xml = qe.xml_at(directory)
+        xml.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "tests/fixtures/qe_scf_smoke.xml", xml)
+        receipts.append({"binary": binary, **kw})
+
+    monkeypatch.setattr(qe, "run_command", fake_run_command)
+    out_dir = tmp_path / f"run_{pass_cli_flags_on_run}"
+    run_argv = [
+        "dft_workflow.py", "run", "--case", str(case_path), "--protocol", str(proto_path),
+        "--plan", str(plan_path), "--confirmation", str(conf_path),
+        "--pseudo-dir", str(pseudo), "--output", str(out_dir),
+    ]
+    if pass_cli_flags_on_run:
+        run_argv += ["--mpi-ranks", "4", "--omp-threads", "2"]
+    monkeypatch.setattr(sys, "argv", run_argv)
+    qe.main()
+    summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "passed"
+    assert summary["parallelism"] == {"mpi_ranks": 4, "omp_threads": 2, "cpus": 8}
+    assert observed["kw"] == {"mpi_ranks": 4, "omp_threads": 2}
+
+
+@pytest.mark.parametrize("pass_cli_flags", [True, False])
+def test_launcher_roundtrip_with_cli_planned_mpi_omp_forwards_argv(
+    base_case, tmp_path, monkeypatch, pass_cli_flags
+):
+    spec = importlib.util.spec_from_file_location(
+        "qe_launcher_cli_rt", ROOT / "scripts/run_qe_in_simjecture.py"
+    )
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir()
+    for sp in base_case["species"]:
+        blob = b"synthetic PP"
+        (pseudo / sp["pseudo"]).write_bytes(blob)
+        sp["sha256"] = hashlib.sha256(blob).hexdigest()
+    case_path = tmp_path / "case.json"
+    case_path.write_text(json.dumps(base_case), encoding="utf-8")
+    proto_path = tmp_path / "PROTOCOL.md"
+    proto_path.write_text("Simjecture CLI MPI/OMP plan protocol\n", encoding="utf-8")
+    plan_path = tmp_path / "plan.json"
+    conf_path = tmp_path / "conf.json"
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "dft_workflow.py", "plan", "--case", str(case_path), "--protocol", str(proto_path),
+            "--plan", str(plan_path), "--mode", "scf-only", "--backend", "simjecture",
+            "--mpi-ranks", "4", "--omp-threads", "2",
+        ],
+    )
+    qe.main()
+    plan = qe.read_plan(plan_path)
+    qe.confirm_plan(plan_path, conf_path, plan["plan_sha256"], "qa-simjecture")
+
+    captured = {}
+
+    class Registry:
+        def __contains__(self, name):
+            return name == "quantum-espresso-7.4"
+
+        def get(self, name):
+            return SimpleNamespace(runtime_root=tmp_path / "rt")
+
+        def descriptors(self):
+            return [{"name": "quantum-espresso-7.4"}]
+
+    class Sandbox:
+        def __init__(self, workspace, config, registry):
+            captured["workspace"] = workspace
+
+        def run_capability(self, name, argv, **kwargs):
+            captured["argv"] = argv
+            captured["assigned_cpus"] = getattr(self, "assigned_cpus", None)
+            res = captured["workspace"] / "result"
+            res.mkdir()
+            (res / "summary.json").write_text(
+                json.dumps({"status": "passed", "approved_plan_sha256": plan["plan_sha256"]})
+            )
+            return SimpleNamespace(returncode=0, model_dump_json=lambda **k: "{}")
+
+    monkeypatch.setattr(
+        launcher.MVPCapabilityRegistry, "discover", classmethod(lambda cls, *a, **k: Registry())
+    )
+    monkeypatch.setattr(launcher, "BubblewrapSandbox", Sandbox)
+    out = tmp_path / f"launch_{pass_cli_flags}"
+    argv = [
+        "launcher", "--project", str(ROOT), "--case", str(case_path),
+        "--protocol", str(proto_path), "--plan", str(plan_path),
+        "--confirmation", str(conf_path), "--pseudo-dir", str(pseudo), "--output", str(out),
+    ]
+    if pass_cli_flags:
+        argv += ["--mpi-ranks", "4", "--omp-threads", "2"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert launcher.main() == 0
+    assert captured["assigned_cpus"] == 8
+    assert "--mpi-ranks" in captured["argv"] and "4" in captured["argv"]
+    assert "--omp-threads" in captured["argv"] and "2" in captured["argv"]
+
+
+def test_lanthanides_and_actinides_cif_symbols_and_atomic_masses(tmp_path):
+    assert len(qe.ATOMIC_MASSES) == 118
+    cif = """
+data_lanthanide_oxides
+_cell_length_a 5.4
+_cell_length_b 5.5
+_cell_length_c 7.6
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Nd1 Nd3+ 0.0 0.0 0.0
+Gd1 Gd3+ 0.25 0.0 0.0
+Sm1 Sm3+ 0.5 0.0 0.0
+Ho1 Ho3+ 0.75 0.0 0.0
+Yb1 Yb2+ 0.0 0.5 0.0
+Pu1 Pu4+ 0.5 0.5 0.0
+Ni1 Ni3+ 0.25 0.5 0.5
+O1  O2-  0.5 0.5 0.5
+"""
+    cif_path = tmp_path / "lanthanides.cif"
+    cif_path.write_text(cif, encoding="utf-8")
+    case_out = tmp_path / "case.json"
+    generated = qe.init_case_from_structure(cif_path, case_out)
+    species_map = {s["label"]: s["mass"] for s in generated["species"]}
+    assert list(species_map) == ["Nd", "Gd", "Sm", "Ho", "Yb", "Pu", "Ni", "O"]
+    assert species_map["Nd"] == pytest.approx(144.242)
+    assert species_map["Gd"] == pytest.approx(157.25)
+    assert species_map["Sm"] == pytest.approx(150.36)
+    assert species_map["Ho"] == pytest.approx(164.9303)
+    assert species_map["Yb"] == pytest.approx(173.045)
+    assert species_map["Pu"] == pytest.approx(244.0)
+
+
+def test_external_qe_post_copy_probe_failure_and_managed_to_external_clean_switch(tmp_path):
+    # Case A: pw.x depends on a sibling file beside $0; passes pre-copy, fails post-copy!
+    rel_bin = tmp_path / "relative-origin-qe/bin"
+    rel_bin.mkdir(parents=True)
+    (rel_bin / "sibling.flag").write_text("present", encoding="utf-8")
+    _make_executable(
+        rel_bin / "pw.x",
+        "#!/bin/sh\n"
+        'dir="$(cd "$(dirname "$0")" && pwd)"\n'
+        'if [ ! -f "$dir/sibling.flag" ]; then echo "missing $ORIGIN lib" >&2; exit 127; fi\n'
+        "echo 'Program PWSCF v.7.3.1'\n"
+        "echo 'Error in routine  read_namelists (2):'\n"
+        "echo 'could not find namelist &control'\n"
+        "exit 1\n",
+    )
+    for name in ("dos.x", "bands.x", "projwfc.x", "orterun"):
+        _make_executable(rel_bin / name, "#!/bin/sh\nexit 0\n")
+
+    rt_root = tmp_path / ".runtime"
+    broken_prefix = rt_root / "quantum-espresso-broken"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "skills/quantum-espresso/scripts/finalize_runtime.py"),
+            "--external-qe", str(rel_bin), str(broken_prefix),
+        ],
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert res.returncode != 0
+    assert "rc=127" in (res.stdout + res.stderr)
+    assert not (broken_prefix / "share/build-record.json").exists()
+    state = json.loads((rt_root / "install-state/quantum-espresso-broken.json").read_text())
+    assert state["ready"] is False
+
+    # Case B: Switching managed conda prefix -> external removes stale conda-meta/ and lib/.
+    managed_prefix = rt_root / "quantum-espresso-7.4"
+    (managed_prefix / "conda-meta").mkdir(parents=True)
+    (managed_prefix / "conda-meta/history").write_text("old conda", encoding="utf-8")
+    (managed_prefix / "lib").mkdir()
+    (managed_prefix / "lib/stale.so").write_bytes(b"stale")
+    (managed_prefix / "share").mkdir()
+    (managed_prefix / "share/build-record.json").write_text(
+        json.dumps({"profile": "quantum-espresso", "registration_mode": "managed"}),
+        encoding="utf-8",
+    )
+    (rt_root / "install-state").mkdir(parents=True, exist_ok=True)
+    (rt_root / "install-state/quantum-espresso-7.4.json").write_text(
+        json.dumps({"profile": "quantum-espresso", "ready": True}), encoding="utf-8"
+    )
+    clean_ext = _make_fake_qe_bin(tmp_path / "clean-ext/bin", version="7.4")
+    res2 = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "skills/quantum-espresso/scripts/finalize_runtime.py"),
+            "--external-qe", str(clean_ext), str(managed_prefix),
+        ],
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert res2.returncode == 0, res2.stderr
+    assert not (managed_prefix / "conda-meta").exists()
+    assert not (managed_prefix / "lib/stale.so").exists()
+    rec = json.loads((managed_prefix / "share/build-record.json").read_text(encoding="utf-8"))
+    assert rec["registration_mode"] == "external"
+
+
+def test_structure_parser_p2_edge_cases():
+    # 2-coordinate POSCAR atom line and 2-component lattice vector rejected.
+    bad_atom_poscar = "bad\n1.0\n5 0 0\n0 5 0\n0 0 5\nSi\n1\nDirect\n0.0 0.0\n"
+    with pytest.raises(ValueError, match="need 3"):
+        qe.parse_poscar(bad_atom_poscar)
+    bad_lat_poscar = "bad\n1.0\n5 0\n0 5 0\n0 0 5\nSi\n1\nDirect\n0 0 0\n"
+    with pytest.raises(ValueError, match="need 3"):
+        qe.parse_poscar(bad_lat_poscar)
+
+    # Zero denominator in CIF symop raises ValueError (never ZeroDivisionError).
+    with pytest.raises(ValueError, match="Invalid rational"):
+        qe._parse_symop_expr("x+1/0, y, z")
+
+    # Multi-structure CIF rejected cleanly (never merges block 2 lattice onto block 1 atoms).
+    multi_cif = """
+data_phase1
+_cell_length_a 4.0
+_cell_length_b 4.0
+_cell_length_c 4.0
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_atom_site_label
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 0 0 0
+data_phase2
+_cell_length_a 6.0
+_cell_length_b 6.0
+_cell_length_c 6.0
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_atom_site_label
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Ge1 0 0 0
+"""
+    with pytest.raises(ValueError, match="multiple structure data_ blocks"):
+        qe.parse_cif(multi_cif)
+
+    # Metadata-only data_global followed by one structure block parses cleanly.
+    meta_plus_one = """
+data_global
+_audit_author_name 'QA User'
+data_si
+_cell_length_a 5.43
+_cell_length_b 5.43
+_cell_length_c 5.43
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_atom_site_label
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 0 0 0
+"""
+    parsed = qe.parse_cif(meta_plus_one)
+    assert len(parsed["atoms"]) == 1 and parsed["atoms"][0]["species"] == "Si"
+    assert np.linalg.det(parsed["cell_angstrom"]) == pytest.approx(5.43**3)

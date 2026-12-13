@@ -130,7 +130,9 @@ def qe_supports_libxc(qe_bin=None, build_record=None):
     if bindir is not None and (bindir / "pw.x").is_file() and shutil.which("ldd"):
         pw_path = bindir / "pw.x"
         try:
-            if pw_path.read_bytes()[:4] == b"\x7fELF":
+            with pw_path.open("rb") as stream:
+                magic = stream.read(4)
+            if magic == b"\x7fELF":
                 res = subprocess.run(
                     ["ldd", str(pw_path)],
                     capture_output=True,
@@ -2323,9 +2325,17 @@ ATOMIC_MASSES = {
     "Rb": 85.4678, "Sr": 87.62, "Y": 88.9058, "Zr": 91.224, "Nb": 92.9064, "Mo": 95.95,
     "Tc": 98.0, "Ru": 101.07, "Rh": 102.9055, "Pd": 106.42, "Ag": 107.8682, "Cd": 112.414,
     "In": 114.818, "Sn": 118.71, "Sb": 121.76, "Te": 127.6, "I": 126.9045, "Xe": 131.293,
-    "Cs": 132.9055, "Ba": 137.327, "La": 138.9055, "Ce": 140.116, "Hf": 178.49, "Ta": 180.9479,
-    "W": 183.84, "Re": 186.207, "Os": 190.23, "Ir": 192.217, "Pt": 195.084, "Au": 196.9666,
-    "Hg": 200.592, "Tl": 204.38, "Pb": 207.2, "Bi": 208.9804, "Th": 232.0377, "U": 238.0289,
+    "Cs": 132.9055, "Ba": 137.327, "La": 138.9055, "Ce": 140.116, "Pr": 140.9077,
+    "Nd": 144.242, "Pm": 145.0, "Sm": 150.36, "Eu": 151.964, "Gd": 157.25, "Tb": 158.9254,
+    "Dy": 162.5, "Ho": 164.9303, "Er": 167.259, "Tm": 168.9342, "Yb": 173.045, "Lu": 174.9668,
+    "Hf": 178.49, "Ta": 180.9479, "W": 183.84, "Re": 186.207, "Os": 190.23, "Ir": 192.217,
+    "Pt": 195.084, "Au": 196.9666, "Hg": 200.592, "Tl": 204.38, "Pb": 207.2, "Bi": 208.9804,
+    "Po": 209.0, "At": 210.0, "Rn": 222.0, "Fr": 223.0, "Ra": 226.0, "Ac": 227.0,
+    "Th": 232.0377, "Pa": 231.0359, "U": 238.0289, "Np": 237.0, "Pu": 244.0, "Am": 243.0,
+    "Cm": 247.0, "Bk": 247.0, "Cf": 251.0, "Es": 252.0, "Fm": 257.0, "Md": 258.0,
+    "No": 259.0, "Lr": 266.0, "Rf": 267.0, "Db": 268.0, "Sg": 269.0, "Bh": 270.0,
+    "Hs": 277.0, "Mt": 278.0, "Ds": 281.0, "Rg": 282.0, "Cn": 285.0, "Nh": 286.0,
+    "Fl": 289.0, "Mc": 290.0, "Lv": 293.0, "Ts": 294.0, "Og": 294.0,
 }
 
 # Curated SSSP Efficiency 1.3 / GBRV v1.5 starter metadata (PBE).
@@ -2526,21 +2536,34 @@ def _parse_symop_expr(expr):
                 rot[row, axes[var]] += coeff
             elif "/" in term:
                 num_s, den_s = term.split("/", 1)
-                trans[row] += float(num_s) / float(den_s)
+                num, den = float(num_s), float(den_s)
+                if not (math.isfinite(num) and math.isfinite(den)) or den == 0.0:
+                    raise ValueError(
+                        f"Invalid rational translation in CIF symmetry operation: {term!r}"
+                    )
+                trans[row] += num / den
             else:
-                trans[row] += float(term)
+                val = float(term)
+                if not math.isfinite(val):
+                    raise ValueError(f"Non-finite CIF symmetry translation: {term!r}")
+                trans[row] += val
     return rot, trans
 
 
 def parse_cif(text):
     tokens = _cif_tokenize(text)
-    tags = {}
-    loops = []
+    blocks = []
+    current = {"name": "default", "tags": {}, "loops": []}
     i = 0
     while i < len(tokens):
         tok, quoted = tokens[i]
         low = tok.lower()
-        if not quoted and low == "loop_":
+        if not quoted and low.startswith("data_"):
+            if current["tags"] or current["loops"]:
+                blocks.append(current)
+            current = {"name": tok, "tags": {}, "loops": []}
+            i += 1
+        elif not quoted and low == "loop_":
             i += 1
             headers = []
             while i < len(tokens) and not tokens[i][1] and tokens[i][0].startswith("_"):
@@ -2560,18 +2583,38 @@ def parse_cif(text):
                         raise ValueError("Truncated CIF loop_ row")
                     rows.append([tokens[j][0] for j in range(i, i + ncols)])
                     i += ncols
-                loops.append((headers, rows))
+                current["loops"].append((headers, rows))
         elif not quoted and tok.startswith("_"):
             if i + 1 >= len(tokens):
                 raise ValueError(f"Missing value for CIF tag {tok}")
-            tags[low] = tokens[i + 1][0]
+            current["tags"][low] = tokens[i + 1][0]
             i += 2
         else:
             i += 1
+    if current["tags"] or current["loops"] or not blocks:
+        blocks.append(current)
     req = (
         "_cell_length_a", "_cell_length_b", "_cell_length_c",
         "_cell_angle_alpha", "_cell_angle_beta", "_cell_angle_gamma",
     )
+
+    def _has_structure(blk):
+        if any(k in blk["tags"] for k in req):
+            return True
+        return any(
+            {"_atom_site_fract_x", "_atom_site_fract_y", "_atom_site_fract_z"} <= set(h)
+            for h, _ in blk["loops"]
+        )
+
+    struct_blocks = [blk for blk in blocks if _has_structure(blk)]
+    if len(struct_blocks) > 1:
+        names = ", ".join(blk["name"] for blk in struct_blocks)
+        raise ValueError(
+            f"CIF contains multiple structure data_ blocks ({names}); "
+            "split into a single-structure CIF before importing"
+        )
+    chosen = struct_blocks[0] if struct_blocks else blocks[0]
+    tags, loops = chosen["tags"], chosen["loops"]
     missing = [k for k in req if k not in tags]
     if missing:
         raise ValueError(f"CIF missing required cell parameter(s): {', '.join(missing)}")
@@ -2640,7 +2683,13 @@ def parse_poscar(text, *, species_override=None):
     scale = float(lines[1].split()[0])
     if not math.isfinite(scale) or scale == 0:
         raise ValueError("Invalid POSCAR scaling factor")
-    raw_cell = np.array([[float(x) for x in lines[i].split()[:3]] for i in (2, 3, 4)], dtype=float)
+    lattice_rows = []
+    for i in (2, 3, 4):
+        parts = lines[i].split()
+        if len(parts) < 3:
+            raise ValueError(f"Invalid POSCAR lattice vector on line {i + 1}: need 3 components")
+        lattice_rows.append([float(x) for x in parts[:3]])
+    raw_cell = np.array(lattice_rows, dtype=float)
     if raw_cell.shape != (3, 3) or not np.all(np.isfinite(raw_cell)):
         raise ValueError("Invalid POSCAR lattice vectors")
     raw_det = abs(float(np.linalg.det(raw_cell)))
@@ -2686,7 +2735,10 @@ def parse_poscar(text, *, species_override=None):
     expanded_species = [s for s, c in zip(species_names, counts, strict=True) for _ in range(c)]
     atoms = []
     for sp, line in zip(expanded_species, coord_lines[:total_atoms], strict=True):
-        vec = np.array([float(x) for x in line.split()[:3]], dtype=float)
+        parts = line.split()
+        if len(parts) < 3:
+            raise ValueError(f"Malformed POSCAR atom coordinate line (need 3 values): {line!r}")
+        vec = np.array([float(x) for x in parts[:3]], dtype=float)
         if not np.all(np.isfinite(vec)):
             raise ValueError("Non-finite POSCAR atomic coordinate")
         frac = vec if is_direct else (vec * factor) @ inv_cell
@@ -3031,19 +3083,23 @@ def main():
     if args.smoke and args.mode not in (None, "scf-only"):
         parser.error("Conflicting workflow modes")
     mode = "scf-only" if args.smoke else args.mode
-    if args.action == "run" and args.plan and mode is None:
-        mode = read_plan(args.plan)["mode"]
+    planned = read_plan(args.plan) if args.action == "run" and args.plan else None
+    if planned is not None and mode is None:
+        mode = planned["mode"]
     cfg = load_case(args.case, args.profile, mode)
     for field in ("mpi_ranks", "omp_threads"):
         cli_value = getattr(args, field)
-        if cli_value is not None:
-            if args.action == "plan":
+        if args.action == "plan":
+            if cli_value is not None:
                 cfg[field] = cli_value
                 cfg.setdefault("_parameter_sources", {})[field] = "CLI flag"
-            elif args.action == "run" and args.plan:
-                planned_val = read_plan(args.plan)["effective_case"].get(field, 1)
-                if cli_value != planned_val:
-                    parser.error(f"{field} differs from confirmed plan; preview and reconfirm")
+        elif planned is not None:
+            planned_val = planned["effective_case"].get(field, 1)
+            if cli_value is not None and cli_value != planned_val:
+                parser.error(f"{field} differs from confirmed plan; preview and reconfirm")
+            if planned["parameter_sources"].get(field) == "CLI flag":
+                cfg[field] = planned_val
+                cfg.setdefault("_parameter_sources", {})[field] = "CLI flag"
     if args.action == "fetch":
         if not args.pseudo_dir:
             parser.error("fetch requires pseudo-dir")

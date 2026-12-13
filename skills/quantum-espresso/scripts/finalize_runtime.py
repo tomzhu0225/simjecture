@@ -23,7 +23,8 @@ def _detect_libxc(pw_binary: Path, conda_packages: list[dict]) -> bool:
     if any(str(pkg.get("name", "")).lower().startswith("libxc") for pkg in conda_packages):
         return True
     try:
-        magic = pw_binary.read_bytes()[:4]
+        with pw_binary.open("rb") as stream:
+            magic = stream.read(4)
     except OSError:
         return False
     if magic != b"\x7fELF" or not shutil.which("ldd"):
@@ -142,7 +143,7 @@ def _register_external(prefix: Path, source_path: Path, *, repair: bool) -> None
     if (source / "share/openmpi").is_dir():
         probe_env["OPAL_PREFIX"] = str(source)
     prefix.parent.mkdir(parents=True, exist_ok=True)
-    detected_version, rc, probe_text = _probe_pw(
+    detected_version, _, _ = _probe_pw(
         source_bin / "pw.x", prefix.parent, env=probe_env, allow_any_7x=True
     )
     has_libxc = _detect_libxc(source_bin / "pw.x", [])
@@ -160,7 +161,8 @@ def _register_external(prefix: Path, source_path: Path, *, repair: bool) -> None
         + "\n",
         encoding="utf-8",
     )
-    if repair and prefix.exists():
+    if prefix.exists():
+        # Cleanly replace prior managed prefix (prevents managed->external hybrid stale files).
         shutil.rmtree(prefix)
     (prefix / "bin").mkdir(parents=True, exist_ok=True)
     (prefix / "share").mkdir(parents=True, exist_ok=True)
@@ -204,6 +206,17 @@ def _register_external(prefix: Path, source_path: Path, *, repair: bool) -> None
         encoding="utf-8",
     )
     python_dst.chmod(0o755)
+    # Post-copy probe on installed prefix/bin/pw.x before publishing build-record or ready=True.
+    post_env = os.environ.copy() | {"OMPI_MCA_btl": "self,tcp", "OMPI_MCA_pml": "ob1"}
+    if (prefix / "share/openmpi").is_dir():
+        post_env["OPAL_PREFIX"] = str(prefix)
+    post_version, post_rc, post_text = _probe_pw(
+        prefix / "bin/pw.x", prefix.parent, env=post_env, allow_any_7x=True
+    )
+    if post_version != detected_version:
+        raise SystemExit(
+            f"Installed QE version mismatch after copy: {post_version} != {detected_version}"
+        )
     record = {
         "profile": "quantum-espresso",
         "registration_mode": "external",
@@ -212,7 +225,7 @@ def _register_external(prefix: Path, source_path: Path, *, repair: bool) -> None
         "libxc": has_libxc,
         "mpi_launcher": mpi_launcher,
         "executable_sha256": binaries,
-        "availability_probe": {"returncode": rc, "output": probe_text},
+        "availability_probe": {"returncode": post_rc, "output": post_text},
         "conda_packages": [],
     }
     record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")

@@ -47,6 +47,14 @@ def main():
     stored = functions["read_plan"](args.plan)
     mode = "scf-only" if args.smoke else (args.mode or stored["mode"])
     cfg = functions["load_case"](args.case, args.profile, mode)
+    for field in ("mpi_ranks", "omp_threads"):
+        planned_val = stored["effective_case"].get(field, 1)
+        cli_val = getattr(args, field)
+        if cli_val is not None and cli_val != planned_val:
+            parser.error(f"{field} differs from confirmed plan; preview and reconfirm")
+        if stored["parameter_sources"].get(field) == "CLI flag":
+            cfg[field] = planned_val
+            cfg.setdefault("_parameter_sources", {})[field] = "CLI flag"
     approved, consent = functions["require_confirmation"](
         cfg,
         args.protocol,
@@ -63,8 +71,6 @@ def main():
         setattr(args, field, value)
     for field in ("mpi_ranks", "omp_threads"):
         value = effective.get(field, 1)
-        if getattr(args, field) is not None and getattr(args, field) != value:
-            parser.error(f"{field} differs from confirmed plan; preview and reconfirm")
         setattr(args, field, value)
     assigned_cpus = args.mpi_ranks * args.omp_threads
     args.smoke = approved["mode"] == "scf-only"
@@ -131,6 +137,10 @@ def main():
         argv += ("--smoke",)
     if args.convergence:
         argv += ("--convergence",)
+    if approved["parameter_sources"].get("mpi_ranks") == "CLI flag":
+        argv += ("--mpi-ranks", str(args.mpi_ranks))
+    if approved["parameter_sources"].get("omp_threads") == "CLI flag":
+        argv += ("--omp-threads", str(args.omp_threads))
     execution_backend = (
         args.execution_backend
         or select_execution_backend(os.environ.get("SIMJECTURE_DEFAULT_EXECUTION_BACKEND", "auto"))[
