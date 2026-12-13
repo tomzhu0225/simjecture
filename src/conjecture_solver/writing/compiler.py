@@ -685,7 +685,7 @@ def compile_tex(
             if compiled_root.is_symlink():
                 raise ValueError("Invalid compiled PDF destination")
             compiled_root.mkdir(parents=True, exist_ok=True)
-            assert_no_symlink_ancestors(compiled_root, pdf_rel, check_root=True)
+            assert_no_symlink_ancestors(compiled_root, Path(pdf_rel), check_root=True)
             pdf_dest = resolve_contained_path(
                 compiled_root,
                 pdf_rel,
