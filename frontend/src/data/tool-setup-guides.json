@@ -107,6 +107,11 @@
     "read": ["references/polarized-rendering.md"],
     "focus": "Use its managed installer (`simjecture install mitsuba-polarized`) and check CPU/GPU polarized Stokes rendering (`simjecture doctor --profile mitsuba-polarized`)."
   },
+  "quantum-espresso": {
+    "skill": "quantum-espresso",
+    "read": ["references/deployment.md", "references/workflow.md", "references/research-plan.md"],
+    "focus": "Use its managed installer (`simjecture install quantum-espresso`) and check the PW/DOS/bands readiness probe (`simjecture doctor --profile quantum-espresso`)."
+  },
   "cst": {
     "skill": "cst",
     "read": [],

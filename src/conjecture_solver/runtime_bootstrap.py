@@ -3,7 +3,10 @@
 import hashlib
 import os
 import platform
+import shutil
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -16,9 +19,40 @@ MICROMAMBA_ASSETS = {
         "9f93b974adcb4d166996af969b6cd371287d1a3e52733704727884d9b74cb7a7",
     ),
 }
+CONDA_FORGE_PREFIX = "https://conda.anaconda.org/conda-forge/"
+_DOWNLOAD_RETRIES = 3
+_DOWNLOAD_BACKOFF_SECONDS = 0.5
+
+
+def _resolve_micromamba_url(asset: str) -> str:
+    override = os.environ.get("SIMJECTURE_MICROMAMBA_URL", "").strip()
+    if not override:
+        return (
+            "https://github.com/mamba-org/micromamba-releases/releases/download/"
+            f"{MICROMAMBA_VERSION}/micromamba-{asset}"
+        )
+    if not override.startswith(("https://", "http://", "file://")):
+        raise ValueError("SIMJECTURE_MICROMAMBA_URL must use https://, http://, or file://")
+    return f"{override}micromamba-{asset}" if override.endswith("/") else override
 
 
 def ensure_micromamba(runtime_root: Path, *, dry_run=False) -> str:
+    override = os.environ.get("SIMJECTURE_MICROMAMBA", "").strip()
+    if override:
+        candidate = Path(override)
+        resolved = (
+            str(candidate.resolve())
+            if candidate.is_file() and os.access(candidate, os.X_OK)
+            else shutil.which(override)
+        )
+        if not resolved:
+            raise ValueError(f"Configured SIMJECTURE_MICROMAMBA is not executable: {override}")
+        return resolved
+    url_override = os.environ.get("SIMJECTURE_MICROMAMBA_URL", "").strip()
+    if not url_override:
+        existing = shutil.which("micromamba")
+        if existing:
+            return existing
     if platform.system() != "Linux" or platform.machine() not in MICROMAMBA_ASSETS:
         raise ValueError(
             "Automatic Micromamba setup supports Linux x86_64 and aarch64; "
@@ -31,33 +65,45 @@ def ensure_micromamba(runtime_root: Path, *, dry_run=False) -> str:
     if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == checksum:
         target.chmod(0o755)
         return str(target)
-    url = f"https://github.com/mamba-org/micromamba-releases/releases/download/{MICROMAMBA_VERSION}/micromamba-{asset}"
+    url = _resolve_micromamba_url(asset)
     print(f"Preparing package manager: downloading Micromamba {MICROMAMBA_VERSION}…", flush=True)
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    try:
-        digest = hashlib.sha256()
-        with (
-            urllib.request.urlopen(url, timeout=90) as response,
-            tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output,
-        ):
-            temporary = Path(output.name)
-            size = 0
-            while chunk := response.read(1024 * 1024):
-                size += len(chunk)
-                if size > 64 * 1024**2:
-                    raise ValueError("Micromamba download exceeded 64 MiB")
-                digest.update(chunk)
-                output.write(chunk)
-        if digest.hexdigest() != checksum:
-            raise ValueError("Micromamba checksum mismatch; the downloaded binary was not executed")
-        temporary.chmod(0o755)
-        os.replace(temporary, target)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-    print("Package manager verified.", flush=True)
-    return str(target)
+    last_error: Exception | None = None
+    for attempt in range(1, _DOWNLOAD_RETRIES + 1):
+        temporary = None
+        try:
+            digest = hashlib.sha256()
+            with (
+                urllib.request.urlopen(url, timeout=90) as response,
+                tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output,
+            ):
+                temporary = Path(output.name)
+                size = 0
+                while chunk := response.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > 64 * 1024**2:
+                        raise ValueError("Micromamba download exceeded 64 MiB")
+                    digest.update(chunk)
+                    output.write(chunk)
+            if digest.hexdigest() != checksum:
+                raise ValueError(
+                    "Micromamba checksum mismatch; the downloaded binary was not executed"
+                )
+            temporary.chmod(0o755)
+            os.replace(temporary, target)
+            temporary = None
+            print("Package manager verified.", flush=True)
+            return str(target)
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            last_error = error
+            if attempt < _DOWNLOAD_RETRIES:
+                time.sleep(_DOWNLOAD_BACKOFF_SECONDS * (2 ** (attempt - 1)))
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+    raise RuntimeError(
+        f"Failed to download Micromamba from {url} after {_DOWNLOAD_RETRIES} attempts: {last_error}"
+    ) from last_error
 
 
 # Package files are shared through Micromamba's cache; separate environments
@@ -151,7 +197,47 @@ RUNTIME_PACKAGES = {
 }
 
 
-def prepare_runtime_environment(profile: str, prefix: Path) -> None:
+def _rewrite_explicit_lock(
+    lines: list[str], *, mirror: str = "", cache_dir: Path | None = None
+) -> list[str]:
+    rewritten: list[str] = []
+    missing: list[str] = []
+    mirror_base = mirror.rstrip("/")
+    if mirror_base and not mirror_base.startswith(("https://", "http://", "file://")):
+        raise ValueError("SIMJECTURE_CONDA_FORGE_MIRROR must use https://, http://, or file://")
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or line == "@EXPLICIT":
+            rewritten.append(line)
+            continue
+        url_part, sep, expected_hash = line.rpartition("#")
+        if sep != "#" or len(expected_hash) != 64:
+            raise ValueError(f"Malformed explicit lockfile entry (missing SHA256): {line}")
+        if not url_part.startswith(CONDA_FORGE_PREFIX):
+            rewritten.append(line)
+            continue
+        rel = url_part[len(CONDA_FORGE_PREFIX) :]
+        if cache_dir is not None:
+            candidates = (cache_dir / rel, cache_dir / Path(rel).name)
+            found = next((c for c in candidates if c.is_file()), None)
+            if found is None:
+                missing.append(rel)
+            else:
+                rewritten.append(f"{found.resolve().as_uri()}#{expected_hash}")
+        elif mirror_base:
+            rewritten.append(f"{mirror_base}/{rel}#{expected_hash}")
+        else:
+            rewritten.append(line)
+    if missing:
+        sample = ", ".join(missing[:5])
+        raise ValueError(
+            f"Offline QE package cache {cache_dir} is missing {len(missing)} locked "
+            f"package(s): {sample}"
+        )
+    return rewritten
+
+
+def prepare_runtime_environment(profile: str, prefix: Path, *, repair: bool = False) -> None:
     import json
     import subprocess
 
@@ -161,32 +247,71 @@ def prepare_runtime_environment(profile: str, prefix: Path) -> None:
     runtime_lock = Path(__file__).resolve().parents[2] / "skills" / resource
     if not runtime_lock.is_file():
         runtime_lock = Path(__file__).resolve().parent / "builtin_skills" / resource
+    raw_lock = ""
     if profile == "quantum-espresso":
         if platform.system() != "Linux" or platform.machine() != "x86_64":
             raise ValueError("Automated Quantum ESPRESSO setup supports Linux x86_64 only.")
-        packages = runtime_lock.read_text().splitlines()
+        raw_lock = runtime_lock.read_text(encoding="utf-8")
+        packages = raw_lock.replace("\r\n", "\n").splitlines()
     marker = prefix.parent / "install-state" / f"{prefix.name}.json"
-    if prefix.exists() and not marker.is_file():
+    build_record_path = prefix / "share/build-record.json"
+    managed = marker.is_file() or build_record_path.is_file()
+    if prefix.exists() and not managed:
         raise ValueError(f"Refusing to replace unmanaged directory {prefix}")
     if marker.is_file():
-        record = json.loads(marker.read_text())
+        record = json.loads(marker.read_text(encoding="utf-8"))
         if record.get("profile") != profile:
             raise ValueError(f"Runtime at {prefix} belongs to another tool")
         if (
-            record.get("ready")
+            not repair
+            and record.get("ready")
             and record.get("packages") == packages
             and (prefix / "conda-meta/history").is_file()
         ):
             print(f"Reusing managed {profile} dependencies at {prefix}", flush=True)
             return
+    elif build_record_path.is_file():
+        record = json.loads(build_record_path.read_text(encoding="utf-8"))
+        if record.get("profile") and record.get("profile") != profile:
+            raise ValueError(f"Runtime at {prefix} belongs to another tool")
+    if repair and prefix.exists():
+        print(f"Repairing managed {profile} dependencies at {prefix}…", flush=True)
+        shutil.rmtree(prefix)
     manager = ensure_micromamba(prefix.parent)
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(json.dumps({"profile": profile, "packages": packages}, indent=2))
+    marker.write_text(
+        json.dumps({"profile": profile, "packages": packages}, indent=2), encoding="utf-8"
+    )
     environment = os.environ.copy()
     environment["MAMBA_ROOT_PREFIX"] = str(prefix.parent / "package-cache")
-    print(f"Installing {profile} prerequisites into {prefix}…", flush=True)
-    subprocess.run(
-        [
+    mirror = os.environ.get("SIMJECTURE_CONDA_FORGE_MIRROR", "").strip()
+    cache_env = os.environ.get("SIMJECTURE_QE_PACKAGE_CACHE", "").strip()
+    cache_dir: Path | None = None
+    if profile == "quantum-espresso" and cache_env:
+        cache_dir = Path(cache_env).expanduser().resolve()
+        if not cache_dir.is_dir():
+            raise ValueError(f"SIMJECTURE_QE_PACKAGE_CACHE directory does not exist: {cache_env}")
+    channel = mirror.rstrip("/") if mirror else "conda-forge"
+    if mirror and not channel.startswith(("https://", "http://", "file://")):
+        raise ValueError("SIMJECTURE_CONDA_FORGE_MIRROR must use https://, http://, or file://")
+    temp_lock: Path | None = None
+    lock_arg = runtime_lock
+    try:
+        if profile == "quantum-espresso" and (mirror or cache_dir is not None or "\r" in raw_lock):
+            rewritten = _rewrite_explicit_lock(packages, mirror=mirror, cache_dir=cache_dir)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                newline="\n",
+                suffix=".lock",
+                dir=marker.parent,
+                delete=False,
+            ) as handle:
+                handle.write("\n".join(rewritten) + "\n")
+                temp_lock = Path(handle.name)
+            lock_arg = temp_lock
+        print(f"Installing {profile} prerequisites into {prefix}…", flush=True)
+        command = [
             manager,
             "install" if (prefix / "conda-meta/history").exists() else "create",
             "--yes",
@@ -194,15 +319,16 @@ def prepare_runtime_environment(profile: str, prefix: Path) -> None:
             str(prefix),
             "--override-channels",
             "--channel",
-            "conda-forge",
+            channel,
             "--strict-channel-priority",
-            *(["--file", str(runtime_lock)] if profile == "quantum-espresso" else packages),
-        ],
-        env=environment,
-        cwd=prefix.parent,
-        check=True,
-    )
-
+            *(["--offline"] if cache_dir is not None else []),
+            *(["--file", str(lock_arg)] if profile == "quantum-espresso" else packages),
+        ]
+        subprocess.run(command, env=environment, cwd=prefix.parent, check=True)
+    finally:
+        if temp_lock is not None:
+            temp_lock.unlink(missing_ok=True)
     marker.write_text(
-        json.dumps({"profile": profile, "packages": packages, "ready": True}, indent=2)
+        json.dumps({"profile": profile, "packages": packages, "ready": True}, indent=2),
+        encoding="utf-8",
     )

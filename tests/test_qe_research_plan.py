@@ -125,7 +125,9 @@ def test_supported_step_selections(case, mode, pdos):
         assert ("pdos" in plan["steps"]) == pdos
 
 
-@pytest.mark.parametrize("bad", ["steps", "gap", "controls", "unknown", "empty_control_target"])
+@pytest.mark.parametrize(
+    "bad", ["steps", "gap", "empty_controls", "unknown", "empty_control_target"]
+)
 def test_unimplemented_or_unevaluable_requests_rejected(case, bad):
     mode, controls = "full", False
     if bad == "steps":
@@ -133,8 +135,9 @@ def test_unimplemented_or_unevaluable_requests_rejected(case, bad):
     elif bad == "gap":
         mode = "scf-only"
         case["acceptance"] = {"path_gap_ev": [0, 2]}
-    elif bad == "controls":
+    elif bad == "empty_controls":
         mode, controls = "scf-only", True
+        case["convergence"] = []
     elif bad == "unknown":
         case["acceptance"] = {"unimplemented_precision": [0, 1]}
     else:
@@ -142,6 +145,42 @@ def test_unimplemented_or_unevaluable_requests_rejected(case, bad):
         case["convergence_acceptance"] = {"0": {}}
     with pytest.raises(ValueError):
         qe.build_plan(case, "Protocol", mode, controls)
+
+
+def test_scf_only_convergence_plan_and_execution(case, tmp_path, monkeypatch):
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir()
+    for item in case["species"]:
+        payload = b"synthetic PP"
+        (pseudo / item["pseudo"]).write_bytes(payload)
+        item["sha256"] = hashlib.sha256(payload).hexdigest()
+    case["convergence"] = [{"ecutwfc_ry": 60, "ecutrho_ry": 300}]
+    plan = qe.build_plan(case, "SCF convergence protocol", "scf-only", convergence=True)
+    assert plan["steps"] == ["scf", "controls"]
+    assert "convergence.json" in plan["expected_products"]
+    files = consent(case, tmp_path / "consent", "scf-only", convergence=True)
+    calls = []
+
+    def fake(command, *, cwd, stdout, **kwargs):
+        calls.append(Path(cwd).name)
+        xml = qe.xml_at(cwd)
+        xml.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / "tests/fixtures/qe_scf_smoke.xml", xml)
+        stdout.write("JOB DONE.\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(qe.subprocess, "run", fake)
+    summary = qe.run(case, pseudo, tmp_path / "run", **files)
+    assert summary["status"] == "passed"
+    assert calls == ["scf", "control_00"]
+    assert (tmp_path / "run/convergence.json").is_file()
+    assert len(summary["convergence"]) == 1
+
+
+def test_shadowed_profile_emits_clear_warning():
+    with pytest.warns(UserWarning, match="had no effect"):
+        cfg = qe.load_case(ROOT / "demos/qe_dft_reference/case.json", profile="small")
+    assert cfg["ecutwfc_ry"] == 50
 
 
 def test_control_precision_targets_have_explicit_semantics(case):

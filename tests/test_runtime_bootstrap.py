@@ -9,6 +9,9 @@ from conjecture_solver import runtime_bootstrap as bootstrap
 
 def test_micromamba_bootstrap_verifies_download_and_reuses_binary(tmp_path, monkeypatch):
     payload = b"fixture binary"
+    monkeypatch.delenv("SIMJECTURE_MICROMAMBA", raising=False)
+    monkeypatch.delenv("SIMJECTURE_MICROMAMBA_URL", raising=False)
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda *_: None)
     monkeypatch.setattr(bootstrap.platform, "system", lambda: "Linux")
     monkeypatch.setattr(bootstrap.platform, "machine", lambda: "x86_64")
     monkeypatch.setitem(
@@ -29,6 +32,9 @@ def test_micromamba_bootstrap_verifies_download_and_reuses_binary(tmp_path, monk
 
 
 def test_micromamba_bad_checksum_never_publishes_executable(tmp_path, monkeypatch):
+    monkeypatch.delenv("SIMJECTURE_MICROMAMBA", raising=False)
+    monkeypatch.delenv("SIMJECTURE_MICROMAMBA_URL", raising=False)
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda *_: None)
     monkeypatch.setattr(bootstrap.platform, "system", lambda: "Linux")
     monkeypatch.setattr(bootstrap.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(
@@ -37,6 +43,47 @@ def test_micromamba_bad_checksum_never_publishes_executable(tmp_path, monkeypatc
     with pytest.raises(ValueError, match="checksum mismatch"):
         bootstrap.ensure_micromamba(tmp_path)
     assert not list((tmp_path / "bootstrap").iterdir())
+
+
+def test_micromamba_reuses_host_or_override_and_retries_mirror(tmp_path, monkeypatch):
+    import urllib.error
+
+    fake_bin = tmp_path / "host-micromamba"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+    monkeypatch.setenv("SIMJECTURE_MICROMAMBA", str(fake_bin))
+    assert bootstrap.ensure_micromamba(tmp_path / "rt") == str(fake_bin.resolve())
+
+    monkeypatch.delenv("SIMJECTURE_MICROMAMBA")
+    monkeypatch.delenv("SIMJECTURE_MICROMAMBA_URL", raising=False)
+    monkeypatch.setattr(
+        bootstrap.shutil,
+        "which",
+        lambda name: str(fake_bin) if name == "micromamba" else None,
+    )
+    assert bootstrap.ensure_micromamba(tmp_path / "rt") == str(fake_bin)
+
+    payload = b"mirrored micromamba"
+    monkeypatch.setattr(bootstrap.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(bootstrap.platform, "machine", lambda: "x86_64")
+    monkeypatch.setitem(
+        bootstrap.MICROMAMBA_ASSETS, "x86_64", ("linux-64", hashlib.sha256(payload).hexdigest())
+    )
+    monkeypatch.setenv("SIMJECTURE_MICROMAMBA_URL", "https://mirror.example.edu/mamba/")
+    monkeypatch.setattr(bootstrap, "_DOWNLOAD_BACKOFF_SECONDS", 0.0)
+    attempts = []
+
+    def flaky(url, **kwargs):
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise urllib.error.URLError("transient reset")
+        return io.BytesIO(payload)
+
+    monkeypatch.setattr(bootstrap.urllib.request, "urlopen", flaky)
+    resolved = bootstrap.ensure_micromamba(tmp_path / "rt")
+    assert len(attempts) == 2
+    assert attempts[0] == "https://mirror.example.edu/mamba/micromamba-linux-64"
+    assert (tmp_path / "rt/bootstrap/micromamba-2.9.0-0-linux-64").samefile(resolved)
 
 
 def test_dependency_installation_retries_and_then_reuses_completed_environment(
@@ -70,7 +117,64 @@ def test_dependency_preparation_preserves_unmanaged_files(tmp_path):
     valuable.write_text("keep")
     with pytest.raises(ValueError, match="unmanaged"):
         bootstrap.prepare_runtime_environment("optab", prefix)
+    with pytest.raises(ValueError, match="unmanaged"):
+        bootstrap.prepare_runtime_environment("optab", prefix, repair=True)
     assert valuable.read_text() == "keep"
+
+
+def test_qe_mirror_offline_cache_and_repair(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(bootstrap.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(bootstrap.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(bootstrap, "ensure_micromamba", lambda _: "/verified/micromamba")
+    monkeypatch.setenv(
+        "SIMJECTURE_CONDA_FORGE_MIRROR",
+        "https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge/",
+    )
+    monkeypatch.delenv("SIMJECTURE_QE_PACKAGE_CACHE", raising=False)
+    prefix = tmp_path / "quantum-espresso-7.4"
+    captured = []
+
+    def fake_run(command, **kwargs):
+        lock_file = Path(command[command.index("--file") + 1])
+        captured.append((list(command), lock_file.read_text(encoding="utf-8").splitlines()))
+        (prefix / "conda-meta").mkdir(parents=True, exist_ok=True)
+        (prefix / "conda-meta/history").write_text("installed", encoding="utf-8")
+        (prefix / "stale.txt").write_text("old", encoding="utf-8")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    bootstrap.prepare_runtime_environment("quantum-espresso", prefix)
+    assert len(captured) == 1
+    cmd, lines = captured[0]
+    assert cmd[1] == "create"
+    assert lines[0] == "@EXPLICIT"
+    assert len(lines[1:]) == 90
+    assert all(
+        ln.startswith("https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge/")
+        and len(ln.rsplit("#", 1)[1]) == 64
+        for ln in lines[1:]
+    )
+    # Without repair, healthy managed runtime is reused.
+    bootstrap.prepare_runtime_environment("quantum-espresso", prefix)
+    assert len(captured) == 1
+    # With repair=True, managed prefix is cleaned and recreated.
+    bootstrap.prepare_runtime_environment("quantum-espresso", prefix, repair=True)
+    assert len(captured) == 2
+    assert captured[1][0][1] == "create"
+    # Offline cache rewrites to file:// URIs and passes --offline.
+    cache = tmp_path / "offline-cache"
+    for row in lines[1:]:
+        rel = row.split("/conda-forge/", 1)[1].split("#", 1)[0]
+        pkg = cache / rel
+        pkg.parent.mkdir(parents=True, exist_ok=True)
+        pkg.write_bytes(b"pkg")
+    monkeypatch.setenv("SIMJECTURE_QE_PACKAGE_CACHE", str(cache))
+    bootstrap.prepare_runtime_environment("quantum-espresso", prefix, repair=True)
+    assert "--offline" in captured[2][0]
+    assert all(
+        ln.startswith("file://") and len(ln.rsplit("#", 1)[1]) == 64 for ln in captured[2][1][1:]
+    )
 
 
 def test_cuda_registration_tracks_nested_active_native_library(tmp_path, monkeypatch):

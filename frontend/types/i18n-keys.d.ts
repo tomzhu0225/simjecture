@@ -1125,6 +1125,7 @@ export interface I18nKeyParamMap {
   readonly "ui.per-request-counts-unavailable-from-native-cli": never;
   readonly "ui.personal": never;
   readonly "ui.plan-a-study-with-your-agent-you-review-the-brief-before-anything-ru": never;
+  readonly "ui.plane-wave-dft": never;
   readonly "ui.plot-both-paths-and-check-energy-drift-python": never;
   readonly "ui.plot-the-field-lines-and-track-magnetic-and-kinetic-energy-flash": never;
   readonly "ui.plus-hours": "p0";
@@ -1545,6 +1546,7 @@ export interface I18nKeyParamMap {
   readonly "ui.tool-description.mitsuba-polarized": never;
   readonly "ui.tool-description.optab": never;
   readonly "ui.tool-description.optics-prt": never;
+  readonly "ui.tool-description.quantum-espresso": never;
   readonly "ui.tool-description.singularity-eos": never;
   readonly "ui.tool-description.solps": never;
   readonly "ui.tool-description.warp-lbm": never;
