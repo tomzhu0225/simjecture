@@ -85,17 +85,13 @@ export function renderSidebarShowcases(): void {
 }
 
 export function renderShowcaseBanner(project: ProjectDetail | null): void {
-  const banner = $("showcase-banner");
   const chatForm = $("chat-form");
   const footer = $("showcase-chat-footer");
   const collectionLabel = $("conversation-collection-label");
   const convKnowledge = $("conversation-knowledge");
   const showcase = project?.showcase || null;
-  if (!banner) return;
 
   if (!showcase) {
-    banner.hidden = true;
-    banner.replaceChildren();
     if (chatForm) chatForm.hidden = false;
     if (footer) {
       footer.hidden = true;
@@ -106,45 +102,34 @@ export function renderShowcaseBanner(project: ProjectDetail | null): void {
   if (collectionLabel) collectionLabel.hidden = true;
   if (convKnowledge) convKnowledge.hidden = true;
 
-  banner.hidden = false;
-  banner.replaceChildren();
-
-  const row = el("div", undefined, "showcase-banner-top");
-  const info = el("div", undefined, "showcase-banner-info");
-  const badge = el("span", SimjectureI18n.message("workspace.showcase.readonlyBadge"), "showcase-pill");
-  const desc = el("span", SimjectureI18n.message("workspace.showcase.bannerHelp"), "showcase-banner-desc");
-  info.append(badge, desc);
-
-  const cloneBtn = el(
-    "button",
-    SimjectureI18n.message("workspace.showcase.cloneButton"),
-    "primary showcase-clone-btn",
-  );
-  cloneBtn.type = "button";
-  cloneBtn.disabled = Boolean(ws().readonly);
-  cloneBtn.onclick = () => {
-    void cloneShowcaseProject(showcase.id, cloneBtn);
-  };
-
-  row.append(info, cloneBtn);
-  banner.append(row);
-
   if (chatForm) chatForm.hidden = true;
   if (footer) {
     footer.hidden = false;
     footer.replaceChildren();
-    const note = el("span", SimjectureI18n.message("workspace.showcase.chatFooterHelp"));
+    const info = el("div", undefined, "showcase-footer-info");
+    const badge = el(
+      "span",
+      SimjectureI18n.message("workspace.showcase.readonlyBadge"),
+      "showcase-pill",
+    );
+    const note = el(
+      "span",
+      SimjectureI18n.message("workspace.showcase.bannerHelp"),
+      "showcase-footer-desc",
+    );
+    info.append(badge, note);
+
     const footerClone = el(
       "button",
       SimjectureI18n.message("workspace.showcase.cloneButton"),
-      "secondary showcase-clone-btn",
+      "primary showcase-clone-btn",
     );
     footerClone.type = "button";
     footerClone.disabled = Boolean(ws().readonly);
     footerClone.onclick = () => {
       void cloneShowcaseProject(showcase.id, footerClone);
     };
-    footer.append(note, footerClone);
+    footer.append(info, footerClone);
   }
 }
 
