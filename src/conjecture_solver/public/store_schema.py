@@ -5,7 +5,31 @@ from __future__ import annotations
 import sqlite3
 
 TERMINAL = {"completed", "failed", "cancelled", "budget_exhausted", "interrupted", "unresolved"}
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+_HOSTED_SEARCH_STATEMENTS = (
+    """CREATE VIRTUAL TABLE IF NOT EXISTS hosted_search
+        USING fts5(search_title,search_body,content='knowledge_passages',
+                   content_rowid='id',tokenize="porter unicode61 tokenchars '_'")""",
+    """CREATE TRIGGER IF NOT EXISTS knowledge_insert AFTER INSERT ON knowledge_passages
+        BEGIN
+            INSERT INTO hosted_search(rowid,search_title,search_body)
+            VALUES(new.id,new.search_title,new.search_body);
+        END""",
+    """CREATE TRIGGER IF NOT EXISTS knowledge_delete AFTER DELETE ON knowledge_passages
+        BEGIN
+            INSERT INTO hosted_search(hosted_search,rowid,search_title,search_body)
+            VALUES('delete',old.id,old.search_title,old.search_body);
+        END""",
+    """CREATE TRIGGER IF NOT EXISTS knowledge_update
+        AFTER UPDATE OF search_title,search_body ON knowledge_passages
+        BEGIN
+            INSERT INTO hosted_search(hosted_search,rowid,search_title,search_body)
+            VALUES('delete',old.id,old.search_title,old.search_body);
+            INSERT INTO hosted_search(rowid,search_title,search_body)
+            VALUES(new.id,new.search_title,new.search_body);
+        END""",
+)
 
 _SCHEMA_STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS accounts (
@@ -75,20 +99,10 @@ _SCHEMA_STATEMENTS = (
         project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
         message INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
         revision TEXT NOT NULL, ordinal INTEGER NOT NULL, title TEXT NOT NULL,
-        body TEXT NOT NULL, created REAL NOT NULL, indexed REAL NOT NULL,
+        body TEXT NOT NULL, search_title TEXT NOT NULL DEFAULT '',
+        search_body TEXT NOT NULL DEFAULT '', created REAL NOT NULL, indexed REAL NOT NULL,
         UNIQUE(document,ordinal))""",
     "CREATE INDEX IF NOT EXISTS knowledge_project ON knowledge_passages(project,message)",
-    """CREATE VIRTUAL TABLE IF NOT EXISTS hosted_search
-        USING fts5(title,body,content='knowledge_passages',content_rowid='id')""",
-    """CREATE TRIGGER IF NOT EXISTS knowledge_insert AFTER INSERT ON knowledge_passages
-        BEGIN
-            INSERT INTO hosted_search(rowid,title,body) VALUES(new.id,new.title,new.body);
-        END""",
-    """CREATE TRIGGER IF NOT EXISTS knowledge_delete AFTER DELETE ON knowledge_passages
-        BEGIN
-            INSERT INTO hosted_search(hosted_search,rowid,title,body)
-            VALUES('delete',old.id,old.title,old.body);
-        END""",
 )
 
 _MIGRATIONS: dict[str, dict[str, str]] = {
@@ -122,6 +136,10 @@ _MIGRATIONS: dict[str, dict[str, str]] = {
         "knowledge_sources": "TEXT",
         "agent_model": "TEXT",
         "reasoning_effort": "TEXT",
+    },
+    "knowledge_passages": {
+        "search_title": "TEXT NOT NULL DEFAULT ''",
+        "search_body": "TEXT NOT NULL DEFAULT ''",
     },
 }
 
@@ -170,6 +188,64 @@ class RateLimited(LimitReached):
         super().__init__("Waiting for shared model capacity")
 
 
+def _migrate_hosted_search(db: sqlite3.Connection) -> None:
+    row = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='hosted_search'"
+    ).fetchone()
+    if row is None:
+        unindexed = db.execute(
+            "SELECT id, title, body FROM knowledge_passages "
+            "WHERE search_title='' AND search_body='' AND (title!='' OR body!='')"
+        ).fetchall()
+        if unindexed:
+            from ..knowledge_store import index_text
+
+            db.executemany(
+                "UPDATE knowledge_passages SET search_title=?, search_body=? WHERE id=?",
+                [(index_text(r[1]), index_text(r[2]), r[0]) for r in unindexed],
+            )
+        for statement in _HOSTED_SEARCH_STATEMENTS:
+            db.execute(statement)
+        if db.execute("SELECT 1 FROM knowledge_passages LIMIT 1").fetchone() is not None:
+            db.execute("INSERT INTO hosted_search(hosted_search) VALUES('rebuild')")
+        return
+    existing_sql = (row[0] or "").lower()
+    needs_table_rebuild = (
+        "search_title" not in existing_sql
+        or "search_body" not in existing_sql
+        or "porter" not in existing_sql
+    )
+    unindexed = db.execute(
+        "SELECT id, title, body FROM knowledge_passages "
+        "WHERE search_title='' AND search_body='' AND (title!='' OR body!='')"
+    ).fetchall()
+    if not needs_table_rebuild and not unindexed:
+        for statement in _HOSTED_SEARCH_STATEMENTS:
+            db.execute(statement)
+        return
+    from ..knowledge_store import index_text
+
+    db.execute("DROP TRIGGER IF EXISTS knowledge_insert")
+    db.execute("DROP TRIGGER IF EXISTS knowledge_delete")
+    db.execute("DROP TRIGGER IF EXISTS knowledge_update")
+    if needs_table_rebuild:
+        db.execute("DROP TABLE IF EXISTS hosted_search")
+    rows = (
+        db.execute("SELECT id, title, body FROM knowledge_passages").fetchall()
+        if needs_table_rebuild
+        else unindexed
+    )
+    if rows:
+        db.executemany(
+            "UPDATE knowledge_passages SET search_title=?, search_body=? WHERE id=?",
+            [(index_text(r[1]), index_text(r[2]), r[0]) for r in rows],
+        )
+    for statement in _HOSTED_SEARCH_STATEMENTS:
+        db.execute(statement)
+    if rows or needs_table_rebuild:
+        db.execute("INSERT INTO hosted_search(hosted_search) VALUES('rebuild')")
+
+
 def initialize_schema(db: sqlite3.Connection) -> None:
     if db.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
         return
@@ -187,6 +263,7 @@ def initialize_schema(db: sqlite3.Connection) -> None:
             for name, declaration in additions.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+        _migrate_hosted_search(db)
         db.execute(
             "UPDATE jobs SET quota_key='guest:'||(SELECT ip_hash FROM visitors "
             "WHERE visitors.id=jobs.owner) WHERE quota_key IS NULL"
