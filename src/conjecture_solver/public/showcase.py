@@ -583,6 +583,14 @@ class ShowcaseLibrary:
             else str(proj_meta.get("summary") or "")
         )
         research_meta = self._read_json(study_dir / "research.json")
+        archive_id = str(
+            proj_meta.get("archive_id") or research_meta.get("archive_id") or ""
+        ).strip()
+        cost_note = (
+            f"Recorded archive ({archive_id}); zero live tokens used."
+            if archive_id
+            else "Recorded showcase archive; zero live tokens used."
+        )
         live: dict[str, Any] = {
             "status": str(research_meta.get("status") or "completed"),
             "mode": "showcase",
@@ -591,7 +599,7 @@ class ShowcaseLibrary:
                 "by_role": {},
                 "requests": 0,
                 "cost_status": "unavailable",
-                "cost_note": "Recorded archive (iter-pts-world-repro-v1.0); zero live tokens used.",
+                "cost_note": cost_note,
             },
             "remaining": None,
             "activity": str(proj_meta.get("subtitle") or "Completed recorded study"),

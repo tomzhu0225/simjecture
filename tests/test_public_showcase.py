@@ -275,6 +275,10 @@ def test_public_showcase_readonly_browsing_writing_study_swarm_and_clone(tmp_pat
         study_data = study.json()
         assert study_data["readonly"] is True
         assert study_data["live"]["swarm"]["counts"]["total"] == 2
+        assert (
+            study_data["live"]["usage_details"]["cost_note"]
+            == "Recorded showcase archive; zero live tokens used."
+        )
         assert len(study_data["report"]["reviews"]) == 1
 
         stream = client.get("/api/workspace/project/stream?id=showcase:iter-demo")
@@ -355,3 +359,20 @@ def test_public_showcase_readonly_browsing_writing_study_swarm_and_clone(tmp_pat
             / "v0.1"
             / "manifest.json"
         ).is_file()
+
+
+def test_public_showcase_cost_note_uses_bundle_archive_id(tmp_path: Path) -> None:
+    bundle = _make_minimal_showcase(tmp_path, slug="custom-archive")
+    meta_path = bundle / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["archive_id"] = "custom-archive-repro-v2.0"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    app = create_app(tmp_path, dispatch=False, secure_cookies=False)
+    with TestClient(app) as client:
+        study = client.get("/api/workspace/study?id=showcase-study:custom-archive")
+        assert study.status_code == 200
+        assert (
+            study.json()["live"]["usage_details"]["cost_note"]
+            == "Recorded archive (custom-archive-repro-v2.0); zero live tokens used."
+        )

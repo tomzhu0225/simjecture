@@ -87,8 +87,9 @@ are met; do not repeat calculations merely to consume time.
             "--dangerously-bypass-approvals-and-sandbox",
             instructions,
         ]
-        env["FLASH_EXECUTABLE"] = (
-            "/home/tomzhu0225/src/simjecture/.runtime/flash-driven-sheet-mhd-4.8-r2/bin/flash4"
+        env["FLASH_EXECUTABLE"] = os.environ.get(
+            "FLASH_EXECUTABLE",
+            str(REPO / ".runtime/flash-driven-sheet-mhd-4.8-r2/bin/flash4"),
         )
         out = response / "response.json"
         err = response / "stderr.log"
