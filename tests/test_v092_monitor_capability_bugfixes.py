@@ -83,6 +83,40 @@ def test_capability_registry_blocks_executable_symlink_escape_and_overbroad_moun
     with pytest.raises(ValueError, match="escapes"):
         MVPCapabilityInstallation.read(cfg)
 
+    # Legitimate Python venv symlinks to the host interpreter stay allowed,
+    # while python capabilities pointing to non-Python scripts still fail.
+    (runtime / "bin" / "python").symlink_to(Path(sys.executable).resolve())
+    py_manifest = dict(_base_manifest("demo-python"), executable_kind="python")
+    py_cfg = cap_dir / "demo-python.json"
+    py_cfg.write_text(
+        json.dumps(
+            {
+                "manifest": py_manifest,
+                "runtime_root": "../runtime",
+                "executable": "bin/python",
+            }
+        ),
+        encoding="utf-8",
+    )
+    py_install = MVPCapabilityInstallation.read(py_cfg)
+    assert py_install.manifest.name == "demo-python"
+    py_install.assert_runtime_identity()
+
+    (runtime / "bin" / "python-bad").symlink_to(outside)
+    bad_py_cfg = cap_dir / "demo-python-bad.json"
+    bad_py_cfg.write_text(
+        json.dumps(
+            {
+                "manifest": py_manifest,
+                "runtime_root": "../runtime",
+                "executable": "bin/python-bad",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="escapes"):
+        MVPCapabilityInstallation.read(bad_py_cfg)
+
     # Exact /dev and /opt/acs-dependencies mounts must be rejected.
     with pytest.raises(ValidationError):
         MVPCapabilityConfig.model_validate(

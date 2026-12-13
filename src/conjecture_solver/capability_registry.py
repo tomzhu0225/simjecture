@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -182,10 +183,57 @@ def _read_contained_metadata_bytes(root: Path, path: Path, *, label: str) -> byt
     return resolved.read_bytes()
 
 
+def _is_allowed_python_venv_executable(
+    runtime_root: Path,
+    executable: Path,
+    resolved_executable: Path,
+    executable_kind: str,
+) -> bool:
+    if executable_kind != "python" or not executable.is_symlink():
+        return False
+    resolved_root = runtime_root.resolve()
+    try:
+        resolved_parent = executable.parent.resolve(strict=True)
+    except FileNotFoundError:
+        return False
+    if not resolved_parent.is_relative_to(resolved_root):
+        return False
+    if resolved_executable == Path(sys.executable).resolve():
+        return True
+    pyvenv_cfg = runtime_root / "pyvenv.cfg"
+    return (
+        pyvenv_cfg.is_file()
+        and not pyvenv_cfg.is_symlink()
+        and resolved_executable.name.lower().startswith("python")
+    )
+
+
+def _read_executable_identity_bytes(
+    runtime_root: Path,
+    executable: Path,
+    *,
+    executable_kind: str,
+) -> bytes:
+    resolved_root = runtime_root.resolve()
+    resolved_parent = executable.parent.resolve(strict=True)
+    resolved = executable.resolve(strict=True)
+    if not resolved_parent.is_relative_to(resolved_root):
+        raise ValueError(f"capability executable escapes its runtime root: {executable}")
+    if not resolved.is_relative_to(resolved_root) and not _is_allowed_python_venv_executable(
+        runtime_root, executable, resolved, executable_kind
+    ):
+        raise ValueError(f"capability executable escapes its runtime root: {executable}")
+    if not resolved.is_file():
+        raise ValueError(f"capability executable is not a regular file: {executable}")
+    return resolved.read_bytes()
+
+
 def _runtime_identity(
     runtime_root: Path,
     executable: Path,
     identity_files: tuple[Path, ...] = (),
+    *,
+    executable_kind: str = "executable",
 ) -> str:
     """Bind the executable and package-manager records without hashing a whole runtime."""
 
@@ -193,7 +241,9 @@ def _runtime_identity(
     relative = executable.relative_to(runtime_root).as_posix().encode()
     digest.update(relative)
     digest.update(
-        _read_contained_metadata_bytes(runtime_root, executable, label="capability executable")
+        _read_executable_identity_bytes(
+            runtime_root, executable, executable_kind=executable_kind
+        )
     )
     for path in sorted(identity_files, key=lambda item: item.relative_to(runtime_root).as_posix()):
         relative_identity = path.relative_to(runtime_root).as_posix().encode()
@@ -311,6 +361,7 @@ class MVPCapabilityInstallation:
             self.runtime_root,
             self.executable,
             self.identity_files,
+            executable_kind=self.manifest.executable_kind,
         )
         if observed != self.runtime_identity:
             raise RuntimeError(
@@ -333,10 +384,21 @@ class MVPCapabilityInstallation:
         if not executable.is_relative_to(runtime_root):
             raise ValueError("capability executable escapes its runtime")
         try:
+            resolved_parent = executable.parent.resolve(strict=True)
             resolved_executable = executable.resolve(strict=True)
         except FileNotFoundError as error:
             raise ValueError("capability executable is unavailable or not executable") from error
-        if not resolved_executable.is_relative_to(runtime_root):
+        if not resolved_parent.is_relative_to(runtime_root):
+            raise ValueError("capability executable escapes its runtime")
+        if (
+            not resolved_executable.is_relative_to(runtime_root)
+            and not _is_allowed_python_venv_executable(
+                runtime_root,
+                executable,
+                resolved_executable,
+                config.manifest.executable_kind,
+            )
+        ):
             raise ValueError("capability executable escapes its runtime")
         if not resolved_executable.is_file() or not os.access(resolved_executable, os.X_OK):
             raise ValueError("capability executable is unavailable or not executable")
@@ -365,7 +427,12 @@ class MVPCapabilityInstallation:
             dependency_identities=tuple(dependency_identities),
             device_paths=config.device_paths,
             config_hash=hashlib.sha256(raw).hexdigest(),
-            runtime_identity=_runtime_identity(runtime_root, executable, identity_files),
+            runtime_identity=_runtime_identity(
+                runtime_root,
+                executable,
+                identity_files,
+                executable_kind=config.manifest.executable_kind,
+            ),
         )
 
 
