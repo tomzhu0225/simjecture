@@ -4,9 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 import time
 from collections import deque
 from pathlib import Path
+
+_MAX_PARTIAL_CHARS = 1024 * 1024
+
+
+def _reject_nonfinite(constant):
+    raise ValueError(f"Non-finite JSON constant: {constant}")
 
 
 def digest(value):
@@ -16,9 +24,24 @@ def digest(value):
 def put(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
-    temporary.replace(path)
+    serialized = json.dumps(value, indent=2, allow_nan=False) + "\n"
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(serialized)
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 class PublicStream:
@@ -41,21 +64,25 @@ class PublicStream:
         inode = (stat.st_dev, stat.st_ino)
         if self.inode != inode or stat.st_size < self.offset:
             self.offset, self.partial, self.inode = 0, "", inode
-        with self.path.open(errors="replace") as stream:
+        with self.path.open("rb") as stream:
             stream.seek(self.offset)
-            data = self.partial + stream.read(262144)
+            raw_bytes = stream.read(262144)
             self.offset = stream.tell()
+        data = self.partial + raw_bytes.decode("utf-8", errors="replace")
         lines = data.split("\n")
-        self.partial = lines.pop()
+        partial = lines.pop()
+        self.partial = partial if len(partial) <= _MAX_PARTIAL_CHARS else ""
         new = []
         for line in lines:
             try:
-                event = json.loads(line)
+                event = json.loads(line, parse_constant=_reject_nonfinite)
             except ValueError:
                 continue
             if not isinstance(event, dict) or event.get("type") != "item.completed":
                 continue
-            item = event.get("item") or {}
+            item = event.get("item")
+            if not isinstance(item, dict):
+                continue
             if item.get("type") not in {
                 "command_execution",
                 "file_change",
@@ -135,9 +162,9 @@ class DiagnosticStream:
             self.inode = inode
         if stat.st_size == self.offset:
             return []
-        with self.path.open(errors="replace") as source:
+        with self.path.open("rb") as source:
             source.seek(self.offset)
-            text = source.read(131072)
+            text = source.read(131072).decode("utf-8", errors="replace")
             self.offset = source.tell()
         if not text:
             return []

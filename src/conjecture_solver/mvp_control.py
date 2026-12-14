@@ -7,6 +7,7 @@ runner consults them only at action boundaries. They never use SIGSTOP.
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -67,6 +68,10 @@ class PauseState(StrictModel):
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _as_utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
 def read_control(run_directory: str | Path) -> OperatorControl:
@@ -131,7 +136,7 @@ def begin_or_resume_clock(
 ) -> RunClock:
     """Start or continue the operator clock and clear a prior pause request."""
 
-    moment = now or utc_now()
+    moment = _as_utc(now) if now is not None else utc_now()
     existing = read_clock(run_directory)
     if existing is None:
         clock = RunClock(
@@ -146,7 +151,9 @@ def begin_or_resume_clock(
         if existing.state == "running":
             orphan = max(
                 0.0,
-                (existing.last_tick_at - existing.session_started_at).total_seconds(),
+                (
+                    _as_utc(existing.last_tick_at) - _as_utc(existing.session_started_at)
+                ).total_seconds(),
             )
         clock = RunClock(
             started_at=existing.started_at,
@@ -164,7 +171,7 @@ def begin_or_resume_clock(
 
 
 def tick_clock(run_directory: str | Path, *, now: datetime | None = None) -> RunClock:
-    moment = now or utc_now()
+    moment = _as_utc(now) if now is not None else utc_now()
     clock = read_clock(run_directory)
     if clock is None:
         return begin_or_resume_clock(run_directory, now=moment)
@@ -181,10 +188,10 @@ def pause_at_boundary(
     iterations: int,
     now: datetime | None = None,
 ) -> PauseState:
-    moment = now or utc_now()
+    moment = _as_utc(now) if now is not None else utc_now()
     clock = read_clock(run_directory)
     if clock is not None and clock.state == "running":
-        session = max(0.0, (moment - clock.session_started_at).total_seconds())
+        session = max(0.0, (moment - _as_utc(clock.session_started_at)).total_seconds())
         paused_clock = RunClock(
             started_at=clock.started_at,
             session_started_at=clock.session_started_at,
@@ -200,13 +207,13 @@ def pause_at_boundary(
 
 
 def finalize_clock(run_directory: str | Path, *, now: datetime | None = None) -> RunClock | None:
-    moment = now or utc_now()
+    moment = _as_utc(now) if now is not None else utc_now()
     clock = read_clock(run_directory)
     if clock is None:
         return None
     extra = 0.0
     if clock.state == "running":
-        extra = max(0.0, (moment - clock.session_started_at).total_seconds())
+        extra = max(0.0, (moment - _as_utc(clock.session_started_at)).total_seconds())
     finished = RunClock(
         started_at=clock.started_at,
         session_started_at=clock.session_started_at,
@@ -219,9 +226,9 @@ def finalize_clock(run_directory: str | Path, *, now: datetime | None = None) ->
 
 
 def elapsed_from_clock(clock: RunClock, *, now: datetime | None = None) -> float:
-    moment = now or utc_now()
+    moment = _as_utc(now) if now is not None else utc_now()
     if clock.state == "running":
-        session = max(0.0, (moment - clock.session_started_at).total_seconds())
+        session = max(0.0, (moment - _as_utc(clock.session_started_at)).total_seconds())
         return clock.accumulated_active_seconds + session
     return clock.accumulated_active_seconds
 
@@ -277,6 +284,10 @@ def parse_usage_payload(usage: Any) -> dict[str, int]:
         reasoning = _as_int(out_details.get("reasoning_tokens")) or 0
     if dsh_shape:
         reasoning = _as_int(usage.get("reasoningTokens")) or reasoning
+    prompt = max(0, prompt)
+    completion = max(0, completion)
+    cached = max(0, cached)
+    reasoning = max(0, reasoning)
     total = _as_int(usage.get("total_tokens"))
     if total is None:
         total = _as_int(usage.get("totalTokens"))
@@ -287,11 +298,11 @@ def parse_usage_payload(usage: Any) -> dict[str, int]:
         # either representation.
         total = prompt + completion + (cached if dsh_shape else 0)
     return {
-        "prompt_tokens": max(0, prompt),
-        "completion_tokens": max(0, completion),
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
         "total_tokens": max(0, total),
-        "cached_tokens": max(0, cached),
-        "reasoning_tokens": max(0, reasoning),
+        "cached_tokens": cached,
+        "reasoning_tokens": reasoning,
     }
 
 
@@ -324,14 +335,18 @@ def _comma(value: int) -> str:
 def _as_int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
+    if not math.isfinite(value):
+        return None
     return int(value)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return None
     try:
-        payload = json.loads(path.read_text())
+        if path.stat().st_size > 1024 * 1024:
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
     return payload if isinstance(payload, dict) else None
