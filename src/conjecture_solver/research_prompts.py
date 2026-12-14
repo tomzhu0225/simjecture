@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .autonomous_flags import (
+    consolidated_eval_enabled,
     lean_autonomous_enabled,
     unhobble_core_safe_enabled,
 )
@@ -389,11 +390,14 @@ def build_full_research_prompt(supervisor: ResearchPromptHost) -> str:
     swarm_policy = manifest.get("swarm_policy") or {}
     swarm_enabled = bool(swarm_policy.get("enabled", False))
     swarm_cap = swarm_policy.get("max_workers")
+    explicit_method_req = bool((manifest.get("requirements") or {}).get("require_method_review"))
     methods_needed = (
+        not consolidated_eval_enabled(manifest) or explicit_method_req
+    ) and (
         has_capabilities
         or solver_dev_allowed
         or bool(manifest.get("methods_required"))
-        or bool((manifest.get("requirements") or {}).get("require_method_review"))
+        or explicit_method_req
     )
     skills_block = skill_context(
         capabilities=installed_caps,
@@ -532,7 +536,9 @@ def build_full_research_prompt(supervisor: ResearchPromptHost) -> str:
     )
     delegation_sections = swarm_section + request_help_section
     dev_guidance = development_guidance(
-        supervisor.service.solver_development_policy(), has_capabilities=has_capabilities
+        supervisor.service.solver_development_policy(),
+        has_capabilities=has_capabilities,
+        reference_guide=True,
     )
     completion_policy_name = supervisor.service.manifest.get("completion_policy", "repair")
     header = f"""# Research Guide
@@ -660,7 +666,28 @@ def _build_lean_research_prompt(
     manifest = supervisor.service.manifest
     extras: list[str] = []
     if has_capabilities:
-        extras.append(f"- Installed capabilities: {installed_caps} (see `RESEARCH_GUIDE.md`).")
+        cap_example = installed_caps[0] if installed_caps else "capability-name"
+        extras.append(
+            f"- Installed capabilities: {installed_caps}. Pass `capability={cap_example!r}` to "
+            f"`lab.run(...)` (optional `resources={{'cpus': N, 'gpus': 0}}`; for multi-minute runs "
+            f"launch independent jobs with `wait=False` and await them via "
+            f"`lab.wait('...', experiments=[id1, id2])`)."
+        )
+        from .agent_skills import research_skills
+
+        skill_catalog = research_skills()
+        skill_root = skill_catalog.root
+        cap_skill_paths = (
+            [
+                f"`{name}` (`{skill_root / name / 'SKILL.md'}`)"
+                for name in dict.fromkeys(_study_skill_names(supervisor.service))
+                if name in skill_catalog and (skill_root / name / "SKILL.md").is_file()
+            ]
+            if skill_root is not None
+            else []
+        )
+        if cap_skill_paths:
+            extras.append(f"- Capability skill docs: {', '.join(cap_skill_paths)}.")
     if has_pool:
         extras.append("- Execution pool active: see `lab.machines()` in `RESEARCH_GUIDE.md`.")
     if swarm_enabled:
@@ -683,11 +710,7 @@ def _build_lean_research_prompt(
     kb_note = study_knowledge_prompt_note(manifest)
     if kb_note:
         extras.append(kb_note)
-    dev_note = development_guidance(
-        supervisor.service.solver_development_policy(), has_capabilities=has_capabilities
-    ).strip()
     extras_block = ("\n" + "\n".join(extras)) if extras else ""
-    dev_block = f"\n{dev_note}\n" if dev_note else ""
     return (
         f"# Research Task\n\n"
         f"Workspace: `{supervisor.service.work}`\n\n"
@@ -710,7 +733,7 @@ def _build_lean_research_prompt(
         f"independent cold scientific & provenance evaluation (or exit cleanly after writing "
         f"`RESULTS.md` and running all verification scripts).\n"
         f"- Full API reference (methods, remote pools, swarms): `RESEARCH_GUIDE.md`."
-        f"{extras_block}{dev_block}\n\n"
+        f"{extras_block}\n\n"
         f"## Scientific & Provenance Standards\n"
         f"- Test numerical convergence, physical invariants (conservation, symmetry, detailed "
         f"balance), controls, and adversarial edge cases before claiming support.\n"

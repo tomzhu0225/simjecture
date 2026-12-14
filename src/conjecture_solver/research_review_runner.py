@@ -171,15 +171,21 @@ def is_worker_checkpoint_requested(supervisor: ResearchRunnerHost) -> bool:
     pending = supervisor.service.pending_director_replan()
     now = _research_time().time()
     if consolidated_eval_enabled(supervisor.service.manifest):
-        # D2: Zero mid-run SIGTERM review handoffs while the worker is actively solving.
+        # D2: Zero mid-run SIGTERM review/method handoffs while the worker is actively solving.
         worker_wait = supervisor.service.waiting_status()
         non_interrupting = _consolidated_non_interrupting_wait(supervisor, worker_wait)
+        require_mid_run_method = bool(
+            (supervisor.service.manifest.get("requirements") or {}).get("require_method_review")
+        )
         return (
             bool(pending and pending["id"] != getattr(supervisor, "_worker_replan_at_launch", None))
             or (worker_wait.get("status") == "waiting" and not non_interrupting)
-            or any(
-                m["status"] == "queued" and m.get("retry_after", 0) <= now
-                for m in supervisor.service._all("methods")
+            or (
+                require_mid_run_method
+                and any(
+                    m["status"] == "queued" and m.get("retry_after", 0) <= now
+                    for m in supervisor.service._all("methods")
+                )
             )
         )
     queued_reviews = [
@@ -386,7 +392,12 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                         clock.sleep(1)
                         continue
                     supervisor.state["parked_housekeeping_at"] = now
-                    supervisor.process_methods()
+                    if not use_consolidated or bool(
+                        (supervisor.service.manifest.get("requirements") or {}).get(
+                            "require_method_review"
+                        )
+                    ):
+                        supervisor.process_methods()
                     if supervisor.finalization_due():
                         continue
                     if not use_consolidated:

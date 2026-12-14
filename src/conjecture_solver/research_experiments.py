@@ -254,12 +254,19 @@ class ExperimentService(_ExperimentHost):
                 )
             machine = input_machine
         selected_machine = None
-        if pool and (not capability or capability in pool["capabilities"] or machine):
+        use_pool_dispatch = bool(
+            pool and (not capability or capability in pool["capabilities"] or machine)
+        )
+        if use_pool_dispatch:
             from .worker_protocol import Resources
 
             resources = Resources.model_validate(resources or {}).model_dump(mode="json")
-        elif machine or resources:
+        elif machine:
             raise ValueError("Configure a study execution pool before selecting worker resources")
+        elif resources is not None:
+            from .worker_protocol import Resources
+
+            resources = Resources.model_validate(resources).model_dump(mode="json")
         if stage not in {"exploration", "evidence"}:
             raise ValueError("stage must be exploration or evidence")
         if review_documents is not None and (
@@ -339,7 +346,7 @@ class ExperimentService(_ExperimentHost):
                     raise ValueError(
                         "Insufficient study storage reservation; await active experiments"
                     )
-                if resources is not None:
+                if use_pool_dispatch and resources is not None:
                     from .execution_pool import job_identifier, reserve_worker
 
                     selected_machine, resources = reserve_worker(
@@ -398,7 +405,11 @@ class ExperimentService(_ExperimentHost):
             )
         )
         if should_wait and not record.get("machine"):
-            cap = 120.0 if wait_timeout is None else float(wait_timeout)
+            cap = (
+                float(wait_timeout)
+                if wait_timeout is not None
+                else (min(float(record["timeout"]) + 5.0, 600.0) if explicit_wait else 120.0)
+            )
             eff_cutoff = float(record.get("execution_deadline") or self.manifest["deadline"])
             wait_limit = min(
                 cap, float(record["timeout"]) + 2.0, max(0.0, eff_cutoff - clock.time())
@@ -491,17 +502,17 @@ class ExperimentService(_ExperimentHost):
     def _local_job_needs_gpu(self, record: dict[str, Any], slots: dict[str, Any]) -> bool:
         if slots["gpu_count"] <= 0:
             return False
-        if (record.get("resources") or {}).get("gpus", 0) > 0:
-            return True
+        resources = record.get("resources")
+        if isinstance(resources, dict) and resources.get("gpus") is not None:
+            return int(resources["gpus"]) > 0
         capability = (record.get("binding") or {}).get("capability")
         if capability and self.manifest.get("capabilities"):
             with suppress(Exception):
                 registry = MVPCapabilityRegistry.discover(
                     self.manifest["capabilities"], names=(capability,)
                 )
-                if registry.get(capability).device_paths:
-                    return True
-        return record.get("purpose") != "diagnostic"
+                return bool(registry.get(capability).device_paths)
+        return False
 
     def execute(self, identifier: str) -> None:
         from .mvp_launch import read_process_identity
@@ -585,7 +596,12 @@ class ExperimentService(_ExperimentHost):
                     gpu_ids = []
                 else:
                     gpu_ids = None
-                cpus = slot.get("cpus_per_slot")
+                total_cpus = max(1, os.cpu_count() or 1)
+                req_cpus = (record.get("resources") or {}).get("cpus")
+                if isinstance(req_cpus, int) and req_cpus > 0:
+                    cpus: int | None = min(total_cpus, req_cpus)
+                else:
+                    cpus = max(int(slot.get("cpus_per_slot") or 1), min(total_cpus, 4))
                 if gpu_ids:
                     record["assigned_gpu_ids"] = gpu_ids
                     self._execution_progress(identifier, {"assigned_gpu_ids": gpu_ids})

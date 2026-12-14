@@ -9,6 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .autonomous_flags import consolidated_eval_enabled
 from .mvp_skills import MVPCapabilityRegistry
 from .research_registration import RegistrationService
 from .research_storage import dispatch_put as put
@@ -196,6 +197,9 @@ class MethodService(RegistrationService):
                 raise ValueError(
                     "Evidence instrument violates the operator's required capabilities"
                 )
+        consolidated_bypass = consolidated_eval_enabled(self.manifest) and not bool(
+            requirements.get("require_method_review", False)
+        )
         if method:
             record = self._read("methods", method)
             if record["binding"] != self.method_binding(binding):
@@ -205,22 +209,32 @@ class MethodService(RegistrationService):
                     "Instrument readiness alone does not approve production evidence; "
                     "submit a production method review."
                 )
-            if stage == "evidence" and (
-                record.get("verdict", {}).get("decision") != "continue"
-                or record.get("verdict", {}).get("prerequisites")
-                or record.get("verdict", {}).get("evidence_requests")
+            if (
+                stage == "evidence"
+                and not (consolidated_bypass and record.get("status") == "recorded")
+                and (
+                    record.get("verdict", {}).get("decision") != "continue"
+                    or record.get("verdict", {}).get("prerequisites")
+                    or record.get("verdict", {}).get("evidence_requests")
+                )
             ):
                 raise ValueError("Method needs independent review; end this turn for the host")
-        elif stage == "evidence" and (
-            (
-                self.manifest.get("methods_required", False)
-                and (
-                    self.manifest.get("method_review_scope", "study") == "study"
-                    or binding["capability"]
-                    or requirements.get("require_method_review", False)
+        elif (
+            stage == "evidence"
+            and not consolidated_bypass
+            and (
+                (
+                    self.manifest.get("methods_required", False)
+                    and (
+                        self.manifest.get("method_review_scope", "study") == "study"
+                        or binding["capability"]
+                        or requirements.get("require_method_review", False)
+                    )
+                )
+                or any(
+                    r["name"] == binding["capability"] for r in self._all("capability_additions")
                 )
             )
-            or any(r["name"] == binding["capability"] for r in self._all("capability_additions"))
         ):
             raise ValueError(
                 "Submit lab.method with source, model, geometry, observable, validation and "
@@ -375,10 +389,19 @@ class MethodService(RegistrationService):
             **({"limitations": list(limitations)} if limitations else {}),
         )
         identifier = "method_" + fingerprint(body)[:24]
+        initial_status = (
+            "recorded"
+            if consolidated_eval_enabled(self.manifest)
+            and not bool((self.manifest.get("requirements") or {}).get("require_method_review"))
+            else "queued"
+        )
         with self.lock():
             directory = self.root / "methods"
             directory.mkdir(exist_ok=True)
             path = directory / (identifier + ".json")
             if not path.exists():
-                put(path, dict(id=identifier, status="queued", created_at=time.time(), **body))
+                put(
+                    path,
+                    dict(id=identifier, status=initial_status, created_at=time.time(), **body),
+                )
         return self._read("methods", identifier)

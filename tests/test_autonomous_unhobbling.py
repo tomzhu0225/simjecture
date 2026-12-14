@@ -1006,3 +1006,231 @@ def test_d2_zero_budget_guard_prevents_doomed_draft_and_double_fail_judge(
     assert run_consolidated_evaluation(sup2) is None
     assert len(attempts) == 1
 
+
+def _make_capability_dir(tmp_path: Path) -> Path:
+    rt = tmp_path / "cap_rt"
+    (rt / "bin").mkdir(parents=True)
+    py_link = rt / "bin/python"
+    py_link.symlink_to(sys.executable)
+    cap_dir = tmp_path / "caps"
+    cap_dir.mkdir()
+    (cap_dir / "cpu-dft-7.4.json").write_text(
+        json.dumps(
+            {
+                "runtime_root": str(rt),
+                "executable": "bin/python",
+                "device_paths": [],
+                "manifest": {
+                    "schema_version": "0.1.0",
+                    "name": "cpu-dft-7.4",
+                    "version": "1.0",
+                    "skill": "quantum-espresso",
+                    "executable_kind": "python",
+                    "description": "Test CPU DFT capability",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return cap_dir
+
+
+def test_cpu_capability_runs_concurrently_without_gpu_lock_and_accepts_local_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """CPU capabilities & plain Python never serialize behind gpu-0.lock on 1-GPU hosts."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("SIMJECTURE_STUDY_PROFILE", "frontier")
+    cap_dir = _make_capability_dir(tmp_path)
+    svc = ResearchService.create(
+        tmp_path / "cpu_par",
+        "CPU DFT sweeps run in parallel.",
+        wall_seconds=300.0,
+        capabilities=cap_dir,
+        execution_backend="process-cooperative",
+        max_total_bytes=24 * 1024**3,
+    )
+    slots = {"gpu_ids": ["0"], "gpu_count": 1, "cpu_slots": 4, "cpus_per_slot": 2}
+    assert svc._local_job_needs_gpu({"binding": {"capability": "cpu-dft-7.4"}}, slots) is False
+    assert svc._local_job_needs_gpu({"binding": {"capability": None}}, slots) is False
+    assert (
+        svc._local_job_needs_gpu(
+            {"binding": {"capability": "cpu-dft-7.4"}, "resources": {"cpus": 4, "gpus": 0}},
+            slots,
+        )
+        is False
+    )
+    from types import SimpleNamespace
+
+    from conjecture_solver.mvp_skills import MVPCapabilityRegistry
+
+    assert (
+        svc._local_job_needs_gpu(
+            {"binding": {"capability": "cpu-dft-7.4"}, "resources": {"cpus": 2, "gpus": 1}},
+            slots,
+        )
+        is True
+    )
+    orig_discover = MVPCapabilityRegistry.discover
+    monkeypatch.setattr(
+        MVPCapabilityRegistry,
+        "discover",
+        classmethod(
+            lambda cls, root, names=None: (
+                SimpleNamespace(get=lambda n: SimpleNamespace(device_paths=["/dev/nvidia0"]))
+                if names == ("gpu-sim-1.0",)
+                else orig_discover(root, names=names)
+            )
+        ),
+    )
+    assert svc._local_job_needs_gpu({"binding": {"capability": "gpu-sim-1.0"}}, slots) is True
+    monkeypatch.setattr(MVPCapabilityRegistry, "discover", orig_discover)
+    # Launch 3 concurrent CPU capability runs with local resources={cpus:2, gpus:0}!
+    (svc.work / "sleep_run.py").write_text(
+        "import json, sys, time\n"
+        "from pathlib import Path\n"
+        "t0 = time.time(); time.sleep(0.45); t1 = time.time()\n"
+        "Path('timing.json').write_text(json.dumps({'tag': sys.argv[1], 't0': t0, 't1': t1}))\n",
+        encoding="utf-8",
+    )
+    recs = [
+        svc.run(
+            "sleep_run.py",
+            args=[f"job{i}"],
+            capability="cpu-dft-7.4",
+            resources={"cpus": 2, "gpus": 0},
+            stage="evidence",
+            timeout=30,
+            wait=False,
+        )
+        for i in range(3)
+    ]
+    deadline = time.time() + 15.0
+    while time.time() < deadline:
+        done = [svc._read("experiments", r["id"]) for r in recs]
+        if all(d["status"] not in {"queued", "running"} for d in done):
+            break
+        time.sleep(0.05)
+    done = [svc._read("experiments", r["id"]) for r in recs]
+    assert all(d["status"] == "succeeded" for d in done), done
+    assert not (svc.root / "compute_slots/gpu-0.lock").exists()
+    timings = [
+        json.loads((svc.root / "experiments" / d["id"] / "workspace/timing.json").read_text())
+        for d in done
+    ]
+    # All 3 overlapped concurrently (max(t0) < min(t1)) rather than running serially!
+    assert max(t["t0"] for t in timings) < min(t["t1"] for t in timings)
+
+
+def test_frontier_profile_skips_midrun_method_oversight_raises_storage_and_slims_cap_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from conjecture_solver import execution
+    from conjecture_solver.research_review_runner import is_worker_checkpoint_requested
+    from conjecture_solver.study import configure_parser, prepare_study_launch
+
+    monkeypatch.setattr(execution, "require_execution_backend", lambda _: {"available": True})
+    monkeypatch.delenv("SIMJECTURE_CONSOLIDATED_EVAL", raising=False)
+    monkeypatch.delenv("SIMJECTURE_UNHOBBLE_CORE", raising=False)
+    monkeypatch.delenv("SIMJECTURE_LEAN_AUTONOMOUS", raising=False)
+    monkeypatch.delenv("SIMJECTURE_STUDY_PROFILE", raising=False)
+
+    cap_dir = _make_capability_dir(tmp_path)
+    hyp = tmp_path / "hyp.txt"
+    hyp.write_text("NiO AFM-II is stabilized by U=5.0 eV.", encoding="utf-8")
+    inst = tmp_path / "inst.txt"
+    inst.write_text("Compute EOS and magnetic ordering.", encoding="utf-8")
+    parser = argparse.ArgumentParser()
+    configure_parser(parser)
+    args = parser.parse_args(
+        [
+            "--campaign",
+            str(tmp_path / "frontier_cap_study"),
+            "--hypothesis-file",
+            str(hyp),
+            "--instructions-file",
+            str(inst),
+            "--wall-seconds",
+            "1800",
+            "--capabilities",
+            str(cap_dir),
+            "--execution-backend",
+            "process-cooperative",
+            "--backend",
+            "agy",
+            "--executable",
+            sys.executable,
+            "--model",
+            "gemini-4-neon-medium",
+            "--judge-model",
+            "gemini-4-neon-medium",
+            "--profile",
+            "frontier",
+        ]
+    )
+    prepared = prepare_study_launch(args)
+    svc = prepared.service
+    assert svc.storage_limits()["max_total_bytes"] >= 24 * 1024**3
+
+    sup = ResearchSupervisor(
+        argparse.Namespace(
+            campaign=svc.root,
+            state_dir=svc.root / "supervisor",
+            instructions_file=inst,
+            backend="agy",
+            executable=sys.executable,
+            model="gemini-4-neon-medium",
+            judge_model="gemini-4-neon-medium",
+            wall_seconds=1800.0,
+            turn_seconds=600.0,
+            director_enabled=False,
+            profile="frontier",
+        )
+    )
+    prompt = sup._full_prompt()
+    assert "cpu-dft-7.4" in prompt
+    assert "quantum-espresso/SKILL.md" in prompt
+    assert "Experimental solver development is ALLOWED" not in prompt
+    assert "Submit `lab.method(" not in (svc.work / "RESEARCH_GUIDE.md").read_text()
+
+    # Direct stage='evidence' succeeds without mid-run lab.method() block!
+    (svc.work / "run_eos.py").write_text("print('eos ok')\n", encoding="utf-8")
+    ev = svc.run("run_eos.py", capability="cpu-dft-7.4", stage="evidence", timeout=30)
+    assert ev["status"] == "succeeded"
+
+    # Voluntary lab.method() records cleanly without queuing mid-run oversight or SIGTERM.
+    m = svc.method(
+        source="run_eos.py",
+        capability="cpu-dft-7.4",
+        model="PBE+U",
+        geometry="NiO AFM-II",
+        observable="a0, B0",
+        validation="smoke",
+        rationale="Direct DFT+U production",
+        validation_experiments=[ev["id"]],
+    )
+    assert m["status"] == "recorded"
+    assert is_worker_checkpoint_requested(sup) is False
+    pkt = build_consolidated_packet(sup)
+    assert any(rm["id"] == m["id"] for rm in pkt.get("recorded_methods", []))
+
+    # Explicit require_method_review=True or legacy profile still enforces Submit lab.method!
+    svc_leg = ResearchService.create(
+        tmp_path / "legacy_cap_study",
+        "Legacy method check.",
+        wall_seconds=300.0,
+        capabilities=cap_dir,
+        execution_backend="process-cooperative",
+    )
+    (svc_leg.work / "run_eos.py").write_text("print('eos ok')\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Submit lab.method"):
+        svc_leg.run(
+            "run_eos.py",
+            outputs=["out.txt"],
+            capability="cpu-dft-7.4",
+            stage="evidence",
+            timeout=30,
+        )
+
+
+

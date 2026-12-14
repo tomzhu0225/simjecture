@@ -421,6 +421,19 @@ def build_consolidated_packet(supervisor: Any) -> dict[str, Any]:
         for r in service._all("reviews")
         if r.get("status") == "queued"
     ]
+    recorded_methods = [
+        {
+            "id": m["id"],
+            "status": m.get("status"),
+            "scope": m.get("scope"),
+            "capability": (m.get("binding") or {}).get("capability"),
+            "source": (m.get("binding") or {}).get("source"),
+            "model": m.get("model"),
+            "observable": m.get("observable"),
+            "validation": m.get("validation"),
+        }
+        for m in service._all("methods")
+    ]
     packet = {
         "original_hypothesis": service.manifest["hypothesis"],
         "completion_policy": service.manifest.get("completion_policy", "repair"),
@@ -433,6 +446,7 @@ def build_consolidated_packet(supervisor: Any) -> dict[str, Any]:
         "provenance_audit": provenance,
         "worker_submission": latest_sub,
         "queued_claim_reviews": queued_reviews,
+        **({"recorded_methods": recorded_methods} if recorded_methods else {}),
         "report_path": report_rel,
         "report_sha256": report_sha256,
         "report": report_inline,

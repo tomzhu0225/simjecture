@@ -419,13 +419,17 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
     from .research_finalization import default_report_reserve
 
     reserve: float | None = getattr(args, "report_reserve_seconds", None)
+    profile = getattr(args, "profile", None)
+    profile_manifest = {"harness_profile": profile} if profile else None
+    frontier_core = unhobble_core_enabled(profile_manifest)
     if reserve is None and not existing_research:
-        profile = getattr(args, "profile", None)
-        profile_manifest = {"harness_profile": profile} if profile else None
-        default_reserve = default_report_reserve(
-            args.wall_seconds, soft=unhobble_core_enabled(profile_manifest)
-        )
+        default_reserve = default_report_reserve(args.wall_seconds, soft=frontier_core)
         reserve = default_reserve if default_reserve > 0 else None
+    max_exp_bytes = getattr(args, "max_experiment_bytes", None)
+    max_total_bytes = getattr(args, "max_total_bytes", None)
+    if not existing_research and frontier_core and max_total_bytes is None and pool is None:
+        exp_unit = max_exp_bytes if max_exp_bytes is not None else 4 * 1024**3
+        max_total_bytes = max(24 * 1024**3, 6 * exp_unit)
     if args.max_swarm_workers is not None and not args.swarm_enabled:
         raise ValueError("--max-swarm-workers cannot be set when --no-swarm is active")
     allow_dev = args.allow_solver_development
@@ -440,8 +444,8 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
         completion_policy=getattr(args, "completion_policy", None),
         execution_pool=pool,
         report_reserve_seconds=reserve,
-        max_experiment_bytes=getattr(args, "max_experiment_bytes", None),
-        max_total_bytes=getattr(args, "max_total_bytes", None),
+        max_experiment_bytes=max_exp_bytes,
+        max_total_bytes=max_total_bytes,
         allow_solver_development=allow_dev,
         artifact_policy=getattr(args, "artifact_policy", None),
         swarm_enabled=args.swarm_enabled,

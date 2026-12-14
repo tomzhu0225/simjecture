@@ -87,9 +87,15 @@ class DevelopmentService(_DevelopmentServiceBase):
         return dict(policy=self.solver_development_policy(), builds=builds, omitted_builds=omitted)
 
 
-def development_guidance(policy, *, has_capabilities: bool | None = None):
+def development_guidance(
+    policy, *, has_capabilities: bool | None = None, reference_guide: bool = False
+):
     allowed = policy["allowed"]
-    if lean_autonomous_safe_enabled() and (allowed is False or has_capabilities is False):
+    if (
+        not reference_guide
+        and lean_autonomous_safe_enabled()
+        and (allowed is False or has_capabilities is False)
+    ):
         return ""
     if allowed is True:
         permission = "Experimental solver development is ALLOWED in separate private source forks."
