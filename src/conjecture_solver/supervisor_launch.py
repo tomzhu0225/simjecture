@@ -12,6 +12,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .autonomous_flags import unhobble_core_safe_enabled
 from .interactive_flags import stable_add_dir_enabled
 from .provider_retry import provider_failure
 from .supervisor_io import (
@@ -280,12 +281,20 @@ def launch_process(
     worker_backend = getattr(supervisor.args, "backend", "agy")
     backend = supervisor.review_backend() if judge else worker_backend
     if judge and (supervisor.root / "review_objects").is_dir():
-        prompt += (
-            f"\nRead-only review object store: {supervisor.root / 'review_objects'}. "
-            "Source/packet references contain complete hashed files. Use native read-only "
-            "file tools or read_review_asset with the reference SHA256 and byte offsets. "
-            "Omitted content remains uninspected until retrieved; it is not absent evidence."
-        )
+        if unhobble_core_safe_enabled() and backend != "builtin":
+            prompt += (
+                f"\nRead-only review object store: {supervisor.root / 'review_objects'}. "
+                "Source/packet references contain complete hashed files. Use native read-only "
+                "file tools on paths under this store. Omitted content remains uninspected "
+                "until retrieved; it is not absent evidence."
+            )
+        else:
+            prompt += (
+                f"\nRead-only review object store: {supervisor.root / 'review_objects'}. "
+                "Source/packet references contain complete hashed files. Use native read-only "
+                "file tools or read_review_asset with the reference SHA256 and byte offsets. "
+                "Omitted content remains uninspected until retrieved; it is not absent evidence."
+            )
     if (
         judge
         and backend == "agy"

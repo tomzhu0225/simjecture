@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .autonomous_flags import lean_autonomous_safe_enabled
 from .research_core import ResearchService as _DefaultResearchService
 
 
@@ -24,6 +25,20 @@ class Lab:
         self._service = _research_service_cls()(root)
 
     def run(self, source: Any, args: Any = (), **kwargs: Any) -> dict[str, Any]:
+        if (
+            lean_autonomous_safe_enabled(self._service.manifest)
+            and "wait" not in kwargs
+            and not kwargs.get("machine")
+            and not kwargs.get("resources")
+            and not kwargs.get("remote_inputs")
+        ):
+            timeout = kwargs.get("timeout", 120)
+            if (
+                isinstance(timeout, (int, float))
+                and not isinstance(timeout, bool)
+                and 0 < timeout <= 120
+            ):
+                kwargs = dict(kwargs, wait=True)
         return self._service.run(source, args, **kwargs)
 
     def analyze(self, source: Any, args: Any = (), **kwargs: Any) -> dict[str, Any]:
@@ -104,6 +119,9 @@ class Lab:
     def review(self, experiments: Any, conclusion: str, **kwargs: Any) -> dict[str, Any]:
         return self._service.review(experiments, conclusion, **kwargs)
 
+    def submit(self, summary: str, **kwargs: Any) -> dict[str, Any]:
+        return self._service.submit(summary, **kwargs)
+
     def review_status(self, identifier: str) -> dict[str, Any]:
         return self._service.review_status(identifier)
 
@@ -175,6 +193,7 @@ def main() -> None:
             "status",
             "commit",
             "review",
+            "submit",
             "review_status",
             "assess_report",
             "report_assessment_status",

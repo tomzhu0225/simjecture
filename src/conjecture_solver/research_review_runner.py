@@ -10,6 +10,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .agent_supervisor import parse_judge_stream
+from .autonomous_flags import consolidated_eval_enabled, unhobble_core_safe_enabled
 from .provider_retry import (
     ProviderFailure,
     clear_provider_cooldown,
@@ -114,13 +115,15 @@ def _parse_judge_stream(
     return fn(path, backend, allow_readonly_tools=allow_readonly_tools)
 
 
-def _research_review_prompt(packet: dict[str, Any]) -> str:
+def _research_review_prompt(packet: dict[str, Any], *, backend: str | None = None) -> str:
     facade = _facade_module()
     fn = (
         getattr(facade, "research_review_prompt", research_review_prompt)
         if facade is not None
         else research_review_prompt
     )
+    if backend is not None and fn is research_review_prompt:
+        return fn(packet, backend=backend)
     return fn(packet)
 
 
@@ -131,6 +134,16 @@ def is_worker_checkpoint_requested(supervisor: ResearchRunnerHost) -> bool:
         return True
     pending = supervisor.service.pending_director_replan()
     now = _research_time().time()
+    if consolidated_eval_enabled(supervisor.service.manifest):
+        # D2: Zero mid-run SIGTERM review handoffs while the worker is actively solving.
+        return (
+            bool(pending and pending["id"] != getattr(supervisor, "_worker_replan_at_launch", None))
+            or (supervisor.service.waiting_status().get("status") == "waiting")
+            or any(
+                m["status"] == "queued" and m.get("retry_after", 0) <= now
+                for m in supervisor.service._all("methods")
+            )
+        )
     queued_reviews = [
         r
         for r in supervisor.service._all("reviews")
@@ -197,7 +210,10 @@ def run_pending_reviews(supervisor: ResearchRunnerHost) -> None:
             put(directory / "packet.json", packet)
             from .review_assets import packet_view
 
-            prompt = _research_review_prompt(packet_view(supervisor.root, packet))
+            backend = supervisor.review_backend()
+            prompt = _research_review_prompt(
+                packet_view(supervisor.root, packet, backend=backend), backend=backend
+            )
             rc = supervisor.launch(directory, prompt, judge=True)
             current_deadline: float | None = getattr(supervisor, "launch_deadline", None)
             deadline_hit = current_deadline is not None and (
@@ -258,7 +274,8 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                         # If finalization already completed earlier and queued claim reviews
                         # still remain with usable wall time, settle them instead of idling.
                         if (
-                            not supervisor.service.status()["completed"]
+                            not consolidated_eval_enabled(supervisor.service.manifest)
+                            and not supervisor.service.status()["completed"]
                             and not supervisor.boundary()
                             and float(supervisor.state["deadline"]) - clock.time() > 30.0
                             and any(
@@ -291,11 +308,16 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                             min(1, max(0, float(supervisor.state["deadline"]) - clock.time()))
                         )
                         continue
-                    has_unblocked_review = any(
-                        r["status"] == "queued" and not supervisor.service.review_blockers(r)
-                        for r in supervisor.service._all("reviews")
+                    use_consolidated = consolidated_eval_enabled(supervisor.service.manifest)
+                    has_unblocked_review = (
+                        False
+                        if use_consolidated
+                        else any(
+                            r["status"] == "queued" and not supervisor.service.review_blockers(r)
+                            for r in supervisor.service._all("reviews")
+                        )
                     )
-                    if not has_unblocked_review:
+                    if not use_consolidated and not has_unblocked_review:
                         supervisor.process_report_requests()
                     worker_wait = supervisor.service.waiting_status()
                     now = clock.time()
@@ -322,18 +344,22 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                     supervisor.process_methods()
                     if supervisor.finalization_due():
                         continue
-                    supervisor.process_reviews()
+                    if not use_consolidated:
+                        supervisor.process_reviews()
                     snapshot: dict[str, Any] = supervisor.service.status()
                     supervisor.state.pop("last_error", None)
                     if (
-                        has_unblocked_review
+                        not use_consolidated
+                        and has_unblocked_review
                         and not snapshot["completed"]
                         and not supervisor.finalization_due()
                     ):
                         supervisor.process_report_requests()
                         snapshot = supervisor.service.status()
                     if snapshot["completed"]:
-                        if not snapshot.get("campaign_closeout"):
+                        if not snapshot.get("campaign_closeout") and not snapshot.get(
+                            "consolidated_approval"
+                        ):
                             supervisor.finalize_report()
                         supervisor.stop_swarms("Study completed")
                         supervisor.stop_helpers()
@@ -358,7 +384,7 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                     supervisor.run_director()
                     if supervisor.service.campaign_closeout():
                         continue  # Publish completion before another worker launch.
-                    if any(
+                    if not use_consolidated and any(
                         r["status"] == "queued" for r in supervisor.service._all("report_requests")
                     ):
                         clock.sleep(
@@ -390,8 +416,53 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                         clock.sleep(1)
                         continue
                     supervisor.state.pop("waiting_for", None)
+                    if use_consolidated:
+                        from .consolidated_evaluator import (
+                            MAX_CONSOLIDATED_REVISION_ROUNDS,
+                            ready_for_consolidated_evaluation,
+                            run_consolidated_evaluation,
+                        )
+
+                        if ready_for_consolidated_evaluation(supervisor):
+                            verdict = run_consolidated_evaluation(supervisor)
+                            if verdict is not None and verdict.decision == "approved":
+                                supervisor.stop_swarms("Study completed")
+                                supervisor.stop_helpers()
+                                supervisor.service.cancel_active()
+                                _write_report(
+                                    supervisor.service, supervisor.state | {"status": "completed"}
+                                )
+                                supervisor.state["status"] = "completed"
+                                supervisor.state["activity"] = (
+                                    "Finished · hypothesis " + str(verdict.original_disposition)
+                                )
+                                supervisor.save()
+                                return 0
+                            if (
+                                verdict is not None
+                                and int(supervisor.state.get("consolidated_eval_rounds", 0) or 0)
+                                > MAX_CONSOLIDATED_REVISION_ROUNDS
+                            ):
+                                supervisor.stop_swarms("Evaluation rounds exhausted")
+                                supervisor.stop_helpers()
+                                supervisor.service.cancel_active()
+                                _write_report(
+                                    supervisor.service,
+                                    supervisor.state | {"status": "needs_revision"},
+                                )
+                                supervisor.state["status"] = "needs_revision"
+                                supervisor.state["activity"] = (
+                                    "Finished · revision limit reached"
+                                )
+                                supervisor.save()
+                                return 0
                     supervisor.housekeeping("journal", supervisor.maintain_journal)
-                    if not supervisor.service.manifest.get("director_policy", {}).get("enabled"):
+                    manifest = supervisor.service.manifest
+                    periodic_oversight = bool(manifest.get("periodic_oversight_enabled", False))
+                    if periodic_oversight or (
+                        not unhobble_core_safe_enabled(manifest)
+                        and not manifest.get("director_policy", {}).get("enabled")
+                    ):
                         supervisor.run_oversight()
                     supervisor.recovery_wait()
                     if supervisor.boundary():
@@ -442,8 +513,55 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                     if rc not in [0, 124]:
                         raise provider_failure(directory, rc) or ProviderFailure(returncode=rc)
                     supervisor.observe_turn(directory, before)
+                    if (
+                        use_consolidated
+                        and rc == 0
+                        and not supervisor.boundary()
+                    ):
+                        from .consolidated_evaluator import (
+                            MAX_CONSOLIDATED_REVISION_ROUNDS,
+                            ready_for_consolidated_evaluation,
+                            run_consolidated_evaluation,
+                        )
+
+                        if ready_for_consolidated_evaluation(supervisor, worker_rc=rc):
+                            verdict = run_consolidated_evaluation(supervisor)
+                            if verdict is not None and verdict.decision == "approved":
+                                supervisor.stop_swarms("Study completed")
+                                supervisor.stop_helpers()
+                                supervisor.service.cancel_active()
+                                _write_report(
+                                    supervisor.service, supervisor.state | {"status": "completed"}
+                                )
+                                supervisor.state["status"] = "completed"
+                                supervisor.state["activity"] = (
+                                    "Finished · hypothesis " + str(verdict.original_disposition)
+                                )
+                                supervisor.save()
+                                return 0
+                            if (
+                                verdict is not None
+                                and int(supervisor.state.get("consolidated_eval_rounds", 0) or 0)
+                                > MAX_CONSOLIDATED_REVISION_ROUNDS
+                            ):
+                                supervisor.stop_swarms("Evaluation rounds exhausted")
+                                supervisor.stop_helpers()
+                                supervisor.service.cancel_active()
+                                _write_report(
+                                    supervisor.service,
+                                    supervisor.state | {"status": "needs_revision"},
+                                )
+                                supervisor.state["status"] = "needs_revision"
+                                supervisor.state["activity"] = (
+                                    "Finished · revision limit reached"
+                                )
+                                supervisor.save()
+                                return 0
                     after: dict[str, Any] = supervisor.service.status()
-                    supervisor.state["budget_warning"] = after["audit"].get("budget_warning")
+                    if unhobble_core_safe_enabled(supervisor.service.manifest):
+                        supervisor.state.pop("budget_warning", None)
+                    else:
+                        supervisor.state["budget_warning"] = after["audit"].get("budget_warning")
                     supervisor.report()
                     wait: dict[str, Any] = supervisor.service.waiting_status()
                     after_reviews: list[dict[str, Any]] = after["reviews"]

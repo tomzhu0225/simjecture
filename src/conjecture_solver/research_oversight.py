@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agent_supervisor import parse_judge_stream
+from .autonomous_flags import unhobble_core_enabled
 from .provider_retry import provider_failure
 from .research_storage import dispatch_put as put
 from .research_storage import fingerprint, sha
@@ -238,7 +239,11 @@ class ResearchOversight(_ResearchOversightBase):
             )
         else:
             self.state.pop("recovery_instruction", None)
-        if streak >= 3 and (streak - 3) % 6 == 0:
+        if (
+            not unhobble_core_enabled(self.service.manifest)
+            and streak >= 3
+            and (streak - 3) % 6 == 0
+        ):
             old = self.state.pop("worker_cursor", None)
             self.state["session_recoveries"] = self.state.get("session_recoveries", 0) + 1
             self.event("research_session_recovery", old_thread=old, reason="no observable progress")
@@ -255,7 +260,8 @@ class ResearchOversight(_ResearchOversightBase):
     def oversight_prompt(self, packet):
         from .review_assets import packet_view
 
-        packet = packet_view(self.root, packet)
+        backend = self.review_backend() if hasattr(self, "review_backend") else None
+        packet = packet_view(self.root, packet, backend=backend)
         return (
             """You independently review research methods and progress (a 'continue' decision permits
 evidence collection and never accepts a scientific claim). Use read-only tools to inspect

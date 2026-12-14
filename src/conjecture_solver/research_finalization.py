@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .autonomous_flags import consolidated_eval_enabled
 from .report_state import (
     ReportAssessment,
     ReportSnapshotChanged,
@@ -184,7 +185,9 @@ class ResearchFinalization(_FinalizationBase):
             prompt = build_diagnostic_followup_prompt(identifiers)
 
     def _report_review_prompt(self, frozen: Path, seconds: float) -> str:
-        return build_report_review_prompt(self.root, frozen, seconds)
+        return build_report_review_prompt(
+            self.root, frozen, seconds, backend=self.review_backend()
+        )
 
     def _assess_report(self, seconds: float) -> ReportAssessment:
         from .agent_supervisor import parse_judge_stream
@@ -338,6 +341,27 @@ class ResearchFinalization(_FinalizationBase):
         )
         paused = False
         try:
+            if consolidated_eval_enabled(self.service.manifest):
+                from .consolidated_evaluator import run_consolidated_evaluation
+
+                if not self.service.status(compact=True).get("completed"):
+                    existing_report = working_report(self.root)
+                    if existing_report is None or existing_report.stat().st_size == 0:
+                        prompt = build_finalization_draft_prompt(self.prompt(), budget)
+                        self._draft_report(prompt, budget * 0.4)
+                        self.service.cancel_active()
+                        boundary = self.boundary()
+                        if boundary:
+                            paused = boundary == "paused"
+                            return
+                    left = max(0.0, finish_deadline - time.time())
+                    prev_dl = getattr(self, "launch_deadline", None)
+                    self.launch_deadline = min(self.state["deadline"] - 3, time.time() + left)
+                    try:
+                        run_consolidated_evaluation(self)
+                    finally:
+                        self.launch_deadline = prev_dl
+                return
             # 1. Settle any already-queued unblocked claim reviews FIRST so the final report
             # reflects actual adjudicated claim verdicts rather than "pending review".
             if any(

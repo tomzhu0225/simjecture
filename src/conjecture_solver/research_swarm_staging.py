@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .autonomous_flags import unhobble_core_safe_enabled
 from .research_helper_models import HelperResult, relative_path
 from .research_helper_runtime import file_sha as sha
 from .research_helper_runtime import regular_file
@@ -145,7 +146,11 @@ def _build_worker_prompt(
             "`inputs/...`.",
             "Use status='completed' only when required deliverables exist and criteria are met; "
             "otherwise use status='blocked' and explain unresolved obstacles.",
-            f"Time remaining: {remaining:.0f} seconds.",
+            *(
+                []
+                if unhobble_core_safe_enabled()
+                else [f"Time remaining: {remaining:.0f} seconds."]
+            ),
         ]
     )
     return "\n\n".join(parts)

@@ -13,6 +13,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .agent_routes import review_route
+from .autonomous_flags import (
+    lean_autonomous_safe_enabled,
+    unhobble_core_enabled,
+    unhobble_core_safe_enabled,
+)
 from .research_service import ResearchService, put
 
 StudyMode = Literal["minimal"]
@@ -94,8 +99,19 @@ def _resolve_core_contract(
     chosen_director = getattr(args, "director_enabled", None)
     if previous and chosen_director is not None and chosen_director != saved_director:
         raise ValueError("Research director policy is part of the saved launch contract")
+    saved_profile = previous.get("request", {}).get("harness_profile")
+    chosen_profile = getattr(args, "profile", None)
+    if previous and chosen_profile is not None and chosen_profile != saved_profile:
+        raise ValueError("Harness profile is part of the saved launch contract")
+    args.profile = chosen_profile if chosen_profile is not None else saved_profile
+    profile_manifest = {"harness_profile": args.profile} if args.profile else None
+    default_director = not unhobble_core_safe_enabled(profile_manifest)
     args.director_enabled = (
-        chosen_director if chosen_director is not None else saved_director if previous else True
+        chosen_director
+        if chosen_director is not None
+        else saved_director
+        if previous
+        else default_director
     )
     saved_attention = previous.get("request", {}).get("attention_config")
     attention = getattr(args, "attention_config", None)
@@ -168,7 +184,10 @@ def _apply_swarm_contract(
         args.swarm_enabled = saved_swarm
         args.max_swarm_workers = saved_max_swarm
     else:
-        args.swarm_enabled = True if chosen_swarm is None else chosen_swarm
+        profile = getattr(args, "profile", None)
+        profile_manifest = {"harness_profile": profile} if profile else None
+        default_swarm = not lean_autonomous_safe_enabled(profile_manifest)
+        args.swarm_enabled = default_swarm if chosen_swarm is None else chosen_swarm
         args.max_swarm_workers = chosen_max_swarm
 
 
@@ -380,7 +399,11 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
 
     reserve: float | None = getattr(args, "report_reserve_seconds", None)
     if reserve is None and not existing_research:
-        default_reserve = default_report_reserve(args.wall_seconds)
+        profile = getattr(args, "profile", None)
+        profile_manifest = {"harness_profile": profile} if profile else None
+        default_reserve = default_report_reserve(
+            args.wall_seconds, soft=unhobble_core_enabled(profile_manifest)
+        )
         reserve = default_reserve if default_reserve > 0 else None
     if args.max_swarm_workers is not None and not args.swarm_enabled:
         raise ValueError("--max-swarm-workers cannot be set when --no-swarm is active")
@@ -407,6 +430,14 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
         else "used_instruments",
     )
     service.freeze_protocol(protocol)
+    chosen_profile = getattr(args, "profile", None)
+    if chosen_profile in {"frontier", "legacy"}:
+        with service.lock():
+            manifest = json.loads((service.root / "research.json").read_text())
+            if "harness_profile" not in manifest:
+                manifest["harness_profile"] = chosen_profile
+                put(service.root / "research.json", manifest)
+                service.manifest = manifest
     if getattr(args, "requirements_file", None):
         service.freeze_requirements(json.loads(args.requirements_file.read_text()))
     if getattr(args, "guided_commission", None):

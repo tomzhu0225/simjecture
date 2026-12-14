@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -12,6 +13,8 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
+
+from .autonomous_flags import unhobble_core_safe_enabled
 
 GROK_JUDGE_DISABLED_TOOLS = ",".join(
     [
@@ -206,14 +209,148 @@ def parse_judge_stream(
             result = response.strip()
     if result is None:
         raise ValueError("Judge did not return a successful complete result")
-    if result.startswith("```json\n") and result.endswith("\n```"):
-        result = result[8:-4]
-    elif result.startswith("```\n") and result.endswith("\n```"):
-        result = result[4:-4]
-    verdict = json.loads(result)
-    if not isinstance(verdict, dict):
-        raise ValueError("Judge verdict must be an object")
-    return verdict
+    return extract_judge_json_object(result, repair=unhobble_core_safe_enabled())
+
+
+_JSON_VALID_ESCAPES = frozenset({'"', "\\", "/", "b", "f", "n", "r", "t", "u"})
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+_FENCE_RE = re.compile(r"```(?:json)?\s*\r?\n(.*?)\r?\n```", re.DOTALL | re.IGNORECASE)
+
+
+def _repair_json_syntax(raw: str) -> str:
+    """Apply syntax-only repairs (unescaped quotes, escapes, control chars, trailing commas)."""
+    out: list[str] = []
+    n = len(raw)
+    i = 0
+    in_str = False
+    expect_key = False
+    stack: list[str] = []  # '{' or '['
+    while i < n:
+        ch = raw[i]
+        if not in_str:
+            if ch == '"':
+                in_str = True
+                out.append(ch)
+            elif ch == "{":
+                stack.append("{")
+                expect_key = True
+                out.append(ch)
+            elif ch == "[":
+                stack.append("[")
+                expect_key = False
+                out.append(ch)
+            elif ch in "}]":
+                if stack:
+                    stack.pop()
+                expect_key = False
+                out.append(ch)
+            elif ch == ":":
+                expect_key = False
+                out.append(ch)
+            elif ch == ",":
+                expect_key = bool(stack and stack[-1] == "{")
+                out.append(ch)
+            else:
+                out.append(ch)
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n:
+                nxt = raw[i + 1]
+                if nxt == "u" and i + 5 < n and all(c in _HEX_CHARS for c in raw[i + 2 : i + 6]):
+                    out.append(raw[i : i + 6])
+                    i += 6
+                    continue
+                if nxt in _JSON_VALID_ESCAPES and nxt != "u":
+                    out.append(raw[i : i + 2])
+                    i += 2
+                    continue
+            out.append("\\\\")
+            i += 1
+            continue
+        if ch == "\n":
+            out.append("\\n")
+            i += 1
+            continue
+        if ch == "\r":
+            out.append("\\r")
+            i += 1
+            continue
+        if ch == "\t":
+            out.append("\\t")
+            i += 1
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n and raw[j] in " \t\r\n":
+                j += 1
+            nxt = raw[j] if j < n else ""
+            closes = False
+            if expect_key:
+                closes = nxt == ":"
+            elif nxt in ("", "}", "]"):
+                closes = True
+            elif nxt == ",":
+                k = j + 1
+                while k < n and raw[k] in " \t\r\n":
+                    k += 1
+                after = raw[k] if k < n else ""
+                if stack and stack[-1] == "{":
+                    closes = after == "}" or (
+                        after == '"' and bool(re.match(r'"(?:[^"\\]|\\.)*"\s*:', raw[k:]))
+                    )
+                elif stack and stack[-1] == "[":
+                    closes = (
+                        after in ("]", '"', "{", "[", "-", "t", "f", "n") or after.isdigit()
+                    )
+            if closes:
+                in_str = False
+                out.append('"')
+            else:
+                out.append('\\"')
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    repaired = "".join(out)
+    return re.sub(r",\s*([}\]])", r"\1", repaired)
+
+
+def extract_judge_json_object(text: str, *, repair: bool = True) -> dict[str, Any]:
+    """Extract and validate a JSON object from judge text without inventing semantics."""
+    stripped = text.strip()
+    if stripped.startswith("```json\n") and stripped.endswith("\n```"):
+        stripped = stripped[8:-4].strip()
+    elif stripped.startswith("```\n") and stripped.endswith("\n```"):
+        stripped = stripped[4:-4].strip()
+    try:
+        verdict = json.loads(stripped)
+        if not isinstance(verdict, dict):
+            raise ValueError("Judge verdict must be an object")
+        return verdict
+    except json.JSONDecodeError as initial_err:
+        if not repair:
+            raise initial_err
+        candidates: list[str] = [stripped]
+        for match in _FENCE_RE.finditer(text):
+            candidates.append(match.group(1).strip())
+        start = stripped.find("{")
+        end = stripped.rfind("}")
+        if start != -1 and end > start:
+            candidates.append(stripped[start : end + 1])
+        seen: set[str] = set()
+        for cand in candidates:
+            if not cand or cand in seen:
+                continue
+            seen.add(cand)
+            for variant in (cand, _repair_json_syntax(cand)):
+                try:
+                    parsed = json.loads(variant)
+                except ValueError:
+                    continue
+                if isinstance(parsed, dict):
+                    return parsed
+        raise initial_err
 
 
 def inspect_campaign(root: Path) -> tuple[str | None, list[dict[str, Any]], dict[str, Any]]:

@@ -133,18 +133,38 @@ def _add_execution_and_policy_arguments(parser: argparse.ArgumentParser) -> None
         help="Optional attention service JSON; shadow by default, mode=alerts permits requests",
     )
     parser.add_argument(
+        "--profile",
+        choices=("frontier", "legacy"),
+        default=None,
+        help="Harness profile: 'frontier' enables D1+D2+D3 unhobbling; 'legacy' disables all",
+    )
+    parser.add_argument(
         "--director",
         dest="director_enabled",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Research director can stop experiments and request replans",
+        help="Research director can stop experiments and request replans (default: off)",
+    )
+    parser.add_argument(
+        "--periodic-oversight",
+        dest="periodic_oversight_enabled",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable periodic mid-run host oversight calls (default: off)",
+    )
+    parser.add_argument(
+        "--journal-synthesis",
+        dest="journal_synthesis_enabled",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable periodic cold LLM journal synthesis (default: off)",
     )
     parser.add_argument(
         "--swarm",
         dest="swarm_enabled",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Allow the leader worker to spawn isolated parallel swarm workers (default: enabled)",
+        help="Allow the leader worker to spawn isolated parallel swarm workers (default: off)",
     )
     parser.add_argument(
         "--max-swarm-workers",

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .autonomous_flags import lean_autonomous_safe_enabled
 from .research_storage import fingerprint
 
 if TYPE_CHECKING:
@@ -86,8 +87,10 @@ class DevelopmentService(_DevelopmentServiceBase):
         return dict(policy=self.solver_development_policy(), builds=builds, omitted_builds=omitted)
 
 
-def development_guidance(policy):
+def development_guidance(policy, *, has_capabilities: bool | None = None):
     allowed = policy["allowed"]
+    if lean_autonomous_safe_enabled() and (allowed is False or has_capabilities is False):
+        return ""
     if allowed is True:
         permission = "Experimental solver development is ALLOWED in separate private source forks."
     elif allowed is False:

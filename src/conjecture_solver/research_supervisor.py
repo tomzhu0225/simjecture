@@ -108,11 +108,23 @@ class ResearchSupervisor(
         }
         with self.service.lock():
             manifest = json.loads((self.root / "research.json").read_text())
+            manifest_changed = False
             if "director_policy" not in manifest:
                 manifest["director_policy"] = policy
-                put(self.root / "research.json", manifest)
+                manifest_changed = True
             elif manifest["director_policy"]["enabled"] != policy["enabled"]:
                 raise ValueError("Research director policy is immutable on resume")
+            for opt_key in ("periodic_oversight_enabled", "journal_synthesis_enabled"):
+                opt_val = getattr(args, opt_key, None)
+                if opt_val is not None and opt_key not in manifest:
+                    manifest[opt_key] = bool(opt_val)
+                    manifest_changed = True
+            profile = getattr(args, "profile", None)
+            if profile in {"frontier", "legacy"} and "harness_profile" not in manifest:
+                manifest["harness_profile"] = profile
+                manifest_changed = True
+            if manifest_changed:
+                put(self.root / "research.json", manifest)
             self.service.manifest = manifest
         # A scheduling interval is not permission to interrupt a model request.
         # Director reviews run concurrently; an explicit operator timeout remains available.
