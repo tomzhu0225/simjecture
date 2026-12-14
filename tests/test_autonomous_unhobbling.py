@@ -7,6 +7,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -945,3 +946,63 @@ def test_d2_compact_consolidated_packet_stays_inline_under_48kb(tmp_path: Path):
     assert isinstance(sweep_doc, dict) and ("reference" in sweep_doc or "same_as" in sweep_doc)
     if "reference" in sweep_doc:
         assert (svc.root / sweep_doc["reference"]["path"]).is_file()
+
+
+def test_d2_zero_budget_guard_prevents_doomed_draft_and_double_fail_judge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """When <20s wall budget remains, skip doomed 0-step draft and double-failing judge cleanly."""
+    from conjecture_solver.consolidated_evaluator import (
+        MIN_EVAL_BUDGET_SECONDS,
+        run_consolidated_evaluation,
+    )
+
+    monkeypatch.setenv("SIMJECTURE_CONSOLIDATED_EVAL", "1")
+    svc, sup = _make_study(
+        tmp_path, name="low_budget_guard", wall_seconds=1800.0, report_reserve_seconds=120.0
+    )
+    (svc.work / "calc.py").write_text("print('ok')\n", encoding="utf-8")
+    assert svc.run("calc.py", timeout=30, stage="exploration")["status"] == "succeeded"
+
+    launch_calls: list[tuple[str, bool]] = []
+
+    def fail_if_launched(directory: Path, prompt: str, **kw: Any) -> int:
+        launch_calls.append((directory.name, bool(kw.get("judge"))))
+        return 1
+
+    monkeypatch.setattr(sup, "launch", fail_if_launched)
+
+    # Case 1: launch_deadline has <20s left (e.g. 5s) while study deadline is still in future.
+    sup.launch_deadline = time.time() + 5.0
+    assert run_consolidated_evaluation(sup) is None
+    assert launch_calls == []
+
+    # Case 2: finalize_report with <20s left before study deadline skips draft AND judge cleanly.
+    sup.launch_deadline = None
+    sup.state["deadline"] = time.time() + (MIN_EVAL_BUDGET_SECONDS - 4.0)
+    sup.save()
+    sup.finalize_report()
+    assert launch_calls == []
+    fin = json.loads((svc.root / "finalization.json").read_text(encoding="utf-8"))
+    assert fin.get("error") is None
+    events = (sup.directory / "events.jsonl").read_text(encoding="utf-8")
+    assert "finalization_skipped_low_budget" in events
+
+    # Case 3: Attempt 0 consumes remaining budget and exits non-zero -> no 18ms attempt-1 crash.
+    sup2, svc2 = None, None
+    svc2, sup2 = _make_study(tmp_path, name="attempt0_exhausts", wall_seconds=1800.0)
+    (svc2.work / "calc.py").write_text("print('ok')\n", encoding="utf-8")
+    assert svc2.run("calc.py", timeout=30, stage="exploration")["status"] == "succeeded"
+    (svc2.work / "RESULTS.md").write_text("# Report\n", encoding="utf-8")
+    attempts: list[int] = []
+
+    def timeout_on_first(directory: Path, prompt: str, **kw: Any) -> int:
+        attempts.append(1)
+        sup2.launch_deadline = time.time() + 1.0
+        return 124
+
+    monkeypatch.setattr(sup2, "launch", timeout_on_first)
+    sup2.launch_deadline = time.time() + 60.0
+    assert run_consolidated_evaluation(sup2) is None
+    assert len(attempts) == 1
+

@@ -151,7 +151,7 @@ class ResearchFinalization(_FinalizationBase):
         """Harvest asynchronous analysis and wake its author within one draft allowance."""
         until = min(self.state["deadline"] - 5, time.time() + seconds)
         for attempt in range(3):
-            if self.boundary() or time.time() >= until:
+            if self.boundary() or until - time.time() < 5.0:
                 break
             previous = self.service._all("experiments")
             before = {r["id"] for r in previous}
@@ -342,19 +342,42 @@ class ResearchFinalization(_FinalizationBase):
         paused = False
         try:
             if consolidated_eval_enabled(self.service.manifest):
-                from .consolidated_evaluator import run_consolidated_evaluation
+                from .consolidated_evaluator import (
+                    MIN_EVAL_BUDGET_SECONDS,
+                    run_consolidated_evaluation,
+                )
 
                 if not self.service.status(compact=True).get("completed"):
+                    left_total = max(0.0, finish_deadline - time.time())
+                    if left_total < MIN_EVAL_BUDGET_SECONDS:
+                        self.event(
+                            "finalization_skipped_low_budget",
+                            remaining_seconds=round(left_total, 2),
+                            min_required_seconds=MIN_EVAL_BUDGET_SECONDS,
+                        )
+                        return
                     existing_report = working_report(self.root)
                     if existing_report is None or existing_report.stat().st_size == 0:
-                        prompt = build_finalization_draft_prompt(self.prompt(), budget)
-                        self._draft_report(prompt, budget * 0.4)
-                        self.service.cancel_active()
-                        boundary = self.boundary()
-                        if boundary:
-                            paused = boundary == "paused"
-                            return
+                        draft_window = min(
+                            budget * 0.4,
+                            finish_deadline - time.time() - MIN_EVAL_BUDGET_SECONDS,
+                        )
+                        if draft_window >= 15.0:
+                            prompt = build_finalization_draft_prompt(self.prompt(), budget)
+                            self._draft_report(prompt, draft_window)
+                            self.service.cancel_active()
+                            boundary = self.boundary()
+                            if boundary:
+                                paused = boundary == "paused"
+                                return
                     left = max(0.0, finish_deadline - time.time())
+                    if left < MIN_EVAL_BUDGET_SECONDS:
+                        self.event(
+                            "finalization_skipped_low_budget",
+                            remaining_seconds=round(left, 2),
+                            min_required_seconds=MIN_EVAL_BUDGET_SECONDS,
+                        )
+                        return
                     prev_dl = getattr(self, "launch_deadline", None)
                     self.launch_deadline = min(self.state["deadline"] - 3, time.time() + left)
                     try:

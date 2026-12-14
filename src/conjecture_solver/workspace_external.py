@@ -107,8 +107,8 @@ def _lean_external_workspace_bridge(
         f"- Share milestones during extended work with `w.progress_update({conv_id!r}, '...')`.\n"
         "- Use Markdown, LaTeX equations, language-labeled code fences, and relative image links.\n"
         "- Advanced recipes (study briefs `STUDY_BRIEF.json`, `w.catalogue()` / tool install, "
-        f"SSH machines, subagents, swarms, micro-studies, `w.review_work`): read `{ref_path}` "
-        "on demand."
+        f"SSH machines, subagents, swarms (`w.swarm_control`), micro-studies, `w.review_work`): "
+        f"read `{ref_path}` on demand."
     )
 
 

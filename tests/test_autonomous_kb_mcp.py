@@ -557,3 +557,53 @@ def test_live_study_knowledge_mcp_stdio_roundtrip(tmp_path: Path) -> None:
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+
+
+def test_parallel_pdf_extraction_pool_isolates_errors_and_uses_multi_worker_on_large_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("pypdf")
+    from conjecture_solver import knowledge_indexer as ki
+    from tests.test_knowledge import _minimal_pdf
+
+    assert ki._extract_pool_workers(ki.EXTRACT_POOL_MIN_BATCH - 1) == 1
+    expected_workers = min(ki.EXTRACT_POOL_MAX_WORKERS, max(1, (os.cpu_count() or 2) // 2))
+    assert ki._extract_pool_workers(ki.EXTRACT_POOL_MIN_BATCH) == expected_workers
+    assert 1 <= expected_workers <= ki.EXTRACT_POOL_MAX_WORKERS
+
+    archive = tmp_path / "batch_pdfs"
+    archive.mkdir()
+    for idx in range(17):
+        (archive / f"doc_{idx:02d}.pdf").write_bytes(
+            _minimal_pdf(f"Kronos simplex batch benchmark document {idx:02d} token_k{idx:02d}")
+        )
+    (archive / "corrupt_doc.pdf").write_bytes(b"%PDF-1.4\nnot-a-valid-pdf-stream")
+
+    created_workers: list[Any] = []
+    closed_workers: list[Any] = []
+    batch_worker_counts: list[int] = []
+    orig_worker_cls = ki._DocumentExtractWorker
+    orig_pool_fn = ki._run_extract_pool
+
+    class TrackedWorker(orig_worker_cls):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            created_workers.append(self)
+
+        def close(self) -> None:
+            closed_workers.append(self)
+            super().close()
+
+    def tracked_pool(pending: list[dict[str, Any]], worker_count: int, **kwargs: Any) -> Any:
+        batch_worker_counts.append(worker_count)
+        return orig_pool_fn(pending, worker_count, **kwargs)
+
+    monkeypatch.setattr(ki, "_DocumentExtractWorker", TrackedWorker)
+    monkeypatch.setattr(ki, "_run_extract_pool", tracked_pool)
+    meta = prepare_study_knowledge(tmp_path / "study_par", [archive])
+    assert meta["document_count"] == 17
+    assert meta["chunk_count"] >= 17
+    assert meta["sources"][0]["issues"] == 1
+    assert expected_workers in batch_worker_counts
+    assert len(closed_workers) == len(created_workers)
+

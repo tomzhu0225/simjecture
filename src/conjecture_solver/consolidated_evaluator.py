@@ -27,6 +27,7 @@ from .review_assets import (
 )
 
 MAX_CONSOLIDATED_REVISION_ROUNDS = 2
+MIN_EVAL_BUDGET_SECONDS = 20.0
 _MAX_INLINE_REPORT_BYTES = 20 * 1024
 _MAX_INLINE_DOC_BYTES = 4 * 1024
 _MAX_INLINE_STDIO_BYTES = 800
@@ -504,9 +505,34 @@ def consolidated_evaluator_prompt(
     )
 
 
+def _remaining_eval_budget(supervisor: Any) -> float:
+    """Return remaining wall seconds until the tightest active supervisor deadline."""
+    now = time.time()
+    deadlines: list[float] = []
+    state = getattr(supervisor, "state", None)
+    if isinstance(state, dict):
+        state_dl = state.get("deadline")
+        if isinstance(state_dl, (int, float)):
+            deadlines.append(float(state_dl))
+    launch_dl = getattr(supervisor, "launch_deadline", None)
+    if isinstance(launch_dl, (int, float)):
+        deadlines.append(float(launch_dl))
+    if not deadlines:
+        return float("inf")
+    return max(0.0, min(deadlines) - now)
+
+
 def run_consolidated_evaluation(supervisor: Any) -> ConsolidatedVerdict | None:
     """Invoke ONE cold skeptical read-only evaluator over deliverables + sealed receipts."""
     if supervisor.boundary():
+        return None
+    remaining = _remaining_eval_budget(supervisor)
+    if remaining < MIN_EVAL_BUDGET_SECONDS:
+        supervisor.event(
+            "consolidated_eval_skipped_low_budget",
+            remaining_seconds=round(remaining, 2),
+            min_required_seconds=MIN_EVAL_BUDGET_SECONDS,
+        )
         return None
     packet = build_consolidated_packet(supervisor)
     packet_sha256 = fingerprint(packet)
@@ -518,6 +544,15 @@ def run_consolidated_evaluation(supervisor: Any) -> ConsolidatedVerdict | None:
     last_error: Exception | None = None
     for attempt in range(2):
         if supervisor.boundary():
+            return None
+        remaining = _remaining_eval_budget(supervisor)
+        if remaining < MIN_EVAL_BUDGET_SECONDS:
+            supervisor.event(
+                "consolidated_eval_skipped_low_budget",
+                remaining_seconds=round(remaining, 2),
+                min_required_seconds=MIN_EVAL_BUDGET_SECONDS,
+                attempt=attempt,
+            )
             return None
         supervisor.state["review_launch_count"] = (
             int(supervisor.state.get("review_launch_count", 0) or 0) + 1
@@ -534,6 +569,15 @@ def run_consolidated_evaluation(supervisor: Any) -> ConsolidatedVerdict | None:
             return None
         try:
             if rc:
+                if _remaining_eval_budget(supervisor) < MIN_EVAL_BUDGET_SECONDS:
+                    supervisor.event(
+                        "consolidated_eval_skipped_low_budget",
+                        remaining_seconds=round(_remaining_eval_budget(supervisor), 2),
+                        min_required_seconds=MIN_EVAL_BUDGET_SECONDS,
+                        attempt=attempt,
+                        rc=rc,
+                    )
+                    return None
                 raise ValueError(f"Consolidated evaluator exited with {rc}")
             verdict = ConsolidatedVerdict.model_validate(
                 _parse_stream(
@@ -614,6 +658,7 @@ def run_consolidated_evaluation(supervisor: Any) -> ConsolidatedVerdict | None:
 __all__ = [
     "ConsolidatedVerdict",
     "MAX_CONSOLIDATED_REVISION_ROUNDS",
+    "MIN_EVAL_BUDGET_SECONDS",
     "build_consolidated_packet",
     "consolidated_evaluator_prompt",
     "consolidated_state_signature",
