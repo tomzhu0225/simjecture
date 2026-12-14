@@ -11,8 +11,9 @@ Simjecture CLI / Python client
 Common request, snapshot, supervisor and artifact protocol
              |
         application adapter
-          /           \
-   CST Python/VBA   SOLIDWORKS COM
+       /         |          \
+CST Python/VBA  SOLIDWORKS  Zemax OpticStudio
+                COM         ZOS-API (.NET 4.8)
 ```
 
 The shared protocol handles discovery, complete input snapshots, a frozen runner
@@ -29,11 +30,13 @@ Discovery works without Windows Python or a vendor installation:
 simjecture windows describe
 simjecture windows describe --application cst
 simjecture windows describe --application solidworks
+simjecture windows describe --application zemax
 ```
 
 Each adapter lists its operations, argument schemas, project types, and runtime
 requirements. `check` verifies that the installed application interface imports
-cleanly without starting a model:
+cleanly without starting a model (pass `--timeout SECONDS` when cold-starting
+`.NET` or COM takes longer than the default 60 s):
 
 ```bash
 simjecture windows check --application cst \
@@ -166,6 +169,20 @@ for conversion formats, active-document requirements, and selection handling.
 Supported SOLIDWORKS scope covers self-contained `.sldprt` rebuilds and exports
 on desktop SOLIDWORKS; assembly staging and SOLIDWORKS Simulation are not yet
 supported.
+
+## Ansys Zemax OpticStudio (ZOS-API Standalone)
+
+The Zemax OpticStudio adapter targets ZOS-API Standalone via `pythonnet`
+(`.NET Framework 4.8` `netfx`) on a COM STA thread inside a dedicated Windows
+Python 3.9+ virtual environment. It provides zero-license `check` and offline
+UTF-16LE/ANSI `.zmx` and `.zar` `inspect` (plus optional `--extension` live
+inspection), seat-pool license locking (`SIMJECTURE_ZEMAX_MAX_SEATS`, default
+`1`), two-stage graceful `CloseApplication()` shutdown before job termination,
+and pure-Python optical physics verification oracles (`zemax_oracles.py`).
+
+See [Run Ansys Zemax OpticStudio from WSL](zemax-windows.md) for Windows venv
+setup, `.zar` packaging, FlexNet license hygiene, and `optics-prt-1.0`
+cross-checking.
 
 ## Protocol and scope
 

@@ -80,6 +80,9 @@ FIXED = {
     "Optics PRT",
     "Mitsuba Polarized",
     "Quantum ESPRESSO",
+    "CST Studio",
+    "SOLIDWORKS",
+    "Zemax OpticStudio",
     "Lean",
     "LN",  # Lean tool-card monogram.
     "Math",
@@ -141,6 +144,9 @@ FIXED = {
     "PR",
     "MP",
     "QE",
+    "CS",
+    "SW",
+    "ZM",
     "RS",
     "C1",
     "noopener noreferrer",
@@ -364,15 +370,15 @@ class HTMLCopy(HTMLParser):
                 del self.stack[index:]
                 break
 
-    def handle_data(self, value):
-        if not value.strip() or any(tag in {"script", "style"} for tag, _ in self.stack):
+    def handle_data(self, data):
+        if not data.strip() or any(tag in {"script", "style"} for tag, _ in self.stack):
             return
         marker = any(attrs.get("data-i18n") for _, attrs in self.stack)
         raw = any(tag in {"code", "pre"} for tag, _ in self.stack)
         self.emit(
             self.filename,
             self.line_offset + self.getpos()[0],
-            re.sub(r"\s+", " ", value).strip(),
+            re.sub(r"\s+", " ", data).strip(),
             "localized" if marker else "technical" if raw else None,
             "raw code example" if raw else "HTML text",
         )

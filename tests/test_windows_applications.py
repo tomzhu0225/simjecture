@@ -233,10 +233,12 @@ def test_shared_worker_collects_and_verifies_adapter_artifacts(sealed_job, monke
 def test_offline_discovery_and_cli_do_not_require_vendor_installations(cli_parser, capsys):
     descriptions = runtime.describe()
     products = {item["application"]: item for item in descriptions["applications"]}
-    assert set(products) == {"cst", "solidworks"}
+    assert set(products) == {"cst", "solidworks", "zemax"}
     assert "project.python" in products["cst"]["operations"]
     assert "part.rebuild_export" in products["solidworks"]["operations"]
     assert "experimental" in products["solidworks"]["qualification"]
+    assert "sequential.analyze" in products["zemax"]["operations"]
+    assert products["zemax"]["lock_scope"] == "seat-pool"
     args = cli_parser.parse_args(["windows", "describe"])
     assert args.handler(args) == 0
     assert json.loads(capsys.readouterr().out)["protocol"] == runtime.PROTOCOL
@@ -1152,3 +1154,196 @@ def test_windows_bridge_call_uses_utf8_and_parses_json_past_vendor_banners(monke
     )
     with pytest.raises(ValueError, match="invalid JSON"):
         bridge.call("check")
+
+
+
+def test_check_and_inspect_cli_forward_custom_timeout_and_reject_invalid_values(
+    cli_parser, monkeypatch, capsys
+):
+    bridge = object.__new__(windows.WindowsBridge)
+    bridge.application = "cst"
+    bridge._windows_path = lambda _: "C:\\work\\project.cst"
+    with pytest.raises(ValueError, match="positive finite"):
+        bridge.check(timeout=0)
+    with pytest.raises(ValueError, match="positive finite"):
+        bridge.inspect("project.cst", timeout=float("nan"))
+
+    recorded = []
+    monkeypatch.setattr(windows.WindowsBridge, "__init__", lambda *args: None)
+    monkeypatch.setattr(
+        windows.WindowsBridge,
+        "check",
+        lambda self, **kw: recorded.append(("check", kw)) or {"interfaces_loaded": True},
+    )
+    monkeypatch.setattr(
+        windows.WindowsBridge,
+        "inspect",
+        lambda self, project, results, **kw: (
+            recorded.append(("inspect", project, results, kw)) or {"mode": "offline"}
+        ),
+    )
+    check_args = cli_parser.parse_args(
+        [
+            "windows",
+            "check",
+            "--application",
+            "zemax",
+            "--installation",
+            "C:/Zemax",
+            "--python",
+            "C:/Python/python.exe",
+            "--timeout",
+            "120",
+        ]
+    )
+    assert windows.main(check_args) == 0
+    inspect_args = cli_parser.parse_args(
+        [
+            "windows",
+            "inspect",
+            "--application",
+            "zemax",
+            "--installation",
+            "C:/Zemax",
+            "--python",
+            "C:/Python/python.exe",
+            "--extension",
+            "--timeout",
+            "95",
+        ]
+    )
+    assert windows.main(inspect_args) == 0
+    capsys.readouterr()
+    assert recorded == [
+        ("check", {"timeout": 120.0}),
+        (
+            "inspect",
+            None,
+            [],
+            {"allow_open": False, "pid": None, "extension": True, "timeout": 95.0},
+        ),
+    ]
+
+
+def test_cli_windows_and_cst_convert_value_errors_into_clean_parser_errors(capsys):
+    from conjecture_solver import cli
+
+    with pytest.raises(SystemExit) as raised_win:
+        cli.main(
+            [
+                "windows",
+                "submit",
+                "--application",
+                "cst",
+                "--installation",
+                "/nonexistent/cst",
+                "--python",
+                "/nonexistent/python.exe",
+                "--project",
+                "/nonexistent/p.cst",
+                "--job-root",
+                "/nonexistent/jobs",
+                "--operation",
+                "magnetostatic.solve",
+                "--arguments",
+                "{invalid-json",
+            ]
+        )
+    assert raised_win.value.code == 2
+    assert "error:" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as raised_cst:
+        cli.main(["cst", "check", "--installation", "/nonexistent/cst", "--python", "/nonexistent"])
+    assert raised_cst.value.code == 2
+    assert "error:" in capsys.readouterr().err
+
+
+
+@pytest.mark.parametrize("worker_exits_in_grace", [True, False])
+def test_supervise_two_stage_graceful_shutdown_and_single_terminate(
+    sealed_job, tmp_path, monkeypatch, worker_exits_in_grace
+):
+    job, request = sealed_job
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    events = []
+    sleeps = []
+
+    class FakeJob:
+        def __init__(self, name=None):
+            events.append(("create_job", name))
+
+        def assign(self, child):
+            events.append(("assign", child.pid))
+
+        def terminate(self):
+            events.append(("terminate",))
+
+        def close(self):
+            events.append(("close",))
+
+    class FakeChild:
+        pid = 777
+        returncode = None
+
+        def poll(self):
+            if (job / "soft-stop").exists() and worker_exits_in_grace:
+                self.returncode = 0
+            return self.returncode
+
+        def wait(self, timeout=None):
+            self.returncode = 125 if self.returncode is None else self.returncode
+            return self.returncode
+
+        def kill(self):
+            events.append(("kill",))
+
+    fake_adapter = SimpleNamespace(
+        LOCK_SCOPE="seat-pool",
+        GRACE_SECONDS=2.0,
+        POST_KILL_COOLDOWN_SECONDS=0.5,
+        validate=lambda *a: None,
+    )
+    mono = [100.0]
+
+    def fake_sleep(dt):
+        sleeps.append(dt)
+        mono[0] += max(0.5, dt)
+
+    poll_calls = [0]
+
+    def fake_stopped(job_dir, req, *, deadline=None):
+        poll_calls[0] += 1
+        if poll_calls[0] >= 4:
+            return "timed_out"
+        return None
+
+    monkeypatch.setattr(runtime, "WindowsJob", FakeJob)
+    monkeypatch.setattr(runtime, "adapter", lambda _: fake_adapter)
+    monkeypatch.setattr(runtime, "verify_inputs", lambda *a: None)
+    monkeypatch.setattr(runtime, "stopped", fake_stopped)
+    monkeypatch.setattr(runtime.subprocess, "Popen", lambda *a, **kw: FakeChild())
+    monkeypatch.setattr(runtime.time, "monotonic", lambda: mono[0])
+    monkeypatch.setattr(runtime.time, "sleep", fake_sleep)
+
+    runtime.supervise(job, _try_lock=lambda _h: None)
+    state = runtime.read(job / "state.json")
+    assert state["status"] == "timed_out"
+    assert state["lock_scope"] == "seat-pool"
+    assert state["lock_slot"] == 0
+    assert (job / "soft-stop").is_file()
+    # W-14: native_job.terminate() must be called exactly once, never duplicated in finally.
+    assert events.count(("terminate",)) == 1
+    assert events.count(("close",)) == 1
+    if worker_exits_in_grace:
+        assert 0.5 not in sleeps
+    else:
+        assert 0.5 in sleeps
+
+
+def test_delegated_inspect_validation_rejects_unsupported_flags_without_hardcoding():
+    with pytest.raises(ValueError, match="--extension is not supported"):
+        runtime.validate_inspect_args("cst", project="model.cst", extension=True)
+    with pytest.raises(ValueError, match="--extension is not supported"):
+        runtime.validate_inspect_args("solidworks", extension=True)
+    with pytest.raises(ValueError, match="only for SOLIDWORKS"):
+        runtime.validate_inspect_args("zemax", project="lens.zmx", pid=42)

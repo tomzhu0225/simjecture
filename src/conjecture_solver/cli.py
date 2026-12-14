@@ -183,7 +183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     first = tokens[0] if tokens else None
     parser = build_parser(_command=first) if first in _FAST_COMMANDS else build_parser()
     args = parser.parse_args(argv)
-    if args.command in {"steer", "study", "attention", "deployment"}:
+    if args.command in {"steer", "study", "attention", "deployment", "windows", "cst"}:
         try:
             return int(args.handler(args))
         except ValueError as error:

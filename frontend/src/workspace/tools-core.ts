@@ -32,6 +32,10 @@ export const TOOL_ICON_NAMES: Record<string, IconName> = {
 };
 const CST_TITLE = "CST Studio";
 const CST_MONOGRAM = "CS";
+const SOLIDWORKS_TITLE = "SOLIDWORKS";
+const SOLIDWORKS_MONOGRAM = "SW";
+const ZEMAX_TITLE = "Zemax OpticStudio";
+const ZEMAX_MONOGRAM = "ZM";
 // i18n-technical-end
 
 let cachedToolLabels: Record<string, [unknown, unknown, string, string]> | null = null;
@@ -129,6 +133,18 @@ export function getToolLabels(): Record<string, [unknown, unknown, string, strin
     "Materials & radiation",
   ],
   cst: [CST_TITLE, SimjectureI18n.message("ui.connected-tool"), CST_MONOGRAM, "Connected tools"],
+  solidworks: [
+    SOLIDWORKS_TITLE,
+    SimjectureI18n.message("ui.connected-tool"),
+    SOLIDWORKS_MONOGRAM,
+    "Connected tools",
+  ],
+  zemax: [
+    ZEMAX_TITLE,
+    SimjectureI18n.message("ui.connected-tool"),
+    ZEMAX_MONOGRAM,
+    "Connected tools",
+  ],
   };
   return cachedToolLabels;
 }

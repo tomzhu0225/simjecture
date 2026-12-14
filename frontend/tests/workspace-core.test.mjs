@@ -382,6 +382,12 @@ describe("figureRevision scoping and setupGuideText", () => {
     assert.match(customText, /elmer skill \(SKILL\.md\)/);
     const catalogText = testBridge.setupGuideText({ id: "elmer", name: "Elmer" });
     assert.match(catalogText, /references\/installation\.md/);
+    const cstText = testBridge.setupGuideText({ id: "cst", name: "CST Studio" });
+    assert.match(cstText, /cst skill \(SKILL\.md\)/);
+    const swText = testBridge.setupGuideText({ id: "solidworks", name: "SOLIDWORKS" });
+    assert.match(swText, /windows-applications skill \(SKILL\.md\)/);
+    const zemaxText = testBridge.setupGuideText({ id: "zemax", name: "Zemax OpticStudio" });
+    assert.match(zemaxText, /zemax-opticstudio skill \(SKILL\.md, references\/zos-api-windows\.md/);
   });
 });
 

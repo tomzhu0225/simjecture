@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -139,7 +141,7 @@ class WindowsBridge:
     def _windows_path(self, value):
         return windows_path(value)
 
-    def call(self, action, *args, timeout=60, runner=None):
+    def call(self, action, *args, timeout: float = 60, runner=None):
         command = [
             str(self.python),
             "-I",
@@ -174,16 +176,37 @@ class WindowsBridge:
             raise ValueError("Unexpected Windows application response")
         return payload
 
-    def check(self):
+    @staticmethod
+    def _validate_call_timeout(timeout):
+        if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be a positive finite number")
+        if timeout > 86400:
+            raise ValueError("timeout exceeds one day")
+        return float(timeout)
+
+    def check(self, *, timeout=None):
+        if timeout is not None:
+            return self.call("check", timeout=self._validate_call_timeout(timeout))
         return self.call("check")
 
-    def inspect(self, project=None, results=(), *, allow_open=False, pid=None):
-        if pid is not None and self.application != "solidworks":
-            raise ValueError("--pid is supported only for SOLIDWORKS inspection")
-        if pid is not None and (type(pid) is not int or pid <= 0 or pid > 0xFFFFFFFF):
-            raise ValueError("Choose a positive Windows process ID with --pid")
-        if self.application == "cst" and project is None:
-            raise ValueError("CST inspection requires --project")
+    def inspect(
+        self,
+        project=None,
+        results=(),
+        *,
+        allow_open=False,
+        pid=None,
+        extension=False,
+        timeout=None,
+    ):
+        runtime.validate_inspect_args(
+            self.application,
+            project=project,
+            results=results,
+            allow_open=allow_open,
+            pid=pid,
+            extension=extension,
+        )
         args = []
         if project is not None:
             args.extend(("--project", self._windows_path(linux_path(project))))
@@ -193,7 +216,20 @@ class WindowsBridge:
             args.append("--allow-open")
         if pid is not None:
             args.extend(("--pid", str(pid)))
+        if extension:
+            args.append("--extension")
+        if timeout is not None:
+            return self.call("inspect", *args, timeout=self._validate_call_timeout(timeout))
         return self.call("inspect", *args)
+
+    @staticmethod
+    def _collect_sources(application, source, script_path, extra_paths):
+        if not extra_paths:
+            return application.input_sources(source, script_path)
+        params = inspect.signature(application.input_sources).parameters
+        if "extra_inputs" not in params:
+            raise ValueError(f"{application.__name__} does not accept --extra-input")
+        return application.input_sources(source, script_path, extra_inputs=extra_paths)
 
     @staticmethod
     def _sources_manifest(sources):
@@ -210,12 +246,22 @@ class WindowsBridge:
         return dict(sorted(files.items()))
 
     def submit_application(
-        self, project, job_root, operation, arguments, *, script=None, timeout=600
+        self,
+        project,
+        job_root,
+        operation,
+        arguments,
+        *,
+        script=None,
+        extra_inputs=(),
+        timeout=600,
     ):
         source = linux_path(project)
         root = linux_path(job_root)
+        script_path = linux_path(script) if script else None
+        extra_paths = tuple(linux_path(item) for item in extra_inputs)
         application = runtime.adapter(self.application)
-        sources = application.input_sources(source, linux_path(script) if script else None)
+        sources = self._collect_sources(application, source, script_path, extra_paths)
         win_root = self._windows_path(root)
         if len(win_root) < 3 or win_root[1:3] != ":\\":
             raise ValueError("Choose --job-root on a Windows drive mounted in WSL")
@@ -260,9 +306,7 @@ class WindowsBridge:
                 else:
                     shutil.copyfile(path, destination)
             copied = runtime.inventory(job / "inputs", "inputs")
-            current_sources = application.input_sources(
-                source, linux_path(script) if script else None
-            )
+            current_sources = self._collect_sources(application, source, script_path, extra_paths)
             if self._sources_manifest(current_sources) != expected or copied != expected:
                 raise ValueError("Source project or Model files changed during snapshotting")
             (job / "runtime").mkdir()
@@ -396,11 +440,23 @@ def configure_parser(parser):
         action.add_argument("--application", choices=tuple(runtime.ADAPTERS), required=True)
         action.add_argument("--installation", required=True)
         action.add_argument("--python", required=True)
+        if name in ("check", "inspect"):
+            action.add_argument(
+                "--timeout",
+                type=float,
+                default=None,
+                help="Subprocess timeout in seconds (default 60)",
+            )
         if name == "inspect":
             action.add_argument("--project")
             action.add_argument("--result", action="append", default=[])
             action.add_argument("--allow-open", action="store_true")
             action.add_argument("--pid", type=int, help="Select a SOLIDWORKS session process ID")
+            action.add_argument(
+                "--extension",
+                action="store_true",
+                help="Connect read-only to an open Interactive Extension session (Zemax)",
+            )
         if name == "submit":
             action.add_argument("--project", required=True)
             action.add_argument("--job-root", required=True)
@@ -409,6 +465,12 @@ def configure_parser(parser):
                 "--arguments", required=True, help="JSON object; see windows describe"
             )
             action.add_argument("--script")
+            action.add_argument(
+                "--extra-input",
+                action="append",
+                default=[],
+                help="Additional companion input file (.agf, COATING.DAT, .cfg, CAD)",
+            )
             action.add_argument("--timeout", type=float, default=600)
         action.set_defaults(handler=main)
     for name in ("status", "cancel", "wait", "artifacts"):
@@ -426,20 +488,26 @@ def main(args):
     else:
         bridge = WindowsBridge(args.application, args.installation, args.python)
         if action == "check":
-            result = bridge.check()
+            timeout = getattr(args, "timeout", None)
+            result = bridge.check(timeout=timeout) if timeout is not None else bridge.check()
         elif action == "inspect":
-            result = bridge.inspect(
-                args.project, args.result, allow_open=args.allow_open, pid=args.pid
-            )
+            inspect_kwargs = {"allow_open": args.allow_open, "pid": args.pid}
+            if getattr(args, "extension", False):
+                inspect_kwargs["extension"] = True
+            if getattr(args, "timeout", None) is not None:
+                inspect_kwargs["timeout"] = args.timeout
+            result = bridge.inspect(args.project, args.result, **inspect_kwargs)
         else:
             arguments = json.loads(args.arguments)
+            submit_kwargs = {"script": args.script, "timeout": args.timeout}
+            if getattr(args, "extra_input", None):
+                submit_kwargs["extra_inputs"] = args.extra_input
             result = bridge.submit_application(
                 args.project,
                 args.job_root,
                 args.operation,
                 arguments,
-                script=args.script,
-                timeout=args.timeout,
+                **submit_kwargs,
             )
     print(json.dumps(result, indent=2, allow_nan=False))
     return exit_code(action, result)
