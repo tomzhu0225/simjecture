@@ -7,6 +7,22 @@ This project follows semantic versioning. Dates use ISO 8601.
 - Fix a workspace freeze while an assistant response streams a long Markdown
   link or image path.
 
+## 0.9.3 - 2026-12-14
+
+- **Frontier harness unhobbling (interactive & autonomous, 64-trial fair-parity benchmarked):**
+  - *Interactive mode (`C1`–`C3`):* eliminate per-turn `--add-dir` KV-cache invalidation (restoring `90–94%` Step-1 prefix cache hits), attach native `knowledge_mcp` over warm ACP sessions, and trim Turn-1/Turn-2+ interactive wrapper prompts by `~83%` — beating barebone `agy` on both the 265-file messy lab KB benchmark (`244.9s` vs `282.1s`, `-13.2%`, fewer prompt tokens/steps, plus `18.0` MCP queries and `6.5` automatic verified read receipts) and real Quantum ESPRESSO 7.4 `fcc-Ni` DFT commissioning (`3/3 = 1.000` vs barebone `0/2 = 0.000`, `-25.7%` faster).
+  - *Autonomous mode (`--profile frontier`, `D1`–`D3`, `ARCH-9`, `ARCH-10`, `BUG-6`, `BUG-7`):* consolidate cold evaluation to 2 conversations (lean worker + compact `<= 48 KB` inline read-only evaluator with frozen SHA-256 refs and native KB MCP), add zero-token deterministic `provenance_audit.py` with `sync_outputs=True`, add blocking `lab.swarm_wait`, compress writing skills (`-64.8%`), add a 6-worker parallel PDF indexing pool (`4.35×` faster: `77.6s → 17.8s` on 1,500 PDFs), remove CPU `gpu-0.lock` serialization (`2.65×` live parallel QE overlap), cap frontier local CPU concurrency at `4` slots (`24 GiB` storage cap), defer false `600s` inactivity kills during active compute, preserve finalization deliverable runway while skipping empty-workspace judge calls, and terminate orphaned local experiments via PID/`boot_id`/`starttime`-verified `os.killpg` on early/external-error exit — cutting uncached tokens by **`-59.0%`** on 2D resistive MHD (`1.07×` bare wall time) and **`-80.5%`** (`5.12×` cheaper, `1,440.6k → 281.4k`) on real Quantum ESPRESSO 7.4 PBE+U AFM-II NiO (`1.000`, `14/14` sealed receipts).
+
+- **Local update notifications & cryptographically verified `simjecture update`:**
+  - Add non-blocking local release checks against GitHub Releases (hardcoded HTTPS origin, strict `X.Y.Z` semver and release-URL validation, 6-hour cache, fail-open offline, disabled in hosted mode and under `SIMJECTURE_DISABLE_UPDATE_CHECK=1`).
+  - Surface a dismissible local sidebar update banner (with release notes link and one-click copyable upgrade command), a **Version / Check for updates** control in Settings (EN & 简体中文), a one-line startup notice on `simjecture web`, and the `simjecture update` CLI subcommand (verifying `install.sh` SHA-256 against the pinned release `SHA256SUMS` manifest before upgrading).
+
+- **Zemax OpticStudio ZOS-API, Quantum ESPRESSO HPC, Knowledge Base RBAC, and platform hardening (`#150`–`#158`):**
+  - Add the Windows Zemax OpticStudio ZOS-API plugin, 6 optical physics oracles, and runtime `lock_scope` (`#156`).
+  - Add Quantum ESPRESSO multi-core MPI/OpenMP execution, external HPC QE registration, pure-Python initialization, and QE 7.4 physics cards (`#154`).
+  - Upgrade Knowledge Base storage to contentless FTS5 + zlib with persistent PDF worker pools, outline/regex reading, and multi-subgroup RBAC (`#155`).
+  - Harden Tectonic sandboxing, session pool, SSH/worker runtime, monitor IPC, capability symlinks, SSRF protection, hosted failover/UTF-8 state machines, and fail-closed frontend URL/Markdown sanitization (`#150`–`#153`, `#157`, `#158`).
+
 ## 0.9.1 - 2026-12-13
 
 - **Quantum ESPRESSO & DFT onboarding and runtime reliability:** wire

@@ -143,6 +143,7 @@ def invocation_accounting(
     returncode,
     effective_returncode=None,
     interruption_reason=None,
+    scope=None,
 ):
     """Persist counter coverage without treating interrupted native calls as free."""
     missing = state.setdefault("usage_unreported_threads", {})
@@ -165,7 +166,11 @@ def invocation_accounting(
         reported_at=time.time(),
         usage=usage,
         scope=(
-            "cumulative_thread" if backend in {"codex", "codex-glm", "agy"} else "provider_requests"
+            scope
+            if scope is not None
+            else "cumulative_thread"
+            if backend in {"codex", "codex-glm", "agy"}
+            else "provider_requests"
         ),
         missing_usage=not bool(usage),
     )
@@ -183,9 +188,19 @@ def _normalize_agy_usage(raw):
     if not isinstance(raw, dict):
         return None
     raw_in = number(raw.get("input_tokens"))
+    if raw_in is None:
+        raw_in = number(raw.get("inputTokens"))
     cache_read = number(raw.get("cache_read_tokens"))
+    if cache_read is None:
+        cache_read = number(raw.get("cachedReadTokens"))
+    if cache_read is None:
+        cache_read = number(raw.get("cached_read_tokens"))
     out = number(raw.get("output_tokens"))
+    if out is None:
+        out = number(raw.get("outputTokens"))
     thinking = number(raw.get("thinking_tokens"))
+    if thinking is None:
+        thinking = number(raw.get("thoughtTokens"))
     if raw_in is None and cache_read is None and out is None:
         return None
     normalized = {
@@ -224,14 +239,16 @@ def merge_agy_step_usage(prior, step_usage):
     return _sum_normalized_usages([prior, step_usage])
 
 
-def agy_stream_accounting(path):
-    """Stream-parse AGY conversation_id, cumulative result.usage, and deduplicated step usage."""
+def agy_stream_accounting_ex(path):
+    """Stream-parse AGY stream-json or ACP JSON-RPC conversation_id, result/step usage, and mode."""
     if not path.exists():
-        return None, None, None
+        return None, None, None, False
     conversation_id = None
     result_usage = None
     indexed_steps = {}
     unindexed_steps = []
+    acp_last_turn_usage = None
+    is_acp = False
     with path.open(errors="replace") as stream:
         for line in stream:
             try:
@@ -239,6 +256,33 @@ def agy_stream_accounting(path):
             except ValueError:
                 continue
             if not isinstance(event, dict) or event.get("parent_tool_use_id"):
+                continue
+            method = event.get("method")
+            if event.get("jsonrpc") == "2.0" or method in {
+                "session/update",
+                "session/prompt_result",
+            }:
+                is_acp = True
+                raw_params = event.get("params")
+                params = raw_params if isinstance(raw_params, dict) else {}
+                sid = params.get("sessionId")
+                if isinstance(sid, str) and sid:
+                    conversation_id = sid
+                if method == "session/update":
+                    raw_upd = params.get("update")
+                    upd = raw_upd if isinstance(raw_upd, dict) else {}
+                    if upd.get("sessionUpdate") == "usage_update":
+                        raw_meta = upd.get("_meta")
+                        meta = raw_meta if isinstance(raw_meta, dict) else {}
+                        raw_agy_meta = meta.get("antigravity")
+                        agy_meta = raw_agy_meta if isinstance(raw_agy_meta, dict) else {}
+                        norm = _normalize_agy_usage(agy_meta.get("turnUsage"))
+                        if norm is not None:
+                            acp_last_turn_usage = norm
+                elif method == "session/prompt_result":
+                    norm = _normalize_agy_usage(params.get("usage"))
+                    if norm is not None and (result_usage is None or not _is_zero_usage(norm)):
+                        result_usage = norm
                 continue
             evt = event.get("event")
             payload = event.get(evt) if isinstance(evt, str) else None
@@ -261,8 +305,18 @@ def agy_stream_accounting(path):
                 norm = _normalize_agy_usage(payload.get("usage"))
                 if norm is not None and (result_usage is None or not _is_zero_usage(norm)):
                     result_usage = norm
-    step_usage = _sum_normalized_usages([*indexed_steps.values(), *unindexed_steps])
-    return conversation_id, result_usage, step_usage
+    step_usage = (
+        acp_last_turn_usage
+        if is_acp
+        else _sum_normalized_usages([*indexed_steps.values(), *unindexed_steps])
+    )
+    return conversation_id, result_usage, step_usage, is_acp
+
+
+def agy_stream_accounting(path):
+    """Stream-parse AGY conversation_id, result.usage, and deduplicated step usage."""
+    cid, result_usage, step_usage, _ = agy_stream_accounting_ex(path)
+    return cid, result_usage, step_usage
 
 
 def _normalize_grok_usage(raw):

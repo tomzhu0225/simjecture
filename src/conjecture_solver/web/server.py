@@ -760,6 +760,9 @@ def serve_web(
     url = f"http://{host}:{actual_port}/"
     print(f"Simjecture web interface: {url}", flush=True)
     print("Press Ctrl-C to stop the local interface; campaigns continue independently.", flush=True)
+    from ..update_check import start_background_update_notice
+
+    start_background_update_notice()
     if open_browser:
         threading.Timer(0.15, lambda: webbrowser.open(url)).start()
     try:

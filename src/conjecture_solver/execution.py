@@ -186,6 +186,7 @@ def local_compute_slot(
     *,
     job_id: str,
     needs_gpu: bool = False,
+    max_cpu_slots: int | None = None,
     deadline: float | None = None,
     cancel_check: Callable[[], bool] | None = None,
     poll_seconds: float = 0.2,
@@ -194,7 +195,21 @@ def local_compute_slot(
     slots = detect_local_compute_slots()
     use_gpu = bool(needs_gpu and slots["gpu_count"] > 0)
     kind = "gpu" if use_gpu else "cpu"
-    count = slots["gpu_count"] if use_gpu else max(1, slots["cpu_slots"])
+    cpu_slot_count = max(1, slots["cpu_slots"])
+    if (
+        not use_gpu
+        and max_cpu_slots is not None
+        and max_cpu_slots > 0
+        and _positive_env_int("SIMJECTURE_CPU_SLOTS") is None
+        and _positive_env_int("SIMJECTURE_LOCAL_MAX_COMPUTE_SLOTS") is None
+    ):
+        cpu_slot_count = min(cpu_slot_count, int(max_cpu_slots))
+    count = slots["gpu_count"] if use_gpu else cpu_slot_count
+    cpus_per_slot = (
+        slots["cpus_per_slot"]
+        if use_gpu
+        else max(1, max(1, os.cpu_count() or 1) // max(1, cpu_slot_count))
+    )
     slot_dir = Path(lock_dir) / "compute_slots"
     slot_dir.mkdir(parents=True, exist_ok=True)
     sleep_step = max(0.01, float(poll_seconds))
@@ -246,7 +261,7 @@ def local_compute_slot(
             "slot_id": acquired_idx,
             "kind": kind,
             "gpu_id": gpu_id,
-            "cpus_per_slot": slots["cpus_per_slot"],
+            "cpus_per_slot": cpus_per_slot,
         }
     finally:
         with contextlib.suppress(OSError):

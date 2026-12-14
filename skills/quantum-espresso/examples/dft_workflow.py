@@ -2057,16 +2057,42 @@ def run(
     protocol=None,
     plan=None,
     confirmation=None,
+    require_plan_confirmation=False,
 ):
-    approved, receipt = require_confirmation(
-        cfg,
-        protocol,
-        plan,
-        confirmation,
-        None if smoke is None else ("scf-only" if smoke else "full"),
-        convergence,
-        execution_context=current_execution_context(),
+    needs_confirmation = bool(
+        require_plan_confirmation or plan is not None or confirmation is not None
     )
+    if needs_confirmation:
+        approved, receipt = require_confirmation(
+            cfg,
+            protocol,
+            plan,
+            confirmation,
+            None if smoke is None else ("scf-only" if smoke else "full"),
+            convergence,
+            execution_context=current_execution_context(),
+        )
+    else:
+        resolved_mode = "scf-only" if smoke else "full"
+        resolved_convergence = bool(convergence)
+        proto_text = (
+            read_protocol(protocol)
+            if protocol
+            else "Direct execution (no formal plan confirmation requested)"
+        )
+        approved = build_plan(
+            cfg,
+            proto_text,
+            resolved_mode,
+            resolved_convergence,
+            backend=current_execution_context(),
+        )
+        receipt = {
+            "schema_version": "qe-confirmation-1",
+            "mode": "direct_unconfirmed",
+            "plan_sha256": approved["plan_sha256"],
+            "confirmed": False,
+        }
     cfg = approved["effective_case"]
     smoke, convergence = approved["mode"] == "scf-only", approved["convergence"]
     root = Path(output).resolve()
@@ -3027,6 +3053,12 @@ def main():
     parser.add_argument("--omp-threads", type=int)
     parser.add_argument("--smoke", action="store_true", default=None)
     parser.add_argument("--convergence", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument(
+        "--require-confirmation",
+        action="store_true",
+        default=False,
+        help="Require explicit SHA-256 plan and confirmation receipts before executing",
+    )
     args = parser.parse_args()
     if args.action == "init":
         if not args.structure:
@@ -3100,6 +3132,9 @@ def main():
             if planned["parameter_sources"].get(field) == "CLI flag":
                 cfg[field] = planned_val
                 cfg.setdefault("_parameter_sources", {})[field] = "CLI flag"
+        elif cli_value is not None:
+            cfg[field] = cli_value
+            cfg.setdefault("_parameter_sources", {})[field] = "CLI flag"
     if args.action == "fetch":
         if not args.pseudo_dir:
             parser.error("fetch requires pseudo-dir")
@@ -3128,6 +3163,7 @@ def main():
             protocol=args.protocol,
             plan=args.plan,
             confirmation=args.confirmation,
+            require_plan_confirmation=args.require_confirmation,
         )
 
 

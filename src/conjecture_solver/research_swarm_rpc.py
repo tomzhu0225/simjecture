@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Protocol
 
+from .autonomous_flags import lean_autonomous_safe_enabled
+
 SWARM_CALL_OPS = (
     "status",
     "machines",
@@ -80,6 +82,14 @@ class SwarmRpcService(_SwarmRpcHost):
             if args.get("method") is not None:
                 raise PermissionError("Swarm workers cannot run approved-method claim experiments")
             args["stage"] = "exploration"
+            if (
+                lean_autonomous_safe_enabled(self.manifest)
+                and "timeout" not in args
+                and not args.get("machine")
+                and not args.get("resources")
+                and not args.get("remote_inputs")
+            ):
+                args["timeout"] = 120
             return self.run(
                 **args,
                 _source_root=worker_workspace,

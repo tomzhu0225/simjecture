@@ -313,7 +313,20 @@ export interface HostingDetail extends HostingState {
   };
 }
 
+export interface UpdateCheckPayload {
+  current_version?: string;
+  latest_version?: string | null;
+  update_available?: boolean;
+  status?: string;
+  release_url?: string | null;
+  install_method?: string;
+  upgrade_command?: string;
+  cli_command?: string;
+  checked_at?: string | null;
+}
+
 export interface BootstrapPayload {
+  version?: string;
   control_token: string;
   allow_mutations: boolean;
   settings: WorkspaceSettingsDetail;
@@ -386,6 +399,8 @@ export interface WorkspaceState {
   routeStudy: string | null;
   dismissedSwitches: Set<string>;
   gradingProjects: Set<string>;
+  appVersion: string;
+  updateInfo: UpdateCheckPayload | null;
 }
 
 export const hosted = Boolean(
@@ -445,6 +460,8 @@ export const state: WorkspaceState = {
   routeStudy: null,
   dismissedSwitches: new Set<string>(),
   gradingProjects: new Set<string>(),
+  appVersion: "",
+  updateInfo: null,
 };
 
 export interface WorkspaceMonitorInstance {

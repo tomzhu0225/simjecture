@@ -22,7 +22,7 @@ import {
   syncHostedProjectStream,
 } from "./projects.ts";
 import { initRouterUi, projectLink, view } from "./router.ts";
-import { initSettingsUi } from "./settings.ts";
+import { checkForWorkspaceUpdate, initSettingsUi } from "./settings.ts";
 import { initShowcaseUi, renderSidebarShowcases } from "./showcase.ts";
 import {
   $,
@@ -365,6 +365,7 @@ export async function boot(): Promise<void> {
   executionWarning();
 
   currentState.projects = data.projects;
+  currentState.appVersion = typeof data.version === "string" ? data.version : "";
   currentState.showcases = Array.isArray(data.showcases) ? data.showcases : [];
   currentState.readonly = !data.allow_mutations;
   renderSidebarShowcases();
@@ -899,6 +900,7 @@ export function startWorkspace(): void {
         if (ws().view !== "tools") {
           h.refreshTools().catch(() => {});
         }
+        void checkForWorkspaceUpdate(false);
       }
       initPoller();
       const query = new URLSearchParams(location.search);

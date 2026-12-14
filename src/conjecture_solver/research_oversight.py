@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agent_supervisor import parse_judge_stream
+from .autonomous_flags import unhobble_core_enabled
 from .provider_retry import provider_failure
 from .research_storage import dispatch_put as put
 from .research_storage import fingerprint, sha
@@ -42,6 +43,7 @@ def trace_summary(path):
     """Inspect public messages/tool events only; never extract private reasoning."""
     actions, messages, kinds = [], [], Counter()
     agy_tool_slots: dict[Any, int] = {}
+    acp_chunks: list[str] = []
     if not path.exists():
         return dict(actions=[], messages=[], kinds={})
     for line in path.open():
@@ -120,6 +122,31 @@ def trace_summary(path):
                     if step_index is not None:
                         agy_tool_slots[step_index] = len(actions)
                     actions.append(entry)
+        elif event.get("method") == "session/update":
+            raw_params = event.get("params")
+            params = raw_params if isinstance(raw_params, dict) else {}
+            raw_upd = params.get("update")
+            upd = raw_upd if isinstance(raw_upd, dict) else {}
+            su = str(upd.get("sessionUpdate") or "")
+            if su == "tool_call":
+                kinds["tool_use"] += 1
+                tool_name = upd.get("name") or upd.get("title") or upd.get("kind") or "tool"
+                raw_args_val = upd.get("args")
+                raw_args = raw_args_val if isinstance(raw_args_val, dict) else upd.get("rawInput")
+                actions.append(dict(type="tool_use", name=tool_name, input=raw_args))
+            elif su == "agent_message_chunk":
+                content = upd.get("content")
+                if isinstance(content, dict) and isinstance(content.get("text"), str):
+                    acp_chunks.append(content["text"])
+                elif isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and isinstance(block.get("text"), str):
+                            acp_chunks.append(block["text"])
+        elif event.get("method") == "session/prompt_result" and acp_chunks:
+            messages.append("".join(acp_chunks)[:1600])
+            acp_chunks = []
+    if acp_chunks:
+        messages.append("".join(acp_chunks)[:1600])
     # Each entry bounded; preserve recent actions instead of dumping an entire context.
     actions = [json.dumps(a, sort_keys=True)[:3000] for a in actions[-12:]]
     return dict(actions=actions, messages=messages[-3:], kinds=dict(kinds))
@@ -205,7 +232,8 @@ class ResearchOversight(_ResearchOversightBase):
             )
             writes = re.search(
                 r"\blab\.(?:run|analyze|method|commit|note|assess_report|register_capability|"
-                r"swarm_spawn|swarm_add|swarm_post|swarm_stop|swarm_retry|swarm_import)\s*\("
+                r"swarm_spawn|swarm_launch|swarm_wait|swarm_add|swarm_post|"
+                r"swarm_stop|swarm_retry|swarm_import)\s*\("
                 r"|write_text\(|write_bytes\(",
                 action,
             )
@@ -238,7 +266,11 @@ class ResearchOversight(_ResearchOversightBase):
             )
         else:
             self.state.pop("recovery_instruction", None)
-        if streak >= 3 and (streak - 3) % 6 == 0:
+        if (
+            not unhobble_core_enabled(self.service.manifest)
+            and streak >= 3
+            and (streak - 3) % 6 == 0
+        ):
             old = self.state.pop("worker_cursor", None)
             self.state["session_recoveries"] = self.state.get("session_recoveries", 0) + 1
             self.event("research_session_recovery", old_thread=old, reason="no observable progress")
@@ -255,7 +287,8 @@ class ResearchOversight(_ResearchOversightBase):
     def oversight_prompt(self, packet):
         from .review_assets import packet_view
 
-        packet = packet_view(self.root, packet)
+        backend = self.review_backend() if hasattr(self, "review_backend") else None
+        packet = packet_view(self.root, packet, backend=backend)
         return (
             """You independently review research methods and progress (a 'continue' decision permits
 evidence collection and never accepts a scientific claim). Use read-only tools to inspect

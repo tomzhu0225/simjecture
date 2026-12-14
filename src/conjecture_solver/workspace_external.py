@@ -5,13 +5,114 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from .interactive_flags import lean_interactive_enabled
 from .workspace_paths import emit_event
 
 
-def _external_workspace_bridge(workspace: Any, conv_id: str, scratch_dir: Path) -> str:
+def _tools_reference_path(workspace: Any, conv_id: str, scratch_dir: Path) -> Path:
+    directory_fn = getattr(workspace, "directory", None)
+    if callable(directory_fn):
+        with suppress(OSError, ValueError):
+            candidate = directory_fn(conv_id)
+            if isinstance(candidate, (str, Path)):
+                return Path(candidate).resolve() / "WORKSPACE_TOOLS.md"
+    return scratch_dir.parent / "WORKSPACE_TOOLS.md"
+
+
+def _external_workspace_tools_reference(
+    workspace: Any, conv_id: str, scratch_dir: Path
+) -> str:
+    return (
+        "# Simjecture Workspace Tools Reference\n\n"
+        f"Bridge interpreter: `{sys.executable}`\n"
+        f"Project files directory: `{scratch_dir}`\n\n"
+        "```python\n"
+        "from conjecture_solver.web.workspace import Workspace\n"
+        f"w = Workspace({str(workspace.root)!r})\n"
+        "```\n\n"
+        "## Study Briefs (`STUDY_BRIEF.json`)\n"
+        f"Write a JSON object to `{scratch_dir / 'STUDY_BRIEF.json'}` with `question`, "
+        "`success_criteria`, `constraints`, `hours` (0.01 to 168), and `completion_policy` "
+        "('answer' or 'repair'). `question` must be a text string; `success_criteria` and "
+        "`constraints` may be text strings or lists of text strings (<=20,000 chars joined). "
+        "This prepares an editable brief; it does not launch a study. New studies automatically "
+        "receive installed tools. Use `instrument` with its installed catalogue tool or variant ID "
+        "only when a solver is an explicit scientific requirement. `capability_directory='auto'` "
+        "exposes all available tools; a descriptor path restricts them; `''` selects Python only. "
+        "Omitted tool fields preserve the saved brief's access setting. Include `machine_ids` "
+        "when using prepared remote workers.\n\n"
+        "## Research Software Catalogue & Custom Tools\n"
+        "- `w.catalogue()` lists available and installed research tools.\n"
+        "- `w.start_install({'name':'warpx-cpu','action':'install'})` starts a supported install.\n"
+        "- For other user-requested software, install with native tools, write a Simjecture "
+        "capability descriptor, then `w.register_tool({'name':'Tool name','path':'/cap/dir'})`.\n"
+        "- Respect runtime metadata: a native-input-file binary does not imply Python bindings "
+        "(do not search for `pywarpx` when `python_bindings` is false).\n\n"
+        "## Remote SSH Machines\n"
+        "- `w.machines()` lists saved SSH connections and hardware.\n"
+        "- `w.prepare_machine('id')`, `w.check_machine('id')`, "
+        "`w.machine_command('id', 'shell command', timeout_seconds=60)`, and "
+        "`w.configure_machine('id', {'config': {'capabilities': ['/remote/descriptors']}})`.\n"
+        "- Reprepare after changing machine configuration.\n\n"
+        "## Long Simulations, Subagents, Swarms, Micro-Studies & Review\n"
+        "- Long/monitored simulations (>30s): "
+        f"`w.start_simulation({conv_id!r}, {{'name':'Run name','command':'python calculation.py',"
+        "'timeout_seconds':3600})` (keep `kind='simulation'` for numerical runs; pass "
+        "`input_files=[...]` or `input_files=[]` for large legacy projects; use `kind='command'` "
+        "only for build/inspection) and "
+        f"`w.simulation({conv_id!r}, 'run-id')`.\n"
+        "- Save run-specific outputs in the returned `work_directory`; keep cross-run reports "
+        "in project files. Link figures via relative paths or `simulation:<run-id>/figure.png`.\n"
+        "- Parallel subagents: "
+        f"`w.start_subagents({conv_id!r}, {{'tasks':[{{'name':'Grid check',"
+        "'task':'Compare two grids.',"
+        "'completion_criteria':'Save the measured errors.','outputs':['result.json'],"
+        "'input_files':[]}],'wait':True})` and "
+        f"`w.subagent_status({conv_id!r}, 'subagent-id', import_files=['result.json'])`.\n"
+        "- Multi-agent swarms: "
+        f"`w.launch_swarm({conv_id!r}, {{'title':'Exploration swarm',"
+        "'strategy':'parallel_explore','members':[...],'wait':True})`, "
+        f"`w.swarm_detail({conv_id!r}, 'swarm-id')`, "
+        f"`w.swarm_message({conv_id!r}, {{'swarm':'swarm-id','recipient':'all',"
+        "'message':'...'}})`, "
+        f"`w.swarm_control({conv_id!r}, {{'swarm':'swarm-id','action':'add_worker|stop_worker|"
+        "retry_worker|stop_swarm|set_max_concurrent'})`, and "
+        f"`w.swarm_import({conv_id!r}, {{'swarm':'swarm-id','worker':'member-name'}})`.\n"
+        "- Micro-study: "
+        f"`w.run_micro_study({conv_id!r}, {{'question':'Is mass conserved?',"
+        "'success_criteria':'Measure mass drift.','minutes':15,'wait':True})`.\n"
+        "- Independent review: "
+        f"`w.review_work({conv_id!r}, {{'claim':'Mass is conserved.',"
+        "'evidence_files':['result.json']})` (optional `reviewer_model`).\n"
+    )
+
+
+def _lean_external_workspace_bridge(
+    workspace: Any, conv_id: str, scratch_dir: Path, ref_path: Path
+) -> str:
+    return (
+        f"\nSimjecture workspace bridge ({sys.executable}): "
+        f"`from conjecture_solver.web.workspace import Workspace; "
+        f"w = Workspace({str(workspace.root)!r})`.\n"
+        f"- Project files: `{scratch_dir}`. Keep deliverables in project files (not `/tmp`).\n"
+        "- Quick commands, analysis, and smoke checks (<30s): run directly with native tools.\n"
+        "- Long or user-monitored background simulations (>30s): use "
+        f"`w.start_simulation({conv_id!r}, "
+        "{'name':'Run','command':'...','timeout_seconds':3600})` "
+        f"and `w.simulation({conv_id!r}, 'run-id')`.\n"
+        f"- Share milestones during extended work with `w.progress_update({conv_id!r}, '...')`.\n"
+        "- Use Markdown, LaTeX equations, language-labeled code fences, and relative image links.\n"
+        "- Advanced recipes (study briefs `STUDY_BRIEF.json`, `w.catalogue()` / tool install, "
+        f"SSH machines, subagents, swarms (`w.swarm_control`), micro-studies, `w.review_work`): "
+        f"read `{ref_path}` on demand."
+    )
+
+
+def _legacy_external_workspace_bridge(workspace: Any, conv_id: str, scratch_dir: Path) -> str:
     bridge = (
         "\nWhen the user wants a study brief and the proposal is ready, write a JSON object "
         f"to STUDY_BRIEF.json in {scratch_dir}, with question, success_criteria, constraints, "
@@ -108,6 +209,19 @@ def _external_workspace_bridge(workspace: Any, conv_id: str, scratch_dir: Path) 
     return bridge
 
 
+def _external_workspace_bridge(workspace: Any, conv_id: str, scratch_dir: Path) -> str:
+    if not lean_interactive_enabled():
+        return _legacy_external_workspace_bridge(workspace, conv_id, scratch_dir)
+    ref_path = _tools_reference_path(workspace, conv_id, scratch_dir)
+    with suppress(OSError):
+        ref_path.parent.mkdir(parents=True, exist_ok=True)
+        ref_path.write_text(
+            _external_workspace_tools_reference(workspace, conv_id, scratch_dir),
+            encoding="utf-8",
+        )
+    return _lean_external_workspace_bridge(workspace, conv_id, scratch_dir, ref_path)
+
+
 COMPACT_EXTERNAL_BRIDGE_REMINDER = (
     "The Simjecture workspace Python bridge and simulation, subagent, swarm, "
     "and study tools from earlier turns still apply."
@@ -161,6 +275,11 @@ def run_external(
                     seen_dirs.add(p_str)
                     extra_dirs.append(p_str)
     directory = turn / "cli"
+    stable_add_dir: Path | None = None
+    if workspace and project:
+        stable_add_dir = (project_dir / "turns").resolve()
+    elif turn.parent.name == "turns":
+        stable_add_dir = turn.parent.resolve()
     args = argparse.Namespace(
         campaign=root,
         state_dir=directory,
@@ -175,6 +294,7 @@ def run_external(
         reasoning_effort=config.get("reasoning_effort") or None,
         interactive_activity=True,
         extra_dirs=extra_dirs,
+        stable_add_dir=stable_add_dir,
     )
     supervisor: Any = AgentSupervisor(args)
     # An isolated helper's controller also owns the native CLI's separate session.

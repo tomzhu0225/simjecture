@@ -119,10 +119,40 @@ class SwarmControlMixin(_SwarmControlBase):
             )
         return limits
 
+    def _expand_study_inputs(self, names: list[str]) -> list[str]:
+        from .path_safety import resolve_contained_path
+
+        expanded: list[str] = []
+        work_resolved = self.work.resolve()
+        for raw in names:
+            rel = relative_path(raw).as_posix()
+            candidate = resolve_contained_path(
+                self.work, rel, allow_root=False, allow_symlinks=False
+            )
+            if candidate.is_dir():
+                found: list[str] = []
+                for item in sorted(candidate.rglob("*")):
+                    if not item.is_file() or item.is_symlink():
+                        continue
+                    rel_item = item.resolve().relative_to(work_resolved)
+                    if (
+                        "__pycache__" in rel_item.parts
+                        or item.suffix == ".pyc"
+                        or any(part.startswith(".") for part in rel_item.parts)
+                    ):
+                        continue
+                    found.append(rel_item.as_posix())
+                if not found:
+                    raise ValueError(f"Swarm input directory contains no regular files: {raw!r}")
+                expanded.extend(found)
+            else:
+                expanded.append(raw)
+        return list(dict.fromkeys(expanded))
+
     def _collect_study_inputs(
         self, names: list[str]
     ) -> tuple[dict[str, Path], dict[str, str]]:
-        unique = list(dict.fromkeys(names))
+        unique = self._expand_study_inputs(list(dict.fromkeys(names)))
         sources = {name: self._source(name) for name in unique}
         total_bytes = sum(path.stat().st_size for path in sources.values())
         if total_bytes > self.storage_limits()["max_experiment_bytes"]:
@@ -231,10 +261,16 @@ class SwarmControlMixin(_SwarmControlBase):
                 "wait": False,
             }
         )
-        all_inputs: list[str] = list(input_files or [])
+        expanded_shared_inputs = self._expand_study_inputs(list(input_files or []))
+        member_expanded: dict[str, list[str]] = {}
+        all_inputs: list[str] = list(expanded_shared_inputs)
         for member in spec.members:
             if member.input_files is not None:
-                all_inputs.extend(member.input_files)
+                m_exp = self._expand_study_inputs(list(member.input_files))
+                member_expanded[member.name] = m_exp
+                all_inputs.extend(m_exp)
+            else:
+                member_expanded[member.name] = list(expanded_shared_inputs)
         sources, input_hashes = self._collect_study_inputs(all_inputs)
         request_body = {
             "spec": spec.model_dump(mode="json"),
@@ -271,13 +307,7 @@ class SwarmControlMixin(_SwarmControlBase):
             worker_records: list[dict[str, Any]] = []
             used_slugs: set[str] = set()
             for member in spec.members:
-                m_inputs = list(
-                    dict.fromkeys(
-                        member.input_files
-                        if member.input_files is not None
-                        else (input_files or [])
-                    )
-                )
+                m_inputs = list(dict.fromkeys(member_expanded[member.name]))
                 status = "waiting_deps" if member.depends_on else "queued"
                 worker = self._make_worker_record(
                     swarm_id=swarm_id,
@@ -329,6 +359,8 @@ class SwarmControlMixin(_SwarmControlBase):
             )
         return self.swarm_status(swarm_id)
 
+    swarm_launch = swarm_spawn
+
     def swarm_add(
         self,
         swarm_id: str,
@@ -356,11 +388,15 @@ class SwarmControlMixin(_SwarmControlBase):
         if input_files is not None and not isinstance(input_files, (list, tuple)):
             raise ValueError("input_files must be a list of research-relative paths")
         default_timeout = float(limits.get("default_timeout_seconds", 600.0))
-        extra_inputs: list[str] = list(input_files or [])
+        expanded_shared_add = (
+            self._expand_study_inputs(list(input_files)) if input_files is not None else None
+        )
+        extra_inputs: list[str] = list(expanded_shared_add or [])
         for item in raw_list:
             if "timeout_seconds" not in item:
                 item["timeout_seconds"] = default_timeout
             if item.get("input_files"):
+                item["input_files"] = self._expand_study_inputs(list(item["input_files"]))
                 extra_inputs.extend(item["input_files"])
         sources, new_hashes = self._collect_study_inputs(extra_inputs)
         with self.lock():
@@ -398,8 +434,8 @@ class SwarmControlMixin(_SwarmControlBase):
             added_records: list[dict[str, Any]] = []
             for member_spec, stage in validated:
                 default_inputs = (
-                    input_files
-                    if input_files is not None
+                    expanded_shared_add
+                    if expanded_shared_add is not None
                     else swarm_record.get("input_files", [])
                 )
                 m_inputs = list(
@@ -1021,3 +1057,45 @@ class SwarmControlMixin(_SwarmControlBase):
         folder.mkdir(exist_ok=True)
         put(folder / f"{receipt_id}.json", receipt)
         return receipt
+
+    def swarm_wait(
+        self,
+        swarm_id: str,
+        *,
+        timeout: float | None = None,
+        poll_seconds: float = 1.0,
+        include_board: bool = True,
+    ) -> dict[str, Any]:
+        """Synchronously wait for a swarm to reach a terminal state without burning turns."""
+        self._swarm_dir(swarm_id)
+        if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or timeout <= 0
+        ):
+            raise ValueError("timeout must be a positive number of seconds or None")
+        step = max(0.05, min(5.0, float(poll_seconds)))
+        clock = _swarm_time()
+        started = float(clock.time())
+        study_deadline = float(self.manifest.get("deadline") or (started + 3600.0))
+        wait_until = (
+            min(study_deadline - 2.0, started + float(timeout))
+            if timeout is not None
+            else study_deadline - 2.0
+        )
+        control_path = self.root / "supervisor" / "control.json"
+        reconcile = getattr(self, "reconcile_swarms", None)
+        while True:
+            if callable(reconcile):
+                reconcile()
+            snapshot = self.swarm_status(swarm_id, include_board=include_board)
+            if snapshot.get("status") != "running":
+                return snapshot | {"timed_out": False}
+            if control_path.is_file():
+                ctrl = _read_json_safe(control_path)
+                if ctrl.get("command") in {"pause", "cancel"}:
+                    return snapshot | {"timed_out": False, "control_stopped": True}
+            now = float(clock.time())
+            if now >= wait_until:
+                return snapshot | {"timed_out": True}
+            clock.sleep(min(step, max(0.01, wait_until - now)))

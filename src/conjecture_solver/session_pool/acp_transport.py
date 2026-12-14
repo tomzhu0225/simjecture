@@ -26,6 +26,7 @@ from .types import (
     BoolCheck,
     EventSink,
     LineSink,
+    MCPServerSpec,
     PersistentFallbackError,
     SteeringConsumer,
     TurnRequest,
@@ -109,6 +110,10 @@ def _extract_usage(raw: Any) -> dict[str, int]:
                 "cachedInputTokens",
             ),
         ),
+        (
+            "thinking_tokens",
+            ("thinking_tokens", "thoughtTokens", "thought_tokens"),
+        ),
     ):
         for key in candidates:
             value = raw.get(key)
@@ -191,6 +196,7 @@ class ACPPersistentTransport:
         executable: str | None = None,
         extra_dirs: tuple[str, ...] = (),
         initial_cursor: str | None = None,
+        mcp_servers: tuple[MCPServerSpec | dict[str, Any], ...] = (),
     ) -> None:
         if backend not in _SUPPORTED_BACKENDS:
             raise ValueError(f"Unsupported ACP backend: {backend!r}")
@@ -201,6 +207,10 @@ class ACPPersistentTransport:
         self._executable = executable
         self._extra_dirs = tuple(extra_dirs)
         self._initial_cursor = initial_cursor
+        self._mcp_servers: tuple[dict[str, Any], ...] = tuple(
+            spec.to_acp_dict() if isinstance(spec, MCPServerSpec) else dict(spec)
+            for spec in mcp_servers
+        )
         self._proc: subprocess.Popen[bytes] | None = None
         self._proc_starttime: int | None = None
         self._close_gen = 0
@@ -506,7 +516,7 @@ class ACPPersistentTransport:
                 {
                     "protocolVersion": 1,
                     "clientCapabilities": {},
-                    "clientInfo": {"name": "simjecture", "version": "0.9.1"},
+                    "clientInfo": {"name": "simjecture", "version": "0.9.3"},
                 },
                 timeout=self._INIT_TIMEOUT_SECONDS,
             )
@@ -524,9 +534,14 @@ class ACPPersistentTransport:
 
     def _establish_session(self, auth_methods: list[Any]) -> tuple[str, dict[str, Any]]:
         cwd_str = str(self._cwd)
+        mcp_servers = [dict(server) for server in self._mcp_servers]
         resume_cursor = self._cursor or self._initial_cursor
         if resume_cursor:
-            resume_params = {"sessionId": resume_cursor, "cwd": cwd_str, "mcpServers": []}
+            resume_params = {
+                "sessionId": resume_cursor,
+                "cwd": cwd_str,
+                "mcpServers": mcp_servers,
+            }
             for method in ("session/resume", "session/load"):
                 res, err = self._call_rpc(
                     method, resume_params, timeout=self._RPC_TIMEOUT_SECONDS
@@ -541,7 +556,7 @@ class ACPPersistentTransport:
                     return sid, res
         new_res, new_err = self._call_rpc(
             "session/new",
-            {"cwd": cwd_str, "mcpServers": []},
+            {"cwd": cwd_str, "mcpServers": mcp_servers},
             timeout=self._RPC_TIMEOUT_SECONDS,
         )
         if new_err is not None or new_res is None:
@@ -709,6 +724,19 @@ class ACPPersistentTransport:
                 res = msg.get("result")
                 if isinstance(res, dict):
                     self._record_result_usage(res, total_usage, emit_event_fn)
+                    emit_native_line(
+                        json.dumps(
+                            {
+                                "jsonrpc": "2.0",
+                                "method": "session/prompt_result",
+                                "params": {
+                                    "sessionId": sid,
+                                    "stopReason": res.get("stopReason"),
+                                    "usage": res.get("usage"),
+                                },
+                            }
+                        )
+                    )
                 return "responded"
 
     def _finish_stop_cancel(
@@ -919,6 +947,19 @@ class ACPPersistentTransport:
         raw_result = msg.get("result")
         result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
         self._record_result_usage(result, total_usage, emit_event_fn)
+        emit_native_line(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "session/prompt_result",
+                    "params": {
+                        "sessionId": sid,
+                        "stopReason": result.get("stopReason"),
+                        "usage": result.get("usage"),
+                    },
+                }
+            )
+        )
         raw_text = result.get("text")
         if not chunks and isinstance(raw_text, str) and raw_text:
             chunks.append(raw_text)

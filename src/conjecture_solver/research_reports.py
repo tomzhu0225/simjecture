@@ -17,6 +17,80 @@ else:
 
 
 class ReportService(_ReportServiceBase):
+    def consolidated_approval(self):
+        path = self.root / "consolidated_approval.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def record_consolidated_approval(
+        self,
+        verdict,
+        *,
+        packet_sha256,
+        report_path=None,
+        report_sha256=None,
+    ):
+        """Host-only consolidated evaluation approval; deliberately absent from Lab."""
+        from .consolidated_evaluator import ConsolidatedVerdict
+        from .report_state import working_report
+
+        validated = ConsolidatedVerdict.model_validate(verdict).model_dump(mode="json")
+        if validated["decision"] != "approved":
+            raise ValueError("Only an approved consolidated verdict can record approval")
+        now = time.time()
+        with self.lock():
+            record = {
+                "status": "approved",
+                "approved_at": now,
+                "packet_sha256": packet_sha256,
+                "report_path": report_path,
+                "report_sha256": report_sha256,
+                "verdict": validated,
+                "authority": "Consolidated independent evaluation",
+            }
+            put(self.root / "consolidated_approval.json", record)
+            # Mark any queued submissions, claim reviews, and report requests settled so
+            # no duplicate legacy judge or finalization pass ever runs.
+            sub_dir = self.root / "submissions"
+            if sub_dir.is_dir():
+                for p in sorted(sub_dir.glob("*.json")):
+                    sub = json.loads(p.read_text())
+                    if sub.get("status") == "queued":
+                        sub.update(status="approved", evaluation=validated, resolved_at=now)
+                        put(p, sub)
+            for req in self._all("report_requests"):
+                if req.get("status") in {"queued", "running"}:
+                    req.update(
+                        status="resolved",
+                        assessment={
+                            "decision": "accepted",
+                            "summary": validated["rationale"],
+                            "issues": [],
+                        },
+                        resolved_at=now,
+                        reviewed_by_consolidated_evaluator=True,
+                    )
+                    put(self.root / "report_requests" / (req["id"] + ".json"), req)
+            if working_report(self.root) is not None and self.manifest.get("finalization_policy"):
+                fin_path = self.root / "finalization.json"
+                fin = json.loads(fin_path.read_text()) if fin_path.exists() else {}
+                fin.update(
+                    phase="finished",
+                    report_status="reviewed",
+                    finished_at=now,
+                    updated_at=now,
+                    budget_revision=len(self.manifest.get("budget_extensions", [])),
+                    assessment={
+                        "decision": "accepted",
+                        "summary": validated["rationale"],
+                        "issues": [],
+                    },
+                    report_sha256=report_sha256,
+                    packet_sha256=packet_sha256,
+                    error=None,
+                )
+                put(fin_path, fin)
+        return record
+
     def campaign_closeout(self):
         path = self.root / "campaign_closeout.json"
         return json.loads(path.read_text()) if path.exists() else {}

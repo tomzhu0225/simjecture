@@ -18,6 +18,24 @@ class PersistentFallbackError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class MCPServerSpec:
+    """Hashable stdio MCP server descriptor passed into ACP sessions."""
+
+    name: str
+    command: str
+    args: tuple[str, ...] = ()
+    env: tuple[tuple[str, str], ...] = ()
+
+    def to_acp_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "command": self.command,
+            "args": list(self.args),
+            "env": [{"name": key, "value": value} for key, value in self.env],
+        }
+
+
+@dataclass(frozen=True)
 class SessionKey:
     """Identity key determining when a warm agent session can be reused."""
 
@@ -29,6 +47,7 @@ class SessionKey:
     reasoning_effort: str
     cwd: str
     extra_dirs: tuple[str, ...] = ()
+    mcp_servers: tuple[MCPServerSpec, ...] = ()
 
 
 @dataclass
@@ -98,6 +117,7 @@ __all__ = [
     "BoolCheck",
     "EventSink",
     "LineSink",
+    "MCPServerSpec",
     "PersistentFallbackError",
     "SessionKey",
     "SessionTransport",

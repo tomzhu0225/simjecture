@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 import zipfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -68,6 +68,15 @@ SYNC_BATCH_SIZE = 200
 EXTRACT_WORKER_TIMEOUT = 35.0
 EXTRACT_WORKER_MAX_DOCS = 64
 EXTRACT_WORKER_MAX_RESPONSE_BYTES = 16 * 1024**2
+EXTRACT_POOL_MIN_BATCH = 16
+EXTRACT_POOL_MAX_WORKERS = 6
+
+
+def _extract_pool_workers(batch_size: int) -> int:
+    """Return bounded worker count for large document batches; 1 for small batches."""
+    if batch_size < EXTRACT_POOL_MIN_BATCH:
+        return 1
+    return min(EXTRACT_POOL_MAX_WORKERS, max(1, (os.cpu_count() or 2) // 2), batch_size)
 _SECRET_NAME_RE = re.compile(
     r"(^|[_.-])(credentials?|secrets?|tokens?|private[-_]key)([_.-]|$)", re.I
 )
@@ -258,6 +267,76 @@ class _DocumentExtractWorker:
                 raise ValueError("Document extraction failed")
             return result
         raise ValueError("Document parser exceeded its resource limit")
+
+
+def _run_extract_pool(
+    pending: list[dict[str, Any]],
+    worker_count: int,
+    *,
+    on_wait: Callable[[], None] | None = None,
+) -> Iterator[tuple[dict[str, Any], dict[str, Any] | None, Exception | None]]:
+    """Extract document files across isolated `_DocumentExtractWorker` processes."""
+    if not pending:
+        return
+    if worker_count <= 1 or len(pending) < EXTRACT_POOL_MIN_BATCH:
+        with _DocumentExtractWorker() as worker:
+            for item in pending:
+                if on_wait is not None:
+                    on_wait()
+                try:
+                    yield item, worker.extract(item["path"]), None
+                except Exception as error:
+                    yield item, None, error
+        return
+
+    work_q: queue.Queue[int | None] = queue.Queue()
+    for idx in range(len(pending)):
+        work_q.put(idx)
+    for _ in range(worker_count):
+        work_q.put(None)
+    result_q: queue.Queue[tuple[int, dict[str, Any] | None, Exception | None]] = queue.Queue(
+        maxsize=max(32, worker_count * 8)
+    )
+    stop_event = threading.Event()
+
+    def _worker_loop() -> None:
+        with _DocumentExtractWorker() as worker:
+            while not stop_event.is_set():
+                idx = work_q.get()
+                if idx is None:
+                    return
+                parsed: dict[str, Any] | None = None
+                err: Exception | None = None
+                try:
+                    parsed = worker.extract(pending[idx]["path"])
+                except Exception as exc:
+                    err = exc
+                while not stop_event.is_set():
+                    try:
+                        result_q.put((idx, parsed, err), timeout=0.1)
+                        break
+                    except queue.Full:
+                        continue
+
+    threads = [
+        threading.Thread(target=_worker_loop, name=f"kb-extract-{i}", daemon=True)
+        for i in range(worker_count)
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        for _ in range(len(pending)):
+            try:
+                idx, parsed, err = result_q.get_nowait()
+            except queue.Empty:
+                if on_wait is not None:
+                    on_wait()
+                idx, parsed, err = result_q.get()
+            yield pending[idx], parsed, err
+    finally:
+        stop_event.set()
+        for thread in threads:
+            thread.join()
 
 
 class KnowledgeIndexerMixin(KnowledgeStore):
@@ -542,23 +621,36 @@ class KnowledgeIndexerMixin(KnowledgeStore):
         max_text_file_bytes = _facade_attr("MAX_TEXT_FILE_BYTES", MAX_TEXT_FILE_BYTES)
         max_notebook_bytes = _facade_attr("MAX_NOTEBOOK_BYTES", MAX_NOTEBOOK_BYTES)
         document_suffixes = _facade_attr("DOCUMENT_SUFFIXES", DOCUMENT_SUFFIXES)
+        document_title_fn = _facade_attr("document_title", document_title)
         key, now = source["id"], time_mod.time()
         seen: set[str] = set()
         issues: list[dict[str, str]] = []
         complete = False
-        with self.db() as db, _DocumentExtractWorker() as worker:
+        with self.db() as db:
             self._set_state(key, db=db, state="indexing", checked=now, error="", progress=0)
             db.commit()
             pending_writes = 0
+            pending_docs: list[dict[str, Any]] = []
+            progress_count = 0
 
             def flush_if_needed() -> None:
                 nonlocal pending_writes
                 if pending_writes >= SYNC_BATCH_SIZE:
                     self._set_state(
-                        key, db=db, progress=len(seen), issues=json.dumps(issues[:30])
+                        key, db=db, progress=progress_count, issues=json.dumps(issues[:30])
                     )
                     db.commit()
                     pending_writes = 0
+
+            def release_db_lock() -> None:
+                nonlocal pending_writes
+                if pending_writes > 0:
+                    self._set_state(
+                        key, db=db, progress=progress_count, issues=json.dumps(issues[:30])
+                    )
+                    pending_writes = 0
+                if db.in_transaction:
+                    db.commit()
 
             try:
                 records = (
@@ -641,9 +733,32 @@ class KnowledgeIndexerMixin(KnowledgeStore):
                                 pending_writes += 1
                                 flush_if_needed()
                                 continue
-                            prepared = self._extract_folder_document(
-                                path, revision, db=db, worker=worker
-                            )
+                            if suffix in document_suffixes:
+                                cached = db.execute(
+                                    "SELECT content FROM versions WHERE revision=? LIMIT 1",
+                                    (revision,),
+                                ).fetchone()
+                                if cached:
+                                    prepared = decode_version_content(cached["content"])
+                                    prepared["title"] = document_title_fn(
+                                        path, prepared["sections"]
+                                    )
+                                else:
+                                    pending_docs.append(
+                                        {
+                                            "path": path,
+                                            "relative": relative,
+                                            "document": document,
+                                            "revision": revision,
+                                            "stamp": stamp,
+                                            "source_sha256": source_sha256,
+                                            "mtime_ns": stat.st_mtime_ns,
+                                            "size": stat.st_size,
+                                        }
+                                    )
+                                    continue
+                            else:
+                                prepared = self._extract_folder_document(path, revision, db=db)
                             prepared["source_sha256"] = source_sha256
                             after = path.stat()
                             if (stat.st_mtime_ns, stat.st_size) != (
@@ -653,6 +768,7 @@ class KnowledgeIndexerMixin(KnowledgeStore):
                                 raise ValueError("File is still changing; it will be retried")
                         self._store(document, key, relative, revision, stamp, prepared, db=db)
                         pending_writes += 1
+                        progress_count += 1
                         if prepared.get("warning") and source["kind"] == "folder":
                             issues.append({"path": relative, "message": prepared["warning"]})
                     except (
@@ -666,7 +782,51 @@ class KnowledgeIndexerMixin(KnowledgeStore):
                         # Never silently serve an old extraction as the current file.
                         self._deactivate_document(db, document)
                         pending_writes += 1
+                        progress_count += 1
                     flush_if_needed()
+                if pending_docs:
+                    worker_count = _extract_pool_workers(len(pending_docs))
+                    for item, parsed, err in _run_extract_pool(
+                        pending_docs, worker_count, on_wait=release_db_lock
+                    ):
+                        try:
+                            if err is not None:
+                                raise err
+                            if parsed is None:
+                                raise ValueError("Document extraction failed")
+                            parsed["source_sha256"] = item["source_sha256"]
+                            after = item["path"].stat()
+                            if (item["mtime_ns"], item["size"]) != (
+                                after.st_mtime_ns,
+                                after.st_size,
+                            ):
+                                raise ValueError("File is still changing; it will be retried")
+                            self._store(
+                                item["document"],
+                                key,
+                                item["relative"],
+                                item["revision"],
+                                item["stamp"],
+                                parsed,
+                                db=db,
+                            )
+                            pending_writes += 1
+                            if parsed.get("warning") and source["kind"] == "folder":
+                                issues.append(
+                                    {"path": item["relative"], "message": parsed["warning"]}
+                                )
+                        except (
+                            OSError,
+                            ValueError,
+                            subprocess.TimeoutExpired,
+                            KeyError,
+                            zipfile.BadZipFile,
+                        ) as error:
+                            issues.append({"path": item["relative"], "message": str(error)[:300]})
+                            self._deactivate_document(db, item["document"])
+                            pending_writes += 1
+                        progress_count += 1
+                        flush_if_needed()
                 complete = True
             except (OSError, ValueError) as error:
                 if db.in_transaction:

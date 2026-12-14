@@ -65,6 +65,7 @@ def _execute_frozen(
     cancel_check=None,
     progress_callback=None,
     monitor=None,
+    auto_outputs: bool = False,
 ):
     from .research_audit import output_findings
     from .research_service import sha
@@ -140,7 +141,18 @@ def _execute_frozen(
         for p in sorted(workspace.rglob("*"))
         if p.is_file() and not p.is_symlink()
     }
-    absent = [p for p in outputs if p not in artifacts]
+    if auto_outputs:
+        effective_outputs = [
+            p
+            for p in sorted(artifacts)
+            if p not in binding["inputs"]
+            and not p.startswith("__pycache__/")
+            and not p.endswith(".pyc")
+        ]
+        absent: list[str] = []
+    else:
+        effective_outputs = list(outputs)
+        absent = [p for p in effective_outputs if p not in artifacts]
     mutated = [
         p
         for p, checksum in binding["inputs"].items()
@@ -160,10 +172,11 @@ def _execute_frozen(
            "resource_limits": {"max_file_bytes": max_workspace_bytes,
                               "max_workspace_bytes": max_workspace_bytes,
                               "max_memory_bytes": max_memory_bytes}},
+        **({"outputs": effective_outputs} if auto_outputs else {}),
         "artifacts": artifacts,
         "missing_outputs": absent,
         "input_mutations": mutated,
-        "output_findings": output_findings(workspace, outputs),
+        "output_findings": output_findings(workspace, effective_outputs),
         "scientific_status": "unreviewed",
         "status": "cancelled" if result.cancelled else "succeeded" if success else "failed",
     }

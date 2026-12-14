@@ -422,10 +422,13 @@ def handle_workspace_get(
             if not handler._handle_study_writing_get(workspace, endpoint, query):
                 handle_writing_get(handler, workspace, space, endpoint, query)
         elif endpoint == "bootstrap":
+            from .. import __version__
+
             if srv.application.allow_mutations and space == "personal":
                 srv.application.sync_cli_studies(workspace)
             handler._json(
                 dict(
+                    version=__version__,
                     settings=workspace.settings(),
                     projects=workspace.projects(),
                     collections=workspace.collections(),
@@ -436,6 +439,12 @@ def handle_workspace_get(
                     knowledge_available=True,
                 )
             )
+        elif endpoint == "update-check":
+            from ..update_check import check_for_update
+
+            force_raw = (query.get("force", ["0"])[0] or "").strip().lower()
+            force = force_raw in {"1", "true", "yes"}
+            handler._json(check_for_update(force=force))
         elif _handle_knowledge_get(
             handler, workspace, space, endpoint, query, artifact_security_headers
         ) or _dispatch_workspace_get_item(

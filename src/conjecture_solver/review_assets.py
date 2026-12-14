@@ -13,11 +13,13 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .autonomous_flags import unhobble_core_safe_enabled
 from .path_safety import resolve_contained_file
 from .research_storage import sha
 
 INLINE_SOURCE_BYTES = 32 * 1024
 INLINE_PACKET_BYTES = 128 * 1024
+UNHOBBLED_INLINE_PACKET_BYTES = 48 * 1024
 
 
 def _detect_utf16_encoding(prefix: bytes) -> str | None:
@@ -168,20 +170,33 @@ def source_views(root, workspace, bindings, names):
     return sources, references
 
 
-def packet_view(root, packet):
+def packet_view(root, packet, *, backend: str | None = None):
     """Bound model input, never the authoritative packet or acceptance hash."""
-    if len(json.dumps(packet).encode()) <= INLINE_PACKET_BYTES:
+    limit = (
+        min(INLINE_PACKET_BYTES, UNHOBBLED_INLINE_PACKET_BYTES)
+        if unhobble_core_safe_enabled()
+        else INLINE_PACKET_BYTES
+    )
+    if len(json.dumps(packet).encode()) <= limit:
         return packet
     reference = freeze_json(root, packet)
-    view: dict[str, Any] = dict(
-        packet_reference=reference,
-        authority="Indexed view only. The complete packet and its hash remain authoritative.",
-        retrieval=(
+    if unhobble_core_safe_enabled() and backend != "builtin":
+        retrieval = (
+            "Use read-only native file tools (e.g. read_file) on the study-relative path in "
+            "packet_reference. Each field below has a JSON path into the complete packet. Do not "
+            "infer missing evidence from an excerpt; inspect relevant fields before deciding."
+        )
+    else:
+        retrieval = (
             "Read the reference with read_review_asset(sha256, json_path, offset, "
             "max_bytes), or use read-only native file tools on its study-relative path. "
             "Each field below has a JSON path into the complete packet. Do not infer "
             "missing evidence from an excerpt; retrieve relevant fields before deciding."
-        ),
+        )
+    view: dict[str, Any] = dict(
+        packet_reference=reference,
+        authority="Indexed view only. The complete packet and its hash remain authoritative.",
+        retrieval=retrieval,
         fields={},
     )
     for key, value in packet.items():

@@ -50,6 +50,8 @@ class AgentSupervisor:
     launch_poll_seconds: float = 1.0
     launch_deadline: float | None = None
     record_review_identity: bool = False
+    _acp_worker_transport: Any = None
+    _acp_worker_key: Any = None
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.args: argparse.Namespace = args

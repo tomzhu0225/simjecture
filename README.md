@@ -71,7 +71,7 @@ More detail: [research loop](https://drawingsword.com/simjecture/concepts/resear
 
 - **Plasma & MHD:** WarpX (CPU / CUDA), FLASH, SOLPS-ITER, JOREK, DINA-PS, ITER diagnostics
 - **Fluid dynamics:** Warp-LBM GPU [cylinder flow](https://drawingsword.com/simjecture/how-to/cylinder-flow.html) (contributed by [Zifei Meng](https://github.com/ZifeiMengSPH))
-- **CAD, meshing & FEM:** [FreeCAD, Gmsh, Elmer](https://drawingsword.com/simjecture/how-to/cad-and-simulation.html); experimental Windows adapters for [CST](https://drawingsword.com/simjecture/how-to/cst-windows.html) and SOLIDWORKS
+- **CAD, optics, meshing & FEM:** [FreeCAD, Gmsh, Elmer](https://drawingsword.com/simjecture/how-to/cad-and-simulation.html); Windows adapters for [CST](https://drawingsword.com/simjecture/how-to/cst-windows.html), SOLIDWORKS, and Zemax OpticStudio (ZOS-API)
 - **Materials & radiation:** [Quantum ESPRESSO DFT](https://drawingsword.com/simjecture/how-to/quantum-espresso.html), Frankfurt FEOS, Material EOS / opacity, FAC atomic physics
 
 **Lean 4 + Mathlib.** Verify analytical derivations and discrete conservation laws with Lean 4.24 and Mathlib. Every check records the `.lean` source, zero-`sorry` status, and full transitive axioms (`propext`, `Classical.choice`, `Quot.sound`).
@@ -89,6 +89,19 @@ More detail: [research loop](https://drawingsword.com/simjecture/concepts/resear
     <img alt="Split-pane LaTeX source editor and live compiled PDF preview" src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/readme/v090-writing-split-light.png" width="100%">
   </picture>
 </p>
+
+## Fair-parity benchmarks vs. barebone CLI agents
+
+In v0.9.3 we audited Simjecture against frontier-model harness anti-patterns (prefix-cache invalidation, heavy ceremony prompts, multi-role cold starts, and local solver contention) across **64 independently audited live trials** on `gemini-4-neon-medium` with identical raw files, installed solver binaries, prompts, and budgets:
+
+| Benchmark (fair parity) | Barebone `agy` | Simjecture v0.9.2 | **Simjecture v0.9.3 (unhobbled)** | Key takeaway |
+|---|---|---|---|---|
+| **Interactive QE 7.4 DFT (`fcc-Ni`, 600s/turn)** | `0/2` (`0.000`), `1,691.8s` | `0/2` (`0.456`), `1,805.5s`, `300.9k` unc | **`3/3` (`1.000`), `1,256.4s` (`-25.7%`), `102–142k` unc** | Domain-calibrated QE guidance + persistent workspace turns `0/2 → 3/3` with `90–94%` KV cache hits |
+| **Interactive Lab KB (265 docs / 15.6 MB + erratum)** | `2/2` (`1.000`), `282.1s`, `878.8k` prm, `0` receipts | `2/2` (`1.000`), `333.6s`, `284.0k` unc | **`2/2` (`1.000`), `244.9s` (`-13.2%`), `873.9k` prm** | Beats barebone on wall time, prompt tokens & steps (`17.5` vs `20.0`), plus `18.0` MCP queries & `6.5` verified read receipts |
+| **Autonomous 2D Resistive MHD + LaTeX/PDF (`2700s`)** | `2/2` (`1.000`), `518.3s`, `107.8k` unc | `2/2` (`1.000`), `907.7s`, `493.1k` unc (`6` convs) | **`2/2` (`1.000`), `557.0s` (`1.07×`), `202.3k` unc (`-59.0%`)** | Worker `117.1k` (`1.09×` bare) + `<= 48 KB` inline cold read-only judge (`85.1k`, `2` convs) |
+| **Autonomous QE 7.4 PBE+U AFM-II NiO (`1800s`)** | `2/2` (`1.000`), `1,635.7s`, `131.5k` unc | `0/1` (`0.9625`), `1,801.1s`, `1,440.6k` unc (`8` convs) | **`t1: 1.000` (`approved`), `1,751.8s`, `281.4k` unc (`-80.5%`)** | `5.12×` cheaper than v0.9.2 with `14/14` sealed Bubblewrap SHA-256 QE receipts (`t2` timed out at `1800s` with `0` judge spend) |
+
+*Scope note:* On short, self-contained pure-Python tasks, a barebone frontier CLI agent already scores `1.000` without an independent reviewer. Simjecture's advantage is where barebone falls short: pre-indexed Knowledge Bases with verified read receipts, domain-calibrated HPC/DFT workflows, Bubblewrap-sealed SHA-256 provenance, and independent cold read-only auditing.
 
 ## Recorded studies
 

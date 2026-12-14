@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .autonomous_flags import lean_autonomous_enabled, unhobble_core_safe_enabled
 from .research_helper_models import HelperResult, relative_path
 from .research_helper_runtime import file_sha as sha
 from .research_helper_runtime import regular_file
@@ -97,8 +98,45 @@ def _build_worker_prompt(
     record: dict[str, Any],
     workspace: Path,
     board_messages: list[dict[str, Any]],
+    *,
+    manifest: dict[str, Any] | None = None,
 ) -> str:
     from .agent_skills import skill_context
+
+    no_countdown = unhobble_core_safe_enabled(manifest)
+    if lean_autonomous_enabled(manifest):
+        parts = [
+            f"# Swarm Worker @{record['name']} ({record['role']})",
+            f"Workspace: `{workspace}` (preserve `inputs/` and `CONTEXT.json`, 0o444 read-only; "
+            "do not edit parent `research/` or `RESULTS.md`, and do not spawn sub-swarms).",
+            f"Task: {record['task']}",
+            f"Completion criteria: {record['completion_criteria']}",
+            f"Required deliverables: {json.dumps(record['outputs'])}",
+            "Tools: `from swarm_lab import lab` (`lab.run('script.py', inputs=None, outputs=None, "
+            "timeout=120)` for sandboxed receipts, `lab.read_board()`, `lab.post_board(...)`). "
+            "Full rules: `SWARM_GUIDE.md`.",
+        ]
+        if swarm.get("objective"):
+            parts.insert(1, f"Swarm objective: {swarm['objective']}")
+        if board_messages:
+            board_lines = [
+                f"#{m.get('seq', '?')} [{m.get('sender', '?')} -> @{m.get('recipient', 'all')}]: "
+                f"{str(m.get('content', ''))[:300]}"
+                for m in board_messages[-8:]
+            ]
+            parts.append("Recent board:\n" + "\n".join(board_lines))
+        requested_skills = record.get("skills")
+        if isinstance(requested_skills, (list, tuple)) and requested_skills:
+            skills = skill_context(include_skills=requested_skills, include_general=False)
+            if skills:
+                parts.append(skills)
+        parts.append(
+            "Before exiting, write `HELPER_RESULT.json` with exact JSON fields: "
+            '`{"status": "completed"|"blocked", "summary": "...", '
+            '"artifacts": ["<new deliverable paths only>"], "unresolved": []}` '
+            "(never list `HELPER_RESULT.json` or `inputs/...` in `artifacts`)."
+        )
+        return "\n\n".join(parts)
 
     remaining = max(0.0, float(record["deadline"]) - float(_swarm_time().time()))
     parts = [
@@ -145,7 +183,11 @@ def _build_worker_prompt(
             "`inputs/...`.",
             "Use status='completed' only when required deliverables exist and criteria are met; "
             "otherwise use status='blocked' and explain unresolved obstacles.",
-            f"Time remaining: {remaining:.0f} seconds.",
+            *(
+                []
+                if no_countdown
+                else [f"Time remaining: {remaining:.0f} seconds."]
+            ),
         ]
     )
     return "\n\n".join(parts)
