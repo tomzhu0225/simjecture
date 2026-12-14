@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -19,9 +20,34 @@ INLINE_SOURCE_BYTES = 32 * 1024
 INLINE_PACKET_BYTES = 128 * 1024
 
 
-def decode_page(block, max_bytes):
-    """Finish a UTF-8 codepoint at the page edge (at most three extra bytes)."""
+def _detect_utf16_encoding(prefix: bytes) -> str | None:
+    if prefix.startswith(b"\xff\xfe") and not prefix.startswith(b"\xff\xfe\x00\x00"):
+        return "utf-16-le"
+    if prefix.startswith(b"\xfe\xff"):
+        return "utf-16-be"
+    return None
+
+
+def decode_page(block, max_bytes, *, encoding=None, strip_bom=True):
+    """Finish a UTF-8 or UTF-16 codepoint at the page edge without splitting code units."""
     end = min(len(block), max_bytes)
+    active_encoding = encoding or _detect_utf16_encoding(block)
+    if active_encoding in {"utf-16-le", "utf-16-be"}:
+        if end % 2 == 1 and end < len(block):
+            end += 1
+        while True:
+            try:
+                text = block[:end].decode(active_encoding)
+                break
+            except UnicodeDecodeError as error:
+                if error.reason == "unexpected end of data" and end + 2 <= len(block):
+                    end += 2
+                    continue
+                text = block[:end].decode(active_encoding, errors="replace")
+                break
+        if strip_bom and text.startswith("\ufeff"):
+            text = text[1:]
+        return text, end
     while True:
         try:
             return block[:end].decode("utf-8"), end
@@ -110,8 +136,11 @@ def freeze_json(root, value):
     path = directory / digest
     if not path.exists():
         temporary = directory / ("." + uuid.uuid4().hex)
-        temporary.write_bytes(data)
-        os.replace(temporary, path)
+        try:
+            temporary.write_bytes(data)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
     if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise ValueError("Immutable review object changed")
     return dict(path=f"review_objects/{digest}", sha256=digest, bytes=len(data), read_only=True)
@@ -127,7 +156,14 @@ def source_views(root, workspace, bindings, names):
         )
         references[name] = reference
         if reference["bytes"] <= INLINE_SOURCE_BYTES:
-            sources[name] = path.read_text(encoding="utf-8")
+            raw = path.read_bytes()
+            utf16 = _detect_utf16_encoding(raw[:4])
+            if utf16 is not None:
+                decoded = raw.decode(utf16, errors="strict")
+                sources[name] = decoded[1:] if decoded.startswith("\ufeff") else decoded
+            else:
+                with contextlib.suppress(UnicodeDecodeError):
+                    sources[name] = raw.decode("utf-8")
         reference["included_inline"] = name in sources
     return sources, references
 
@@ -179,17 +215,33 @@ def read_asset(root, digest, *, json_path=None, offset=0, max_bytes=16384):
     path = object_directory(root) / digest
     if path.is_symlink() or not path.is_file() or sha(path) != digest:
         raise ValueError("Review object missing or changed")
+    file_encoding: str | None = None
     if json_path:
-        value = evidence_value(strict_json(path.read_text()), json_path)
+        if path.stat().st_size > 64 * 1024 * 1024:
+            raise ValueError("Review object exceeds 64 MiB JSON inspection limit")
+        raw_bytes = path.read_bytes()
+        utf16 = _detect_utf16_encoding(raw_bytes[:4])
+        if utf16 is not None:
+            decoded_text = raw_bytes.decode(utf16)
+            if decoded_text.startswith("\ufeff"):
+                decoded_text = decoded_text[1:]
+        else:
+            decoded_text = raw_bytes.decode("utf-8")
+        value = evidence_value(strict_json(decoded_text), json_path)
         data = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
         total = len(data)
         block = data[offset : offset + max_bytes + 3]
     else:
         total = path.stat().st_size
         with path.open("rb") as stream:
+            head = stream.read(4)
+            file_encoding = _detect_utf16_encoding(head)
             stream.seek(offset)
-            block = stream.read(max_bytes + 3)
-    content, consumed = decode_page(block, max_bytes)
+            extra = 4 if file_encoding is not None else 3
+            block = stream.read(max_bytes + extra)
+    content, consumed = decode_page(
+        block, max_bytes, encoding=file_encoding, strip_bom=(offset == 0)
+    )
     end = offset + consumed
     return dict(
         sha256=digest,

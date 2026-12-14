@@ -45,8 +45,8 @@ def export_adapter(
             raise ValueError("Require the evaluated adapter's full SHA-256 hashes")
         if file_hash(adapter / name) != expected:
             raise ValueError(f"Evaluated adapter identity mismatch: {name}")
-    original = json.loads((adapter / "adapter_config.json").read_text())
-    if original.get("peft_type") != "LORA":
+    original = json.loads((adapter / "adapter_config.json").read_text(encoding="utf-8"))
+    if not isinstance(original, dict) or original.get("peft_type") != "LORA":
         raise ValueError("This exporter supports LoRA adapters only")
     portable = original | {"base_model_name_or_path": base_model, "revision": revision}
     output.mkdir(parents=True, exist_ok=False)

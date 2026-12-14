@@ -196,3 +196,33 @@ def test_hosted_two_phase_and_first_skips_noisy_or_for_single_symbol(tmp_path: P
         assert hits[0]["conversation"] == exact_project["id"]
     finally:
         store.close()
+
+
+def test_hosted_range_read_outline_and_find_in_doc(tmp_path: Path) -> None:
+    store = Store(tmp_path)
+    try:
+        long_body = (
+            "# Summary\n"
+            + ("Hall reconnection paragraph line.\n" * 120)
+            + "\n## Conclusion\nFinal key_metric_42 result.\n"
+        )
+        member, _ = _create_member_and_turn(
+            store,
+            github_id=705,
+            login="nav_user",
+            title="Long Conversation",
+            prompt="Analyze reconnection",
+            answer=long_body,
+        )
+        kb = HostedKnowledge(store, member["id"])
+        doc = kb.search("key_metric_42")["results"][0]
+        span = kb.read(doc["id"], revision=doc["revision"], chunk=0, chunk_end=5)
+        assert span["chunk"] == 0 and span["chunk_end"] >= 1
+        assert "key_metric_42" in span["text"]
+        outline = kb.outline(doc["id"], revision=doc["revision"])
+        assert any("Summary" in e["title"] for e in outline["entries"])
+        assert any("Conclusion" in e["title"] for e in outline["entries"])
+        found = kb.find_in_doc(doc["id"], r"key_metric_\d+", revision=doc["revision"])
+        assert found["matches"] and "key_metric_42" in found["matches"][0]["match"]
+    finally:
+        store.close()

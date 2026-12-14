@@ -2,6 +2,7 @@ import { $, el } from "../shared/dom.ts";
 import { downloadJson } from "../shared/download.ts";
 import { icon } from "../shared/icons.ts";
 import { scrollIntoViewSafe } from "../shared/motion.ts";
+import { safeExternalHttpUrl } from "../shared/url-safety.ts";
 import { createRequestKey } from "../shared/uuid.ts";
 
 export interface BenchmarkTariff {
@@ -1005,18 +1006,21 @@ export function createWorkspaceBenchmarks(): WorkspaceBenchmarksApi {
         );
         if (row.tariff) {
           const tariff = row.tariff;
-          const link = el(
-            "a",
-            SimjectureI18n.live(() =>
-              tariff.reference
-                ? SimjectureI18n.t("ui.reference-source")
-                : SimjectureI18n.t("ui.vendor-tariff"),
-            ),
+          const label = SimjectureI18n.live(() =>
+            tariff.reference
+              ? SimjectureI18n.t("ui.reference-source")
+              : SimjectureI18n.t("ui.vendor-tariff"),
           );
-          link.href = tariff.source;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          rate.append(link);
+          const safeUrl = safeExternalHttpUrl(tariff.source);
+          if (safeUrl) {
+            const link = el("a", label);
+            link.href = safeUrl;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            rate.append(link);
+          } else {
+            rate.append(el("span", label));
+          }
           SimjectureI18n.attribute(
             rate,
             "title",
@@ -1682,12 +1686,20 @@ export function createWorkspaceBenchmarks(): WorkspaceBenchmarksApi {
       );
     }
     const prices = Object.entries(data.pricing?.per_million_tokens || {}).map(([model, rate]) => {
-      const link = el("a", SimjectureI18n.message("ui.official-source"));
-      link.href = rate.source;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      if (rate.basis) SimjectureI18n.attribute(link, "title", () => rate.basis || "");
-      return [model, money(rate.input), money(rate.cached), money(rate.output), link];
+      const label = SimjectureI18n.message("ui.official-source");
+      const safeUrl = safeExternalHttpUrl(rate.source);
+      let sourceEl: HTMLElement;
+      if (safeUrl) {
+        const link = el("a", label);
+        link.href = safeUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        sourceEl = link;
+      } else {
+        sourceEl = el("span", label);
+      }
+      if (rate.basis) SimjectureI18n.attribute(sourceEl, "title", () => rate.basis || "");
+      return [model, money(rate.input), money(rate.cached), money(rate.output), sourceEl];
     });
     const priceTable = $("benchmark-price-table");
     if (priceTable) {

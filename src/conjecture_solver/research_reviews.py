@@ -244,6 +244,7 @@ class ReviewService(_ReviewHost):
                 )
                 for r in failures
             ]
+        seen_source_sha: dict[str, tuple[str, str]] = {}
         for identifier in request["experiments"]:
             record = self._read("experiments", identifier)
             if record["status"] != "succeeded":
@@ -272,6 +273,24 @@ class ReviewService(_ReviewHost):
                     or p.endswith((".py", ".sh", ".f90", ".F90", ".json", ".txt", ".par"))
                 ],
             )
+            dedup_sources: dict[str, Any] = {}
+            input_hashes = record["binding"].get("inputs") or {}
+            for src_path, content in sources.items():
+                digest = input_hashes.get(src_path)
+                if (
+                    isinstance(digest, str)
+                    and digest in seen_source_sha
+                    and isinstance(content, str)
+                    and len(content) > 160
+                ):
+                    orig_exp, orig_path = seen_source_sha[digest]
+                    dedup_sources[src_path] = (
+                        f"[identical to {orig_exp}:{orig_path} sha256={digest[:16]}]"
+                    )
+                else:
+                    if isinstance(digest, str) and digest not in seen_source_sha:
+                        seen_source_sha[digest] = (identifier, src_path)
+                    dedup_sources[src_path] = content
             from .research_audit import review_documents
 
             documents, raw_artifacts, findings = review_documents(
@@ -282,7 +301,7 @@ class ReviewService(_ReviewHost):
             packet["experiments"].append(
                 dict(
                     record=receipt_projection(self, record),
-                    sources=sources,
+                    sources=dedup_sources,
                     source_references=source_references,
                     remote_inputs=self.remote_input_review(record["binding"]),
                     documents=documents,

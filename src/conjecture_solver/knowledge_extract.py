@@ -109,14 +109,29 @@ def chunks(text: str, location: str = "") -> Iterator[dict[str, str]]:
         }
 
 
-def xml_text(archive: zipfile.ZipFile, name: str) -> str:
-    info = archive.getinfo(name)
+def _read_xml_part(archive: zipfile.ZipFile, name: str) -> bytes:
+    try:
+        info = archive.getinfo(name)
+    except KeyError as error:
+        raise ValueError(f"Missing document XML part: {name}") from error
     if info.file_size > 8 * 1024**2:
         raise ValueError("A document XML part exceeds the extraction limit")
     data = archive.read(name)
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
         raise ValueError("Document XML entities are not supported")
-    root = ET.fromstring(data)
+    return data
+
+
+def _parse_xml_part(archive: zipfile.ZipFile, name: str) -> ET.Element:
+    data = _read_xml_part(archive, name)
+    try:
+        return ET.fromstring(data)
+    except ET.ParseError as error:
+        raise ValueError(f"Malformed document XML: {error}") from error
+
+
+def xml_text(archive: zipfile.ZipFile, name: str) -> str:
+    root = _parse_xml_part(archive, name)
     paragraphs = []
     for paragraph in root.iter():
         if paragraph.tag.rsplit("}", 1)[-1] == "p":
@@ -185,20 +200,21 @@ def extract(path: str | Path) -> dict[str, Any]:
                 add(xml_text(archive, "word/document.xml"))
             else:
                 # Follow presentation order, which need not match slide filenames.
-                presentation = archive.read("ppt/presentation.xml")
-                relationships = archive.read("ppt/_rels/presentation.xml.rels")
-                if any(
-                    b"<!DOCTYPE" in data or b"<!ENTITY" in data
-                    for data in (presentation, relationships)
-                ):
-                    raise ValueError("Document XML entities are not supported")
-                targets = {r.attrib["Id"]: r.attrib["Target"] for r in ET.fromstring(relationships)}
-                ids = [n for n in ET.fromstring(presentation).iter() if n.tag.endswith("}sldId")]
+                pres_root = _parse_xml_part(archive, "ppt/presentation.xml")
+                rels_root = _parse_xml_part(archive, "ppt/_rels/presentation.xml.rels")
+                targets = {
+                    r.attrib["Id"]: r.attrib["Target"]
+                    for r in rels_root
+                    if "Id" in r.attrib and "Target" in r.attrib
+                }
+                ids = [n for n in pres_root.iter() if n.tag.endswith("}sldId")]
                 names = set(archive.namelist())
                 if len(ids) > MAX_PAGES:
                     warnings.append(f"Only the first {MAX_PAGES} slides were indexed")
                 for number, item in enumerate(ids[:MAX_PAGES], 1):
-                    key = next(v for k, v in item.attrib.items() if k.endswith("}id"))
+                    key = next((v for k, v in item.attrib.items() if k.endswith("}id")), None)
+                    if not key or key not in targets:
+                        continue
                     target = targets[key]
                     name = posixpath.normpath(
                         target.lstrip("/")
@@ -210,12 +226,11 @@ def extract(path: str | Path) -> dict[str, Any]:
                     slide_base = posixpath.basename(name)
                     rel = posixpath.join(slide_dir, "_rels", slide_base + ".rels")
                     if rel in names:
-                        data = archive.read(rel)
-                        if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
-                            raise ValueError("Document XML entities are not supported")
-                        for relation in ET.fromstring(data):
+                        for relation in _parse_xml_part(archive, rel):
                             if relation.attrib.get("Type", "").endswith("/notesSlide"):
-                                note_target = relation.attrib["Target"]
+                                note_target = relation.attrib.get("Target", "")
+                                if not note_target:
+                                    continue
                                 note = posixpath.normpath(
                                     note_target.lstrip("/")
                                     if note_target.startswith("/")
@@ -228,9 +243,19 @@ def extract(path: str | Path) -> dict[str, Any]:
                         break
     else:
         raw = path.read_bytes()
-        if b"\x00" in raw:
-            raise ValueError("Binary file")
-        text = raw.decode("utf-8", errors="replace")
+        if raw[:2] in {b"\xff\xfe", b"\xfe\xff"} and raw[:4] not in {
+            b"\xff\xfe\x00\x00",
+            b"\x00\x00\xfe\xff",
+        }:
+            text = raw.decode("utf-16", errors="replace")
+            if "\x00" in text:
+                raise ValueError("Binary file")
+            if "\ufffd" in text:
+                warnings.append("Some characters could not be decoded; inspect the original")
+        else:
+            if b"\x00" in raw:
+                raise ValueError("Binary file")
+            text = raw.decode("utf-8", errors="replace")
         if suffix == ".ipynb":
             data = json.loads(text)
             if not isinstance(data, dict):
@@ -269,7 +294,7 @@ def extract(path: str | Path) -> dict[str, Any]:
     return {"title": title, "kind": kind, "sections": sections, "warning": "; ".join(warnings)}
 
 
-def _apply_resource_limits() -> None:
+def _apply_resource_limits(*, cpu_seconds: int = 25) -> None:
     try:
         import resource
     except ImportError:  # pragma: no cover - Windows
@@ -279,11 +304,63 @@ def _apply_resource_limits() -> None:
             resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024**2, 1536 * 1024**2))
     if hasattr(resource, "RLIMIT_CPU"):
         with suppress(OSError, ValueError):
-            resource.setrlimit(resource.RLIMIT_CPU, (25, 25))
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
+
+
+def _run_worker_loop(*, per_doc_timeout: int = 25, worker_cpu_budget: int = 600) -> int:
+    """Serve newline-delimited JSON extraction requests inside one isolated subprocess."""
+    import signal
+
+    _apply_resource_limits(cpu_seconds=worker_cpu_budget)
+    proto_out = sys.stdout
+    sys.stdout = sys.stderr
+
+    has_alarm = hasattr(signal, "SIGALRM") and hasattr(signal, "alarm")
+
+    def _on_alarm(_signum: int, _frame: Any) -> None:
+        raise TimeoutError("Document parser exceeded its per-document time limit")
+
+    if has_alarm:
+        signal.signal(signal.SIGALRM, _on_alarm)
+
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        req_id: Any = None
+        try:
+            request = json.loads(line)
+            if not isinstance(request, dict):
+                raise ValueError("Worker request must be a JSON object")
+            if request.get("cmd") == "shutdown":
+                return 0
+            req_id = request.get("id")
+            target = request.get("path")
+            if not isinstance(target, str) or not target:
+                raise ValueError("Worker request missing path")
+            if has_alarm:
+                signal.alarm(max(1, int(per_doc_timeout)))
+            try:
+                result = extract(target)
+            finally:
+                if has_alarm:
+                    signal.alarm(0)
+            payload: dict[str, Any] = {"id": req_id, "ok": True, "result": result}
+        except Exception as error:
+            payload = {
+                "id": req_id,
+                "ok": False,
+                "error": str(error) or type(error).__name__,
+            }
+        proto_out.write(json.dumps(payload, ensure_ascii=True) + "\n")
+        proto_out.flush()
+    return 0
 
 
 if __name__ == "__main__":
     # Expensive parsers run outside the HTTP server and have memory/time budgets.
+    if len(sys.argv) >= 2 and sys.argv[1] == "--worker":
+        sys.exit(_run_worker_loop())
     _apply_resource_limits()
     try:
         print(json.dumps(extract(sys.argv[1])))

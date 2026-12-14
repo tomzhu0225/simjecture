@@ -67,7 +67,13 @@ def factors(probabilities, distribution=INDEPENDENT):
     labels = {field: list(values) for field, values in probabilities.items()}
     support = factor_support(labels, distribution)
     for values in probabilities.values():
-        if any(not math.isfinite(v) or v < 0 for v in values.values()) or not math.isclose(
+        if any(
+            isinstance(v, bool)
+            or not isinstance(v, (int, float))
+            or not math.isfinite(v)
+            or v < 0
+            for v in values.values()
+        ) or not math.isclose(
             sum(values.values()), 1.0, rel_tol=1e-5, abs_tol=1e-6
         ):
             raise ValueError("Invalid behavior distribution")
@@ -161,7 +167,9 @@ def replay(behavior, row):
             set(receipt) != set(expected)
             or receipt.get("distribution") != expected["distribution"]
             or receipt.get("support_sha256") != expected["support_sha256"]
+            or isinstance(receipt.get("log_valid_pair_mass"), bool)
             or not isinstance(receipt.get("log_valid_pair_mass"), (int, float))
+            or not math.isfinite(receipt["log_valid_pair_mass"])
             or not math.isclose(
                 receipt["log_valid_pair_mass"],
                 expected["log_valid_pair_mass"],
@@ -179,6 +187,13 @@ def gradient_terms(torch, logits, encoded, behavior, *, temperature):
     No model loading occurs here. Small CPU tensors suffice to test gradients;
     the training script supplies its existing GPU logits and torch module.
     """
+    if (
+        isinstance(temperature, bool)
+        or not isinstance(temperature, (int, float))
+        or not math.isfinite(temperature)
+        or temperature <= 0
+    ):
+        raise ValueError("Sampling temperature must be finite and positive")
     distribution = kind(behavior)
     labels = encoded["labels"]
     if {k: list(v) for k, v in behavior["probabilities"].items()} != labels:

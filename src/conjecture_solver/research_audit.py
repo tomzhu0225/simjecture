@@ -37,7 +37,7 @@ def output_findings(workspace, outputs):
             path = resolve_contained_file(workspace, name)
         except FileNotFoundError:
             continue
-        if path.suffix != ".json" or path.stat().st_size > 262144:
+        if path.suffix.lower() != ".json" or path.stat().st_size > 262144:
             continue
         try:
             obj = strict_json(path.read_text(encoding="utf-8"))
@@ -183,11 +183,16 @@ def study_findings(snapshot, manifest):
                 missing_cases=missing,
             )
         )
-    durations = [
-        e.get("execution", {}).get("wall_seconds", 0)
-        for e in experiments
-        if e["status"] == "succeeded"
-    ]
+    durations = []
+    for e in experiments:
+        if e["status"] != "succeeded":
+            continue
+        execution = e.get("execution")
+        wall = execution.get("wall_seconds") if isinstance(execution, dict) else None
+        if isinstance(wall, (int, float)) and not isinstance(wall, bool) and math.isfinite(wall):
+            durations.append(float(wall))
+        else:
+            durations.append(0.0)
     estimate = (sum(durations) / len(durations)) if durations else None
     outstanding = sum(c["missing"] for c in coverage)
     estimate_total = estimate * outstanding if estimate else None
@@ -287,6 +292,21 @@ def _atomic_write_text(path: Path, text: str) -> None:
         raise
 
 
+def _md_cell(value: object, default: str = "") -> str:
+    text = default if value is None else str(value)
+    return text.replace("\r", " ").replace("\n", " ").replace("|", "\\|").strip() or default
+
+
+def _md_label(value: object) -> str:
+    return (
+        str(value)
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+    )
+
+
 def _write_navigation(service, state, snapshot):
     # A readable navigation layer; immutable receipt paths remain unchanged.
     from urllib.parse import quote
@@ -321,12 +341,12 @@ def _write_navigation(service, state, snapshot):
     for number, experiment in enumerate(
         sorted(snapshot["experiments"], key=lambda e: e["created_at"]), 1
     ):
-        label = experiment.get("key") or experiment.get("source") or "Simulation"
+        label = _md_cell(experiment.get("key") or experiment.get("source") or "Simulation")
         index += [f"## {number:03d} · {label}", "", f"Execution: {experiment['status']}.", ""]
         base = f"experiments/{experiment['id']}"
         index.append(f"- [Input snapshot and working files]({base}/workspace/)")
         for output in experiment.get("outputs", []):
-            index.append(f"- [{output}]({base}/workspace/{quote(output)})")
+            index.append(f"- [{_md_label(output)}]({base}/workspace/{quote(output)})")
         index += [f"- [Receipt]({base}.json)", ""]
     _atomic_write_text(service.root / "RESULTS_INDEX.md", "\n".join(index))
     rows = [
@@ -340,9 +360,10 @@ def _write_navigation(service, state, snapshot):
     ]
     for e in sorted(snapshot["experiments"], key=lambda e: e["created_at"]):
         rows.append(
-            f"| {e['id']} | {e.get('purpose') or 'unspecified'} | "
-            f"{e.get('parent_experiment') or '—'} | {e.get('stage', 'evidence')} | {e['status']} | "
-            f"{e.get('method') or 'unreviewed'} |"
+            f"| {_md_cell(e['id'])} | {_md_cell(e.get('purpose'), 'unspecified')} | "
+            f"{_md_cell(e.get('parent_experiment'), '—')} | "
+            f"{_md_cell(e.get('stage', 'evidence'))} | "
+            f"{_md_cell(e['status'])} | {_md_cell(e.get('method'), 'unreviewed')} |"
         )
     rows += ["", "## Outstanding planned cases", ""]
     for c in snapshot["audit"]["coverage"]:
@@ -389,7 +410,7 @@ def _write_navigation(service, state, snapshot):
                         e["status"],
                         b.get("capability"),
                         b.get("inputs", {}).get(b.get("source")),
-                        e.get("execution", {}).get("wall_seconds"),
+                        (e.get("execution") or {}).get("wall_seconds"),
                         json.dumps(b.get("args", [])),
                     ]
                 )

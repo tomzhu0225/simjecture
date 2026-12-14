@@ -131,13 +131,24 @@ def is_worker_checkpoint_requested(supervisor: ResearchRunnerHost) -> bool:
         return True
     pending = supervisor.service.pending_director_replan()
     now = _research_time().time()
+    queued_reviews = [
+        r
+        for r in supervisor.service._all("reviews")
+        if r["status"] == "queued" and not supervisor.service.review_blockers(r)
+    ]
+    repair_policy = supervisor.service.manifest.get("completion_policy", "repair") == "repair"
+    has_non_falsify_review = any(
+        r.get("disposition") != "falsified" for r in supervisor.service._all("reviews")
+        if r["status"] == "queued"
+    )
+    # Under completion_policy="repair", allow a frontier worker that just queued an
+    # ancestor falsification review to immediately commit, validate, and queue its repair
+    # in the same warm prompt-cached turn instead of SIGTERMing it mid-repair.
+    review_ready = bool(queued_reviews) and (not repair_policy or has_non_falsify_review)
     # A durable review request is sufficient; don't rely on the CLI ending its turn.
     return (
         bool(pending and pending["id"] != getattr(supervisor, "_worker_replan_at_launch", None))
-        or any(
-            r["status"] == "queued" and not supervisor.service.review_blockers(r)
-            for r in supervisor.service._all("reviews")
-        )
+        or review_ready
         or any(r["status"] == "queued" for r in supervisor.service._all("report_requests"))
         or (supervisor.service.waiting_status().get("status") == "waiting")
         or any(
@@ -188,8 +199,15 @@ def run_pending_reviews(supervisor: ResearchRunnerHost) -> None:
 
             prompt = _research_review_prompt(packet_view(supervisor.root, packet))
             rc = supervisor.launch(directory, prompt, judge=True)
-            if supervisor.boundary() or (
-                supervisor.finalization_due() and not getattr(supervisor, "_finalizing", False)
+            current_deadline: float | None = getattr(supervisor, "launch_deadline", None)
+            deadline_hit = current_deadline is not None and (
+                clock.time() >= current_deadline
+                or (rc == 124 and clock.time() >= current_deadline - 3.0)
+            )
+            if (
+                supervisor.boundary()
+                or deadline_hit
+                or (supervisor.finalization_due() and not getattr(supervisor, "_finalizing", False))
             ):
                 return
             try:
@@ -237,6 +255,29 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                     supervisor.process_swarms()
                     if supervisor.finalization_due() and not supervisor.service.campaign_closeout():
                         supervisor.finalize_report()
+                        # If finalization already completed earlier and queued claim reviews
+                        # still remain with usable wall time, settle them instead of idling.
+                        if (
+                            not supervisor.service.status()["completed"]
+                            and not supervisor.boundary()
+                            and float(supervisor.state["deadline"]) - clock.time() > 30.0
+                            and any(
+                                r["status"] == "queued"
+                                and not supervisor.service.review_blockers(r)
+                                for r in supervisor.service._all("reviews")
+                            )
+                        ):
+                            prev_dl = getattr(supervisor, "launch_deadline", None)
+                            prev_fin = getattr(supervisor, "_finalizing", False)
+                            supervisor._finalizing = True
+                            supervisor.launch_deadline = float(supervisor.state["deadline"]) - 5.0
+                            try:
+                                supervisor.process_reviews()
+                            except (ValueError, RuntimeError) as error:
+                                supervisor.event("final_claim_review_deferred", error=str(error))
+                            finally:
+                                supervisor.launch_deadline = prev_dl
+                                supervisor._finalizing = prev_fin
                         if supervisor.service.status()["completed"] and not supervisor.boundary():
                             supervisor.stop_swarms("Study completed")
                             supervisor.stop_helpers()
@@ -250,11 +291,17 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                             min(1, max(0, float(supervisor.state["deadline"]) - clock.time()))
                         )
                         continue
-                    supervisor.process_report_requests()
+                    has_unblocked_review = any(
+                        r["status"] == "queued" and not supervisor.service.review_blockers(r)
+                        for r in supervisor.service._all("reviews")
+                    )
+                    if not has_unblocked_review:
+                        supervisor.process_report_requests()
                     worker_wait = supervisor.service.waiting_status()
                     now = clock.time()
                     if (
-                        worker_wait.get("status") == "waiting"
+                        not has_unblocked_review
+                        and worker_wait.get("status") == "waiting"
                         and not supervisor.service.pending_help()
                         and not supervisor.service.pending_swarm_work()
                         and not supervisor.service.campaign_closeout()
@@ -278,6 +325,13 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                     supervisor.process_reviews()
                     snapshot: dict[str, Any] = supervisor.service.status()
                     supervisor.state.pop("last_error", None)
+                    if (
+                        has_unblocked_review
+                        and not snapshot["completed"]
+                        and not supervisor.finalization_due()
+                    ):
+                        supervisor.process_report_requests()
+                        snapshot = supervisor.service.status()
                     if snapshot["completed"]:
                         if not snapshot.get("campaign_closeout"):
                             supervisor.finalize_report()

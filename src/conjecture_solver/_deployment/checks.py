@@ -398,9 +398,12 @@ def _read_preflight_failure_detail(
         safe_result = None
     if safe_result is not None:
         try:
-            diagnostic: object = json.loads(
-                safe_result.read_text(encoding="utf-8", errors="replace")
-            )
+            if safe_result.stat().st_size <= 2 * 1024 * 1024:
+                diagnostic: object = json.loads(
+                    safe_result.read_text(encoding="utf-8", errors="replace")
+                )
+            else:
+                diagnostic = None
         except (OSError, json.JSONDecodeError):
             diagnostic = None
         if isinstance(diagnostic, Mapping):
@@ -416,7 +419,11 @@ def _read_preflight_failure_detail(
         logs.append(safe_log)
     if logs:
         with contextlib.suppress(OSError):
-            tail_text = logs[0].read_text(encoding="utf-8", errors="replace")[-2500:]
+            with logs[0].open("rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                size = stream.tell()
+                stream.seek(max(0, size - 65536))
+                tail_text = stream.read().decode("utf-8", errors="replace")[-2500:]
             if tail_text:
                 detail = f"{detail}\n{tail_text}" if detail else tail_text
     return detail
@@ -477,6 +484,8 @@ def probe_capability(
         raise RuntimeError(f"preflight result path is unsafe: {manifest.preflight_result!r}") from (
             error
         )
+    if safe_result.stat().st_size > 2 * 1024 * 1024:
+        raise RuntimeError(f"preflight result {manifest.preflight_result!r} exceeds 2 MiB")
     payload: object = json.loads(safe_result.read_text(encoding="utf-8", errors="replace"))
     if not isinstance(payload, Mapping):
         raise RuntimeError(f"preflight result {manifest.preflight_result!r} is not a JSON object")
@@ -516,7 +525,7 @@ def capability_checks(
         )
     try:
         installation = MVPCapabilityInstallation.read(config_path)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RuntimeError) as error:
         remedy = _MISSING_RUNTIME_REMEDY.get(
             capability,
             f"Run `simjecture install {_PROFILE_BY_CAPABILITY[capability].value}`.",
@@ -612,7 +621,14 @@ def doctor(
         else manager._core_checks(probe=probe)
     )
     sandbox_failed = any(
-        item.name in {"core.bubblewrap", "core.bubblewrap_namespace"}
+        item.name
+        in {
+            "core.bubblewrap",
+            "core.bubblewrap_namespace",
+            "core.proot-cooperative",
+            "core.process-cooperative",
+            "core.execution_backend",
+        }
         and item.status is DeploymentCheckStatus.FAIL
         for item in checks
     )
