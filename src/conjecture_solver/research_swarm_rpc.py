@@ -84,18 +84,12 @@ class SwarmRpcService(_SwarmRpcHost):
             args["stage"] = "exploration"
             if (
                 lean_autonomous_safe_enabled(self.manifest)
-                and "wait" not in args
+                and "timeout" not in args
                 and not args.get("machine")
                 and not args.get("resources")
                 and not args.get("remote_inputs")
             ):
-                timeout = args.get("timeout", 120)
-                if (
-                    isinstance(timeout, (int, float))
-                    and not isinstance(timeout, bool)
-                    and 0 < timeout <= 120
-                ):
-                    args["wait"] = True
+                args["timeout"] = 120
             return self.run(
                 **args,
                 _source_root=worker_workspace,

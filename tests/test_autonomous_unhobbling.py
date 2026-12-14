@@ -1294,3 +1294,140 @@ def test_bug6_paused_external_error_and_unhandled_exit_terminate_local_experimen
     finally:
         svc3.cancel_active()
         assert not process_identity_matches(ident3)
+
+
+def test_bug7a_inactivity_timer_defers_while_local_experiment_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Active running experiments defer CLI & ACP inactivity timeouts without false kills."""
+    import stat
+
+    from conjecture_solver.supervisor_acp import _make_acp_stop_checker
+
+    fake_agy = tmp_path / "slow-agy"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, time\n"
+        "time.sleep(0.85)\n"
+        "print(json.dumps({'event':'result','result':{'conversation_id':'c1','status':'SUCCESS',"
+        "'response':'ok','usage':{'input_tokens':10,'output_tokens':5}}}))\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(fake_agy.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    svc, sup = _make_study(tmp_path, name="bug7a_active_exp", wall_seconds=300.0)
+    sup.args.executable = str(fake_agy)
+    sup.args.turn_seconds = 0.35
+    sup.launch_poll_seconds = 0.05
+
+    # Active running experiment prevents false inactivity kill during 0.85s quiet wait.
+    (svc.root / "experiments/exp_live.json").write_text(
+        json.dumps({"id": "exp_live", "status": "running", "created_at": time.time()})
+    )
+    assert svc.has_active_experiments() is True
+    t1 = sup.directory / "turn-active"
+    t1.mkdir()
+    assert sup.launch(t1, "wait for active experiment") == 0
+
+    # ACP stop-checker also defers inactivity while has_active_experiments() is True.
+    state_bag: dict[str, Any] = {
+        "activity_bumped": False,
+        "judge_violation": None,
+        "turn_timed_out": False,
+        "interruption_reason": None,
+    }
+    stop_fn = _make_acp_stop_checker(
+        sup, t1, judge=False, unbounded=False, duration=0.05, state_bag=state_bag
+    )
+    time.sleep(0.08)
+    assert stop_fn() is False
+
+    # Once experiment completes, inactivity timer fires cleanly on a quiet worker.
+    (svc.root / "experiments/exp_live.json").write_text(
+        json.dumps({"id": "exp_live", "status": "succeeded", "created_at": time.time()})
+    )
+    assert svc.has_active_experiments() is False
+    t2 = sup.directory / "turn-idle"
+    t2.mkdir()
+    assert sup.launch(t2, "idle without experiment") == 124
+    events = (sup.directory / "events.jsonl").read_text(encoding="utf-8")
+    assert '"reason": "inactivity"' in events
+
+
+def test_bug7b_frontier_finalization_runway_skips_empty_judge_and_caps_cpu_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Frontier defers early kill when report missing, avoids empty judge, caps CPU slots=4."""
+    from contextlib import ExitStack
+
+    from conjecture_solver import execution
+    from conjecture_solver.research_experiments import FRONTIER_MAX_CONCURRENT_LOCAL_CPU_RUNS
+
+    monkeypatch.setenv("SIMJECTURE_CONSOLIDATED_EVAL", "1")
+    monkeypatch.setenv("SIMJECTURE_UNHOBBLE_CORE", "1")
+    svc, sup = _make_study(
+        tmp_path, name="bug7b_runway", wall_seconds=1800.0, report_reserve_seconds=120.0
+    )
+    now = time.time()
+    # 100s remain (past compute_deadline = deadline-120s, before deadline-75s): no report yet!
+    sup.state["deadline"] = now + 100.0
+    sup.service.manifest["deadline"] = now + 100.0
+    sup.service.manifest["finalization_policy"] = {
+        "reserve_seconds": 120.0,
+        "compute_deadline": now - 20.0,
+    }
+    assert sup.finalization_due() is False
+    # Writing RESULTS.md makes finalization_due() True immediately so cold judge gets full 100s.
+    (svc.work / "RESULTS.md").write_text("# Report\n\nVerified.\n", encoding="utf-8")
+    assert sup.finalization_due() is True
+    (svc.work / "RESULTS.md").unlink()
+    # Past deadline - 75s, finalization_due() becomes True even without report.
+    sup.state["deadline"] = now + 70.0
+    assert sup.finalization_due() is True
+
+    # Finalize with 115s left and no report: draft gets >80s (not 45s) & empty dir skips judge!
+    sup.state["deadline"] = time.time() + 120.0
+    draft_windows: list[float] = []
+    judge_calls: list[int] = []
+    monkeypatch.setattr(sup, "_draft_report", lambda p, secs: draft_windows.append(secs))
+    monkeypatch.setattr(
+        "conjecture_solver.consolidated_evaluator.run_consolidated_evaluation",
+        lambda _s: judge_calls.append(1),
+    )
+    sup.finalize_report()
+    assert len(draft_windows) == 1 and draft_windows[0] >= 85.0
+    assert judge_calls == []
+    assert "consolidated_eval_skipped_no_report" in (sup.directory / "events.jsonl").read_text()
+
+    # Frontier default concurrent local CPU slots capped cleanly at 4 (24 CPUs -> 6 CPUs/slot).
+    monkeypatch.delenv("SIMJECTURE_CPU_SLOTS", raising=False)
+    monkeypatch.delenv("SIMJECTURE_LOCAL_MAX_COMPUTE_SLOTS", raising=False)
+    monkeypatch.setattr("os.cpu_count", lambda: 24)
+    assert FRONTIER_MAX_CONCURRENT_LOCAL_CPU_RUNS == 4
+    with ExitStack() as stack:
+        leases = [
+            stack.enter_context(
+                execution.local_compute_slot(
+                    tmp_path / "slots",
+                    job_id=f"j{i}",
+                    needs_gpu=False,
+                    max_cpu_slots=FRONTIER_MAX_CONCURRENT_LOCAL_CPU_RUNS,
+                    poll_seconds=0.01,
+                )
+            )
+            for i in range(4)
+        ]
+        assert [lease["slot_id"] for lease in leases] == [0, 1, 2, 3]
+        assert all(lease["cpus_per_slot"] == 6 for lease in leases)
+        with (
+            pytest.raises(TimeoutError),
+            execution.local_compute_slot(
+                tmp_path / "slots",
+                job_id="j4",
+                needs_gpu=False,
+                max_cpu_slots=FRONTIER_MAX_CONCURRENT_LOCAL_CPU_RUNS,
+                deadline=time.time() + 0.04,
+                poll_seconds=0.01,
+            ),
+        ):
+            pass

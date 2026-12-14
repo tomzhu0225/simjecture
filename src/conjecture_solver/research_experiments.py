@@ -13,12 +13,18 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from .autonomous_flags import lean_autonomous_safe_enabled, unhobble_core_safe_enabled
+from .autonomous_flags import (
+    lean_autonomous_safe_enabled,
+    unhobble_core_enabled,
+    unhobble_core_safe_enabled,
+)
 from .mvp_agent import BubblewrapSandbox
 from .mvp_skills import MVPCapabilityRegistry
 from .research_control import ExperimentMonitor
 from .research_storage import dispatch_put as put
 from .research_storage import fingerprint, sha
+
+FRONTIER_MAX_CONCURRENT_LOCAL_CPU_RUNS = 4
 
 if TYPE_CHECKING:
     from .research_protocols import ResearchServiceHost
@@ -398,13 +404,13 @@ class ExperimentService(_ExperimentHost):
             bool(wait)
             if explicit_wait
             else bool(
-                auto_outputs
+                (auto_outputs or _swarm_id is not None)
                 and not record.get("machine")
                 and record.get("pid") is not None
                 and float(timeout) <= 120.0
             )
         )
-        if should_wait and not record.get("machine") and record.get("pid") is not None:
+        if should_wait and not record.get("machine"):
             cap = (
                 float(wait_timeout)
                 if wait_timeout is not None
@@ -577,10 +583,16 @@ class ExperimentService(_ExperimentHost):
                 raise ValueError("Study deadline exhausted before launch")
             slots = detect_local_compute_slots()
             needs_gpu = self._local_job_needs_gpu(record, slots)
+            frontier_cap = (
+                FRONTIER_MAX_CONCURRENT_LOCAL_CPU_RUNS
+                if unhobble_core_enabled(self.manifest)
+                else None
+            )
             with local_compute_slot(
                 self.root,
                 job_id=identifier,
                 needs_gpu=needs_gpu,
+                max_cpu_slots=frontier_cap,
                 deadline=slot_deadline,
                 cancel_check=is_cancelled,
             ) as slot:
@@ -659,6 +671,13 @@ class ExperimentService(_ExperimentHost):
             if current["status"] in {"queued", "running"}:
                 current.update(event)
                 put(self.root / "experiments" / (identifier + ".json"), current)
+
+    def has_active_experiments(self) -> bool:
+        """True while any experiment in this study is currently queued or running."""
+        return any(
+            record.get("status") in {"queued", "running"}
+            for record in self._all("experiments")
+        )
 
     def reconcile_workers(self) -> None:
         """A dead experiment process is a recorded failure, never an eternal wait."""

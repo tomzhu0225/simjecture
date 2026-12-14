@@ -55,10 +55,27 @@ else:
     _FinalizationBase = object
 
 
+_CONSOLIDATED_JUDGE_RESERVE_SECONDS = 75.0
+
+
 class ResearchFinalization(_FinalizationBase):
-    def finalization_due(self) -> bool:
+    def _effective_finalization_cutoff(self) -> float | None:
         policy = self.service.manifest.get("finalization_policy")
-        return bool(policy and time.time() >= policy["compute_deadline"])
+        if not policy:
+            return None
+        cutoff = float(policy["compute_deadline"])
+        if consolidated_eval_enabled(self.service.manifest):
+            reserve = float(policy.get("reserve_seconds", 0.0) or 0.0)
+            existing = working_report(self.root)
+            has_report = existing is not None and existing.stat().st_size > 0
+            if not has_report and reserve <= 180.0:
+                deadline = float(self.state["deadline"])
+                cutoff = max(cutoff, deadline - _CONSOLIDATED_JUDGE_RESERVE_SECONDS)
+        return cutoff
+
+    def finalization_due(self) -> bool:
+        cutoff = self._effective_finalization_cutoff()
+        return bool(cutoff is not None and time.time() >= cutoff)
 
     def launch(
         self,
@@ -85,11 +102,9 @@ class ResearchFinalization(_FinalizationBase):
             self._worker_replan_at_launch = pending["id"] if pending else None
         elif not directory.name.startswith("journal-summary-") and limits["review_seconds"]:
             self.args.turn_seconds = limits["review_seconds"]
-        policy = self.service.manifest.get("finalization_policy")
-        if policy and not getattr(self, "_finalizing", False):
-            self.launch_deadline = min(
-                previous or self.state["deadline"], policy["compute_deadline"]
-            )
+        cutoff = self._effective_finalization_cutoff()
+        if cutoff is not None and not getattr(self, "_finalizing", False):
+            self.launch_deadline = min(previous or self.state["deadline"], cutoff)
         if not judge:
             self._worker_turn_active = True
         try:
@@ -358,18 +373,32 @@ class ResearchFinalization(_FinalizationBase):
                         return
                     existing_report = working_report(self.root)
                     if existing_report is None or existing_report.stat().st_size == 0:
-                        draft_window = min(
-                            budget * 0.4,
-                            finish_deadline - time.time() - MIN_EVAL_BUDGET_SECONDS,
-                        )
-                        if draft_window >= 15.0:
-                            prompt = build_finalization_draft_prompt(self.prompt(), budget)
+                        if left_total >= 150.0:
+                            draft_window = min(
+                                left_total - _CONSOLIDATED_JUDGE_RESERVE_SECONDS,
+                                max(90.0, left_total * 0.60),
+                            )
+                        else:
+                            draft_window = max(0.0, left_total - MIN_EVAL_BUDGET_SECONDS)
+                        if draft_window >= 20.0:
+                            prompt = build_finalization_draft_prompt(self.prompt(), left_total)
                             self._draft_report(prompt, draft_window)
                             self.service.cancel_active()
                             boundary = self.boundary()
                             if boundary:
                                 paused = boundary == "paused"
                                 return
+                    report_after = working_report(self.root)
+                    has_report = report_after is not None and report_after.stat().st_size > 0
+                    has_submission = (self.root / "submissions").is_dir() and any(
+                        (self.root / "submissions").glob("*.json")
+                    )
+                    if not has_report and not has_submission:
+                        self.event(
+                            "consolidated_eval_skipped_no_report",
+                            remaining_seconds=round(max(0.0, finish_deadline - time.time()), 2),
+                        )
+                        return
                     left = max(0.0, finish_deadline - time.time())
                     if left < MIN_EVAL_BUDGET_SECONDS:
                         self.event(
