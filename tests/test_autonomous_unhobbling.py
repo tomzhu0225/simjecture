@@ -1294,7 +1294,3 @@ def test_bug6_paused_external_error_and_unhandled_exit_terminate_local_experimen
     finally:
         svc3.cancel_active()
         assert not process_identity_matches(ident3)
-
-
-
-

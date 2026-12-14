@@ -606,4 +606,3 @@ def test_parallel_pdf_extraction_pool_isolates_errors_and_uses_multi_worker_on_l
     assert meta["sources"][0]["issues"] == 1
     assert expected_workers in batch_worker_counts
     assert len(closed_workers) == len(created_workers)
-
