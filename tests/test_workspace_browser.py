@@ -482,11 +482,15 @@ def test_chat_artifacts_resolve_beyond_the_bounded_file_index(tmp_path, make_con
         page = context.new_page()
         page.goto(f"{base}/#project={project['id']}", wait_until="domcontentloaded")
         page.locator("#chat-input").wait_for()
-        page.wait_for_function("Boolean(globalThis.WorkspaceRich?.render)")
+        page.wait_for_function(
+            "(id) => globalThis.state?.project?.id === id"
+            " && Boolean(globalThis.WorkspaceRich?.render)",
+            arg=project["id"],
+        )
         blocked = page.evaluate(
             """([text, project]) => {
               const target = document.createElement('div'); target.id='late-artifacts';
-              document.body.append(target);
+              document.querySelector('#messages').append(target);
               WorkspaceRich.render(target, text, project);
               return ['../outside.txt', '/etc/passwd', '#project=other',
                 'https://example.org/paper', 'mailto:example@example.org'].map(
