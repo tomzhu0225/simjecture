@@ -4,8 +4,10 @@ This project follows semantic versioning. Dates use ISO 8601.
 
 ## Unreleased
 
-- Fix a workspace freeze while an assistant response streams a long Markdown
-  link or image path.
+## 0.9.4 - 2026-12-14
+
+- **Fix workspace browser freeze while streaming Markdown links (`#159`, contributed by `@trttoi`):** eliminate catastrophic exponential backtracking (`((?:[^\s()]+|\([^\s()]*\))+)`) in `frontend/src/widgets/workspace-rich.ts` so streamed unclosed Markdown links and image paths render in linear time while preserving parenthesized filenames.
+- **Stabilize CI process-reap & browser-boot races:** poll `/proc/{pid}/stat` briefly after `SIGKILL` in `test_terminal_timeout_stops_descendant_commands` and mount `#late-artifacts` outside `#messages` in `test_chat_artifacts_resolve_beyond_the_bounded_file_index` so background project polls cannot clear the test node mid-assertion.
 
 ## 0.9.3 - 2026-12-14
 
