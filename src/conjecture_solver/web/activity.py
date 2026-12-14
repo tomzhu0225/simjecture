@@ -317,6 +317,23 @@ def describe_tool(name: Any, arguments: Any) -> dict[str, str]:
         detail = args.get("query") or args.get("url", "")
     elif normalized == "progress_update":
         label, detail = "Progress update", args.get("message", "")
+    elif normalized == "call_mcp_tool":
+        mcp_tool = str(args.get("toolname") or args.get("tool") or "").strip()
+        mcp_args = _normalize_args(args.get("arguments"))
+        if mcp_tool == "knowledge_search":
+            label, detail = "Searching knowledge", str(mcp_args.get("query") or "")
+        elif mcp_tool == "knowledge_read":
+            label, detail = "Reading knowledge", str(mcp_args.get("id") or "")
+        elif mcp_tool == "knowledge_outline":
+            label, detail = "Inspecting document outline", str(mcp_args.get("id") or "")
+        elif mcp_tool == "knowledge_find_in_doc":
+            label = "Searching inside document"
+            detail = str(mcp_args.get("pattern") or mcp_args.get("id") or "")
+        elif mcp_tool == "knowledge_status":
+            label, detail = "Checking knowledge sources", ""
+        else:
+            label = "Using " + (mcp_tool or "MCP tool")
+            detail = str(args.get("servername") or "")
     else:
         label, detail = "Using " + str(name), args.get("description", "")
     return dict(label=label, detail=str(detail)[:300])

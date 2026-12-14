@@ -1059,9 +1059,11 @@ def test_qe_wired_into_web_catalogue_inventory_install_and_available_tools(tmp_p
     assert cards["quantum-espresso"][3] == "install"
 
     ws = Workspace(tmp_path / "ws")
-    inv = json.loads(ws.inventory_context())
-    qe_entry = next((item for item in inv if item["id"] == "quantum-espresso"), None)
+    inv_all = json.loads(ws.inventory_context(installed_only=False))
+    qe_entry = next((item for item in inv_all if item["id"] == "quantum-espresso"), None)
     assert qe_entry is not None and qe_entry["name"] == "Quantum ESPRESSO"
+    inv_installed = json.loads(ws.inventory_context())
+    assert all(item["id"] != "quantum-espresso" for item in inv_installed)
 
     spawned = []
     monkeypatch.setattr(
@@ -1100,6 +1102,9 @@ def test_qe_wired_into_web_catalogue_inventory_install_and_available_tools(tmp_p
         "conjecture_solver.deployment.resolve_project_root",
         lambda _root=None: fake_project,
     )
+    inv_after = json.loads(ws.inventory_context())
+    qe_installed = next((item for item in inv_after if item["id"] == "quantum-espresso"), None)
+    assert qe_installed is not None and qe_installed["installed"] is True
     frozen = Path(ws._available_tools())
     assert any(frozen.glob("*-quantum-espresso-7.4.json"))
     frozen_inv = json.loads((frozen.parent / "inventory.json").read_text(encoding="utf-8"))

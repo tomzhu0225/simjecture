@@ -8,9 +8,11 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .interactive_flags import stable_add_dir_enabled
 from .provider_retry import provider_failure
 from .supervisor_io import (
     GROK_JUDGE_DISABLED_TOOLS,
@@ -141,10 +143,48 @@ def _build_launch_command(
             "stream-json",
         ]
         if not judge:
-            command += ["--dangerously-skip-permissions", "--add-dir", str(directory)]
-            for extra in getattr(supervisor.args, "extra_dirs", None) or ():
-                if extra and str(extra) != str(directory):
-                    command += ["--add-dir", str(extra)]
+            if stable_add_dir_enabled():
+                add_dir = str(directory)
+                try:
+                    resolved_dir = directory.resolve()
+                except OSError:
+                    resolved_dir = directory
+                configured = getattr(supervisor.args, "stable_add_dir", None)
+                if configured:
+                    try:
+                        candidate = Path(str(configured)).resolve()
+                        if resolved_dir.is_relative_to(candidate):
+                            add_dir = str(candidate)
+                    except OSError:
+                        pass
+                elif supervisor.workflow == "frontier":
+                    try:
+                        sup_dir = supervisor.directory.resolve()
+                        if resolved_dir.is_relative_to(sup_dir):
+                            add_dir = str(sup_dir)
+                    except OSError:
+                        pass
+                try:
+                    cwd_resolved = str(work_directory.resolve())
+                except OSError:
+                    cwd_resolved = str(work_directory)
+                command += ["--dangerously-skip-permissions"]
+                seen_add_dirs: set[str] = {cwd_resolved}
+                if add_dir and add_dir not in seen_add_dirs:
+                    command += ["--add-dir", add_dir]
+                    seen_add_dirs.add(add_dir)
+                for extra in getattr(supervisor.args, "extra_dirs", None) or ():
+                    if not extra:
+                        continue
+                    extra_str = str(extra)
+                    if extra_str not in seen_add_dirs:
+                        command += ["--add-dir", extra_str]
+                        seen_add_dirs.add(extra_str)
+            else:
+                command += ["--dangerously-skip-permissions", "--add-dir", str(directory)]
+                for extra in getattr(supervisor.args, "extra_dirs", None) or ():
+                    if extra and str(extra) != str(directory):
+                        command += ["--add-dir", str(extra)]
             can_resume = supervisor.workflow == "frontier" or getattr(
                 supervisor.args, "interactive_activity", False
             )
@@ -275,6 +315,9 @@ def launch_process(
     if not judge and supervisor.workflow == "frontier":
         work_directory = supervisor.directory / "research"
         work_directory.mkdir(exist_ok=True)
+        if stable_add_dir_enabled():
+            with suppress(OSError):
+                work_directory = work_directory.resolve()
     command, prompt_on_stdin = _build_launch_command(
         supervisor,
         directory,
