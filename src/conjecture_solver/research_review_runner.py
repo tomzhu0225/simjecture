@@ -127,6 +127,30 @@ def _research_review_prompt(packet: dict[str, Any], *, backend: str | None = Non
     return fn(packet)
 
 
+def _consolidated_review_wait_ready(
+    supervisor: ResearchRunnerHost, worker_wait: dict[str, Any]
+) -> bool:
+    """True when a parked worker is waiting solely on reviews/reports handled by D2 eval."""
+    if worker_wait.get("status") != "waiting" or worker_wait.get("for_operator"):
+        return False
+    subjects = worker_wait.get("subjects")
+    if not isinstance(subjects, dict) or not subjects:
+        return False
+    if not (subjects.get("reviews") or subjects.get("report_requests")):
+        return False
+    for kind, identifiers in subjects.items():
+        if kind in {"reviews", "report_requests"} or not isinstance(identifiers, list):
+            continue
+        for identifier in identifiers:
+            try:
+                record = supervisor.service._read(kind, identifier)
+            except (FileNotFoundError, ValueError):
+                continue
+            if record.get("status") in {"queued", "running", "waiting_deps"}:
+                return False
+    return True
+
+
 def is_worker_checkpoint_requested(supervisor: ResearchRunnerHost) -> bool:
     if getattr(supervisor, "_finalizing", False):
         return False
@@ -136,9 +160,11 @@ def is_worker_checkpoint_requested(supervisor: ResearchRunnerHost) -> bool:
     now = _research_time().time()
     if consolidated_eval_enabled(supervisor.service.manifest):
         # D2: Zero mid-run SIGTERM review handoffs while the worker is actively solving.
+        worker_wait = supervisor.service.waiting_status()
+        review_only_wait = _consolidated_review_wait_ready(supervisor, worker_wait)
         return (
             bool(pending and pending["id"] != getattr(supervisor, "_worker_replan_at_launch", None))
-            or (supervisor.service.waiting_status().get("status") == "waiting")
+            or (worker_wait.get("status") == "waiting" and not review_only_wait)
             or any(
                 m["status"] == "queued" and m.get("retry_after", 0) <= now
                 for m in supervisor.service._all("methods")
@@ -320,6 +346,13 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                     if not use_consolidated and not has_unblocked_review:
                         supervisor.process_report_requests()
                     worker_wait = supervisor.service.waiting_status()
+                    if use_consolidated and _consolidated_review_wait_ready(
+                        supervisor, worker_wait
+                    ):
+                        supervisor.service.wake_worker(
+                            "Consolidated evaluator handling queued review/report"
+                        )
+                        worker_wait = supervisor.service.waiting_status()
                     now = clock.time()
                     if (
                         not has_unblocked_review
@@ -400,6 +433,13 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                         supervisor.state.pop("waiting_for", None)
                         supervisor.service.wake_worker("New operator guidance")
                     worker_wait = supervisor.service.waiting_status()
+                    if use_consolidated and _consolidated_review_wait_ready(
+                        supervisor, worker_wait
+                    ):
+                        supervisor.service.wake_worker(
+                            "Consolidated evaluator handling queued review/report"
+                        )
+                        worker_wait = supervisor.service.waiting_status()
                     if worker_wait.get("status") == "waiting":
                         supervisor.state["activity"] = (
                             "Waiting for feedback · " + worker_wait["reason"]
@@ -518,6 +558,11 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                         and rc == 0
                         and not supervisor.boundary()
                     ):
+                        post_wait = supervisor.service.waiting_status()
+                        if _consolidated_review_wait_ready(supervisor, post_wait):
+                            supervisor.service.wake_worker(
+                                "Consolidated evaluator handling queued review/report"
+                            )
                         from .consolidated_evaluator import (
                             MAX_CONSOLIDATED_REVISION_ROUNDS,
                             ready_for_consolidated_evaluation,

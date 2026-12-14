@@ -389,12 +389,23 @@ def run_consolidated_evaluation(supervisor: Any) -> ConsolidatedVerdict | None:
         )
         supervisor.state.pop("evaluator_feedback", None)
     else:
+        now = time.time()
         for sub in _list_submissions(supervisor.root):
             if sub.get("status") == "queued":
                 sub.update(
-                    status="needs_revision", evaluation=verdict_dump, resolved_at=time.time()
+                    status="needs_revision", evaluation=verdict_dump, resolved_at=now
                 )
                 put(supervisor.root / "submissions" / f"{sub['id']}.json", sub)
+        for kind in ("reviews", "report_requests"):
+            for rec in supervisor.service._all(kind):
+                if rec.get("status") == "queued":
+                    rec.update(
+                        status="needs_revision", evaluation=verdict_dump, resolved_at=now
+                    )
+                    put(supervisor.root / kind / f"{rec['id']}.json", rec)
+        if supervisor.service.waiting_status().get("status") == "waiting":
+            supervisor.service.wake_worker("Consolidated evaluator requested revisions")
+        supervisor.state["consolidated_last_state_sha"] = consolidated_state_signature(supervisor)
         supervisor.state["evaluator_feedback"] = {
             "eval_round": eval_round,
             "max_revisions": MAX_CONSOLIDATED_REVISION_ROUNDS,

@@ -776,3 +776,117 @@ def test_p0_trapped_sandbox_deliverable_audit_and_sync_outputs(tmp_path: Path):
         rec["id"],
         rec2["id"],
     }
+
+
+
+def test_d2_consolidated_eval_no_deadlock_on_review_report_wait(
+    tmp_path: Path, monkeypatch
+):
+    from conjecture_solver.research_review_runner import (
+        _consolidated_review_wait_ready,
+        is_worker_checkpoint_requested,
+    )
+
+    monkeypatch.setenv("SIMJECTURE_CONSOLIDATED_EVAL", "1")
+    monkeypatch.setenv("SIMJECTURE_UNHOBBLE_CORE", "1")
+    monkeypatch.setenv("SIMJECTURE_LEAN_AUTONOMOUS", "0")
+    svc, sup = _make_study(tmp_path, name="d2_wait_nodeadlock", wall_seconds=1800.0)
+    monkeypatch.setattr(svc, "_spawn_experiment", lambda r: None)
+    (svc.work / "solver.py").write_text("print('ok')\n")
+
+    # Active experiment + review wait MUST NOT bypass wait while experiment is running.
+    active_exp = svc.run("solver.py", outputs=["metrics.json"], key="active", wait=False)
+    done_exp = svc.run("solver.py", outputs=["metrics.json"], key="done", wait=False)
+
+    def _mark_done(rec: dict) -> None:
+        ws = svc.root / "experiments" / rec["id"] / "workspace"
+        (ws / "metrics.json").write_text('{"ok": true}')
+        rec.update(
+            status="succeeded",
+            finished_at=time.time(),
+            artifacts={"metrics.json": {"sha256": sha(ws / "metrics.json"), "bytes": 12}},
+        )
+        put(svc.root / "experiments" / (rec["id"] + ".json"), rec)
+
+    _mark_done(done_exp)
+    rev_check = svc.review([done_exp["id"]], "Check mixed wait behavior.", disposition="falsified")
+    w_mixed = svc.wait(
+        "Wait on active experiment and review",
+        experiments=[active_exp["id"]],
+        reviews=[rev_check["id"]],
+    )
+    assert _consolidated_review_wait_ready(sup, w_mixed) is False
+    # Mark active experiment finished so wait becomes review-only -> bypass ready!
+    _mark_done(active_exp)
+    assert _consolidated_review_wait_ready(sup, svc.waiting_status()) is False  # already woken!
+    w_rev_only = svc.wait("Wait only on review", reviews=[rev_check["id"]])
+    assert _consolidated_review_wait_ready(sup, w_rev_only) is True
+    # Mark rev_check resolved before starting loop so Turn 1 runs before Eval 1.
+    rev_check["status"] = "needs_revision"
+    put(svc.root / "reviews" / f"{rev_check['id']}.json", rev_check)
+    svc.wake_worker("Reset before loop test")
+
+    worker_turns = 0
+    eval_calls = 0
+
+    def fake_launch(
+        directory: Path, prompt: str, *, judge: bool = False, director: bool = False
+    ) -> int:
+        nonlocal worker_turns, eval_calls
+        if not judge:
+            worker_turns += 1
+            (svc.work / "metrics.json").write_text(f'{{"ok": true, "turn": {worker_turns}}}')
+            (svc.work / "RESULTS.md").write_text(
+                f"# Results (turn {worker_turns})\nVerified {done_exp['id']}.\n"
+            )
+            rev = svc.review(
+                [done_exp["id"]],
+                f"Turn {worker_turns} falsification argument.",
+                disposition="falsified",
+            )
+            rep = svc.assess_report(report="RESULTS.md", reason="Request final report evaluation")
+            svc.wait(
+                "Wait for host review and report feedback",
+                reviews=[rev["id"]],
+                reports=[rep["id"]],
+            )
+            # Review/report-only wait must NOT trigger mid-turn SIGTERM handoff under D2!
+            assert is_worker_checkpoint_requested(sup) is False
+            (directory / "response.json").write_text(_agy_stream(f"turn {worker_turns} done"))
+            # Simulate Turn 1 exiting 124 (top-of-loop path) and Turn 2 exiting 0 (post-turn path).
+            return 124 if worker_turns == 1 else 0
+        eval_calls += 1
+        assert directory.name.startswith("judge-consolidated-")
+        if eval_calls == 1:
+            verdict = {
+                "decision": "needs_revision",
+                "original_disposition": "falsified",
+                "repair_disposition": "not_applicable",
+                "scientific_rigor_ok": True,
+                "provenance_ok": False,
+                "report_ok": False,
+                "rationale": "First pass needs updated deliverable table.",
+                "blocking_issues": ["Update RESULTS.md table"],
+                "priority_fixes": ["Refresh RESULTS.md and resubmit"],
+            }
+        else:
+            verdict = {
+                "decision": "approved",
+                "original_disposition": "falsified",
+                "repair_disposition": "not_applicable",
+                "scientific_rigor_ok": True,
+                "provenance_ok": True,
+                "report_ok": True,
+                "rationale": "Deliverables and receipts are verified cleanly.",
+                "blocking_issues": [],
+                "priority_fixes": [],
+            }
+        (directory / "response.json").write_text(_agy_stream(json.dumps(verdict)))
+        return 0
+
+    monkeypatch.setattr(sup, "launch", fake_launch)
+    rc = sup.run()
+    assert rc == 0
+    assert sup.state["status"] == "completed"
+    assert worker_turns == 2
+    assert eval_calls == 2
