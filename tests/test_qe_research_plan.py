@@ -48,8 +48,102 @@ def assert_no_calculation(monkeypatch):
 def test_unconfirmed_driver_stops_before_output_or_solver(case, tmp_path, monkeypatch):
     assert_no_calculation(monkeypatch)
     with pytest.raises(ValueError, match="confirmation"):
-        qe.run(case, tmp_path / "absent", tmp_path / "run")
+        qe.run(
+            case,
+            tmp_path / "absent",
+            tmp_path / "run",
+            require_plan_confirmation=True,
+        )
     assert not (tmp_path / "run").exists()
+
+
+def test_direct_run_default_executes_with_upf_sha256_and_receipts(case, tmp_path, monkeypatch):
+    pseudo = tmp_path / "pseudo"
+    pseudo.mkdir()
+    upf_payload = b'<UPF version="2.0.1"><PP_HEADER z_valence="4.0" pseudo_type="NC"/></UPF>\n'
+    for item in case["species"]:
+        (pseudo / item["pseudo"]).write_bytes(upf_payload)
+        item["sha256"] = hashlib.sha256(upf_payload).hexdigest()
+    # Direct run must still reject insufficient nbnd parsed from UPF z_valence!
+    orig_run_command = qe.run_command
+    bad_case = json.loads(json.dumps(case))
+    bad_case["nbnd"] = 1
+    assert_no_calculation(monkeypatch)
+    with pytest.raises(ValueError, match="Insufficient nbnd"):
+        qe.run(bad_case, pseudo, tmp_path / "bad_nbnd", smoke=True)
+    assert not (tmp_path / "bad_nbnd").exists()
+    # Direct run must still reject pseudopotential SHA-256 mismatch!
+    bad_hash_case = json.loads(json.dumps(case))
+    bad_hash_case["species"][0]["sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="hash mismatch"):
+        qe.run(bad_hash_case, pseudo, tmp_path / "bad_sha", smoke=True)
+    assert not (tmp_path / "bad_sha").exists()
+    monkeypatch.setattr(qe, "run_command", orig_run_command)
+
+    calls = []
+
+    def fake(command, *, cwd, stdout, **kwargs):
+        calls.append(command)
+        xml = qe.xml_at(cwd)
+        xml.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / "tests/fixtures/qe_scf_smoke.xml", xml)
+        stdout.write("JOB DONE.\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(qe.subprocess, "run", fake)
+    case_path = tmp_path / "case.json"
+    case_path.write_text(json.dumps(case))
+    out_dir = tmp_path / "direct_run"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "driver",
+            "run",
+            "--case",
+            str(case_path),
+            "--pseudo-dir",
+            str(pseudo),
+            "--output",
+            str(out_dir),
+            "--mode",
+            "scf-only",
+        ],
+    )
+    qe.main()
+    assert len(calls) == 1
+    assert (out_dir / "effective_case.json").is_file()
+    summary = json.loads((out_dir / "summary.json").read_text())
+    assert summary["status"] == "passed"
+    assert summary["confirmation"]["mode"] == "direct_unconfirmed"
+    assert summary["confirmation"]["confirmed"] is False
+    assert summary["approved_plan_sha256"] == summary["confirmation"]["plan_sha256"]
+
+
+def test_cli_require_confirmation_flag_still_blocks_unconfirmed(case, tmp_path, monkeypatch):
+    case_path = tmp_path / "case.json"
+    case_path.write_text(json.dumps(case))
+    assert_no_calculation(monkeypatch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "driver",
+            "run",
+            "--case",
+            str(case_path),
+            "--pseudo-dir",
+            str(tmp_path),
+            "--output",
+            str(tmp_path / "blocked"),
+            "--mode",
+            "scf-only",
+            "--require-confirmation",
+        ],
+    )
+    with pytest.raises(ValueError, match="confirmation"):
+        qe.main()
+    assert not (tmp_path / "blocked").exists()
 
 
 def test_profile_fills_missing_never_overrides_explicit(case, tmp_path):

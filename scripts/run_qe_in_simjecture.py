@@ -23,12 +23,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--case", type=Path, required=True)
-    parser.add_argument("--protocol", type=Path, required=True)
+    parser.add_argument("--protocol", type=Path)
     parser.add_argument("--pseudo-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--profile")
-    parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--confirmation", type=Path, required=True)
+    parser.add_argument("--plan", type=Path)
+    parser.add_argument("--confirmation", type=Path)
+    parser.add_argument(
+        "--require-confirmation",
+        action="store_true",
+        default=False,
+        help="Require explicit SHA-256 plan and confirmation receipts before executing",
+    )
     parser.add_argument("--mode", choices=("full", "scf-only"))
     parser.add_argument("--smoke", action="store_true", default=None)
     parser.add_argument("--convergence", action=argparse.BooleanOptionalAction, default=None)
@@ -44,31 +50,60 @@ def main():
     )
     if args.smoke and args.mode not in (None, "scf-only"):
         parser.error("Conflicting workflow modes")
-    stored = functions["read_plan"](args.plan)
-    mode = "scf-only" if args.smoke else (args.mode or stored["mode"])
+    needs_confirmation = bool(
+        args.require_confirmation or args.plan is not None or args.confirmation is not None
+    )
+    stored = functions["read_plan"](args.plan) if args.plan is not None else None
+    mode = "scf-only" if args.smoke else (args.mode or (stored["mode"] if stored else "full"))
     cfg = functions["load_case"](args.case, args.profile, mode)
     for field in ("mpi_ranks", "omp_threads"):
-        planned_val = stored["effective_case"].get(field, 1)
         cli_val = getattr(args, field)
-        if cli_val is not None and cli_val != planned_val:
-            parser.error(f"{field} differs from confirmed plan; preview and reconfirm")
-        if stored["parameter_sources"].get(field) == "CLI flag":
-            cfg[field] = planned_val
+        if stored is not None:
+            planned_val = stored["effective_case"].get(field, 1)
+            if cli_val is not None and cli_val != planned_val:
+                parser.error(f"{field} differs from confirmed plan; preview and reconfirm")
+            if stored["parameter_sources"].get(field) == "CLI flag":
+                cfg[field] = planned_val
+                cfg.setdefault("_parameter_sources", {})[field] = "CLI flag"
+        elif cli_val is not None:
+            cfg[field] = cli_val
             cfg.setdefault("_parameter_sources", {})[field] = "CLI flag"
-    approved, consent = functions["require_confirmation"](
-        cfg,
-        args.protocol,
-        args.plan,
-        args.confirmation,
-        mode,
-        args.convergence,
-        execution_context="simjecture",
-    )
+    if needs_confirmation:
+        approved, consent = functions["require_confirmation"](
+            cfg,
+            args.protocol,
+            args.plan,
+            args.confirmation,
+            mode,
+            args.convergence,
+            execution_context="simjecture",
+        )
+    else:
+        proto_text = (
+            functions["read_protocol"](args.protocol)
+            if args.protocol is not None
+            else "Direct execution (no formal plan confirmation requested)"
+        )
+        approved = functions["build_plan"](
+            cfg,
+            proto_text,
+            mode,
+            bool(args.convergence),
+            backend="simjecture",
+        )
+        consent = {
+            "schema_version": "qe-confirmation-1",
+            "mode": "direct_unconfirmed",
+            "plan_sha256": approved["plan_sha256"],
+            "confirmed": False,
+        }
     effective = approved["effective_case"]
     for field, value in effective["launcher_limits"].items():
-        if getattr(args, field) is not None and getattr(args, field) != value:
+        cli_limit = getattr(args, field)
+        if needs_confirmation and cli_limit is not None and cli_limit != value:
             parser.error(f"{field} differs from confirmed plan; preview and reconfirm")
-        setattr(args, field, value)
+        if cli_limit is None:
+            setattr(args, field, value)
     for field in ("mpi_ranks", "omp_threads"):
         value = effective.get(field, 1)
         setattr(args, field, value)
@@ -108,14 +143,17 @@ def main():
     workspace.mkdir()
     (workspace / "workflow.py").write_bytes(source)
     shutil.copy2(args.case, workspace / "case.json")
-    shutil.copy2(args.protocol, workspace / "PROTOCOL.md")
-    shutil.copy2(args.plan, workspace / "plan.json")
-    shutil.copy2(args.confirmation, workspace / "confirmation.json")
+    if args.protocol is not None:
+        shutil.copy2(args.protocol, workspace / "PROTOCOL.md")
+    if args.plan is not None:
+        shutil.copy2(args.plan, workspace / "plan.json")
+    if args.confirmation is not None:
+        shutil.copy2(args.confirmation, workspace / "confirmation.json")
     (workspace / "effective_case.json").write_text(json.dumps(effective, indent=2) + "\n")
     (workspace / "pseudo").mkdir()
     for s in effective["species"]:
         shutil.copy2(args.pseudo_dir / s["pseudo"], workspace / "pseudo" / s["pseudo"])
-    argv = (
+    argv: tuple[str, ...] = (
         "workflow.py",
         "run",
         "--case",
@@ -124,13 +162,15 @@ def main():
         "pseudo",
         "--output",
         "result",
-        "--protocol",
-        "PROTOCOL.md",
-        "--plan",
-        "plan.json",
-        "--confirmation",
-        "confirmation.json",
     )
+    if args.protocol is not None:
+        argv += ("--protocol", "PROTOCOL.md")
+    if args.plan is not None:
+        argv += ("--plan", "plan.json")
+    if args.confirmation is not None:
+        argv += ("--confirmation", "confirmation.json")
+    if args.require_confirmation:
+        argv += ("--require-confirmation",)
     if args.profile:
         argv += ("--profile", args.profile)
     if args.smoke:
@@ -158,7 +198,7 @@ def main():
         "workflow_resource": descriptor,
         "capabilities": registry.descriptors(),
         "case_sha256": sha(args.case),
-        "protocol_sha256": sha(args.protocol),
+        "protocol_sha256": sha(args.protocol) if args.protocol is not None else None,
         "resource_limits": {
             "memory_mib": args.memory_mib,
             "workspace_mib": args.workspace_mib,
@@ -208,14 +248,19 @@ def main():
     # Produce a guided package only after the exact command really completed.
     package = output / "guided"
     package.mkdir()
-    for name in (
-        "workflow.py",
-        "case.json",
-        "PROTOCOL.md",
-        "plan.json",
-        "confirmation.json",
-        "effective_case.json",
-    ):
+    guided_files = [
+        name
+        for name in (
+            "workflow.py",
+            "case.json",
+            "PROTOCOL.md",
+            "plan.json",
+            "confirmation.json",
+            "effective_case.json",
+        )
+        if (workspace / name).is_file()
+    ]
+    for name in guided_files:
         shutil.copy2(workspace / name, package / name)
     shutil.copytree(workspace / "pseudo", package / "pseudo")
     (package / "result").mkdir()
@@ -232,7 +277,7 @@ def main():
         "program_path": "workflow.py",
         "validated_argv": argv,
         "validation_summary_path": "result/summary.json",
-        "protocol_path": "PROTOCOL.md",
+        "protocol_path": "PROTOCOL.md" if "PROTOCOL.md" in guided_files else None,
         "operator_validation": (
             "Executed through the registered QE capability in the Bubblewrap sandbox "
             "(see discovery and execution receipts)."
@@ -243,15 +288,8 @@ def main():
                 "are specific to the supplied case."
             ),
         ],
-        "files": [
-            "workflow.py",
-            "case.json",
-            "PROTOCOL.md",
-            "plan.json",
-            "confirmation.json",
-            "effective_case.json",
-            "result/summary.json",
-        ]
+        "files": guided_files
+        + ["result/summary.json"]
         + [f"pseudo/{s['pseudo']}" for s in effective["species"]],
     }
     (package / "guided_commission.json").write_text(json.dumps(spec, indent=2) + "\n")

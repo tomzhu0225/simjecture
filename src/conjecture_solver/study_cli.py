@@ -64,6 +64,14 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         default=[],
         help="Parent research-relative file to copy as context",
     )
+    parser.add_argument(
+        "--knowledge",
+        dest="knowledge_paths",
+        action="append",
+        default=[],
+        type=Path,
+        help="Attach a local document archive directory or pre-indexed KB store (repeatable)",
+    )
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument(
         "--capabilities",

@@ -614,6 +614,11 @@ Original hypothesis (immutable):
   {completion_rule}
 - Do not edit service records or other studies.
 """
+    from .study_knowledge import study_knowledge_prompt_note
+
+    kb_note = study_knowledge_prompt_note(manifest)
+    if kb_note:
+        header += "\n" + kb_note + "\n"
     if supervisor.service.manifest.get("finalization_policy") and not no_countdown:
         header += "\nProtected report policy: " + json.dumps(
             supervisor.service.manifest["finalization_policy"]
@@ -661,6 +666,11 @@ def _build_lean_research_prompt(
         )
     if manifest.get("guided_commissioning"):
         extras.append("- Guided anchor present: run `lab.reproduce_anchor(timeout=600)` first.")
+    from .study_knowledge import study_knowledge_prompt_note
+
+    kb_note = study_knowledge_prompt_note(manifest)
+    if kb_note:
+        extras.append(kb_note)
     dev_note = development_guidance(
         supervisor.service.solver_development_policy(), has_capabilities=has_capabilities
     ).strip()

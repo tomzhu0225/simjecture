@@ -607,6 +607,9 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
             supervisor.report()
             return 124 if final_status == "budget_exhausted" else 0
         finally:
+            from .supervisor_acp import close_supervisor_acp_transport
+
+            close_supervisor_acp_transport(supervisor)
             attention = getattr(supervisor, "_attention", None)
             if attention is not None:
                 attention.close()

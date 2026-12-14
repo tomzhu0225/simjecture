@@ -99,7 +99,15 @@ def _resolve_core_contract(
     chosen_director = getattr(args, "director_enabled", None)
     if previous and chosen_director is not None and chosen_director != saved_director:
         raise ValueError("Research director policy is part of the saved launch contract")
-    saved_profile = previous.get("request", {}).get("harness_profile")
+    saved_profile = (
+        previous.get("harness_profile")
+        or previous.get("request", {}).get("harness_profile")
+        or (
+            json.loads((args.campaign / "research.json").read_text()).get("harness_profile")
+            if (args.campaign / "research.json").is_file()
+            else None
+        )
+    )
     chosen_profile = getattr(args, "profile", None)
     if previous and chosen_profile is not None and chosen_profile != saved_profile:
         raise ValueError("Harness profile is part of the saved launch contract")
@@ -374,6 +382,19 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
     pool, execution_probe, machine_ids, machine_registry = _resolve_execution_pool(
         args, previous, mode
     )
+    from .study_knowledge import normalize_knowledge_paths, prepare_study_knowledge
+
+    raw_kb_paths = getattr(args, "knowledge_paths", None) or []
+    saved_kb_paths = list(
+        previous.get("request", {}).get("knowledge_paths")
+        or existing_research.get("knowledge", {}).get("input_paths")
+        or []
+    )
+    resolved_kb_paths = normalize_knowledge_paths(raw_kb_paths)
+    saved_kb_norm = normalize_knowledge_paths(saved_kb_paths) if saved_kb_paths else []
+    if (previous or existing_research) and resolved_kb_paths and resolved_kb_paths != saved_kb_norm:
+        raise ValueError("Knowledge sources are part of the saved launch contract")
+    args.knowledge_paths = resolved_kb_paths or saved_kb_norm
     hypothesis: str | None = args.hypothesis_file.read_text() if args.hypothesis_file else None
     parent = getattr(args, "continue_from", None)
     if parent:
@@ -436,6 +457,14 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
             manifest = json.loads((service.root / "research.json").read_text())
             if "harness_profile" not in manifest:
                 manifest["harness_profile"] = chosen_profile
+                put(service.root / "research.json", manifest)
+                service.manifest = manifest
+    if args.knowledge_paths and not existing_research.get("knowledge"):
+        kb_meta = prepare_study_knowledge(args.campaign, args.knowledge_paths)
+        with service.lock():
+            manifest = json.loads((service.root / "research.json").read_text())
+            if "knowledge" not in manifest:
+                manifest["knowledge"] = kb_meta
                 put(service.root / "research.json", manifest)
                 service.manifest = manifest
     if getattr(args, "requirements_file", None):
@@ -513,6 +542,7 @@ def persist_study_launch_record(
             provider_config=getattr(args, "provider_config", None),
             machine_registry=str(prepared.machine_registry) if prepared.machine_registry else None,
             machine_ids=prepared.machine_ids,
+            knowledge_paths=list(getattr(args, "knowledge_paths", None) or []),
             completion_policy=supervisor.service.manifest.get("completion_policy", "repair"),
         ).model_dump(mode="json")
         operator = args.campaign / "operator_input"
@@ -531,5 +561,9 @@ def persist_study_launch_record(
         protocol_sha256=prepared.protocol_hash,
         execution_preflight=prepared.execution_probe,
     )
+    if getattr(args, "profile", None) in {"frontier", "legacy"}:
+        record["harness_profile"] = args.profile
+    if supervisor.service.manifest.get("knowledge"):
+        record["knowledge"] = supervisor.service.manifest["knowledge"]
     put(args.campaign / "study-launch.json", record)
     return record

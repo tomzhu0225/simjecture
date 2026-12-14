@@ -300,9 +300,24 @@ def launch_process(
         and backend == "agy"
         and (supervisor.workflow == "frontier" or len(prompt.encode("utf-8")) > 64000)
     ):
+        from .study_knowledge import build_study_knowledge_mcp_spec
+
+        has_kb_mcp = (
+            supervisor.workflow == "frontier"
+            and build_study_knowledge_mcp_spec(
+                getattr(getattr(supervisor, "service", None), "manifest", None)
+            )
+            is not None
+        )
+        kb_clause = (
+            " and read-only knowledge MCP tools (knowledge_search, knowledge_outline, "
+            "knowledge_find_in_doc, knowledge_read, knowledge_status)"
+            if has_kb_mcp
+            else ""
+        )
         prompt += (
             "\nFor AGY review, use only read-only inspection tools "
-            "(read_file, view_file, list_dir, find_by_name, grep_search); "
+            f"(read_file, view_file, list_dir, find_by_name, grep_search){kb_clause}; "
             "do not call run_command or any file-editing tools."
         )
     (directory / "task.txt").write_text(prompt)
@@ -327,6 +342,23 @@ def launch_process(
         if stable_add_dir_enabled():
             with suppress(OSError):
                 work_directory = work_directory.resolve()
+    from .supervisor_acp import try_launch_acp_turn
+
+    acp_rc = try_launch_acp_turn(
+        supervisor,
+        directory,
+        work_directory,
+        prompt,
+        backend=backend,
+        executable=executable,
+        model=model,
+        effort=effort,
+        judge=judge,
+        unbounded=unbounded,
+        duration=duration,
+    )
+    if acp_rc is not None:
+        return acp_rc
     command, prompt_on_stdin = _build_launch_command(
         supervisor,
         directory,

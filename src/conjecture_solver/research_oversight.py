@@ -43,6 +43,7 @@ def trace_summary(path):
     """Inspect public messages/tool events only; never extract private reasoning."""
     actions, messages, kinds = [], [], Counter()
     agy_tool_slots: dict[Any, int] = {}
+    acp_chunks: list[str] = []
     if not path.exists():
         return dict(actions=[], messages=[], kinds={})
     for line in path.open():
@@ -121,6 +122,31 @@ def trace_summary(path):
                     if step_index is not None:
                         agy_tool_slots[step_index] = len(actions)
                     actions.append(entry)
+        elif event.get("method") == "session/update":
+            raw_params = event.get("params")
+            params = raw_params if isinstance(raw_params, dict) else {}
+            raw_upd = params.get("update")
+            upd = raw_upd if isinstance(raw_upd, dict) else {}
+            su = str(upd.get("sessionUpdate") or "")
+            if su == "tool_call":
+                kinds["tool_use"] += 1
+                tool_name = upd.get("name") or upd.get("title") or upd.get("kind") or "tool"
+                raw_args_val = upd.get("args")
+                raw_args = raw_args_val if isinstance(raw_args_val, dict) else upd.get("rawInput")
+                actions.append(dict(type="tool_use", name=tool_name, input=raw_args))
+            elif su == "agent_message_chunk":
+                content = upd.get("content")
+                if isinstance(content, dict) and isinstance(content.get("text"), str):
+                    acp_chunks.append(content["text"])
+                elif isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and isinstance(block.get("text"), str):
+                            acp_chunks.append(block["text"])
+        elif event.get("method") == "session/prompt_result" and acp_chunks:
+            messages.append("".join(acp_chunks)[:1600])
+            acp_chunks = []
+    if acp_chunks:
+        messages.append("".join(acp_chunks)[:1600])
     # Each entry bounded; preserve recent actions instead of dumping an entire context.
     actions = [json.dumps(a, sort_keys=True)[:3000] for a in actions[-12:]]
     return dict(actions=actions, messages=messages[-3:], kinds=dict(kinds))

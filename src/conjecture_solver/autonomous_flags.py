@@ -73,7 +73,19 @@ def lean_autonomous_enabled(manifest: Mapping[str, Any] | None = None) -> bool:
     return _resolved_profile(manifest) == "frontier"
 
 
+def autonomous_kb_mcp_enabled(manifest: Mapping[str, Any] | None = None) -> bool:
+    """D4: Warm ACP transport + native simjecture-knowledge MCP when --knowledge is attached."""
+    explicit = _env_tristate("SIMJECTURE_AUTONOMOUS_KB_MCP")
+    if explicit is not None:
+        return explicit
+    if manifest is not None:
+        kb = manifest.get("knowledge")
+        return isinstance(kb, Mapping) and bool(kb.get("enabled"))
+    return True
+
+
 __all__ = [
+    "autonomous_kb_mcp_enabled",
     "consolidated_eval_enabled",
     "lean_autonomous_enabled",
     "lean_autonomous_safe_enabled",

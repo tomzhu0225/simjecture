@@ -66,6 +66,98 @@ AGY_READONLY_JUDGE_TOOLS: frozenset[str] = frozenset(
 )
 
 
+AGY_READONLY_KB_MCP_TOOLS: frozenset[str] = frozenset(
+    {
+        "knowledge_search",
+        "knowledge_read",
+        "knowledge_outline",
+        "knowledge_find_in_doc",
+        "knowledge_status",
+    }
+)
+_ACP_MUTATING_TOOL_KINDS: frozenset[str] = frozenset({"execute", "edit", "delete", "move"})
+_ACP_READONLY_TOOL_KINDS: frozenset[str] = frozenset({"read", "search", "fetch"})
+_ACP_MUTATING_TITLE_TOKENS: tuple[str, ...] = (
+    "run_command",
+    "write_file",
+    "write_to_file",
+    "edit_file",
+    "replace_file",
+    "delete_file",
+    "bash",
+    "shell",
+)
+
+
+def is_agy_readonly_judge_tool(
+    tool_name: Any,
+    *,
+    title: Any = None,
+    kind: Any = None,
+    raw_input: Any = None,
+) -> bool:
+    """Strict fail-closed allowlist for read-only AGY review + KB MCP tools."""
+    raw_name = str(tool_name).strip() if isinstance(tool_name, str) else ""
+    if raw_name == "call_mcp_tool":
+        # AGY ACP dispatches MCP tools via name='call_mcp_tool' (often with kind='execute').
+        # Permit strictly the 5 read-only simjecture-knowledge tools; reject all others.
+        if isinstance(raw_input, dict):
+            mcp_server = (
+                raw_input.get("serverName")
+                or raw_input.get("server_name")
+                or raw_input.get("server")
+            )
+            if mcp_server is not None and str(mcp_server).strip() != "simjecture-knowledge":
+                return False
+            mcp_tool = (
+                raw_input.get("toolName")
+                or raw_input.get("tool_name")
+                or raw_input.get("name")
+            )
+            if mcp_tool is not None:
+                return str(mcp_tool).strip() in AGY_READONLY_KB_MCP_TOOLS
+        title_str = str(title).strip() if isinstance(title, str) else ""
+        for kb_tool in AGY_READONLY_KB_MCP_TOOLS:
+            if title_str in {
+                kb_tool,
+                f"MCP Tool {kb_tool}",
+                f"simjecture-knowledge:{kb_tool}",
+                f"simjecture-knowledge/{kb_tool}",
+            }:
+                return True
+        return False
+    kind_low = str(kind).strip().lower() if isinstance(kind, str) else ""
+    if kind_low in _ACP_MUTATING_TOOL_KINDS:
+        return False
+    if raw_name:
+        if raw_name in AGY_READONLY_JUDGE_TOOLS or raw_name in AGY_READONLY_KB_MCP_TOOLS:
+            return True
+        for kb_tool in AGY_READONLY_KB_MCP_TOOLS:
+            if raw_name.endswith((f"_{kb_tool}", f":{kb_tool}", f"/{kb_tool}")):
+                prefix = raw_name[: -len(kb_tool) - 1].lower()
+                if "simjecture-knowledge" in prefix or "knowledge" in prefix:
+                    return True
+        return False
+    title_str = str(title).strip() if isinstance(title, str) else ""
+    title_low = title_str.lower()
+    if any(tok in title_low for tok in _ACP_MUTATING_TITLE_TOKENS):
+        return False
+    if any(kb_tool in title_str for kb_tool in AGY_READONLY_KB_MCP_TOOLS):
+        return True
+    return kind_low in _ACP_READONLY_TOOL_KINDS
+
+
+def _extract_acp_message_text(content: Any) -> str:
+    if isinstance(content, dict):
+        ctype = str(content.get("type") or "").lower()
+        if ctype in ("", "text") and isinstance(content.get("text"), str):
+            return content["text"]
+        return ""
+    if isinstance(content, list):
+        return "".join(_extract_acp_message_text(block) for block in content)
+    return ""
+
+
 if TYPE_CHECKING:
 
     class AgentSupervisorHost(Protocol):
@@ -80,6 +172,8 @@ if TYPE_CHECKING:
         launch_poll_seconds: float
         launch_deadline: float | None
         record_review_identity: bool
+        _acp_worker_transport: Any
+        _acp_worker_key: Any
 
         def save(self) -> None: ...
         def event(self, kind: str, **fields: Any) -> None: ...
@@ -149,32 +243,71 @@ def parse_judge_stream(
     """Parse verdicts; native inspection requires an explicitly read-only launch."""
     result: str | None = None
     response_text: str | None = None
+    acp_chunks: list[str] = []
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
         event = json.loads(line)
         if backend == "agy":
-            evt_name = event.get("event", "")
-            raw_payload = event.get(evt_name)
-            if not isinstance(raw_payload, dict) and evt_name == "step_update":
-                raw_payload = event.get("payload")
-            payload = raw_payload if isinstance(raw_payload, dict) else {}
-            if evt_name == "step_update" and payload.get("step_type") == "tool":
-                tool_info = payload.get("tool_info")
-                tool_name = (
-                    payload.get("tool_name")
-                    or (tool_info.get("name") if isinstance(tool_info, dict) else None)
-                    or event.get("name")
-                )
-                if not (
-                    allow_readonly_tools
-                    and isinstance(tool_name, str)
-                    and tool_name in AGY_READONLY_JUDGE_TOOLS
-                ):
-                    raise ValueError("Independent judge used a tool; verdict rejected")
-            terminal = evt_name == "result"
-            success = payload.get("status") == "SUCCESS"
-            response = payload.get("response")
+            method = event.get("method")
+            if event.get("jsonrpc") == "2.0" or method in {
+                "session/update",
+                "session/prompt_result",
+            }:
+                raw_params = event.get("params")
+                params = raw_params if isinstance(raw_params, dict) else {}
+                if method == "session/update":
+                    raw_upd = params.get("update")
+                    upd = raw_upd if isinstance(raw_upd, dict) else {}
+                    su = str(upd.get("sessionUpdate") or "")
+                    if su == "tool_call":
+                        if not (
+                            allow_readonly_tools
+                            and is_agy_readonly_judge_tool(
+                                upd.get("name"),
+                                title=upd.get("title"),
+                                kind=upd.get("kind"),
+                                raw_input=upd.get("rawInput"),
+                            )
+                        ):
+                            raise ValueError("Independent judge used a tool; verdict rejected")
+                    elif su == "agent_message_chunk":
+                        chunk = _extract_acp_message_text(upd.get("content"))
+                        if chunk:
+                            acp_chunks.append(chunk)
+                    terminal = False
+                    success = False
+                    response = None
+                elif method == "session/prompt_result":
+                    stop_reason = params.get("stopReason")
+                    terminal = True
+                    success = stop_reason not in {"cancelled", "error"}
+                    response = "".join(acp_chunks)
+                else:
+                    terminal = False
+                    success = False
+                    response = None
+            else:
+                evt_name = event.get("event", "")
+                raw_payload = event.get(evt_name)
+                if not isinstance(raw_payload, dict) and evt_name == "step_update":
+                    raw_payload = event.get("payload")
+                payload = raw_payload if isinstance(raw_payload, dict) else {}
+                if evt_name == "step_update" and payload.get("step_type") == "tool":
+                    tool_info = payload.get("tool_info")
+                    tool_name = (
+                        payload.get("tool_name")
+                        or (tool_info.get("name") if isinstance(tool_info, dict) else None)
+                        or event.get("name")
+                    )
+                    if not (
+                        allow_readonly_tools
+                        and is_agy_readonly_judge_tool(tool_name)
+                    ):
+                        raise ValueError("Independent judge used a tool; verdict rejected")
+                terminal = evt_name == "result"
+                success = payload.get("status") == "SUCCESS"
+                response = payload.get("response")
         elif backend in {"codex", "codex-glm"}:
             item = event.get("item") or {}
             allowed = {"agent_message", "reasoning", "error"}
@@ -582,28 +715,37 @@ def record_launch_usage(
     elif backend == "agy":
         from .provider_usage import (
             _is_zero_usage,
-            agy_stream_accounting,
+            agy_stream_accounting_ex,
             invocation_accounting,
             merge_agy_step_usage,
         )
 
-        conversation_id, result_usage, step_usage = agy_stream_accounting(
+        conversation_id, result_usage, step_usage, is_acp = agy_stream_accounting_ex(
             directory / "response.json"
         )
         if conversation_id and not judge and can_resume:
             supervisor.state["worker_cursor"] = conversation_id
-        usage_key = conversation_id or _usage_directory_key(supervisor, directory)
-        prior = (
-            supervisor.state.get("usage_by_thread", {}).get(usage_key)
-            if conversation_id
-            else None
-        )
-        if result_usage is not None and not _is_zero_usage(result_usage):
-            usage = result_usage
-        elif step_usage is not None and not _is_zero_usage(step_usage):
-            usage = merge_agy_step_usage(prior, step_usage)
+        if is_acp:
+            usage_key = _usage_directory_key(supervisor, directory)
+            if result_usage is not None and not _is_zero_usage(result_usage):
+                usage = result_usage
+            elif step_usage is not None and not _is_zero_usage(step_usage):
+                usage = step_usage
+            else:
+                usage = None
         else:
-            usage = None
+            usage_key = conversation_id or _usage_directory_key(supervisor, directory)
+            prior = (
+                supervisor.state.get("usage_by_thread", {}).get(usage_key)
+                if conversation_id
+                else None
+            )
+            if result_usage is not None and not _is_zero_usage(result_usage):
+                usage = result_usage
+            elif step_usage is not None and not _is_zero_usage(step_usage):
+                usage = merge_agy_step_usage(prior, step_usage)
+            else:
+                usage = None
         if not usage:
             supervisor.state["usage_incomplete_turns"] = (
                 int(supervisor.state.get("usage_incomplete_turns", 0) or 0) + 1
@@ -624,6 +766,7 @@ def record_launch_usage(
             returncode=child_returncode,
             effective_returncode=124 if turn_timed_out else child_returncode,
             interruption_reason=interruption_reason,
+            scope="acp_turn" if is_acp else None,
         )
     elif backend == "grok":
         from .provider_usage import grok_stream_accounting, invocation_accounting

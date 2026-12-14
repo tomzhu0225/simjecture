@@ -247,6 +247,7 @@ def build_consolidated_packet(supervisor: Any) -> dict[str, Any]:
         "report_sha256": report_sha256,
         "report": report_inline,
         "experiments": _collect_experiment_entries(service),
+        "knowledge": service.manifest.get("knowledge"),
         "study_root": str(root),
     }
 
@@ -261,6 +262,20 @@ def consolidated_evaluator_prompt(
         if unhobble_core_safe_enabled() and backend != "builtin"
         else "Use read-only file tools or `read_review_asset` to inspect omitted files."
     )
+    from .study_knowledge import build_study_knowledge_mcp_spec
+
+    kb_meta = packet.get("knowledge")
+    kb_hint = ""
+    if (
+        isinstance(kb_meta, dict)
+        and kb_meta.get("enabled")
+        and build_study_knowledge_mcp_spec({"knowledge": kb_meta}) is not None
+    ):
+        kb_hint = (
+            "- Connected Knowledge Base MCP (`simjecture-knowledge`) is available read-only "
+            "(`knowledge_search`, `knowledge_outline`, `knowledge_find_in_doc`, `knowledge_read`, "
+            "`knowledge_status`) to independently verify archive claims and citations.\n"
+        )
     return (
         "You are an independent, skeptical scientific evaluator and provenance auditor.\n"
         "Inspect source code, sealed experiment receipts, and deliverables read-only. "
@@ -284,7 +299,8 @@ def consolidated_evaluator_prompt(
         "`sweep_table.json` contradict executed receipts, contain non-finite values, omit "
         "referenced files, or rely on stale pre-fix receipts whose solver code was later edited "
         "without re-running.\n"
-        f"- {read_hint}\n\n"
+        f"- {read_hint}\n"
+        f"{kb_hint}\n"
         "## 3. Verdict Rules\n"
         "- Return ONLY valid JSON matching SCHEMA.\n"
         "- Return `approved` ONLY when scientific rigor, provenance, and report quality ALL "
