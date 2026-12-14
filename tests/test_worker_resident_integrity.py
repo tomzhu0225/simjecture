@@ -1,52 +1,28 @@
 """Integrity, path-safety, and cancel-race tests for worker-resident artifacts."""
 
-import copy
 import json
 from pathlib import Path
 
 import pytest
 
-from conjecture_solver.research_service import ResearchService, put
+from conjecture_solver.research_service import put
 from tests._worker_resident_helpers import (
     cleanup_service,
     clone_produced_study,
     create_produced_template,
     create_resident_registry,
     finish,
-    produce,
 )
 
 
 @pytest.fixture(scope="session")
 def registry(tmp_path_factory):
-    return create_resident_registry(tmp_path_factory)
+    return create_resident_registry(tmp_path_factory, names=("node-a",))
 
 
 @pytest.fixture(scope="session")
 def frozen_pool(registry):
-    return registry.freeze(["node-a", "node-b"])
-
-
-@pytest.fixture
-def make_service(tmp_path, frozen_pool):
-    created = []
-
-    def _create(**kwargs):
-        service = ResearchService.create(
-            tmp_path / "study",
-            "A bounded synthetic claim.",
-            wall_seconds=120,
-            execution_pool=copy.deepcopy(frozen_pool),
-            **kwargs,
-        )
-        created.append(service)
-        return service
-
-    try:
-        yield _create
-    finally:
-        for service in created:
-            cleanup_service(service)
+    return registry.freeze(["node-a"])
 
 
 @pytest.fixture(scope="session")
@@ -63,29 +39,8 @@ def produced_study(tmp_path, produced_study_template):
         cleanup_service(service)
 
 
-def test_mutated_worker_artifact_is_rejected_by_later_analysis(registry, make_service):
-    service = make_service()
-    parent = produce(service)
-    path = (
-        Path(registry.machine("node-a").root)
-        / "jobs"
-        / parent["remote_job"]
-        / "workspace/dataset.bin"
-    )
-    path.write_bytes(b"z" * 600000)
-    (service.work / "analyze.py").write_text(
-        "from pathlib import Path\nPath('out').write_text('ok')\n"
-    )
-    record = service.run(
-        "analyze.py",
-        outputs=["out"],
-        stage="exploration",
-        remote_inputs={"input.bin": {"experiment": parent["id"], "path": "dataset.bin"}},
-    )
-    result = finish(service, record["id"])
-    assert result["status"] == "failed", result
-    assert "hash" in (result.get("error") or "").lower()
-    assert result.get("scientific_status", "unreviewed") == "unreviewed"
+def test_resident_registry_freezes_configured_node(frozen_pool):
+    assert list(frozen_pool["workers"]) == ["node-a"]
 
 
 def test_resident_cache_is_not_double_counted(produced_study):
@@ -94,6 +49,34 @@ def test_resident_cache_is_not_double_counted(produced_study):
     service.fetch_remote(parent["id"], "dataset.bin")
     after = service.artifact_storage()["used_bytes"]
     assert abs(after - before) < 8192
+
+
+def test_mutated_worker_artifact_is_rejected_by_later_analysis(registry, produced_study):
+    service, parent = produced_study
+    path = (
+        Path(registry.machine("node-a").root)
+        / "jobs"
+        / parent["remote_job"]
+        / "workspace/dataset.bin"
+    )
+    original = path.read_bytes()
+    try:
+        path.write_bytes(b"z" * 600000)
+        (service.work / "analyze.py").write_text(
+            "from pathlib import Path\nPath('out').write_text('ok')\n"
+        )
+        record = service.run(
+            "analyze.py",
+            outputs=["out"],
+            stage="exploration",
+            remote_inputs={"input.bin": {"experiment": parent["id"], "path": "dataset.bin"}},
+        )
+        result = finish(service, record["id"])
+        assert result["status"] == "failed", result
+        assert "hash" in (result.get("error") or "").lower()
+        assert result.get("scientific_status", "unreviewed") == "unreviewed"
+    finally:
+        path.write_bytes(original)
 
 
 def test_resident_paths_cannot_be_ancestors_of_inputs_or_outputs(produced_study):

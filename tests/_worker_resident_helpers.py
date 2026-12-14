@@ -12,10 +12,10 @@ from conjecture_solver.execution_pool import MachineRegistry
 from conjecture_solver.research_service import ResearchService
 
 
-def create_resident_registry(tmp_path_factory):
+def create_resident_registry(tmp_path_factory, names=("node-a", "node-b")):
     base = tmp_path_factory.mktemp("resident-registry")
     result = MachineRegistry(base / "registry")
-    for name in ("node-a", "node-b"):
+    for name in names:
         result.save(
             {
                 "id": name,
@@ -30,8 +30,11 @@ def create_resident_registry(tmp_path_factory):
                 },
             }
         )
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        list(pool.map(result.prepare, ("node-a", "node-b")))
+    if len(names) == 1:
+        result.prepare(names[0])
+    else:
+        with ThreadPoolExecutor(max_workers=len(names)) as pool:
+            list(pool.map(result.prepare, names))
     return result
 
 
