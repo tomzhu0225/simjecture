@@ -221,10 +221,21 @@ def test_c2_acp_transport_forwards_mcp_servers_on_new_and_resume(
     assert resume_call["params"]["mcpServers"] == expected_mcp
 
 
+def _ensure_fake_agy_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_bin = tmp_path / "_fake_bin"
+    fake_bin.mkdir(exist_ok=True)
+    fake_agy = fake_bin / "agy"
+    if not fake_agy.exists():
+        fake_agy.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_agy.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+
 def test_c2_workspace_wires_knowledge_mcp_and_strips_cli_prefix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip("mcp")
+    _ensure_fake_agy_on_path(tmp_path, monkeypatch)
     from conjecture_solver.web import workspace as ws_mod
     from tests.test_session_pool_manager import FakeTransport
 
@@ -343,6 +354,7 @@ def test_c2_workspace_wires_knowledge_mcp_and_strips_cli_prefix(
 def test_c3_lean_interactive_strips_turn1_and_turn2_scaffolding_and_toggles_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _ensure_fake_agy_on_path(tmp_path, monkeypatch)
     from conjecture_solver.web import workspace as ws_mod
 
     fake_cards = [

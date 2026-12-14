@@ -1089,7 +1089,7 @@ def test_cpu_capability_runs_concurrently_without_gpu_lock_and_accepts_local_res
     (svc.work / "sleep_run.py").write_text(
         "import json, sys, time\n"
         "from pathlib import Path\n"
-        "t0 = time.time(); time.sleep(0.45); t1 = time.time()\n"
+        "t0 = time.time(); time.sleep(1.8); t1 = time.time()\n"
         "Path('timing.json').write_text(json.dumps({'tag': sys.argv[1], 't0': t0, 't1': t1}))\n",
         encoding="utf-8",
     )
@@ -1105,7 +1105,7 @@ def test_cpu_capability_runs_concurrently_without_gpu_lock_and_accepts_local_res
         )
         for i in range(3)
     ]
-    deadline = time.time() + 15.0
+    deadline = time.time() + 20.0
     while time.time() < deadline:
         done = [svc._read("experiments", r["id"]) for r in recs]
         if all(d["status"] not in {"queued", "running"} for d in done):
