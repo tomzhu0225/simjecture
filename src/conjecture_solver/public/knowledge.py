@@ -4,8 +4,17 @@ import json
 import time
 from urllib.parse import urlencode
 
-from ..knowledge import STOP_WORDS, digest, index_text, is_single_symbol_query, tokens
+from ..knowledge import (
+    MAX_READ_SPAN_CHARS,
+    MAX_READ_SPAN_CHUNKS,
+    STOP_WORDS,
+    digest,
+    index_text,
+    is_single_symbol_query,
+    tokens,
+)
 from ..knowledge_extract import chunks
+from ..knowledge_nav import build_document_outline, find_in_sections
 from .organization import Organization
 from .store import TERMINAL
 
@@ -245,10 +254,13 @@ class HostedKnowledge:
                 or_match = " OR ".join('"' + word + '"' for word in words)
                 rows = db.execute(search_sql, (and_match, *parameters)).fetchall()
                 and_docs = {row["document"] for row in rows}
+                exact_sym = is_single_symbol_query(query)
+                strict_ident = exact_sym and "_" in query and "-" not in query
                 skip_fallback = (
                     and_match == or_match
                     or len(and_docs) >= min(5, max_results)
-                    or (bool(and_docs) and is_single_symbol_query(query))
+                    or strict_ident
+                    or (bool(and_docs) and exact_sym)
                 )
                 if not skip_fallback:
                     rows.extend(db.execute(search_sql, (or_match, *parameters)).fetchall())
@@ -294,7 +306,16 @@ class HostedKnowledge:
             "evidence_status": "context_only",
         }
 
-    def read(self, document, *, revision=None, chunk=0, conversation=None, _synced=False):
+    def read(
+        self,
+        document,
+        *,
+        revision=None,
+        chunk=0,
+        chunk_end=None,
+        conversation=None,
+        _synced=False,
+    ):
         if not self.allowed(conversation):
             raise ValueError("Knowledge is disabled for this conversation")
         if not _synced:
@@ -311,12 +332,104 @@ class HostedKnowledge:
         chunk = int(chunk)
         if chunk < 0 or chunk >= len(rows):
             raise ValueError("Source section is out of range")
+        requested_end = int(chunk_end) if chunk_end is not None else None
+        if requested_end is not None and requested_end < chunk:
+            raise ValueError("chunk_end must be greater than or equal to chunk")
+        actual_end = chunk
+        truncated = False
+        if requested_end is not None:
+            capped_end = min(requested_end, len(rows) - 1, chunk + MAX_READ_SPAN_CHUNKS - 1)
+            if capped_end < min(requested_end, len(rows) - 1):
+                truncated = True
+            total_chars = len(rows[chunk]["body"])
+            for idx in range(chunk + 1, capped_end + 1):
+                next_len = len(rows[idx]["body"]) + 2
+                if total_chars + next_len > MAX_READ_SPAN_CHARS:
+                    truncated = True
+                    break
+                total_chars += next_len
+                actual_end = idx
         row = rows[chunk]
-        return self._projection(row) | {
-            "text": row["body"],
+        span_rows = rows[chunk : actual_end + 1]
+        result = self._projection(row) | {
+            "text": "\n\n".join(r["body"] for r in span_rows),
+            "chunk_end": actual_end,
             "chunks": len(rows),
             "current": True,
             "downloadable": False,
+        }
+        if requested_end is not None:
+            result["truncated"] = truncated
+            if actual_end > chunk:
+                result["location"] = (
+                    f"{self._projection(rows[chunk])['location']} .. "
+                    f"{self._projection(rows[actual_end])['location']}"
+                )
+        return result
+
+    def outline(self, document, *, revision=None, conversation=None):
+        if not self.allowed(conversation):
+            raise ValueError("Knowledge is disabled for this conversation")
+        self.sync_if_needed()
+        scope, parameters = self._scope()
+        with self.store.connect() as db:
+            rows = db.execute(
+                "SELECT k.* FROM knowledge_passages k JOIN projects p ON p.id=k.project "
+                f"WHERE k.document=? AND {scope} ORDER BY k.ordinal",
+                (document, *parameters),
+            ).fetchall()
+        if not rows or (revision and revision != rows[0]["revision"]):
+            raise LookupError("Knowledge passage is unavailable in this workspace")
+        sections = [
+            {"location": self._projection(r)["location"], "text": r["body"]} for r in rows
+        ]
+        entries, truncated = build_document_outline(rows[0]["title"], "conversations", sections)
+        return self._projection(rows[0]) | {
+            "chunks": len(rows),
+            "current": True,
+            "entries": entries,
+            "truncated": truncated,
+        }
+
+    def find_in_doc(
+        self,
+        document,
+        pattern,
+        *,
+        revision=None,
+        limit=20,
+        regex=None,
+        case_sensitive=False,
+        conversation=None,
+    ):
+        if not self.allowed(conversation):
+            raise ValueError("Knowledge is disabled for this conversation")
+        self.sync_if_needed()
+        scope, parameters = self._scope()
+        with self.store.connect() as db:
+            rows = db.execute(
+                "SELECT k.* FROM knowledge_passages k JOIN projects p ON p.id=k.project "
+                f"WHERE k.document=? AND {scope} ORDER BY k.ordinal",
+                (document, *parameters),
+            ).fetchall()
+        if not rows or (revision and revision != rows[0]["revision"]):
+            raise LookupError("Knowledge passage is unavailable in this workspace")
+        sections = [
+            {"location": self._projection(r)["location"], "text": r["body"]} for r in rows
+        ]
+        matches, total_matches, truncated, match_mode = find_in_sections(
+            sections, pattern, limit=int(limit), regex=regex, case_sensitive=case_sensitive
+        )
+        for item in matches:
+            item["url"] = self.link(document, rows[0]["revision"], item["chunk"])
+        return self._projection(rows[0]) | {
+            "chunks": len(rows),
+            "current": True,
+            "pattern": pattern,
+            "match_mode": match_mode,
+            "total_matches": total_matches,
+            "truncated": truncated,
+            "matches": matches,
         }
 
     def references(self, conversation, references):

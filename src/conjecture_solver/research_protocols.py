@@ -59,6 +59,8 @@ class ResearchServiceHost(Protocol):
         resources: Any = None,
         monitor: Any = None,
         remote_inputs: Any = None,
+        wait: bool = False,
+        wait_timeout: Any = None,
         _source_root: Any = None,
         _swarm_id: Any = None,
         _swarm_member: Any = None,
@@ -91,6 +93,7 @@ class ResearchServiceHost(Protocol):
         reason: Any = "Assess the current scientific findings and limitations",
     ) -> Any: ...
     def report_assessment_status(self, identifier: Any) -> Any: ...
+    def review_blockers(self, request: dict[str, Any]) -> Any: ...
     def storage_limits(self) -> dict[str, Any]: ...
     def increase_storage(self, request: Any, *, director_decision: Any) -> Any: ...
     def request_time(

@@ -56,6 +56,9 @@ def evaluate_validation_checks(
         if error is None and not isinstance(actual, (str, int, float, bool, type(None))):
             error = f"JSON path is not a scalar: {check.json_path}"
             actual = None
+        if error is None and isinstance(actual, float) and not math.isfinite(actual):
+            error = f"JSON path is not a finite scalar: {check.json_path}"
+            actual = None
         passed = error is None and _validation_scalars_equal(actual, check.expected_value)
         results.append(
             ClaimEvidenceValidationResult(

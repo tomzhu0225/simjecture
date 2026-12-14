@@ -75,7 +75,9 @@ class MVPRunMonitor:
         self._dsh_usage = _UsageState()
         self._dsh_model: str | None = None
         self._dsh_active_jobs: dict[str, dict[str, Any]] = {}
-        self._sidecar_cache: dict[str, tuple[int | None, dict[str, Any] | None]] = {}
+        self._sidecar_cache: dict[
+            str, tuple[tuple[int, int, int, int], dict[str, Any] | None]
+        ] = {}
 
     def snapshot(self, *, now: datetime | None = None) -> MVPRunSnapshot:
         if (self.root / "research.json").is_file():
@@ -120,9 +122,7 @@ class MVPRunMonitor:
         )
         heartbeat = self._heartbeat(observed_at)
         terminal = self._terminal_report(report)
-        configured = None
-        if isinstance(identity.config.get("max_wall_seconds"), (int, float)):
-            configured = float(identity.config["max_wall_seconds"])
+        configured = _as_float(identity.config.get("max_wall_seconds"))
         elapsed, elapsed_is_estimate = self._elapsed(
             report=report,
             configured=configured,
@@ -324,12 +324,12 @@ class MVPRunMonitor:
         if not stat.S_ISREG(info.st_mode):
             self._sidecar_cache.pop(relative, None)
             return None
-        mtime_ns = info.st_mtime_ns
+        cache_key = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
         cached = self._sidecar_cache.get(relative)
-        if cached is not None and cached[0] == mtime_ns:
+        if cached is not None and cached[0] == cache_key:
             return cached[1]
         payload = load_json_object(path, root=self.root)
-        self._sidecar_cache[relative] = (mtime_ns, payload)
+        self._sidecar_cache[relative] = (cache_key, payload)
         return payload
 
     def _identity(
@@ -712,9 +712,18 @@ class MVPRunMonitor:
             return None
         artifacts = report.get("workspace_artifacts")
         artifact_count = len(artifacts) if isinstance(artifacts, dict) else 0
-        open_ids = tuple(str(item) for item in report.get("open_claim_ids") or [] if item)
-        closed_ids = tuple(str(item) for item in report.get("closed_claim_ids") or [] if item)
-        notes = tuple(str(item) for item in report.get("finish_claim_notes") or [] if item)
+        raw_open = report.get("open_claim_ids")
+        raw_closed = report.get("closed_claim_ids")
+        raw_notes = report.get("finish_claim_notes")
+        open_ids = (
+            tuple(str(item) for item in raw_open if item) if isinstance(raw_open, list) else ()
+        )
+        closed_ids = (
+            tuple(str(item) for item in raw_closed if item) if isinstance(raw_closed, list) else ()
+        )
+        notes = (
+            tuple(str(item) for item in raw_notes if item) if isinstance(raw_notes, list) else ()
+        )
         return TerminalReportSummary(
             status=status,
             final_answer=str(report.get("final_answer") or ""),

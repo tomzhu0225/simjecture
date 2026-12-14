@@ -448,29 +448,90 @@ def workspace_bridge_tools(project: str, workspace: Any) -> list[Any]:
         return json.dumps(workspace.swarm_control(project, payload))
 
     @tool
-    def knowledge_search(query: str, kind: str = "all") -> str:
+    def knowledge_search(
+        query: str,
+        kind: str = "all",
+        path_glob: str = "",
+        sources: list[str] | None = None,
+    ) -> str:
         """Search this conversation's connected local research sources.
 
         Args:
             query: Keywords, scientific terms, code identifiers or a research question.
             kind: all, code, papers, slides, documents, conversations, or studies.
+            path_glob: Optional glob pattern filtering document paths (e.g. '*.tex', 'src/**/*.py').
+            sources: Optional list of source IDs to restrict search to.
         """
-        result = workspace.knowledge.search(query, kind=kind, conversation=project, limit=12)
+        result = workspace.knowledge.search(
+            query,
+            kind=kind,
+            sources=sources,
+            path_glob=path_glob or None,
+            conversation=project,
+            limit=12,
+        )
         return json.dumps(result, ensure_ascii=False)
 
     @tool
-    def knowledge_read(id: str, revision: str = "", chunk: int = 0) -> str:
-        """Read a source section and preserve its exact revision as context.
+    def knowledge_read(
+        id: str,
+        revision: str = "",
+        chunk: int = 0,
+        chunk_end: int | None = None,
+    ) -> str:
+        """Read a source section or bounded chunk range and preserve its revision as context.
 
         Args:
             id: Document ID returned by knowledge_search.
             revision: Revision returned by search; empty selects the indexed current version.
-            chunk: Section number returned by search; follow chunks to read more.
+            chunk: Starting section number returned by search.
+            chunk_end: Optional inclusive end chunk (bounded to <= 8 chunks / 20k chars).
         """
         result = workspace.knowledge.read(
-            id, revision=revision or None, chunk=chunk, conversation=project
+            id,
+            revision=revision or None,
+            chunk=chunk,
+            chunk_end=chunk_end,
+            conversation=project,
         )
         workspace.knowledge.receipt(project, result)
+        return json.dumps(result, ensure_ascii=False)
+
+    @tool
+    def knowledge_outline(id: str, revision: str = "") -> str:
+        """Return a structured table of contents mapping headings, pages, or symbols to chunks.
+
+        Args:
+            id: Document ID returned by knowledge_search.
+            revision: Optional revision hash; empty selects the indexed current version.
+        """
+        result = workspace.knowledge.outline(
+            id, revision=revision or None, conversation=project
+        )
+        return json.dumps(result, ensure_ascii=False)
+
+    @tool
+    def knowledge_find_in_doc(
+        id: str,
+        pattern: str,
+        revision: str = "",
+        limit: int = 20,
+    ) -> str:
+        """Search inside one indexed document by regex or substring and return chunk matches.
+
+        Args:
+            id: Document ID returned by knowledge_search.
+            pattern: Regex or substring pattern to find inside the document.
+            revision: Optional revision hash; empty selects the indexed current version.
+            limit: Maximum number of matching lines to return (1..100).
+        """
+        result = workspace.knowledge.find_in_doc(
+            id,
+            pattern,
+            revision=revision or None,
+            limit=limit,
+            conversation=project,
+        )
         return json.dumps(result, ensure_ascii=False)
 
     return [
@@ -493,6 +554,8 @@ def workspace_bridge_tools(project: str, workspace: Any) -> list[Any]:
         progress_update,
         knowledge_search,
         knowledge_read,
+        knowledge_outline,
+        knowledge_find_in_doc,
     ]
 
 

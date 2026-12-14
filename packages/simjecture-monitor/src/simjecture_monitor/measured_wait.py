@@ -24,7 +24,10 @@ def read_receipt(root, reference):
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != reference["sha256"]:
         raise ValueError("Outcome receipt changed")
-    return json.loads(raw)
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError("Outcome receipt must be a JSON object")
+    return parsed
 
 
 def finite(value):

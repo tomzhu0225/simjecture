@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .evidence_paths import evidence_value
+from .path_safety import resolve_contained_file
 from .research_audit import strict_json
 from .research_storage import dispatch_put as put
 from .research_storage import fingerprint, sha
@@ -92,8 +93,10 @@ class NotebookService(_NotebookServiceBase):
 
     def notes(self, *, limit=20, offset=0, kind=None):
         if (
-            not isinstance(limit, int)
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
             or not 1 <= limit <= 100
+            or isinstance(offset, bool)
             or not isinstance(offset, int)
             or offset < 0
         ):
@@ -130,7 +133,12 @@ class NotebookService(_NotebookServiceBase):
 
     def compare(self, experiments, metrics):
         """Read scalar metrics from verified recorded JSON; never rank scientific truth."""
-        if not 1 <= len(experiments) <= 32 or len(set(experiments)) != len(experiments):
+        if (
+            not isinstance(experiments, (list, tuple))
+            or not 1 <= len(experiments) <= 32
+            or any(not isinstance(x, str) or not x for x in experiments)
+            or len(set(experiments)) != len(experiments)
+        ):
             raise ValueError("Compare 1..32 distinct experiments")
         if not isinstance(metrics, dict) or not 1 <= len(metrics) <= 12:
             raise ValueError("Provide 1..12 metric names mapped to [output, JSON path]")
@@ -154,21 +162,24 @@ class NotebookService(_NotebookServiceBase):
                 elif output not in r["outputs"] or output not in r.get("artifacts", {}):
                     cell["reason"] = "Not a recorded declared output"
                 else:
-                    artifact = w / output
+                    try:
+                        artifact = resolve_contained_file(w, output)
+                    except (FileNotFoundError, OSError, ValueError) as error:
+                        raise ValueError(
+                            "Recorded artifact changed; comparison rejected"
+                        ) from error
                     meta = r["artifacts"][output]
-                    if (
-                        not artifact.is_file()
-                        or artifact.is_symlink()
-                        or sha(artifact) != meta["sha256"]
-                    ):
+                    if sha(artifact) != meta["sha256"]:
                         raise ValueError("Recorded artifact changed; comparison rejected")
                     cell["sha256"] = meta["sha256"]
-                    if artifact.suffix != ".json" or artifact.stat().st_size > 262144:
+                    if artifact.suffix.lower() != ".json" or artifact.stat().st_size > 262144:
                         cell["reason"] = "Record a compact JSON analysis of this artifact first"
                     else:
                         try:
                             if output not in documents:
-                                documents[output] = strict_json(artifact.read_text())
+                                documents[output] = strict_json(
+                                    artifact.read_text(encoding="utf-8")
+                                )
                             value = evidence_value(documents[output], path)
                             if isinstance(value, float) and not math.isfinite(value):
                                 raise ValueError("Non-finite metric")
@@ -202,17 +213,35 @@ class NotebookService(_NotebookServiceBase):
 
     def brief(self, *, max_bytes=16000):
         """Bounded recovery context without code/log duplication or invented summaries."""
-        if not isinstance(max_bytes, int) or not 2048 <= max_bytes <= 64000:
+        if (
+            isinstance(max_bytes, bool)
+            or not isinstance(max_bytes, int)
+            or not 2048 <= max_bytes <= 64000
+        ):
             raise ValueError("Brief budget must be 2048..64000 bytes")
         from .research_journal import journal_entries
 
         snapshot = self.status(compact=True)
         journal = journal_entries(self)
-        summaries = sorted(
-            (json.loads(p.read_text()) for p in (self.root / "journal/summaries").glob("*.json")),
-            key=lambda s: s["created_at"],
-            reverse=True,
-        )
+        summary_rows: list[dict[str, Any]] = []
+        summary_dir = self.root / "journal/summaries"
+        if summary_dir.is_dir() and not summary_dir.is_symlink():
+            for p in summary_dir.glob("*.json"):
+                if p.is_symlink() or not p.is_file():
+                    continue
+                try:
+                    item = json.loads(p.read_text(encoding="utf-8"))
+                except (OSError, ValueError, UnicodeError):
+                    continue
+                if (
+                    isinstance(item, dict)
+                    and "created_at" in item
+                    and "authority" in item
+                    and "notes" in item
+                    and "packet_sha256" in item
+                ):
+                    summary_rows.append(item)
+        summaries = sorted(summary_rows, key=lambda s: s["created_at"], reverse=True)
         experiments = sorted(snapshot["experiments"], key=lambda e: e["created_at"], reverse=True)
         notebook = sorted(
             self._all("notebook"), key=lambda n: (n["created_at"], n["id"]), reverse=True
@@ -466,7 +495,11 @@ class NotebookService(_NotebookServiceBase):
 
     def recovery_brief(self, *, max_bytes=16000):
         """Keep context-formatting defects out of the scientific execution loop."""
-        if not isinstance(max_bytes, int) or not 2048 <= max_bytes <= 64000:
+        if (
+            isinstance(max_bytes, bool)
+            or not isinstance(max_bytes, int)
+            or not 2048 <= max_bytes <= 64000
+        ):
             raise ValueError("Brief budget must be 2048..64000 bytes")
         try:
             return self.brief(max_bytes=max_bytes)
