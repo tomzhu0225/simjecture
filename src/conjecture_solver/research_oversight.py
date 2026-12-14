@@ -232,7 +232,8 @@ class ResearchOversight(_ResearchOversightBase):
             )
             writes = re.search(
                 r"\blab\.(?:run|analyze|method|commit|note|assess_report|register_capability|"
-                r"swarm_spawn|swarm_add|swarm_post|swarm_stop|swarm_retry|swarm_import)\s*\("
+                r"swarm_spawn|swarm_launch|swarm_wait|swarm_add|swarm_post|"
+                r"swarm_stop|swarm_retry|swarm_import)\s*\("
                 r"|write_text\(|write_bytes\(",
                 action,
             )

@@ -86,6 +86,12 @@ class Lab:
     def swarm_spawn(self, members: Any, **kwargs: Any) -> Any:
         return self._service.swarm_spawn(members, **kwargs)
 
+    def swarm_launch(self, members: Any, **kwargs: Any) -> Any:
+        return self._service.swarm_spawn(members, **kwargs)
+
+    def swarm_wait(self, swarm_id: str, **kwargs: Any) -> Any:
+        return self._service.swarm_wait(swarm_id, **kwargs)
+
     def swarm_add(self, swarm_id: str, member: Any = None, **kwargs: Any) -> Any:
         return self._service.swarm_add(swarm_id, member, **kwargs)
 
@@ -180,6 +186,8 @@ def main() -> None:
             "help_status",
             "import_helper_artifact",
             "swarm_spawn",
+            "swarm_launch",
+            "swarm_wait",
             "swarm_add",
             "swarm_status",
             "swarm_post",

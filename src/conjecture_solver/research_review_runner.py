@@ -151,6 +151,18 @@ def _consolidated_review_wait_ready(
     return True
 
 
+def _consolidated_non_interrupting_wait(
+    supervisor: ResearchRunnerHost, worker_wait: dict[str, Any]
+) -> bool:
+    """True when D2 should let the worker exit cleanly instead of SIGTERMing on wait."""
+    if _consolidated_review_wait_ready(supervisor, worker_wait):
+        return True
+    if worker_wait.get("status") != "waiting" or worker_wait.get("for_operator"):
+        return False
+    subjects = worker_wait.get("subjects")
+    return isinstance(subjects, dict) and bool(subjects.get("swarm_workers"))
+
+
 def is_worker_checkpoint_requested(supervisor: ResearchRunnerHost) -> bool:
     if getattr(supervisor, "_finalizing", False):
         return False
@@ -161,10 +173,10 @@ def is_worker_checkpoint_requested(supervisor: ResearchRunnerHost) -> bool:
     if consolidated_eval_enabled(supervisor.service.manifest):
         # D2: Zero mid-run SIGTERM review handoffs while the worker is actively solving.
         worker_wait = supervisor.service.waiting_status()
-        review_only_wait = _consolidated_review_wait_ready(supervisor, worker_wait)
+        non_interrupting = _consolidated_non_interrupting_wait(supervisor, worker_wait)
         return (
             bool(pending and pending["id"] != getattr(supervisor, "_worker_replan_at_launch", None))
-            or (worker_wait.get("status") == "waiting" and not review_only_wait)
+            or (worker_wait.get("status") == "waiting" and not non_interrupting)
             or any(
                 m["status"] == "queued" and m.get("retry_after", 0) <= now
                 for m in supervisor.service._all("methods")

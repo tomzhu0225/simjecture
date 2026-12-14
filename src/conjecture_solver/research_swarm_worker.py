@@ -10,6 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from .autonomous_flags import unhobble_core_safe_enabled
 from .provider_retry import (
     ProviderFailure,
     jittered_retry_delay,
@@ -217,6 +218,7 @@ def _make_swarm_runner(
         **opts,
         campaign=service.root,
         state_dir=supervisor_dir,
+        stable_add_dir=str(supervisor_dir.resolve()),
         workflow="frontier",
         interactive_activity=True,
         wall_seconds=record["timeout_seconds"],
@@ -299,7 +301,9 @@ def execute_swarm_worker(root: Path, member_id: str) -> None:
 
     initial_board = read_board(swarm_dir, limit=20)
     last_board_seq = max((int(m.get("seq", 0)) for m in initial_board), default=0)
-    current_prompt = _build_worker_prompt(swarm, record, workspace, initial_board)
+    current_prompt = _build_worker_prompt(
+        swarm, record, workspace, initial_board, manifest=service.manifest
+    )
 
     turn_index = 0
     steering_rounds = 0
@@ -374,12 +378,17 @@ def execute_swarm_worker(root: Path, member_id: str) -> None:
                         for m in newer
                     ]
                     board_tail = "\n\nNew swarm board messages:\n" + "\n".join(lines)
+                time_clause = (
+                    ""
+                    if unhobble_core_safe_enabled(service.manifest)
+                    else f" Time remaining: {max(0.0, deadline - float(clock.time())):.0f} seconds."
+                )
                 current_prompt = (
                     format_steering_injection(steers)
                     + board_tail
                     + "\n\nContinue working in your workspace, update deliverables as needed, "
-                    "and write valid HELPER_RESULT.json before exiting. "
-                    f"Time remaining: {max(0.0, deadline - float(clock.time())):.0f} seconds."
+                    "and write valid HELPER_RESULT.json before exiting."
+                    + time_clause
                 )
                 continue
             break

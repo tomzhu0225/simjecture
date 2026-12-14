@@ -465,7 +465,11 @@ def _run_launched_child(
                         (p.stat().st_size, p.stat().st_mtime_ns) if p.exists() else (0, 0)
                         for p in paths
                     )
-                    if observed != activity:
+                    if observed != activity or getattr(
+                        getattr(supervisor, "service", None),
+                        "pending_swarm_work",
+                        lambda: False,
+                    )():
                         activity = observed
                         limit = time.monotonic() + float(supervisor.args.turn_seconds)
                 boundary = supervisor.boundary()

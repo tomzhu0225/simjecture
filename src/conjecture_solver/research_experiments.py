@@ -91,10 +91,13 @@ def _auto_snapshot_inputs(
     source: str,
     explicit_outputs: set[str],
     max_bytes: int,
+    *,
+    extra_paths: set[str] | None = None,
 ) -> list[str]:
     """Auto-discover local code/config/input files without grabbing mutable output files."""
     if not base.is_dir():
         return []
+    extra = extra_paths or set()
     found: list[str] = []
     total = 0
     file_cap = min(max_bytes // 4, 32 * 1024 * 1024)
@@ -114,7 +117,7 @@ def _auto_snapshot_inputs(
         ):
             continue
         in_data_dir = bool(parts and parts[0] in _AUTO_INPUT_DATA_DIRS)
-        if not (in_data_dir or path.suffix in _AUTO_INPUT_CODE_SUFFIXES):
+        if not (in_data_dir or rel in extra or path.suffix in _AUTO_INPUT_CODE_SUFFIXES):
             continue
         try:
             size = path.stat().st_size
@@ -211,11 +214,22 @@ class ExperimentService(_ExperimentHost):
         if inputs is None:
             if lean_mode and commitment is None and method is None and isinstance(source, str):
                 base_root = Path(_source_root).resolve() if _source_root is not None else self.work
+                imported: set[str] = set()
+                if _source_root is None and (self.root / "swarm_imports").is_dir():
+                    import json
+
+                    for rec_path in (self.root / "swarm_imports").glob("*.json"):
+                        with suppress(OSError, ValueError):
+                            rec = json.loads(rec_path.read_text(encoding="utf-8"))
+                            dest = rec.get("destination") if isinstance(rec, dict) else None
+                            if isinstance(dest, str) and dest:
+                                imported.add(Path(dest).as_posix())
                 resolved_inputs: Any = _auto_snapshot_inputs(
                     base_root,
                     source,
                     {Path(p).as_posix() for p in explicit_outputs},
                     self.storage_limits()["max_experiment_bytes"],
+                    extra_paths=imported,
                 )
             else:
                 resolved_inputs = ()

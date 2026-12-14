@@ -168,7 +168,11 @@ def _make_acp_stop_checker(
             last_supervise = now_mono
             getattr(supervisor, "supervise_worker", lambda _d: None)(directory)
         if not judge and supervisor.workflow == "frontier" and not unbounded:
-            if state_bag["activity_bumped"]:
+            if state_bag["activity_bumped"] or getattr(
+                getattr(supervisor, "service", None),
+                "pending_swarm_work",
+                lambda: False,
+            )():
                 state_bag["activity_bumped"] = False
                 limit = now_mono + float(supervisor.args.turn_seconds)
             if journal_path.exists():

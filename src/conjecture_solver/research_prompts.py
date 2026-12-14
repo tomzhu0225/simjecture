@@ -170,6 +170,10 @@ class Client:
                           artifact=artifact, destination=destination)
     def swarm_spawn(self, members, **kw):
         return self._call('swarm_spawn', members=members, **kw)
+    def swarm_launch(self, members, **kw):
+        return self._call('swarm_launch', members=members, **kw)
+    def swarm_wait(self, swarm_id, **kw):
+        return self._call('swarm_wait', swarm_id=swarm_id, **kw)
     def swarm_add(self, swarm_id, member=None, **kw):
         return self._call('swarm_add', swarm_id=swarm_id, member=member, **kw)
     def swarm_status(self, swarm_id=None, **kw):
@@ -405,8 +409,9 @@ def build_full_research_prompt(supervisor: ResearchPromptHost) -> str:
         f"(policy cap: {'uncapped' if swarm_cap is None else swarm_cap}; supports multi-stage "
         "`depends_on` DAGs). List ONLY your new deliverable files in `outputs` and "
         "`HELPER_RESULT.json['artifacts']` — do NOT list `HELPER_RESULT.json` or `inputs/...`. "
-        "Add members with `lab.swarm_add(swarm_id, member=...)`, check "
-        "progress with `lab.swarm_status(swarm_id)`, steer or exchange findings with "
+        "Add members with `lab.swarm_add(swarm_id, member=...)`, wait cleanly in-turn "
+        "with `lab.swarm_wait(swarm_id)`, check progress with `lab.swarm_status(swarm_id)`, "
+        "steer or exchange findings with "
         "`lab.swarm_post(swarm_id, '...', recipient='all')` and "
         "`lab.swarm_read_board(swarm_id, since_seq=0)`, stop with "
         "`lab.swarm_stop(swarm_id=..., worker_id=..., reason='...')`, retry with "
@@ -659,7 +664,14 @@ def _build_lean_research_prompt(
     if has_pool:
         extras.append("- Execution pool active: see `lab.machines()` in `RESEARCH_GUIDE.md`.")
     if swarm_enabled:
-        extras.append("- Parallel swarm enabled: see `lab.swarm_spawn` in `RESEARCH_GUIDE.md`.")
+        swarm_cap = (manifest.get("swarm_policy") or {}).get("max_workers")
+        cap_note = f", max {swarm_cap}" if swarm_cap else ""
+        extras.append(
+            f"- Parallel swarm (`--swarm`{cap_note}): `s = lab.swarm_spawn([{{'name','task',"
+            f"'completion_criteria','outputs','input_files'}}])`, `lab.swarm_wait(s['id'])`, "
+            f"`lab.swarm_status(s['id'])`, "
+            f"`lab.swarm_import(s['id'], worker, src, dst, overwrite=True)`."
+        )
     if director_enabled:
         extras.append(
             "- Research director active: see `lab.director_status()` in `RESEARCH_GUIDE.md`."
