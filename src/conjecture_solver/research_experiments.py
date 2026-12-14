@@ -404,7 +404,7 @@ class ExperimentService(_ExperimentHost):
                 and float(timeout) <= 120.0
             )
         )
-        if should_wait and not record.get("machine"):
+        if should_wait and not record.get("machine") and record.get("pid") is not None:
             cap = (
                 float(wait_timeout)
                 if wait_timeout is not None
