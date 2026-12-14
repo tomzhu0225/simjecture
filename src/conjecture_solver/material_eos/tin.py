@@ -10,6 +10,7 @@ Neither branch includes a Maxwell construction or multiphase equilibrium.
 """
 
 import math
+import weakref
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 
@@ -75,7 +76,16 @@ def debye3(u):
 class Ionic:
     def __init__(self, params=None):
         self.params = params or Parameters()
-        self.vibration = lru_cache(maxsize=32768)(self._vibration)
+        self_ref = weakref.ref(self)
+
+        @lru_cache(maxsize=32768)
+        def _cached_vibration(rho):
+            owner = self_ref()
+            if owner is None:
+                raise RuntimeError("Ionic EOS instance has been garbage-collected")
+            return owner._vibration(rho)
+
+        self.vibration = _cached_vibration
 
     def _vibration(self, rho):
         """theta_D, T_switch, Gamma, dGamma/dln(rho)."""
@@ -320,12 +330,14 @@ class TinEOS:
         crosses = (
             temperature * (1 - 2 * h) <= tm <= temperature * (1 + 2 * h) or len(set(r_branches)) > 1
         )
+        crosses_density = rho * (1 - 2 * h) < self.params.rho0 <= rho * (1 + 2 * h)
         return {
             "cv_J_kg_K": cv,
             "bulk_Pa": bulk,
             "dP_dT_Pa_K": dpdt,
             "sound_speed_squared_m2_s2": cs2,
             "stencil_crosses_ionic_switch": crosses,
+            "stencil_crosses_density_switch": crosses_density,
         }
 
     def hugoniot(self, rho):
@@ -360,7 +372,13 @@ class TinEOS:
             raise RuntimeError(f"No continuous Hugoniot root at rho={rho}")
         t = min(roots)
         state = self.evaluate(rho, t)
-        up = math.sqrt((state.pressure - initial.pressure) * dv)
+        dp = state.pressure - initial.pressure
+        if not math.isfinite(dp) or dp <= 0:
+            raise RuntimeError(
+                f"Non-compressive Hugoniot root at rho={rho}: "
+                f"P={state.pressure} <= P0={initial.pressure}"
+            )
+        up = math.sqrt(dp * dv)
         us = up / (p.rho0 * dv)
         return {
             "rho_kg_m3": rho,

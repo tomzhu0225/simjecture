@@ -37,6 +37,9 @@ _FILBAND_TOKEN_RE = re.compile(
 )
 _FETCH_RETRIES = 3
 _FETCH_BACKOFF_SECONDS = 0.5
+MAX_MPI_RANKS = 1024
+MAX_OMP_THREADS = 256
+MAX_TOTAL_CPUS = 4096
 VALID_CELL_DOFREE = frozenset(
     {
         "all",
@@ -54,6 +57,108 @@ VALID_CELL_DOFREE = frozenset(
         "epitaxial_c",
     }
 )
+VALID_RELAX_MODES = frozenset({"vc-relax", "relax", "none"})
+VALID_DIAGONALIZATIONS = frozenset({"david", "cg", "ppcg", "rmm-davidson"})
+VALID_MIXING_MODES = frozenset({"plain", "local-TF", "TF"})
+VALID_VDW_CORR = frozenset({"none", "dft-d3", "grimme-d3", "ts", "xdm", "rvv10"})
+VALID_ASSUME_ISOLATED = frozenset({"none", "2D", "esm", "martyna-tuckerman"})
+VALID_DISK_IO = frozenset({"low", "medium", "high", "none"})
+VALID_HUBBARD_PROJECTIONS = frozenset({"ortho-atomic", "atomic", "norm-atomic", "wf", "pseudo"})
+VALID_HUBBARD_KINDS = frozenset({"U", "J0", "B", "E2", "E3", "J", "V"})
+_HUBBARD_MANIFOLD_RE = re.compile(r"^[1-7][spdf]$")
+LIBXC_ONLY_FUNCTIONALS = frozenset(
+    {
+        "SCAN",
+        "R2SCAN",
+        "R2SCAN0",
+        "SCAN0",
+        "M06L",
+        "M06-L",
+        "M06",
+        "M062X",
+        "M06-2X",
+        "MN15",
+        "MN15L",
+        "MN15-L",
+        "TPSS",
+        "REVTPSS",
+        "MS0",
+        "MS1",
+        "MS2",
+        "WB97X",
+        "WB97X-D",
+        "CAM-B3LYP",
+        "LC-WPBE",
+    }
+)
+_LIBXC_PREFIX_RE = re.compile(r"^(?:XC-|LDA_[XC]|GGA_[XC]|MGGA_[XC]|HYB_)", re.I)
+
+
+def is_libxc_functional(functional):
+    upper = str(functional).strip().upper()
+    return (
+        upper in LIBXC_ONLY_FUNCTIONALS
+        or _LIBXC_PREFIX_RE.match(upper) is not None
+        or "LIBXC" in upper
+        or "+XC_" in upper
+    )
+
+
+def qe_supports_libxc(qe_bin=None, build_record=None):
+    override = os.environ.get("SIMJECTURE_QE_LIBXC", "").strip().lower()
+    if override in {"1", "true", "yes"}:
+        return True
+    if override in {"0", "false", "no"}:
+        return False
+    record = build_record
+    bindir = Path(qe_bin) if qe_bin else (
+        Path(os.environ["QE_BIN"]) if os.environ.get("QE_BIN") else None
+    )
+    if record is None and bindir is not None:
+        candidate = bindir.parent / "share/build-record.json"
+        if candidate.is_file():
+            try:
+                record = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                record = None
+    if isinstance(record, dict):
+        if isinstance(record.get("libxc"), bool):
+            return record["libxc"]
+        pkgs = record.get("conda_packages")
+        if isinstance(pkgs, list):
+            return any(str(p.get("name", "")).lower().startswith("libxc") for p in pkgs)
+    if bindir is not None and (bindir / "pw.x").is_file() and shutil.which("ldd"):
+        pw_path = bindir / "pw.x"
+        try:
+            with pw_path.open("rb") as stream:
+                magic = stream.read(4)
+            if magic == b"\x7fELF":
+                res = subprocess.run(
+                    ["ldd", str(pw_path)],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=5,
+                    check=False,
+                )
+                return "libxc" in (res.stdout + res.stderr).lower()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return False
+
+
+def check_libxc_functional(functional, *, qe_bin=None, build_record=None):
+    if is_libxc_functional(functional) and not qe_supports_libxc(
+        qe_bin=qe_bin, build_record=build_record
+    ):
+        raise ValueError(
+            f"Functional {functional!r} requires LibXC support, which is not enabled in the "
+            "configured QE build (the managed Simjecture QE 7.4 lockfile omits LibXC). "
+            "Choose a QE built-in functional (e.g. PBE, PBEsol, LDA, PZ, revPBE, BLYP, vdw-df2) "
+            "or register a LibXC-enabled external QE 7.x build via "
+            "'simjecture install quantum-espresso --source /path/to/qe'."
+        )
 
 
 def digest(path):
@@ -186,8 +291,11 @@ CASE_DEFAULTS = {
     "etot_conv_thr_ry": 1e-6,
     "press_conv_thr_kbar": 0.5,
     "cell_dofree": "all",
+    "relax_mode": "vc-relax",
     "dos_delta_ev": 0.02,
     "command_timeout_seconds": 900,
+    "mpi_ranks": 1,
+    "omp_threads": 1,
     "scf_k": [6, 6, 6],
     "relax_k": [6, 6, 6],
     "dos_k": [8, 8, 8],
@@ -287,6 +395,128 @@ def load_case(path, profile=None, mode=None):
     return validate_case(cfg, mode)
 
 
+def _validate_hubbard(hubbard, species_labels):
+    if not isinstance(hubbard, dict):
+        raise ValueError("hubbard must be a mapping with projection and terms")
+    unknown_keys = set(hubbard) - {"projection", "terms"}
+    if unknown_keys:
+        raise ValueError(f"Unsupported hubbard fields: {sorted(unknown_keys)}")
+    projection = hubbard.get("projection", "ortho-atomic")
+    if projection not in VALID_HUBBARD_PROJECTIONS:
+        raise ValueError(
+            f"hubbard.projection must be one of {sorted(VALID_HUBBARD_PROJECTIONS)}"
+        )
+    terms = hubbard.get("terms")
+    if not isinstance(terms, list) or not terms:
+        raise ValueError("hubbard.terms must be a nonempty list of DFT+U/V terms")
+    for term in terms:
+        if not isinstance(term, dict):
+            raise ValueError("Each hubbard term must be a mapping")
+        kind = term.get("kind", "U")
+        if kind not in VALID_HUBBARD_KINDS:
+            raise ValueError(f"Unsupported hubbard term kind: {kind!r}")
+        sp = term.get("species")
+        manifold = term.get("manifold")
+        val = term.get("value_ev")
+        if sp not in species_labels:
+            raise ValueError(f"Hubbard species {sp!r} is not configured in case.species")
+        if not isinstance(manifold, str) or not _HUBBARD_MANIFOLD_RE.fullmatch(manifold):
+            raise ValueError(
+                f"Invalid hubbard manifold {manifold!r} (expected e.g. '3d', '2p', '4f')"
+            )
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+            raise ValueError("hubbard value_ev must be a finite number")
+        if kind == "U" and val < 0:
+            raise ValueError("hubbard U value_ev must be non-negative")
+        if kind == "V":
+            allowed = {
+                "kind", "species", "manifold", "species2", "manifold2",
+                "site1", "site2", "value_ev",
+            }
+            if set(term) - allowed:
+                raise ValueError(f"Unsupported hubbard V term keys: {sorted(set(term) - allowed)}")
+            if term.get("species2") not in species_labels:
+                raise ValueError(f"Hubbard V species2 {term.get('species2')!r} is not configured")
+            m2 = term.get("manifold2")
+            if not isinstance(m2, str) or not _HUBBARD_MANIFOLD_RE.fullmatch(m2):
+                raise ValueError(f"Invalid hubbard manifold2 {m2!r}")
+            for sk in ("site1", "site2"):
+                sv = term.get(sk)
+                if isinstance(sv, bool) or not isinstance(sv, int) or sv < 1:
+                    raise ValueError(f"hubbard V {sk} must be a positive integer")
+        else:
+            allowed = {"kind", "species", "manifold", "value_ev"}
+            if set(term) - allowed:
+                raise ValueError(f"Unsupported hubbard term keys: {sorted(set(term) - allowed)}")
+
+
+def _validate_physics_controls(cfg, labels, mode):
+    if cfg.get("relax_mode") not in VALID_RELAX_MODES:
+        raise ValueError(f"relax_mode must be one of {sorted(VALID_RELAX_MODES)}")
+    if "k_shift" in cfg:
+        ks = cfg["k_shift"]
+        if (
+            not isinstance(ks, list)
+            or len(ks) != 3
+            or any(isinstance(v, bool) or not isinstance(v, int) or v not in (0, 1) for v in ks)
+        ):
+            raise ValueError("k_shift must be three binary integers [0|1, 0|1, 0|1]")
+    if "gamma_only" in cfg and not isinstance(cfg["gamma_only"], bool):
+        raise ValueError("gamma_only must be a boolean")
+    if cfg.get("gamma_only"):
+        if "k_shift" in cfg and any(v != 0 for v in cfg["k_shift"]):
+            raise ValueError("gamma_only=true conflicts with nonzero k_shift")
+        if mode != "scf-only" and electronic_settings(cfg)["dos_occupations"].startswith(
+            "tetrahedra"
+        ):
+            raise ValueError(
+                "gamma_only=true is incompatible with tetrahedra dos_occupations; "
+                "set dos_occupations='smearing' or 'fixed', or use mode='scf-only'"
+            )
+    if "nstep" in cfg:
+        ns = cfg["nstep"]
+        if isinstance(ns, bool) or not isinstance(ns, int) or not 1 <= ns <= 10000:
+            raise ValueError("nstep must be an integer in [1, 10000]")
+    if "cell_factor" in cfg:
+        cf = cfg["cell_factor"]
+        if (
+            isinstance(cf, bool)
+            or not isinstance(cf, (int, float))
+            or not math.isfinite(cf)
+            or not 1.0 < cf <= 20.0
+        ):
+            raise ValueError("cell_factor must be a finite number in (1.0, 20.0]")
+    if "diagonalization" in cfg and cfg["diagonalization"] not in VALID_DIAGONALIZATIONS:
+        raise ValueError(f"diagonalization must be one of {sorted(VALID_DIAGONALIZATIONS)}")
+    if "mixing_mode" in cfg and cfg["mixing_mode"] not in VALID_MIXING_MODES:
+        raise ValueError(f"mixing_mode must be one of {sorted(VALID_MIXING_MODES)}")
+    if "vdw_corr" in cfg:
+        if cfg["vdw_corr"] not in VALID_VDW_CORR:
+            raise ValueError(f"vdw_corr must be one of {sorted(VALID_VDW_CORR)}")
+        if cfg["vdw_corr"] == "rvv10" and cfg["functional"].lower() not in {"rvv10", "pbe"}:
+            raise ValueError(
+                "vdw_corr='rvv10' uses QE's rVV10 nonlocal functional; "
+                "set functional='rvv10' or 'PBE'"
+            )
+    if "assume_isolated" in cfg:
+        if cfg["assume_isolated"] not in VALID_ASSUME_ISOLATED:
+            raise ValueError(f"assume_isolated must be one of {sorted(VALID_ASSUME_ISOLATED)}")
+        if (
+            cfg["assume_isolated"] == "2D"
+            and mode != "scf-only"
+            and cfg["relax_mode"] == "vc-relax"
+            and cfg["cell_dofree"] in {"all", "z", "xz", "yz"}
+        ):
+            raise ValueError(
+                "assume_isolated='2D' with vc-relax requires an in-plane cell_dofree "
+                "(e.g. '2Dxy' or '2Dshape') or relax_mode='relax'/'none'"
+            )
+    if "disk_io" in cfg and cfg["disk_io"] not in VALID_DISK_IO:
+        raise ValueError(f"disk_io must be one of {sorted(VALID_DISK_IO)}")
+    if "hubbard" in cfg:
+        _validate_hubbard(cfg["hubbard"], set(labels))
+
+
 def validate_case(cfg, mode=None):
     supported = set(CASE_DEFAULTS) | {
         "schema_version",
@@ -317,6 +547,16 @@ def validate_case(cfg, mode=None):
         "energy_zero_ev",
         "launcher_limits",
         "steps",
+        "k_shift",
+        "gamma_only",
+        "nstep",
+        "cell_factor",
+        "diagonalization",
+        "mixing_mode",
+        "vdw_corr",
+        "hubbard",
+        "assume_isolated",
+        "disk_io",
     }
     unknown = {key for key in cfg if not key.startswith("_")} - supported
     if unknown:
@@ -361,6 +601,7 @@ def validate_case(cfg, mode=None):
             raise ValueError("Invalid atom coordinates")
     if not re.fullmatch(r"[A-Za-z0-9_+-]+", cfg["functional"]):
         raise ValueError("Invalid functional identifier")
+    check_libxc_functional(cfg["functional"])
     for field in (
         "ecutwfc_ry",
         "ecutrho_ry",
@@ -391,8 +632,27 @@ def validate_case(cfg, mode=None):
         or cfg["command_timeout_seconds"] <= 0
     ):
         raise ValueError("command_timeout_seconds must be positive and finite")
+    mpi_ranks = cfg["mpi_ranks"]
+    omp_threads = cfg["omp_threads"]
+    if (
+        isinstance(mpi_ranks, bool)
+        or not isinstance(mpi_ranks, int)
+        or not 1 <= mpi_ranks <= MAX_MPI_RANKS
+    ):
+        raise ValueError(f"mpi_ranks must be an integer in [1, {MAX_MPI_RANKS}]")
+    if (
+        isinstance(omp_threads, bool)
+        or not isinstance(omp_threads, int)
+        or not 1 <= omp_threads <= MAX_OMP_THREADS
+    ):
+        raise ValueError(f"omp_threads must be an integer in [1, {MAX_OMP_THREADS}]")
+    if mpi_ranks * omp_threads > MAX_TOTAL_CPUS:
+        raise ValueError(
+            f"mpi_ranks * omp_threads ({mpi_ranks * omp_threads}) exceeds maximum {MAX_TOTAL_CPUS}"
+        )
     if not isinstance(cfg["nbnd"], int) or cfg["nbnd"] < 1:
         raise ValueError("nbnd must be positive")
+    _validate_physics_controls(cfg, labels, mode)
     for name in ("relax_k", "scf_k", "dos_k"):
         if len(cfg[name]) != 3 or any(not isinstance(v, int) or v < 1 for v in cfg[name]):
             raise ValueError(f"Invalid {name}")
@@ -471,13 +731,21 @@ def build_plan(cfg, protocol, mode="full", convergence=False, backend="simjectur
     protocol = protocol.replace("\r\n", "\n").replace("\r", "\n")
     if not protocol.strip():
         raise ValueError("A nonempty research protocol is required")
-    steps = (
-        ["scf"]
-        if mode == "scf-only"
-        else ["relax", "scf", "nscf", "dos"]
-        + (["pdos"] if cfg["pdos"] else [])
-        + ["bands", "projections"]
-    )
+    relax_mode = cfg["relax_mode"]
+    if mode == "full" and cfg.get("disk_io") == "none":
+        raise ValueError(
+            "disk_io='none' prevents saving SCF charge density needed by full-mode DOS/bands; "
+            "use disk_io='low' for full mode or --mode scf-only"
+        )
+    if mode == "scf-only":
+        steps = ["scf"]
+    else:
+        steps = (
+            (["relax"] if relax_mode != "none" else [])
+            + ["scf", "nscf", "dos"]
+            + (["pdos"] if cfg["pdos"] else [])
+            + ["bands", "projections"]
+        )
     if convergence:
         steps.append("controls")
         if not cfg["convergence"]:
@@ -501,6 +769,10 @@ def build_plan(cfg, protocol, mode="full", convergence=False, backend="simjectur
         "electron_maxstep",
         "mixing_beta",
         "scf_nbnd",
+        "k_shift",
+        "diagonalization",
+        "mixing_mode",
+        "disk_io",
     }
     for control in cfg["convergence"]:
         if not isinstance(control, dict) or not control or set(control) - allowed_control_fields:
@@ -533,9 +805,10 @@ def build_plan(cfg, protocol, mode="full", convergence=False, backend="simjectur
         "scf/out/sample.save/data-file-schema.xml",
     ]
     if mode == "full":
+        products += ["final_structure.json"]
+        if relax_mode != "none":
+            products.append("relax/pw.out")
         products += [
-            "final_structure.json",
-            "relax/pw.out",
             "dos/dos.dat",
             "bands/out/sample.save/atomic_proj.xml",
             "bands_dos_pdos.png",
@@ -551,14 +824,8 @@ def build_plan(cfg, protocol, mode="full", convergence=False, backend="simjectur
             products += ["dos/pdos.pdos_tot", "dos/projwfc.out"]
     if convergence:
         products.append("convergence.json")
-    body = {
-        "schema_version": "qe-plan-1",
-        "execution_backend": backend,
-        "mode": mode,
-        "convergence": convergence,
-        "steps": steps,
-        "expected_products": products,
-        "inactive_parameters": [
+    if mode == "scf-only":
+        inactive = [
             "path",
             "relax_k",
             "dos_k",
@@ -566,9 +833,41 @@ def build_plan(cfg, protocol, mode="full", convergence=False, backend="simjectur
             "dos_delta_ev",
             "projection_states",
             "press_conv_thr_kbar",
+            "relax_mode",
         ]
-        if mode == "scf-only"
-        else [],
+    elif relax_mode == "relax":
+        inactive = ["cell_dofree", "press_conv_thr_kbar"]
+    elif relax_mode == "none":
+        inactive = ["relax_k", "cell_dofree", "press_conv_thr_kbar"]
+    else:
+        inactive = []
+    if mode == "scf-only" or relax_mode == "vc-relax":
+        ion_cell_desc = "BFGS for full; not requested for SCF-only"
+    elif relax_mode == "relax":
+        ion_cell_desc = "BFGS fixed-cell ion relaxation (relax)"
+    else:
+        ion_cell_desc = "None (fixed input geometry)"
+    physics_provenance = {
+        "relax_mode": relax_mode,
+        "k_shift": cfg.get("k_shift", [0, 0, 0]),
+        "gamma_only": cfg.get("gamma_only", False),
+        "nstep": cfg.get("nstep", "QE default"),
+        "cell_factor": cfg.get("cell_factor", "QE default"),
+        "diagonalization": cfg.get("diagonalization", "QE default (david)"),
+        "mixing_mode": cfg.get("mixing_mode", "QE default (plain)"),
+        "vdw_corr": cfg.get("vdw_corr", "none"),
+        "hubbard": cfg.get("hubbard", "none"),
+        "assume_isolated": cfg.get("assume_isolated", "none"),
+        "disk_io": cfg.get("disk_io", "QE default (medium)"),
+    }
+    body = {
+        "schema_version": "qe-plan-1",
+        "execution_backend": backend,
+        "mode": mode,
+        "convergence": convergence,
+        "steps": steps,
+        "expected_products": products,
+        "inactive_parameters": inactive,
         "effective_case": cfg,
         "parameter_sources": sources,
         "protocol": protocol,
@@ -588,11 +887,17 @@ def build_plan(cfg, protocol, mode="full", convergence=False, backend="simjectur
                 "Other unexposed controls use QE 7.4 defaults; "
                 "advanced-method controls are not qualified"
             ),
-            "ion_cell_dynamics": "BFGS for full; not requested for SCF-only",
+            "ion_cell_dynamics": ion_cell_desc,
             "symmetry": "uniform mesh symmetry; path nosym/noinv; ibrav=0",
+            "physics_controls": physics_provenance,
         },
         "execution_limits": {
             "launcher": cfg["launcher_limits"],
+            "parallelism": {
+                "mpi_ranks": cfg["mpi_ranks"],
+                "omp_threads": cfg["omp_threads"],
+                "cpus": cfg["mpi_ranks"] * cfg["omp_threads"],
+            },
             "standalone": "per-command timeout only; host resource supervision is external",
         },
     }
@@ -711,11 +1016,95 @@ def evaluate_acceptance(summary, cfg):
     )
 
 
+def parse_upf_metadata(path):
+    """Parse z_valence and basic header attributes from UPF v2 XML or UPF v1 headers."""
+    with Path(path).open("r", encoding="utf-8", errors="replace") as stream:
+        head = stream.read(65536)
+    meta = {"z_valence": None, "pseudo_type": None, "relativistic": None}
+    header_match = re.search(r"<PP_HEADER\b([^>]*)>", head, re.I | re.S)
+    if header_match:
+        attrs = header_match.group(1)
+        z_match = re.search(r'\bz_valence\s*=\s*["\']\s*([^"\']+)\s*["\']', attrs, re.I)
+        if z_match:
+            try:
+                val = float(z_match.group(1).replace("D", "E").replace("d", "e"))
+            except ValueError as error:
+                raise ValueError(
+                    f"Malformed z_valence in UPF {path}: {z_match.group(1)!r}"
+                ) from error
+            if not math.isfinite(val) or val <= 0:
+                raise ValueError(f"Invalid non-positive z_valence in UPF {path}: {val}")
+            meta["z_valence"] = val
+        pt_match = re.search(r'\bpseudo_type\s*=\s*["\']\s*([^"\']+)\s*["\']', attrs, re.I)
+        if pt_match:
+            meta["pseudo_type"] = pt_match.group(1).strip().upper()
+        rel_match = re.search(r'\brelativistic\s*=\s*["\']\s*([^"\']+)\s*["\']', attrs, re.I)
+        if rel_match:
+            meta["relativistic"] = rel_match.group(1).strip().lower()
+    if meta["z_valence"] is None:
+        v1_block = re.search(r"<PP_HEADER>(.*?)</PP_HEADER>", head, re.I | re.S)
+        if v1_block:
+            v1_z = re.search(
+                r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[EeDd][+-]?\d+)?)\s+Z\s+valence\b",
+                v1_block.group(1),
+                re.I | re.M,
+            )
+            if v1_z:
+                val = float(v1_z.group(1).replace("D", "E").replace("d", "e"))
+                if not math.isfinite(val) or val <= 0:
+                    raise ValueError(f"Invalid non-positive z_valence in UPF {path}: {val}")
+                meta["z_valence"] = val
+    return meta
+
+
 def verify_pseudos(cfg, directory):
+    metadata = {}
     for s in cfg["species"]:
         path = Path(directory) / s["pseudo"]
         if not path.is_file() or digest(path) != s["sha256"]:
             raise ValueError(f"Pseudopotential missing or hash mismatch: {path}")
+        metadata[s["label"]] = parse_upf_metadata(path)
+    used_species = {atom["species"] for atom in cfg.get("atoms", [])}
+    if used_species and all(
+        metadata.get(label, {}).get("z_valence") is not None for label in used_species
+    ):
+        tot_charge = float(cfg.get("tot_charge", 0.0))
+        n_elec = sum(metadata[atom["species"]]["z_valence"] for atom in cfg["atoms"]) - tot_charge
+        if not math.isfinite(n_elec) or n_elec <= 0:
+            raise ValueError(
+                f"Non-positive total valence electron count ({n_elec:g}) from UPF z_valence "
+                f"and tot_charge={tot_charge:g}"
+            )
+        min_occ = math.ceil(n_elec / 2.0 - 1e-9)
+        settings = electronic_settings(cfg)
+        recommended = min_occ + max(4, math.ceil(0.2 * min_occ))
+        for field in ("nbnd", "scf_nbnd"):
+            if field not in cfg:
+                continue
+            nb = cfg[field]
+            if nb < min_occ:
+                raise ValueError(
+                    f"Insufficient {field}={nb} for {n_elec:g} total valence electrons parsed "
+                    f"from UPF headers (need at least {min_occ} occupied bands; recommend "
+                    f">= {recommended} for conduction/empty states)"
+                )
+            if settings["occupations"] == "smearing" and nb <= n_elec / 2.0 + 1e-9:
+                raise ValueError(
+                    f"Insufficient {field}={nb} for smeared occupations with {n_elec:g} valence "
+                    f"electrons (smearing requires empty states above n_elec/2 = {n_elec / 2.0:g}; "
+                    f"recommend >= {recommended})"
+                )
+            if (
+                settings["nspin"] == 2
+                and any(v != 0 for v in settings["starting_magnetization"].values())
+                and nb <= n_elec / 2.0 + 1e-9
+            ):
+                raise ValueError(
+                    f"Insufficient {field}={nb} for collinear spin-polarized state with "
+                    f"{n_elec:g} valence electrons (need > n_elec/2 = {n_elec / 2.0:g} bands "
+                    f"per spin channel; recommend >= {recommended})"
+                )
+    return metadata
 
 
 def _pseudo_cache_dirs():
@@ -828,19 +1217,28 @@ def pw_input(cfg, calculation, cell, atoms, kmesh=None):
         " tstress=.true., tprnfor=.true.,",
         f" etot_conv_thr={cfg['etot_conv_thr_ry']:.12g},",
         f" forc_conv_thr={cfg['forc_conv_thr_ry_bohr']:.12g},",
-        "/",
     ]
+    if "nstep" in cfg:
+        control += [f" nstep={cfg['nstep']},"]
+    if "disk_io" in cfg:
+        control += [f" disk_io='{cfg['disk_io']}',"]
+    control += ["/"]
+    effective_dft = "rvv10" if cfg.get("vdw_corr") == "rvv10" else cfg["functional"]
     system = [
         "&SYSTEM",
         f" ibrav=0, nat={len(atoms)}, ntyp={len(cfg['species'])},",
         f" ecutwfc={cfg['ecutwfc_ry']}, ecutrho={cfg['ecutrho_ry']},",
-        f" input_dft='{cfg['functional']}', nspin={settings['nspin']},",
+        f" input_dft='{effective_dft}', nspin={settings['nspin']},",
         f" occupations='{occupation}',",
     ]
     if occupation == "smearing":
         system += [f" smearing='{settings['smearing']}', degauss={settings['degauss_ry']},"]
     if "tot_charge" in cfg:
         system += [f" tot_charge={cfg['tot_charge']},"]
+    if "vdw_corr" in cfg and cfg["vdw_corr"] != "rvv10":
+        system += [f" vdw_corr='{cfg['vdw_corr']}',"]
+    if "assume_isolated" in cfg:
+        system += [f" assume_isolated='{cfg['assume_isolated']}',"]
     if settings["nspin"] == 2:
         for i, species in enumerate(cfg["species"], 1):
             if species["label"] in settings["starting_magnetization"]:
@@ -852,23 +1250,30 @@ def pw_input(cfg, calculation, cell, atoms, kmesh=None):
         system += [f" nbnd={cfg.get('scf_nbnd', cfg['nbnd'])},"]
     if calculation == "bands":
         system += [" nosym=.true., noinv=.true.,"]
-    system += [
-        "/",
+    electrons = [
         "&ELECTRONS",
         f" conv_thr={cfg['conv_thr_ry']:.12g},",
         f" electron_maxstep={cfg.get('electron_maxstep', 150)}, "
         f"mixing_beta={cfg.get('mixing_beta', 0.5)},",
-        "/",
     ]
+    if "diagonalization" in cfg:
+        electrons += [f" diagonalization='{cfg['diagonalization']}',"]
+    if "mixing_mode" in cfg:
+        electrons += [f" mixing_mode='{cfg['mixing_mode']}',"]
+    electrons += ["/"]
+    system += ["/"] + electrons
     if calculation in ("relax", "vc-relax"):
         system += ["&IONS", " ion_dynamics='bfgs',", "/"]
     if calculation == "vc-relax":
-        system += [
+        cell_card = [
             "&CELL",
             f" cell_dynamics='bfgs', cell_dofree='{cfg['cell_dofree']}',",
             f" press_conv_thr={cfg['press_conv_thr_kbar']},",
-            "/",
         ]
+        if "cell_factor" in cfg:
+            cell_card += [f" cell_factor={cfg['cell_factor']:.12g},"]
+        cell_card += ["/"]
+        system += cell_card
     lines = control + system + ["ATOMIC_SPECIES"]
     lines += [f"{s['label']} {s['mass']} {s['pseudo']}" for s in cfg["species"]]
     lines += ["CELL_PARAMETERS angstrom"]
@@ -878,8 +1283,27 @@ def pw_input(cfg, calculation, cell, atoms, kmesh=None):
     if calculation == "bands":
         lines += ["K_POINTS crystal_b", str(len(cfg["path"]))]
         lines += [" ".join(str(v) for v in p["k"]) + f" {p['points']}" for p in cfg["path"]]
+    elif cfg.get("gamma_only"):
+        lines += ["K_POINTS gamma"]
     else:
-        lines += ["K_POINTS automatic", " ".join(str(v) for v in kmesh) + " 0 0 0"]
+        shift = cfg.get("k_shift", [0, 0, 0])
+        lines += [
+            "K_POINTS automatic",
+            " ".join(str(v) for v in kmesh) + " " + " ".join(str(v) for v in shift),
+        ]
+    if "hubbard" in cfg:
+        hub = cfg["hubbard"]
+        lines += [f"HUBBARD ({hub.get('projection', 'ortho-atomic')})"]
+        for term in hub["terms"]:
+            kind = term.get("kind", "U")
+            if kind == "V":
+                lines += [
+                    f"V {term['species']}-{term['manifold']} "
+                    f"{term['species2']}-{term['manifold2']} "
+                    f"{term['site1']} {term['site2']} {term['value_ev']:.12g}"
+                ]
+            else:
+                lines += [f"{kind} {term['species']}-{term['manifold']} {term['value_ev']:.12g}"]
     return "\n".join(lines) + "\n"
 
 
@@ -1237,7 +1661,73 @@ def _format_qe_failure(binary, out_path, directory, returncode, out_text):
     return f"{binary} failed (rc={returncode}); inspect {out_path}{suffix}{hint_text}"
 
 
-def run_command(binary, text, directory, timeout, receipts, label=None):
+def _build_solver_command(executable, input_name, bindir, *, mpi_ranks=1, omp_threads=1):
+    if (
+        isinstance(mpi_ranks, bool)
+        or not isinstance(mpi_ranks, int)
+        or not 1 <= mpi_ranks <= MAX_MPI_RANKS
+    ):
+        raise ValueError(f"mpi_ranks must be an integer in [1, {MAX_MPI_RANKS}]")
+    if (
+        isinstance(omp_threads, bool)
+        or not isinstance(omp_threads, int)
+        or not 1 <= omp_threads <= MAX_OMP_THREADS
+    ):
+        raise ValueError(f"omp_threads must be an integer in [1, {MAX_OMP_THREADS}]")
+    needed = mpi_ranks * omp_threads
+    if needed > MAX_TOTAL_CPUS:
+        raise ValueError(f"mpi_ranks * omp_threads ({needed}) exceeds maximum {MAX_TOTAL_CPUS}")
+    reserved = os.environ.get("SIMJECTURE_CPU_SLOTS")
+    if reserved is not None and needed > 1:
+        try:
+            allocated = int(reserved)
+        except ValueError as error:
+            raise ValueError("SIMJECTURE_CPU_SLOTS must be a positive integer") from error
+        if allocated < 1 or needed > allocated:
+            raise ValueError(
+                f"Requested {mpi_ranks} MPI ranks x {omp_threads} OpenMP threads "
+                f"({needed} CPUs) exceeds SIMJECTURE_CPU_SLOTS={allocated}. "
+                f"Reserve resources={{'cpus': {needed}}} before launch."
+            )
+    if mpi_ranks == 1:
+        return [str(executable), "-in", input_name]
+    mpi_helper = os.environ.get("SIMJECTURE_MPI_HELPER", "").strip()
+    if current_execution_context() == "simjecture" and not mpi_helper:
+        raise RuntimeError(
+            "SIMJECTURE_MPI_HELPER is required for multi-rank execution inside Simjecture"
+        )
+    if mpi_helper:
+        orterun = bindir / "orterun"
+        launcher = str(orterun) if orterun.is_file() else (shutil.which("orterun") or str(orterun))
+        return [
+            sys.executable,
+            mpi_helper,
+            "--ranks",
+            str(mpi_ranks),
+            "--launcher",
+            launcher,
+            "--",
+            str(executable),
+            "-in",
+            input_name,
+        ]
+    launcher = None
+    for candidate in (bindir / "orterun", bindir / "mpirun"):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            launcher = str(candidate)
+            break
+    if launcher is None:
+        launcher = shutil.which("orterun") or shutil.which("mpirun")
+    if launcher is None:
+        raise RuntimeError(
+            "Multi-rank standalone execution requires orterun or mpirun in QE_BIN or PATH"
+        )
+    return [launcher, "-np", str(mpi_ranks), str(executable), "-in", input_name]
+
+
+def run_command(
+    binary, text, directory, timeout, receipts, label=None, *, mpi_ranks=1, omp_threads=1
+):
     directory.mkdir(parents=True, exist_ok=True)
     print(f"QE stage {directory.name}: {binary}", flush=True)
     filename = label or binary.replace(".x", "")
@@ -1245,12 +1735,21 @@ def run_command(binary, text, directory, timeout, receipts, label=None):
     inp.write_text(text, encoding="utf-8")
     bindir = Path(os.environ.get("QE_BIN", Path(sys.executable).parent))
     executable = bindir / binary
+    command = _build_solver_command(
+        executable, inp.name, bindir, mpi_ranks=mpi_ranks, omp_threads=omp_threads
+    )
+    run_env = os.environ.copy() | {
+        "OMP_NUM_THREADS": str(omp_threads),
+        "OPENBLAS_NUM_THREADS": str(omp_threads),
+    }
     start = time.time()
     receipt = {
-        "command": [str(executable), "-in", inp.name],
+        "command": command,
         "cwd": str(directory),
         "input_sha256": digest(inp),
         "start_unix": start,
+        "mpi_ranks": mpi_ranks,
+        "omp_threads": omp_threads,
     }
     receipts.append(receipt)
     out_path = directory / (filename + ".out")
@@ -1262,6 +1761,7 @@ def run_command(binary, text, directory, timeout, receipts, label=None):
                 stdout=output,
                 stderr=subprocess.STDOUT,
                 timeout=timeout,
+                env=run_env,
                 check=False,
             )
         receipt.update(
@@ -1322,10 +1822,16 @@ def reference_qualification(root, relax_xml=None):
             "evidence": evidence,
         }
     geometry = json.loads(structure_path.read_text(encoding="utf-8"))
-    for stage, path in (
-        ("vc-relax", Path(relax_xml) if relax_xml else xml_at(root / "relax")),
-        ("scf", xml_at(root / "scf")),
-    ):
+    relax_mode = summary.get("configuration", {}).get("relax_mode", "vc-relax")
+    stages = (
+        (("scf", xml_at(root / "scf")),)
+        if relax_mode == "none"
+        else (
+            (relax_mode, Path(relax_xml) if relax_xml else xml_at(root / "relax")),
+            ("scf", xml_at(root / "scf")),
+        )
+    )
+    for stage, path in stages:
         if not path.is_file():
             return {
                 "status": "unqualified",
@@ -1569,6 +2075,8 @@ def run(
     verify_pseudos(cfg, pseudo_dir)
     root.mkdir(parents=True)
     receipts = []
+    mpi_ranks = cfg.get("mpi_ranks", 1)
+    omp_threads = cfg.get("omp_threads", 1)
     summary = {
         "schema_version": "1",
         "status": "running",
@@ -1576,6 +2084,11 @@ def run(
         "configuration": cfg,
         "source_sha256": digest(__file__),
         "commands": receipts,
+        "parallelism": {
+            "mpi_ranks": mpi_ranks,
+            "omp_threads": omp_threads,
+            "cpus": mpi_ranks * omp_threads,
+        },
         "pdos_status": "not_requested" if smoke or not cfg["pdos"] else "requested",
         "approved_plan_sha256": approved["plan_sha256"],
         "confirmation": receipt,
@@ -1587,16 +2100,29 @@ def run(
     for s in cfg["species"]:
         shutil.copy2(Path(pseudo_dir) / s["pseudo"], root / "pseudo" / s["pseudo"])
     started = time.time()
+
+    def invoke(binary, text, directory, label=None):
+        if mpi_ranks == 1 and omp_threads == 1:
+            return run_command(binary, text, directory, timeout, receipts, label=label)
+        return run_command(
+            binary,
+            text,
+            directory,
+            timeout,
+            receipts,
+            label=label,
+            mpi_ranks=mpi_ranks,
+            omp_threads=omp_threads,
+        )
+
     try:
         cell, atoms = cfg["cell_angstrom"], cfg["atoms"]
         timeout = cfg["command_timeout_seconds"]
         if smoke:
-            run_command(
+            invoke(
                 "pw.x",
                 pw_input(cfg, "scf", cell, atoms, cfg["scf_k"]),
                 root / "scf",
-                timeout,
-                receipts,
             )
             scf = read_pw_xml(xml_at(root / "scf"))
             summary.update(
@@ -1615,28 +2141,28 @@ def run(
                 },
             )
         else:
-            relax = root / "relax"
-            run_command(
-                "pw.x",
-                pw_input(cfg, "vc-relax", cell, atoms, cfg["relax_k"]),
-                relax,
-                timeout,
-                receipts,
-            )
-            if "End of BFGS Geometry Optimization" not in (relax / "pw.out").read_text(
-                encoding="utf-8", errors="replace"
-            ):
-                raise ValueError("Relaxation did not reach BFGS completion")
-            geometry = read_pw_xml(xml_at(relax), "vc-relax")
-            cell, atoms = geometry["cell_angstrom"], geometry["atoms"]
+            relax_mode = cfg.get("relax_mode", "vc-relax")
+            if relax_mode != "none":
+                relax = root / "relax"
+                invoke(
+                    "pw.x",
+                    pw_input(cfg, relax_mode, cell, atoms, cfg["relax_k"]),
+                    relax,
+                )
+                if "End of BFGS Geometry Optimization" not in (relax / "pw.out").read_text(
+                    encoding="utf-8", errors="replace"
+                ):
+                    raise ValueError("Relaxation did not reach BFGS completion")
+                geometry = read_pw_xml(xml_at(relax), relax_mode)
+                cell, atoms = geometry["cell_angstrom"], geometry["atoms"]
+            else:
+                cell = np.asarray(cell, dtype=float)
             dump(root / "final_structure.json", {"cell_angstrom": cell.tolist(), "atoms": atoms})
             dump(root / "summary.json", summary)
-            run_command(
+            invoke(
                 "pw.x",
                 pw_input(cfg, "scf", cell, atoms, cfg["scf_k"]),
                 root / "scf",
-                timeout,
-                receipts,
             )
             scf = read_pw_xml(xml_at(root / "scf"))
             dump(root / "summary.json", summary)
@@ -1649,34 +2175,28 @@ def run(
                     branch / "out",
                     ignore=shutil.ignore_patterns("wfc*.dat", "*.wfc*"),
                 )
-                run_command(
+                invoke(
                     "pw.x",
                     pw_input(cfg, "nscf" if name == "dos" else "bands", cell, atoms, cfg["dos_k"]),
                     branch,
-                    timeout,
-                    receipts,
                 )
             pp = "&{namelist}\n prefix='sample', outdir='./out',\n{options}\n/\n"
-            run_command(
+            invoke(
                 "dos.x",
                 pp.format(
                     namelist="DOS",
                     options=" fildos='dos.dat'," + postprocess_options(cfg)[0],
                 ),
                 root / "dos",
-                timeout,
-                receipts,
             )
             if cfg.get("pdos", True):
-                run_command(
+                invoke(
                     "projwfc.x",
                     pp.format(
                         namelist="PROJWFC",
                         options=" filpdos='pdos'," + postprocess_options(cfg)[1] + " lsym=.true.,",
                     ),
                     root / "dos",
-                    timeout,
-                    receipts,
                 )
             channels = spin_channels(read_pw_xml(xml_at(root / "bands")))
             for spin, channel in enumerate(channels, 1):
@@ -1684,23 +2204,19 @@ def run(
                 options = f" filband='{filename}', lsym=.false., no_overlap=.true.,"
                 if len(channels) > 1:
                     options += f" spin_component={spin},"
-                run_command(
+                invoke(
                     "bands.x",
                     pp.format(namelist="BANDS", options=options),
                     root / "bands",
-                    timeout,
-                    receipts,
                     label=None if len(channels) == 1 else f"bands_{channel['label']}",
                 )
-            run_command(
+            invoke(
                 "projwfc.x",
                 pp.format(
                     namelist="PROJWFC",
                     options=" filproj='projections', lsym=.false., kresolveddos=.true.,",
                 ),
                 root / "bands",
-                timeout,
-                receipts,
             )
             bands = read_pw_xml(xml_at(root / "bands"))
             max_delta = verify_band_files(root / "bands", bands)
@@ -1727,12 +2243,17 @@ def run(
                 max_force_ry_bohr=scf["max_force_ry_bohr"],
                 pressure_kbar=scf["pressure_kbar"],
                 pdos_status="validated" if cfg.get("pdos", True) else "not_requested",
+                relax_mode=relax_mode,
                 checks={
                     "completed": True,
                     "spin_layout_matches_configuration": bands["nspin"]
                     == scf["nspin"]
                     == electronic_settings(cfg)["nspin"],
-                    "relaxation_completed": True,
+                    (
+                        "relaxation_skipped_by_plan"
+                        if relax_mode == "none"
+                        else "relaxation_completed"
+                    ): True,
                     "checkpoint_preserved": digest(xml_at(root / "scf")) == checkpoint_hash,
                     "branches_independent": not any(
                         (root / left / "out/sample.save/data-file-schema.xml").samefile(
@@ -1751,12 +2272,10 @@ def run(
             for i, control in enumerate(cfg["convergence"]):
                 alternative = _merge_control(cfg, control)
                 directory = root / f"control_{i:02d}"
-                run_command(
+                invoke(
                     "pw.x",
                     pw_input(alternative, "scf", cell, atoms, alternative["scf_k"]),
                     directory,
-                    timeout,
-                    receipts,
                 )
                 data = read_pw_xml(xml_at(directory))
                 rows.append(
@@ -1796,9 +2315,703 @@ def run(
     return summary
 
 
+ATOMIC_MASSES = {
+    "H": 1.008, "He": 4.0026, "Li": 6.94, "Be": 9.0122, "B": 10.81, "C": 12.011,
+    "N": 14.007, "O": 15.999, "F": 18.9984, "Ne": 20.1797, "Na": 22.9898, "Mg": 24.305,
+    "Al": 26.9815, "Si": 28.0855, "P": 30.9738, "S": 32.06, "Cl": 35.45, "Ar": 39.948,
+    "K": 39.0983, "Ca": 40.078, "Sc": 44.9559, "Ti": 47.867, "V": 50.9415, "Cr": 51.9961,
+    "Mn": 54.938, "Fe": 55.845, "Co": 58.9332, "Ni": 58.6934, "Cu": 63.546, "Zn": 65.38,
+    "Ga": 69.723, "Ge": 72.63, "As": 74.9216, "Se": 78.971, "Br": 79.904, "Kr": 83.798,
+    "Rb": 85.4678, "Sr": 87.62, "Y": 88.9058, "Zr": 91.224, "Nb": 92.9064, "Mo": 95.95,
+    "Tc": 98.0, "Ru": 101.07, "Rh": 102.9055, "Pd": 106.42, "Ag": 107.8682, "Cd": 112.414,
+    "In": 114.818, "Sn": 118.71, "Sb": 121.76, "Te": 127.6, "I": 126.9045, "Xe": 131.293,
+    "Cs": 132.9055, "Ba": 137.327, "La": 138.9055, "Ce": 140.116, "Pr": 140.9077,
+    "Nd": 144.242, "Pm": 145.0, "Sm": 150.36, "Eu": 151.964, "Gd": 157.25, "Tb": 158.9254,
+    "Dy": 162.5, "Ho": 164.9303, "Er": 167.259, "Tm": 168.9342, "Yb": 173.045, "Lu": 174.9668,
+    "Hf": 178.49, "Ta": 180.9479, "W": 183.84, "Re": 186.207, "Os": 190.23, "Ir": 192.217,
+    "Pt": 195.084, "Au": 196.9666, "Hg": 200.592, "Tl": 204.38, "Pb": 207.2, "Bi": 208.9804,
+    "Po": 209.0, "At": 210.0, "Rn": 222.0, "Fr": 223.0, "Ra": 226.0, "Ac": 227.0,
+    "Th": 232.0377, "Pa": 231.0359, "U": 238.0289, "Np": 237.0, "Pu": 244.0, "Am": 243.0,
+    "Cm": 247.0, "Bk": 247.0, "Cf": 251.0, "Es": 252.0, "Fm": 257.0, "Md": 258.0,
+    "No": 259.0, "Lr": 266.0, "Rf": 267.0, "Db": 268.0, "Sg": 269.0, "Bh": 270.0,
+    "Hs": 277.0, "Mt": 278.0, "Ds": 281.0, "Rg": 282.0, "Cn": 285.0, "Nh": 286.0,
+    "Fl": 289.0, "Mc": 290.0, "Lv": 293.0, "Ts": 294.0, "Og": 294.0,
+}
+
+# Curated SSSP Efficiency 1.3 / GBRV v1.5 starter metadata (PBE).
+# Exact SHA-256 hashes are populated where verified against shipped reference UPFs;
+# other elements emit a placeholder hash requiring local UPF verification before fetch/run.
+def _sssp(pseudo, ecutwfc_ry, ecutrho_ry, z_valence, *, family="SSSP-1.3-Efficiency/GBRV"):
+    return {
+        "family": family,
+        "pseudo": pseudo,
+        "ecutwfc_ry": ecutwfc_ry,
+        "ecutrho_ry": ecutrho_ry,
+        "z_valence": float(z_valence),
+        "pp_type": "USPP",
+    }
+
+
+PSEUDO_LIBRARY = {
+    "H": _sssp("h_pbe_v1.4.uspp.F.UPF", 60, 480, 1.0),
+    "Li": _sssp("li_pbe_v1.4.uspp.F.UPF", 40, 320, 3.0),
+    "B": _sssp("b_pbe_v1.4.uspp.F.UPF", 40, 320, 3.0),
+    "C": _sssp("c_pbe_v1.2.uspp.F.UPF", 45, 360, 4.0),
+    "N": _sssp("n_pbe_v1.2.uspp.F.UPF", 60, 480, 5.0),
+    "O": _sssp("o_pbe_v1.2.uspp.F.UPF", 75, 600, 6.0),
+    "F": _sssp("f_pbe_v1.4.uspp.F.UPF", 50, 400, 7.0),
+    "Na": _sssp("na_pbe_v1.5.uspp.F.UPF", 40, 320, 9.0),
+    "Mg": _sssp("mg_pbe_v1.4.uspp.F.UPF", 40, 320, 10.0),
+    "Al": _sssp("al_pbe_v1.uspp.F.UPF", 40, 320, 3.0),
+    "Si": {
+        **_sssp("si_pbe_v1.uspp.F.UPF", 50, 250, 4.0, family="GBRV-1.0"),
+        "url": "https://www.physics.rutgers.edu/gbrv/si_pbe_v1.uspp.F.UPF",
+        "sha256": "2c4b1bce6f4e3fa41dd4381f20760fe142399a42784b697712339d0b6b31c316",
+    },
+    "P": _sssp("p_pbe_v1.5.uspp.F.UPF", 40, 320, 5.0),
+    "S": _sssp("s_pbe_v1.4.uspp.F.UPF", 40, 320, 6.0),
+    "Cl": _sssp("cl_pbe_v1.4.uspp.F.UPF", 40, 320, 7.0),
+    "K": _sssp("k_pbe_v1.4.uspp.F.UPF", 60, 480, 9.0),
+    "Ca": _sssp("ca_pbe_v1.uspp.F.UPF", 40, 320, 10.0),
+    "Ti": _sssp("ti_pbe_v1.4.uspp.F.UPF", 45, 360, 12.0),
+    "V": _sssp("v_pbe_v1.4.uspp.F.UPF", 45, 360, 13.0),
+    "Cr": _sssp("cr_pbe_v1.5.uspp.F.UPF", 50, 400, 14.0),
+    "Mn": _sssp("mn_pbe_v1.5.uspp.F.UPF", 65, 780, 15.0),
+    "Fe": {
+        **_sssp("fe_pbe_v1.5.uspp.F.UPF", 60, 480, 16.0, family="GBRV-1.5"),
+        "url": "https://www.physics.rutgers.edu/gbrv/fe_pbe_v1.5.uspp.F.UPF",
+        "sha256": "6c132e6e7ac1c42df5cb6a13d0c99bb7af5bf3d6e2349f5658f0c22abfe3911a",
+    },
+    "Co": _sssp("co_pbe_v1.2.uspp.F.UPF", 50, 400, 17.0),
+    "Ni": _sssp("ni_pbe_v1.4.uspp.F.UPF", 50, 400, 18.0),
+    "Cu": _sssp("cu_pbe_v1.2.uspp.F.UPF", 55, 440, 19.0),
+    "Zn": _sssp("zn_pbe_v1.uspp.F.UPF", 50, 400, 20.0),
+    "Ga": _sssp("ga_pbe_v1.4.uspp.F.UPF", 70, 560, 19.0),
+    "Ge": _sssp("ge_pbe_v1.4.uspp.F.UPF", 45, 360, 14.0),
+    "As": _sssp("as_pbe_v1.uspp.F.UPF", 40, 320, 5.0),
+    "Se": _sssp("se_pbe_v1.uspp.F.UPF", 40, 320, 6.0),
+    "Mo": _sssp("mo_pbe_v1.uspp.F.UPF", 40, 320, 14.0),
+    "Pd": _sssp("pd_pbe_v1.4.uspp.F.UPF", 50, 400, 16.0),
+    "Ag": _sssp("ag_pbe_v1.4.uspp.F.UPF", 50, 400, 19.0),
+    "Sn": _sssp("sn_pbe_v1.4.uspp.F.UPF", 60, 480, 14.0),
+    "W": _sssp("w_pbe_v1.2.uspp.F.UPF", 40, 320, 14.0),
+    "Pt": _sssp("pt_pbe_v1.4.uspp.F.UPF", 45, 360, 16.0),
+    "Au": _sssp("au_pbe_v1.uspp.F.UPF", 45, 360, 11.0),
+    "Pb": _sssp("pb_pbe_v1.uspp.F.UPF", 45, 360, 14.0),
+    "Bi": _sssp("bi_pbe_v1.uspp.F.UPF", 45, 360, 15.0),
+}
+
+
+def _clean_symbol(raw):
+    text = re.sub(r"[^A-Za-z].*$", "", str(raw).strip())
+    if not text:
+        raise ValueError(f"Cannot extract chemical element from {raw!r}")
+    if len(text) >= 2:
+        two = text[0].upper() + text[1].lower()
+        if two in ATOMIC_MASSES:
+            return two
+    one = text[0].upper()
+    if one in ATOMIC_MASSES:
+        return one
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", text):
+        return text[:3]
+    raise ValueError(f"Unrecognized species symbol: {raw!r}")
+
+
+def ensure_right_handed(cell, atoms):
+    arr = np.asarray(cell, dtype=float)
+    if arr.shape != (3, 3) or not np.all(np.isfinite(arr)):
+        raise ValueError("Structure cell must be a finite 3x3 matrix")
+    det = float(np.linalg.det(arr))
+    if not math.isfinite(det) or abs(det) <= 1e-9:
+        raise ValueError("Degenerate or zero-volume crystal cell")
+    flipped = False
+    fixed_atoms = [
+        {"species": a["species"], "fractional": [float(v) for v in a["fractional"]]}
+        for a in atoms
+    ]
+    if det < 0:
+        arr = arr[[1, 0, 2], :].copy()
+        for atom in fixed_atoms:
+            f = atom["fractional"]
+            atom["fractional"] = [f[1], f[0], f[2]]
+        flipped = True
+    arr = np.where(np.abs(arr) < 1e-14, 0.0, arr)
+    for atom in fixed_atoms:
+        atom["fractional"] = [0.0 if abs(v) < 1e-14 else v for v in atom["fractional"]]
+    return arr.tolist(), fixed_atoms, flipped
+
+
+def cell_from_parameters(a, b, c, alpha, beta, gamma):
+    vals = (a, b, c, alpha, beta, gamma)
+    if any(not math.isfinite(v) for v in vals) or min(a, b, c) <= 0:
+        raise ValueError("Cell lengths a, b, c must be finite and positive")
+    if any(not 0 < ang < 180 for ang in (alpha, beta, gamma)) or alpha + beta + gamma >= 360:
+        raise ValueError("Invalid cell angles alpha, beta, gamma")
+    ar, br, gr = map(math.radians, (alpha, beta, gamma))
+    ca, cb, cg = math.cos(ar), math.cos(br), math.cos(gr)
+    sg = math.sin(gr)
+    if sg <= 1e-12:
+        raise ValueError("Degenerate cell angle gamma")
+    cx = c * cb
+    cy = c * (ca - cb * cg) / sg
+    cz_sq = c * c - cx * cx - cy * cy
+    if cz_sq <= 1e-12:
+        raise ValueError("Cell parameters violate positive volume geometry")
+    mat = np.array([[a, 0.0, 0.0], [b * cg, b * sg, 0.0], [cx, cy, math.sqrt(cz_sq)]], dtype=float)
+    return np.where(np.abs(mat) < 1e-14, 0.0, mat)
+
+
+def _cif_float(token):
+    cleaned = re.sub(r"\([^)]*\)$", "", str(token).strip())
+    val = float(cleaned)
+    if not math.isfinite(val):
+        raise ValueError(f"Non-finite CIF numeric value: {token!r}")
+    return val
+
+
+def _cif_tokenize(text):
+    tokens = []
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith(";"):
+            i += 1
+            block = []
+            while i < len(lines) and not lines[i].startswith(";"):
+                block.append(lines[i])
+                i += 1
+            tokens.append(("\n".join(block), True))
+            i += 1
+            continue
+        pos = 0
+        n = len(line)
+        while pos < n:
+            while pos < n and line[pos].isspace():
+                pos += 1
+            if pos >= n or line[pos] == "#":
+                break
+            if line[pos] in ("'", '"'):
+                quote = line[pos]
+                pos += 1
+                start = pos
+                while pos < n and not (
+                    line[pos] == quote and (pos + 1 == n or line[pos + 1].isspace())
+                ):
+                    pos += 1
+                tokens.append((line[start:pos], True))
+                if pos < n:
+                    pos += 1
+            else:
+                start = pos
+                while pos < n and not line[pos].isspace():
+                    pos += 1
+                tokens.append((line[start:pos], False))
+        i += 1
+    return tokens
+
+
+def _parse_symop_expr(expr):
+    parts = [p.strip() for p in expr.split(",")]
+    if len(parts) != 3:
+        raise ValueError(f"Invalid CIF symmetry operation: {expr!r}")
+    rot = np.zeros((3, 3), dtype=float)
+    trans = np.zeros(3, dtype=float)
+    axes = {"x": 0, "y": 1, "z": 2}
+    for row, raw in enumerate(parts):
+        compact = re.sub(r"\s+", "", raw.lower())
+        terms = re.findall(r"[+-]?[^+-]+", compact)
+        if not terms or "".join(terms) != compact:
+            raise ValueError(f"Invalid CIF symmetry expression: {raw!r}")
+        for term in terms:
+            m = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)?)\*?([xyz])", term)
+            if m:
+                coeff_s, var = m.groups()
+                coeff = (
+                    1.0
+                    if coeff_s in ("", "+")
+                    else (-1.0 if coeff_s == "-" else float(coeff_s))
+                )
+                rot[row, axes[var]] += coeff
+            elif "/" in term:
+                num_s, den_s = term.split("/", 1)
+                num, den = float(num_s), float(den_s)
+                if not (math.isfinite(num) and math.isfinite(den)) or den == 0.0:
+                    raise ValueError(
+                        f"Invalid rational translation in CIF symmetry operation: {term!r}"
+                    )
+                trans[row] += num / den
+            else:
+                val = float(term)
+                if not math.isfinite(val):
+                    raise ValueError(f"Non-finite CIF symmetry translation: {term!r}")
+                trans[row] += val
+    return rot, trans
+
+
+def parse_cif(text):
+    tokens = _cif_tokenize(text)
+    blocks = []
+    current = {"name": "default", "tags": {}, "loops": []}
+    i = 0
+    while i < len(tokens):
+        tok, quoted = tokens[i]
+        low = tok.lower()
+        if not quoted and low.startswith("data_"):
+            if current["tags"] or current["loops"]:
+                blocks.append(current)
+            current = {"name": tok, "tags": {}, "loops": []}
+            i += 1
+        elif not quoted and low == "loop_":
+            i += 1
+            headers = []
+            while i < len(tokens) and not tokens[i][1] and tokens[i][0].startswith("_"):
+                headers.append(tokens[i][0].lower())
+                i += 1
+            rows = []
+            if headers:
+                ncols = len(headers)
+                while i < len(tokens):
+                    cur_tok, cur_quoted = tokens[i]
+                    t_low = cur_tok.lower()
+                    if not cur_quoted and (
+                        t_low == "loop_" or t_low.startswith("data_") or cur_tok.startswith("_")
+                    ):
+                        break
+                    if i + ncols > len(tokens):
+                        raise ValueError("Truncated CIF loop_ row")
+                    rows.append([tokens[j][0] for j in range(i, i + ncols)])
+                    i += ncols
+                current["loops"].append((headers, rows))
+        elif not quoted and tok.startswith("_"):
+            if i + 1 >= len(tokens):
+                raise ValueError(f"Missing value for CIF tag {tok}")
+            current["tags"][low] = tokens[i + 1][0]
+            i += 2
+        else:
+            i += 1
+    if current["tags"] or current["loops"] or not blocks:
+        blocks.append(current)
+    req = (
+        "_cell_length_a", "_cell_length_b", "_cell_length_c",
+        "_cell_angle_alpha", "_cell_angle_beta", "_cell_angle_gamma",
+    )
+
+    def _has_structure(blk):
+        if any(k in blk["tags"] for k in req):
+            return True
+        return any(
+            {"_atom_site_fract_x", "_atom_site_fract_y", "_atom_site_fract_z"} <= set(h)
+            for h, _ in blk["loops"]
+        )
+
+    struct_blocks = [blk for blk in blocks if _has_structure(blk)]
+    if len(struct_blocks) > 1:
+        names = ", ".join(blk["name"] for blk in struct_blocks)
+        raise ValueError(
+            f"CIF contains multiple structure data_ blocks ({names}); "
+            "split into a single-structure CIF before importing"
+        )
+    chosen = struct_blocks[0] if struct_blocks else blocks[0]
+    tags, loops = chosen["tags"], chosen["loops"]
+    missing = [k for k in req if k not in tags]
+    if missing:
+        raise ValueError(f"CIF missing required cell parameter(s): {', '.join(missing)}")
+    cell = cell_from_parameters(*(_cif_float(tags[k]) for k in req))
+    raw_atoms = []
+    symops = []
+    for headers, rows in loops:
+        hmap = {h: idx for idx, h in enumerate(headers)}
+        if {"_atom_site_fract_x", "_atom_site_fract_y", "_atom_site_fract_z"} <= hmap.keys():
+            sym_col = hmap.get("_atom_site_type_symbol", hmap.get("_atom_site_label"))
+            if sym_col is None:
+                raise ValueError("CIF atom_site loop missing type_symbol or label")
+            occ_col = hmap.get("_atom_site_occupancy")
+            for row in rows:
+                if occ_col is not None and row[occ_col] not in (".", "?"):
+                    occ = _cif_float(row[occ_col])
+                    if occ < 0.99:
+                        raise ValueError(
+                            f"Partial occupancy ({occ}) in CIF site {row[sym_col]!r} is not "
+                            "supported; build an ordered supercell first"
+                        )
+                raw_atoms.append(
+                    {
+                        "species": _clean_symbol(row[sym_col]),
+                        "fractional": [
+                            _cif_float(row[hmap["_atom_site_fract_x"]]),
+                            _cif_float(row[hmap["_atom_site_fract_y"]]),
+                            _cif_float(row[hmap["_atom_site_fract_z"]]),
+                        ],
+                    }
+                )
+        for op_key in ("_space_group_symop_operation_xyz", "_symmetry_equiv_pos_as_xyz"):
+            if op_key in hmap:
+                idx = hmap[op_key]
+                symops.extend(_parse_symop_expr(row[idx]) for row in rows)
+    if not raw_atoms:
+        raise ValueError("CIF contains no _atom_site_fract_{x,y,z} entries")
+    atoms = raw_atoms
+    if symops:
+        expanded = []
+        for atom in raw_atoms:
+            frac = np.asarray(atom["fractional"], dtype=float)
+            for rot, trans in symops:
+                cand = (rot @ frac + trans) % 1.0
+                cand = np.where(np.isclose(cand, 1.0, atol=1e-9), 0.0, cand)
+                dup = False
+                for prev in expanded:
+                    if prev["species"] != atom["species"]:
+                        continue
+                    diff = cand - np.asarray(prev["fractional"])
+                    diff -= np.round(diff)
+                    if float(np.linalg.norm(diff @ cell)) < 1e-3:
+                        dup = True
+                        break
+                if not dup:
+                    expanded.append({"species": atom["species"], "fractional": cand.tolist()})
+        atoms = expanded
+    cell_list, atoms_list, flipped = ensure_right_handed(cell, atoms)
+    return {"cell_angstrom": cell_list, "atoms": atoms_list, "right_handed_flipped": flipped}
+
+
+def parse_poscar(text, *, species_override=None):
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    if len(lines) < 8:
+        raise ValueError("Truncated POSCAR/CONTCAR file")
+    scale = float(lines[1].split()[0])
+    if not math.isfinite(scale) or scale == 0:
+        raise ValueError("Invalid POSCAR scaling factor")
+    lattice_rows = []
+    for i in (2, 3, 4):
+        parts = lines[i].split()
+        if len(parts) < 3:
+            raise ValueError(f"Invalid POSCAR lattice vector on line {i + 1}: need 3 components")
+        lattice_rows.append([float(x) for x in parts[:3]])
+    raw_cell = np.array(lattice_rows, dtype=float)
+    if raw_cell.shape != (3, 3) or not np.all(np.isfinite(raw_cell)):
+        raise ValueError("Invalid POSCAR lattice vectors")
+    raw_det = abs(float(np.linalg.det(raw_cell)))
+    if raw_det <= 1e-12:
+        raise ValueError("Degenerate POSCAR lattice vectors")
+    factor = scale if scale > 0 else ((-scale) / raw_det) ** (1.0 / 3.0)
+    cell = raw_cell * factor
+    idx = 5
+    tokens = lines[idx].split()
+    if not tokens:
+        raise ValueError("Missing species/count line in POSCAR")
+    if all(re.fullmatch(r"\d+", t) for t in tokens):
+        if not species_override:
+            raise ValueError(
+                "VASP 4 POSCAR omits element symbols; add a VASP 5 species line or pass --species"
+            )
+        species_names = [_clean_symbol(s) for s in species_override]
+        counts = [int(t) for t in tokens]
+        idx += 1
+    else:
+        species_names = [_clean_symbol(t) for t in tokens]
+        idx += 1
+        if idx >= len(lines):
+            raise ValueError("Missing atom counts in POSCAR")
+        counts = [int(t) for t in lines[idx].split()]
+        idx += 1
+    if len(species_names) != len(counts) or not counts or any(c <= 0 for c in counts):
+        raise ValueError("POSCAR species and positive atom counts must match")
+    if idx < len(lines) and lines[idx].strip().lower().startswith("s"):
+        idx += 1
+    if idx >= len(lines):
+        raise ValueError("Missing coordinate mode (Direct/Cartesian) in POSCAR")
+    mode_char = lines[idx].strip()[:1].lower()
+    if mode_char not in ("d", "c", "k"):
+        raise ValueError(f"Unsupported POSCAR coordinate mode: {lines[idx]!r}")
+    is_direct = mode_char == "d"
+    idx += 1
+    total_atoms = sum(counts)
+    coord_lines = [ln.strip() for ln in lines[idx:] if ln.strip()]
+    if len(coord_lines) < total_atoms:
+        raise ValueError(f"POSCAR has {len(coord_lines)} atom lines, expected {total_atoms}")
+    inv_cell = np.linalg.inv(cell)
+    expanded_species = [s for s, c in zip(species_names, counts, strict=True) for _ in range(c)]
+    atoms = []
+    for sp, line in zip(expanded_species, coord_lines[:total_atoms], strict=True):
+        parts = line.split()
+        if len(parts) < 3:
+            raise ValueError(f"Malformed POSCAR atom coordinate line (need 3 values): {line!r}")
+        vec = np.array([float(x) for x in parts[:3]], dtype=float)
+        if not np.all(np.isfinite(vec)):
+            raise ValueError("Non-finite POSCAR atomic coordinate")
+        frac = vec if is_direct else (vec * factor) @ inv_cell
+        atoms.append({"species": sp, "fractional": frac.tolist()})
+    cell_list, atoms_list, flipped = ensure_right_handed(cell, atoms)
+    return {"cell_angstrom": cell_list, "atoms": atoms_list, "right_handed_flipped": flipped}
+
+
+def parse_xyz(text, *, cell_override=None):
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    if len(lines) < 3:
+        raise ValueError("Truncated XYZ structure file")
+    try:
+        nat = int(lines[0].strip())
+    except ValueError as error:
+        raise ValueError("First line of XYZ file must be the atom count") from error
+    if nat < 1:
+        raise ValueError("XYZ atom count must be positive")
+    comment = lines[1]
+    cell = None
+    if cell_override is not None:
+        cell = np.asarray(cell_override, dtype=float)
+    else:
+        lat_match = re.search(r'Lattice\s*=\s*["\']([^"\']+)["\']', comment, re.I)
+        if lat_match:
+            vals = [float(x) for x in lat_match.group(1).split()]
+            if len(vals) != 9:
+                raise ValueError("Extended XYZ Lattice must contain 9 numbers")
+            cell = np.array(vals, dtype=float).reshape(3, 3)
+    if cell is None:
+        raise ValueError(
+            "XYZ structure lacks an Extended XYZ Lattice=\"...\" header; "
+            "use Extended XYZ or supply --cell a,b,c"
+        )
+    if (
+        cell.shape != (3, 3)
+        or not np.all(np.isfinite(cell))
+        or abs(float(np.linalg.det(cell))) <= 1e-9
+    ):
+        raise ValueError("Invalid XYZ crystal cell")
+    inv_cell = np.linalg.inv(cell)
+    atom_lines = [ln.strip() for ln in lines[2 : 2 + nat]]
+    if len(atom_lines) < nat or any(not ln for ln in atom_lines):
+        raise ValueError(f"XYZ file truncated: expected {nat} atom lines")
+    atoms = []
+    for ln in atom_lines:
+        parts = ln.split()
+        if len(parts) < 4:
+            raise ValueError(f"Malformed XYZ atom line: {ln!r}")
+        cart = np.array([float(parts[1]), float(parts[2]), float(parts[3])], dtype=float)
+        if not np.all(np.isfinite(cart)):
+            raise ValueError("Non-finite XYZ atomic coordinate")
+        atoms.append({"species": _clean_symbol(parts[0]), "fractional": (cart @ inv_cell).tolist()})
+    cell_list, atoms_list, flipped = ensure_right_handed(cell, atoms)
+    return {"cell_angstrom": cell_list, "atoms": atoms_list, "right_handed_flipped": flipped}
+
+
+def _parse_cell_arg(spec):
+    if spec is None:
+        return None
+    parts = [float(x) for x in re.split(r"[\s,]+", str(spec).strip()) if x]
+    if len(parts) == 3:
+        return np.diag(parts).tolist()
+    if len(parts) == 9:
+        return np.array(parts, dtype=float).reshape(3, 3).tolist()
+    raise ValueError("--cell must supply 3 orthorhombic lengths (a,b,c) or 9 matrix values")
+
+
+def load_structure(path, *, fmt="auto", species_override=None, cell_override=None):
+    src = Path(path)
+    text = src.read_text(encoding="utf-8-sig")
+    chosen = fmt.lower()
+    if chosen == "auto":
+        name_low = src.name.lower()
+        suffix = src.suffix.lower()
+        if suffix == ".cif":
+            chosen = "cif"
+        elif suffix in (".xyz", ".extxyz"):
+            chosen = "xyz"
+        elif name_low.startswith(("poscar", "contcar")) or suffix in (".vasp", ".poscar"):
+            chosen = "poscar"
+        else:
+            raise ValueError(
+                f"Cannot infer structure format from {src.name!r}; pass --format cif|poscar|xyz"
+            )
+    if chosen == "cif":
+        parsed = parse_cif(text)
+    elif chosen == "poscar":
+        parsed = parse_poscar(text, species_override=species_override)
+    elif chosen == "xyz":
+        parsed = parse_xyz(text, cell_override=cell_override)
+    else:
+        raise ValueError(f"Unsupported structure format: {fmt!r}")
+    parsed["format"] = chosen
+    parsed["source_path"] = str(src)
+    return parsed
+
+
+def init_case_from_structure(
+    structure_path,
+    case_output,
+    protocol_output=None,
+    *,
+    fmt="auto",
+    functional="PBE",
+    spin="nonmagnetic",
+    occupations=None,
+    relax_mode="vc-relax",
+    pseudo_dir=None,
+    species_override=None,
+    cell_override=None,
+    force=False,
+):
+    parsed = load_structure(
+        structure_path, fmt=fmt, species_override=species_override, cell_override=cell_override
+    )
+    cell = np.asarray(parsed["cell_angstrom"], dtype=float)
+    atoms = parsed["atoms"]
+    unique_species = list(dict.fromkeys(a["species"] for a in atoms))
+    species_entries = []
+    ecutwfc, ecutrho = 50, 200
+    z_by_species = {}
+    placeholders = []
+    for sym in unique_species:
+        rec = PSEUDO_LIBRARY.get(sym, {})
+        pseudo_name = rec.get("pseudo", f"{sym.lower()}_{functional.lower()}.UPF")
+        ecutwfc = max(ecutwfc, int(rec.get("ecutwfc_ry", 60)))
+        ecutrho = max(ecutrho, int(rec.get("ecutrho_ry", 480)))
+        z_val = float(rec.get("z_valence", 4.0))
+        entry = {
+            "label": sym,
+            "mass": float(ATOMIC_MASSES.get(sym, 1.0)),
+            "pseudo": pseudo_name,
+            "source": rec.get("family", "user-supplied UPF (verify family and cutoffs)"),
+        }
+        if "url" in rec:
+            entry["url"] = rec["url"]
+        local_upf = Path(pseudo_dir) / pseudo_name if pseudo_dir else None
+        if local_upf is not None and local_upf.is_file():
+            entry["sha256"] = digest(local_upf)
+            upf_meta = parse_upf_metadata(local_upf)
+            if upf_meta["z_valence"] is not None:
+                z_val = upf_meta["z_valence"]
+        elif "sha256" in rec:
+            entry["sha256"] = rec["sha256"]
+        else:
+            entry["sha256"] = "0" * 64
+            entry["sha256_placeholder"] = True
+            placeholders.append(f"{sym} ({pseudo_name})")
+        z_by_species[sym] = z_val
+        species_entries.append(entry)
+    ecutrho = max(ecutrho, 4 * ecutwfc)
+    lengths = np.linalg.norm(cell, axis=1)
+    scf_k = [
+        1 if length >= 15.0 else max(1, min(12, math.ceil(25.0 / max(length, 1e-6))))
+        for length in lengths
+    ]
+    dos_k = [1 if k == 1 else k + 2 for k in scf_k]
+    n_elec = sum(z_by_species[a["species"]] for a in atoms)
+    min_occ = max(1, math.ceil(n_elec / 2.0))
+    nbnd = max(min_occ + max(4, math.ceil(0.25 * min_occ)), 8)
+    occ = occupations or ("smearing" if spin == "collinear" else "fixed")
+    formula = "".join(
+        f"{sym}{'' if count == 1 else count}"
+        for sym in unique_species
+        for count in [sum(1 for a in atoms if a["species"] == sym)]
+    )
+    case_data = {
+        "schema_version": "1",
+        "description": (
+            f"{formula} {functional} starter case imported from {Path(structure_path).name}"
+        ),
+        "structure_source": (
+            f"{Path(structure_path).name} ({parsed['format']}"
+            + (", canonicalized right-handed" if parsed["right_handed_flipped"] else "")
+            + ")"
+        ),
+        "functional": functional,
+        "spin": spin,
+        "occupations": occ,
+        **({"smearing": "mv", "degauss_ry": 0.02} if occ == "smearing" else {}),
+        **(
+            {"starting_magnetization": {s: 0.2 for s in unique_species}}
+            if spin == "collinear"
+            else {}
+        ),
+        "relax_mode": relax_mode,
+        "cell_angstrom": parsed["cell_angstrom"],
+        "species": species_entries,
+        "atoms": atoms,
+        "ecutwfc_ry": ecutwfc,
+        "ecutrho_ry": ecutrho,
+        "conv_thr_ry": 1e-8,
+        "forc_conv_thr_ry_bohr": 1e-4,
+        "etot_conv_thr_ry": 1e-6,
+        "press_conv_thr_kbar": 0.5,
+        "cell_dofree": "all",
+        "relax_k": scf_k,
+        "scf_k": scf_k,
+        "dos_k": dos_k,
+        "nbnd": nbnd,
+        "path": [
+            {"label": "\u0393", "k": [0.0, 0.0, 0.0], "points": 20},
+            {"label": "X", "k": [0.5, 0.0, 0.0], "points": 0},
+        ],
+        "dos_delta_ev": 0.05,
+        "plot_energy_ev": [-10, 8],
+        "command_timeout_seconds": 900,
+        "acceptance": {},
+        "convergence": [
+            {"ecutwfc_ry": ecutwfc + 10, "ecutrho_ry": max(ecutrho + 80, 4 * (ecutwfc + 10))},
+            {"scf_k": [1 if k == 1 else k + 2 for k in scf_k]},
+        ],
+        "convergence_acceptance": {},
+        "launcher_limits": {"memory_mib": 2048, "workspace_mib": 1024, "wall_seconds": 3600},
+    }
+    validate_case(resolve_case(case_data), "full")
+    case_path = Path(case_output)
+    if case_path.exists() and not force:
+        raise FileExistsError(
+            f"Refusing to overwrite existing case file {case_path}; pass --force"
+        )
+    case_path.parent.mkdir(parents=True, exist_ok=True)
+    dump(case_path, case_data)
+    if protocol_output is not None:
+        proto_path = Path(protocol_output)
+        if proto_path.exists() and not force:
+            raise FileExistsError(
+                f"Refusing to overwrite existing protocol file {proto_path}; pass --force"
+            )
+        proto_path.parent.mkdir(parents=True, exist_ok=True)
+        volume = float(np.linalg.det(cell))
+        todo_lines = (
+            [
+                "- Replace placeholder SHA-256 hashes before `fetch`/`run`: "
+                f"{', '.join(placeholders)}."
+            ]
+            if placeholders
+            else ["- Pseudopotential SHA-256 hashes are populated; verify provenance."]
+        )
+        proto_text = "\n".join(
+            [
+                f"# Research Protocol: {formula} ({functional})",
+                "",
+                f"- **Structure source:** `{Path(structure_path).name}` ({parsed['format']})",
+                f"- **Cell volume:** {volume:.4f} A^3 ({len(atoms)} atom(s))",
+                f"- **Cutoffs:** `ecutwfc_ry={ecutwfc}`, `ecutrho_ry={ecutrho}` (SSSP/GBRV)",
+                f"- **Sampling:** `scf_k={scf_k}`, `dos_k={dos_k}`, `nbnd={nbnd}`",
+                f"- **Mode:** relax=`{relax_mode}`, spin=`{spin}`, occupations=`{occ}`",
+                "",
+                "## Pre-flight checklist before `plan` and `confirm`",
+                *todo_lines,
+                "- Review the high-symmetry k-path (`path`) for your Bravais lattice.",
+                "- Add explicit physical `acceptance` and `convergence_acceptance` bounds.",
+                "",
+            ]
+        )
+        proto_path.write_text(proto_text, encoding="utf-8")
+    return case_data
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("fetch", "plan", "confirm", "run"))
+    parser.add_argument("action", choices=("init", "fetch", "plan", "confirm", "run"))
+    parser.add_argument("--structure")
+    parser.add_argument("--format", choices=("auto", "cif", "poscar", "xyz"), default="auto")
+    parser.add_argument("--functional", default="PBE")
+    parser.add_argument("--spin", choices=("nonmagnetic", "collinear"), default="nonmagnetic")
+    parser.add_argument("--occupations", choices=sorted(OCCUPATIONS))
+    parser.add_argument("--relax-mode", choices=("vc-relax", "relax", "none"), default="vc-relax")
+    parser.add_argument("--species", help="Comma-separated species for VASP 4 POSCAR")
+    parser.add_argument("--cell", help="3 lengths (a,b,c) or 9 values for XYZ structures")
+    parser.add_argument("--force", action="store_true")
     parser.add_argument("--case")
     parser.add_argument("--protocol")
     parser.add_argument("--plan")
@@ -1810,9 +3023,54 @@ def main():
     parser.add_argument("--profile")
     parser.add_argument("--mode", choices=("full", "scf-only"))
     parser.add_argument("--backend", choices=("simjecture", "standalone"))
+    parser.add_argument("--mpi-ranks", type=int)
+    parser.add_argument("--omp-threads", type=int)
     parser.add_argument("--smoke", action="store_true", default=None)
     parser.add_argument("--convergence", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args()
+    if args.action == "init":
+        if not args.structure:
+            parser.error("init requires --structure pointing to a CIF, POSCAR/CONTCAR, or XYZ file")
+        case_out = args.case or (
+            str(Path(args.output) / "case.json") if args.output else "case.json"
+        )
+        proto_out = args.protocol or (
+            str(Path(args.output) / "PROTOCOL.md")
+            if args.output
+            else str(Path(case_out).with_name("PROTOCOL.md"))
+        )
+        species_list = (
+            [s.strip() for s in args.species.split(",") if s.strip()] if args.species else None
+        )
+        generated = init_case_from_structure(
+            args.structure,
+            case_out,
+            proto_out,
+            fmt=args.format,
+            functional=args.functional,
+            spin=args.spin,
+            occupations=args.occupations,
+            relax_mode=args.relax_mode,
+            pseudo_dir=args.pseudo_dir,
+            species_override=species_list,
+            cell_override=_parse_cell_arg(args.cell),
+            force=args.force,
+        )
+        print(
+            json.dumps(
+                {
+                    "case": str(Path(case_out)),
+                    "protocol": str(Path(proto_out)),
+                    "species": [s["label"] for s in generated["species"]],
+                    "atoms": len(generated["atoms"]),
+                    "ecutwfc_ry": generated["ecutwfc_ry"],
+                    "ecutrho_ry": generated["ecutrho_ry"],
+                    "nbnd": generated["nbnd"],
+                },
+                indent=2,
+            )
+        )
+        return
     if args.backend is not None and args.action != "plan":
         parser.error("Execution backend is chosen during plan preview, never overridden at run")
     if args.action == "confirm":
@@ -1825,9 +3083,23 @@ def main():
     if args.smoke and args.mode not in (None, "scf-only"):
         parser.error("Conflicting workflow modes")
     mode = "scf-only" if args.smoke else args.mode
-    if args.action == "run" and args.plan and mode is None:
-        mode = read_plan(args.plan)["mode"]
+    planned = read_plan(args.plan) if args.action == "run" and args.plan else None
+    if planned is not None and mode is None:
+        mode = planned["mode"]
     cfg = load_case(args.case, args.profile, mode)
+    for field in ("mpi_ranks", "omp_threads"):
+        cli_value = getattr(args, field)
+        if args.action == "plan":
+            if cli_value is not None:
+                cfg[field] = cli_value
+                cfg.setdefault("_parameter_sources", {})[field] = "CLI flag"
+        elif planned is not None:
+            planned_val = planned["effective_case"].get(field, 1)
+            if cli_value is not None and cli_value != planned_val:
+                parser.error(f"{field} differs from confirmed plan; preview and reconfirm")
+            if planned["parameter_sources"].get(field) == "CLI flag":
+                cfg[field] = planned_val
+                cfg.setdefault("_parameter_sources", {})[field] = "CLI flag"
     if args.action == "fetch":
         if not args.pseudo_dir:
             parser.error("fetch requires pseudo-dir")

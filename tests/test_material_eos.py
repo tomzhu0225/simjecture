@@ -260,3 +260,78 @@ def test_capability_identity_covers_all_installed_model_code_and_profiles():
                 "share/material_eos/" + str(path.relative_to(package))
                 in descriptor["identity_files"]
             )
+
+
+def test_eos_bootstrap_scripts_help_and_repair_forwarding(tmp_path):
+    scripts = (
+        "skills/eos/scripts/bootstrap_feos.sh",
+        "skills/eos/scripts/bootstrap_atomec.sh",
+        "skills/eos/scripts/bootstrap_maneos.sh",
+        "skills/eos/scripts/bootstrap_singularity_eos.sh",
+        "skills/eos/scripts/bootstrap_material_eos.sh",
+    )
+    for rel in scripts:
+        res = subprocess.run(
+            ["/bin/bash", str(ROOT / rel), "--help"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        assert res.returncode == 0, f"{rel} --help failed: {res.stderr}"
+        assert "usage:" in res.stdout
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "runtime_repair=1" in text, f"{rel} does not forward --repair via runtime_repair=1"
+
+
+def test_tin_eos_density_switch_flag_gc_and_noncompressive_hugoniot_guard(tmp_path):
+    import gc
+    import weakref
+
+    # Ionic must not hold a strong self-reference cycle preventing GC.
+    ions = Ionic()
+    _ = ions.vibration(7550.0)
+    ref = weakref.ref(ions)
+    del ions
+    gc.collect()
+    assert ref() is None
+
+    # Synthetic analytic electron stub for deterministic TinEOS boundary checks.
+    class FakeTF:
+        def evaluate(self, rho, t):
+            p = 1e6 * (rho / 7550.0) * (1.0 + 1e-4 * t)
+            e = 1e5 * (rho / 7550.0) + 200.0 * t
+            s = 200.0 * math.log(max(t, 1.0))
+            return (p, e, e - t * s, s)
+
+        def bulk_modulus(self, rho, t, h=0.001):
+            return 1e6 * (rho / 7550.0) * (1.0 + 1e-4 * t)
+
+        def close(self):
+            pass
+
+    eos = TinEOS(mode="calibrated", electrons=FakeTF())
+    at_boundary = eos.derivatives(eos.params.rho0, 300.0)
+    assert at_boundary["stencil_crosses_density_switch"] is True
+    away = eos.derivatives(eos.params.rho0 * 1.2, 300.0)
+    assert away["stencil_crosses_density_switch"] is False
+
+    # Non-compressive root (P <= P0) must raise clean RuntimeError, not ValueError domain error.
+    class NegPressTF(FakeTF):
+        def evaluate(self, rho, t):
+            p, e, f, s = super().evaluate(rho, t)
+            return (-abs(p) - 1e12, e, f, s) if rho > 7550.0 else (p, e, f, s)
+
+    eos2 = TinEOS(mode="calibrated", electrons=FakeTF())
+    eos2.electrons = NegPressTF()
+    with pytest.raises(RuntimeError, match="Hugoniot"):
+        eos2.hugoniot(10000.0)
+
+
+def test_read_ionmix4_accepts_crlf_line_endings(tmp_path, native_fixture):
+    kwargs, grid = native_fixture
+    build("native-feos", grid, tmp_path / "out", **kwargs)
+    cn4 = tmp_path / "out/table.cn4"
+    crlf_copy = tmp_path / "table_crlf.cn4"
+    crlf_copy.write_bytes(cn4.read_bytes().replace(b"\n", b"\r\n"))
+    parsed = read_ionmix4(crlf_copy)
+    orig = read_ionmix4(cn4)
+    np.testing.assert_allclose(parsed["pion"], orig["pion"])
+

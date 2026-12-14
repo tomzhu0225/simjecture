@@ -4,19 +4,21 @@ project_root=""
 runtime_base=""
 uv="uv"
 bubblewrap_dir=""
+external_qe=""
 usage() {
-    echo "usage: $0 --project-root DIR [--runtime-base DIR] [--uv PATH] [--bubblewrap-dir DIR]"
+    echo "usage: $0 --project-root DIR [--runtime-base DIR] [--source DIR | --external-qe DIR] [--uv PATH] [--bubblewrap-dir DIR]"
 }
 while (($#)); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
-        --project-root|--runtime-base|--uv|--bubblewrap-dir)
+        --project-root|--runtime-base|--uv|--bubblewrap-dir|--source|--external-qe)
             [[ $# -ge 2 && -n "$2" ]] || { echo "Missing value for $1" >&2; exit 2; }
             case "$1" in
                 --project-root) project_root="$2" ;;
                 --runtime-base) runtime_base="$2" ;;
                 --uv) uv="$2" ;;
                 --bubblewrap-dir) bubblewrap_dir="$2" ;;
+                --source|--external-qe) external_qe="$2" ;;
             esac
             shift 2 ;;
         *) echo "Unsupported argument: $1" >&2; exit 2 ;;
@@ -26,6 +28,10 @@ done
 project_root="$(cd "$project_root" && pwd)"
 source "$project_root/skills/quantum-espresso/scripts/prerequisites.sh"
 qe_platform
+if [[ -n "$external_qe" ]]; then
+    [[ -d "$external_qe" ]] || qe_fail "External QE path is not an existing directory: $external_qe"
+    external_qe="$(cd "$external_qe" && pwd -P)"
+fi
 if [[ "$uv" == */* && "$uv" != /* && ! -x "$uv" && -x "$project_root/$uv" ]]; then
     uv="$project_root/$uv"
 fi
@@ -118,5 +124,9 @@ if [[ ! -e "$local_prefix" && ! -L "$local_prefix" ]]; then
         ln -s "$runtime_base/quantum-espresso-7.4" "$local_prefix"
     fi
 fi
-"$uv" run --frozen simjecture install quantum-espresso --project-root "$project_root" --jobs 1
+install_args=(install quantum-espresso --project-root "$project_root" --jobs 1)
+if [[ -n "$external_qe" ]]; then
+    install_args+=(--source "$external_qe")
+fi
+"$uv" run --frozen simjecture "${install_args[@]}"
 "$uv" run --frozen simjecture doctor --profile quantum-espresso --project-root "$project_root"

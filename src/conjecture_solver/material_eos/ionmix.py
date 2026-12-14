@@ -85,7 +85,7 @@ def read_ionmix4(path):
         def block(count):
             out = []
             while len(out) < count:
-                line = f.readline().rstrip("\n")
+                line = f.readline().rstrip("\r\n")
                 if not line or len(line) % 12 or len(line) > 48:
                     raise ValueError("Truncated or malformed IONMIX block")
                 out.extend(float(line[i : i + 12]) for i in range(0, len(line), 12))

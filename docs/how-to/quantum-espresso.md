@@ -35,6 +35,24 @@ in the browser). To repair an unhealthy installer-managed prefix cleanly, pass
 uv run simjecture install quantum-espresso --repair --jobs 1
 ```
 
+### External / HPC QE 7.x registration
+
+On HPC clusters or workstations with an existing module-loaded, Spack, or
+distribution QE 7.x build, register its prefix or `bin/` directory directly
+without downloading the ~830 MiB conda-forge environment:
+
+```bash
+uv run simjecture install quantum-espresso --source /path/to/qe-7.x
+uv run simjecture doctor --profile quantum-espresso
+```
+
+You can also pass `--external-qe /path/to/qe-7.x` (alias for `--source`) to
+`skills/quantum-espresso/scripts/deploy.sh` or `bootstrap.sh`. Registration
+verifies `pw.x`, `dos.x`, `bands.x`, and `projwfc.x` via the bounded `pw.x`
+EOF startup probe, records SHA-256 digests and LibXC detection in
+`.runtime/quantum-espresso-7.4/share/build-record.json`, and binds `bin/orterun`
+for capability integrity.
+
 To verify prerequisites before provisioning, run:
 
 ```bash
@@ -100,6 +118,34 @@ The reusable `skills/quantum-espresso/examples/dft_workflow.py` takes a JSON con
 species/PP mappings, functional, tolerances, meshes, path, empty bands, and controls.
 It has no default material or valence-band count.
 
+### Initialize from a crystal structure (`init`) and pre-checks
+
+Generate a ready-to-edit `case.json` and starter `PROTOCOL.md` directly from a
+CIF, POSCAR/CONTCAR, or Extended XYZ file (pure Python, zero external
+dependencies) using the built-in curated SSSP/GBRV cutoff table:
+
+```bash
+uv run python skills/quantum-espresso/examples/dft_workflow.py init \
+  --structure my_crystal.cif \
+  --case my_case.json --protocol PROTOCOL.md \
+  --relax-mode vc-relax --spin nonmagnetic
+```
+
+For plain XYZ files without an Extended XYZ `Lattice="..."` header pass
+`--cell "a,b,c"` (or 9 matrix values); for VASP 4 POSCAR files pass
+`--species El1,El2`; pass `--pseudo-dir /path/to/upfs` to populate real
+SHA-256 digests and `z_valence` automatically. Left-handed cells are
+canonicalized to right-handed cells while preserving Cartesian coordinates.
+
+Before execution, the driver also performs physical pre-checks:
+- `verify_pseudos()` parses `z_valence` from UPF v2 XML (and UPF v1) headers
+  and rejects cases whose `nbnd` or `scf_nbnd` cannot accommodate the total
+  valence electrons (including empty states required for smearing or collinear
+  magnetization).
+- LibXC-only functionals (such as `SCAN`, `r2SCAN`, `M06L`, `TPSS`, or `XC-*`)
+  are rejected with an actionable message unless the registered QE build
+  reports LibXC support (the managed conda-forge `linux64.lock` omits LibXC).
+
 First agree on a research protocol with the user (supplied directly or drafted
 together), then preview all effective parameters, defaults, selected steps, and
 acceptance targets. For a fast first run that also ships inside one-command
@@ -154,9 +200,48 @@ Use a fresh output directory. Preview `--mode scf-only` (optionally with
 SCF-only plan; remove incompatible gap targets and set small-case parameters in
 a separate case copy (`load_case` warns when a `--profile` is shadowed by
 top-level keys, since profiles fill missing fields only). Unsupported step
-combinations are rejected. The complete run optimizes the configured cell and
-ions (supporting explicit `ibrav=0` `cell_dofree` modes such as `all`, `shape`,
-`2Dxy`, `2Dshape`, `x`/`y`/`z`, `xy`/`xz`/`yz`, and `epitaxial_*`), performs a
+combinations are rejected.
+
+### Multi-core MPI and OpenMP execution
+
+Set optional `mpi_ranks` (default `1`) and `omp_threads` (default `1`) in
+`case.json` or at `plan` time (`--mpi-ranks N --omp-threads M`):
+
+```bash
+uv run python skills/quantum-espresso/examples/dft_workflow.py plan \
+  --case case.json --protocol PROTOCOL.md --plan qe-plan.json \
+  --mpi-ranks 4 --omp-threads 1
+```
+
+- Inside Simjecture (`scripts/run_qe_in_simjecture.py` or `lab.run` with
+  `resources={"cpus": mpi_ranks * omp_threads}`), multi-rank runs route through
+  `SIMJECTURE_MPI_HELPER` passing `--launcher "$QE_BIN/orterun"` and respecting
+  `--nooversubscribe` and `SIMJECTURE_CPU_SLOTS`.
+- In standalone mode (`--backend standalone`), multi-rank runs invoke
+  `orterun`/`mpirun -np <mpi_ranks>` with `OMP_NUM_THREADS` and
+  `OPENBLAS_NUM_THREADS` pinned to `omp_threads`.
+
+### Flexible relaxation modes and physics cards
+
+In `full` mode, `relax_mode` selects `"vc-relax"` (default, ions + cell),
+`"relax"` (fixed-cell ion relaxation), or `"none"` (fixed input geometry,
+skipping the `relax` stage for experimental structures, slabs, or defects).
+
+Optional validated `pw.x` physics controls (all recorded in `plan` provenance):
+- `k_shift`: three binary integers `[0|1, 0|1, 0|1]` for Monkhorst-Pack shifts.
+- `gamma_only`: boolean (`true` emits `K_POINTS gamma` on non-path stages).
+- `nstep`: maximum ionic/cell steps in `&CONTROL`.
+- `cell_factor`: `vc-relax` plane-wave buffer factor in `&CELL` (`(1.0, 20.0]`).
+- `diagonalization`: `david`, `cg`, `ppcg`, or `rmm-davidson` in `&ELECTRONS`.
+- `mixing_mode`: `plain`, `local-TF`, or `TF` in `&ELECTRONS`.
+- `vdw_corr`: `none`, `dft-d3`, `grimme-d3`, `ts`, `xdm`, or `rvv10`.
+- `hubbard`: QE 7.4 `HUBBARD (<projection>)` DFT+U / DFT+U+V block
+  (`projection` default `ortho-atomic`, `terms`: `[{"kind": "U", "species": "Fe", "manifold": "3d", "value_ev": 4.3}]`).
+- `assume_isolated`: `none`, `2D`, `esm`, or `martyna-tuckerman` (`2D` with
+  `vc-relax` requires an in-plane `cell_dofree` such as `2Dxy`/`2Dshape`).
+- `disk_io`: `low`, `medium`, `high`, or `none` (`none` is restricted to `scf-only`).
+
+The complete run optimizes the configured geometry (unless `relax_mode="none"`), performs a
 new SCF at the final geometry, and copies its charge-density checkpoint (without
 duplicating SCF wavefunctions `wfc*.dat`) to independent uniform-k and
 high-symmetry-path branches. DOS/PDOS use only the uniform branch, and band
@@ -191,7 +276,10 @@ the magnetic metal example is in `demos/qe_fe_reference/`.
 > `press_conv_thr_kbar` to `0.5` kbar, then re-verify with `analyze_reference.py`.
 
 The skill workflow reference documents spin, occupation, broadening, and energy-zero
-fields. Run `analyze_reference.py` on the completed workspace's `result/` directory.
+fields. Run `analyze_reference.py` on a completed workspace's `result/` directory;
+when reassessing a tracked directory under `demos/*/record/`, always pass an
+explicit `--output /path/to/reassessment.json` outside `demos/` (by default
+`analyze_reference.py` refuses to write inside tracked `demos/` directories).
 
 The reference cases include cutoff and k-mesh convergence controls. Absolute total
 energies are not comparable across different pseudopotentials, functionals, or

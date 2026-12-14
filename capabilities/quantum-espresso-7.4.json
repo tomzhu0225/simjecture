@@ -6,6 +6,7 @@
     "bin/dos.x",
     "bin/bands.x",
     "bin/projwfc.x",
+    "bin/orterun",
     "share/build-record.json"
   ],
   "environment": {

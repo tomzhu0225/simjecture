@@ -55,12 +55,31 @@ electron, orbital, and band counts come from the case file and QE outputs.
 - `projection_states`: one-based atomic projector indices for marker weights,
   default [1] as a numerical demonstration. Atom/(l,m) mapping is in projwfc.out;
   the driver does not assume an element or angular channel for state 1.
+- `relax_mode`: `vc-relax` (default), `relax` (fixed cell), or `none` (fixed
+  input geometry, skipping the `relax` stage).
+- `mpi_ranks` and `omp_threads`: positive bounded integers (defaults `1`, `1`).
+  Multi-rank Simjecture runs use `SIMJECTURE_MPI_HELPER` with `--launcher $QE_BIN/orterun`
+  and respect `SIMJECTURE_CPU_SLOTS` / `resources={"cpus": mpi_ranks * omp_threads}`;
+  standalone multi-rank runs invoke `orterun`/`mpirun -np <mpi_ranks>`.
+- Optional validated `pw.x` cards: `k_shift` (`[0|1, 0|1, 0|1]`), `gamma_only`,
+  `nstep`, `cell_factor`, `diagonalization` (`david`/`cg`/`ppcg`/`rmm-davidson`),
+  `mixing_mode` (`plain`/`local-TF`/`TF`), `vdw_corr` (`none`/`dft-d3`/`grimme-d3`/`ts`/`xdm`/`rvv10`),
+  `hubbard` (QE 7.4 `HUBBARD (<projection>)` DFT+U / DFT+U+V block),
+  `assume_isolated` (`none`/`2D`/`esm`/`martyna-tuckerman`), and `disk_io`
+  (`low`/`medium`/`high`/`none`).
+- Structure onboarding (`dft_workflow.py init --structure <cif|poscar|xyz>`)
+  and physical pre-checks: UPF `z_valence` validation against `nbnd`/`scf_nbnd`,
+  plus LibXC detection rejecting LibXC-only functionals (`SCAN`, `r2SCAN`, `M06L`,
+  `TPSS`, `XC-*`) unless the registered QE build reports LibXC support.
 
 ## Execution and parsing
 
-vc-relax uses the explicit cell_dofree all/shape and relaxes ions. QE 7.4 volume
+`relax_mode="vc-relax"` (default) relaxes ions and cell using explicit
+`ibrav=0` `cell_dofree` options (`all`, `shape`, `2Dxy`, `2Dshape`, `x`/`y`/`z`,
+`xy`/`xz`/`yz`, `epitaxial_*`); `relax_mode="relax"` relaxes ions at fixed cell;
+`relax_mode="none"` runs SCF directly at the input geometry. QE 7.4 volume
 mode requires ibrav=1 and is rejected for this explicit-cell driver. A new SCF
-runs at the XML final geometry; each DOS and bands branch receives its own copy.
+runs at the final geometry; each DOS and bands branch receives its own copy.
 
 The uniform branch runs NSCF, dos.x and projwfc.x. The path uses nosym/noinv,
 bands.x lsym=false/no_overlap=true, and unsymmetrized k-resolved projections.
@@ -93,9 +112,10 @@ by blindly applying a same-functional absolute-energy tolerance.
 - Supported spin modes: nonmagnetic (`nspin=1`) and collinear (`nspin=2`).
   Noncollinear/SOC spinors and constrained two-Fermi magnetization are not
   implemented.
-- Advanced functional controls (hybrids, Hubbard `DFT+U`, etc.) require
-  dedicated driver configuration and convergence controls beyond setting a
-  functional name.
+- Advanced exact-exchange hybrid controls (e.g., `nqx1`/`nqx2`/`nqx3`,
+  `exxdiv_treatment`) require dedicated driver configuration; `DFT+U`/`DFT+U+V`
+  is supported through the validated `hubbard` card and dispersion through
+  `vdw_corr`.
 
 Sources pinned to QE 7.4: [PW input](https://github.com/QEF/q-e/blob/qe-7.4/PW/Doc/INPUT_PW.def),
 [XML writer](https://github.com/QEF/q-e/blob/qe-7.4/Modules/qexsd_init.f90),

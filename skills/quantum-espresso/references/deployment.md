@@ -9,6 +9,14 @@ uv run simjecture install quantum-espresso --jobs 1
 uv run simjecture doctor --profile quantum-espresso
 ```
 
+To register an existing HPC/module/Spack QE 7.x installation without downloading
+the conda-forge environment:
+
+```bash
+uv run simjecture install quantum-espresso --source /path/to/qe-7.x
+uv run simjecture doctor --profile quantum-espresso
+```
+
 On Windows, either invoke those commands inside WSL with
 `wsl -d <distribution> -- bash --noprofile --norc` (using Linux paths) or run
 the PowerShell wrapper `scripts/deploy_qe.ps1`, which converts the checkout
