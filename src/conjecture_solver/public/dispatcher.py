@@ -420,12 +420,14 @@ class Dispatcher:
                 or (job["deadline"] is not None and time.time() > job["deadline"] + 5)
             ):
                 if job["pid"] not in self.stopping:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(job["pid"], signal.SIGTERM)
+                    if isinstance(job["pid"], int) and job["pid"] > 1 and job["pid"] != os.getpid():
+                        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                            os.killpg(job["pid"], signal.SIGTERM)
                     self.stopping[job["pid"]] = time.time()
                 elif time.time() - self.stopping[job["pid"]] > 15:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(job["pid"], signal.SIGKILL)
+                    if isinstance(job["pid"], int) and job["pid"] > 1 and job["pid"] != os.getpid():
+                        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                            os.killpg(job["pid"], signal.SIGKILL)
         for pid in list(self.stopping):
             if pid not in alive_running_pids:
                 del self.stopping[pid]

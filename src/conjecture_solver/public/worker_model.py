@@ -318,6 +318,7 @@ def budget_model(
             from openai import OpenAI
 
             previous_model = self._active_config.get("display_model") or self.model_id
+            old_client = getattr(self, "client", None)
             next_cfg = self._fallback_configs.pop(0)
             self._active_config = dict(next_cfg)
             self.model_id = next_cfg["model"]
@@ -327,6 +328,10 @@ def budget_model(
                 max_retries=0,
                 timeout=req_timeout,
             )
+            close_old = getattr(old_client, "close", None)
+            if callable(close_old):
+                with contextlib.suppress(Exception):
+                    close_old()
             self._streaming_supported = bool(next_cfg.get("stream", True))
             self._stream_options_supported = True
             store.event(
@@ -481,13 +486,18 @@ def budget_model(
                         else self.client
                     )
                     raw = self._invoke_provider(client, parameters, flush_preview)
+                    choices = getattr(raw, "choices", None)
+                    if not choices or getattr(choices[0], "message", None) is None:
+                        raise ValueError("Model returned an empty completion")
                     break
                 except BaseException as error:
                     store.finish_request(
                         request, status="failed", http_status=getattr(error, "status_code", None)
                     )
-                    if isinstance(error, LimitReached):
+                    if isinstance(error, LimitReached) or not isinstance(error, Exception):
                         raise
+                    if last_preview_text and emit_store_preview:
+                        store.event(job, "preview", {"text": ""})
                     code = getattr(error, "status_code", None)
                     body = getattr(error, "body", None)
                     category = body.get("error", body) if isinstance(body, dict) else {}
@@ -553,7 +563,8 @@ def budget_model(
             reported = getattr(raw, "usage", None)
             usage = (
                 TokenUsage(
-                    input_tokens=reported.prompt_tokens, output_tokens=reported.completion_tokens
+                    input_tokens=int(getattr(reported, "prompt_tokens", None) or 0),
+                    output_tokens=int(getattr(reported, "completion_tokens", None) or 0),
                 )
                 if reported
                 else None

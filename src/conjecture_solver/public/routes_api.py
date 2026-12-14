@@ -27,8 +27,10 @@ SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
 def _fallback_project_stream_state(store: Any, project_id: str, owner: str) -> dict[str, Any]:
     with store.connect() as db:
         proj = db.execute(
-            "SELECT id FROM projects WHERE id=? AND deleting=0 AND " + store.owner_clause(),
-            (project_id, owner, owner),
+            "SELECT id FROM projects WHERE id=? AND deleting=0 "
+            "AND EXISTS (SELECT 1 FROM visitors WHERE id=? AND expired=0 AND retiring=0) "
+            "AND " + store.owner_clause(),
+            (project_id, owner, owner, owner),
         ).fetchone()
         if not proj:
             raise LookupError("Project not found")
@@ -256,7 +258,10 @@ def register_api_routes(
         row = visitor(request, mutation=True)
         if set(payload) != {"lease"}:
             raise HTTPException(400, "Invalid page lease")
-        return lifecycle.lease(row["id"], payload["lease"])
+        try:
+            return lifecycle.lease(row["id"], payload["lease"])
+        except Exception as error:
+            raise map_workspace_error(error) from None
 
     def leave(request: Any, payload: dict[str, Any]) -> Any:
         row = visitor(request)
@@ -266,7 +271,10 @@ def register_api_routes(
             or not hmac.compare_digest(payload["csrf"], row["csrf"])
         ):
             raise HTTPException(403, "Session expired; reload the page and try again")
-        return lifecycle.lease(row["id"], payload["lease"], leaving=True)
+        try:
+            return lifecycle.lease(row["id"], payload["lease"], leaving=True)
+        except Exception as error:
+            raise map_workspace_error(error) from None
 
     def artifacts(request: Any, identifier: str) -> dict[str, Any]:
         owned(request, identifier)

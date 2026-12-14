@@ -110,6 +110,7 @@ class Workspace(
         self.preferences_path = self.root / "agent-preferences.json"
         self.projects_root = self.root.parent / "projects"
         self._session_pool: Any = None
+        self._lock_state = (threading.RLock(), {})
 
     def enable_session_pool(self, pool: Any = None) -> Any:
         if getattr(self, "hosted", False):
@@ -194,7 +195,8 @@ class Workspace(
         if not isinstance(identifier, str) or not re.fullmatch(r"[\w-]{1,100}", identifier):
             raise ValueError("Unknown project")
         path = self.projects_root / identifier
-        if not (path / "project.json").is_file():
+        meta = path / "project.json"
+        if path.is_symlink() or meta.is_symlink() or not meta.is_file():
             raise ValueError("Unknown project")
         return path
 

@@ -102,6 +102,37 @@ def _compact_tool_messages(turn: list[dict[str, Any]], max_bytes: int) -> list[d
     return compacted
 
 
+def _truncate_text_middle(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit <= 64:
+        return text[: max(0, limit)]
+    half = limit // 2
+    omitted = len(text) - limit
+    return f"{text[:half]}\n[... omitted {omitted} chars ...]\n{text[-half:]}"
+
+
+def _shrink_message_content(msg: dict[str, Any], limit: int) -> dict[str, Any]:
+    updated = dict(msg)
+    content = updated.get("content")
+    if isinstance(content, str) and len(content) > limit:
+        updated["content"] = _truncate_text_middle(content, limit)
+    elif isinstance(content, list):
+        new_parts = []
+        for part in content:
+            if (
+                isinstance(part, dict)
+                and part.get("type") == "text"
+                and isinstance(part.get("text"), str)
+                and len(part["text"]) > limit
+            ):
+                new_parts.append({**part, "text": _truncate_text_middle(part["text"], limit)})
+            else:
+                new_parts.append(part)
+        updated["content"] = new_parts
+    return updated
+
+
 def fit_history_to_budget(
     messages: list[dict[str, Any]], max_bytes: int | None
 ) -> list[dict[str, Any]]:
@@ -117,8 +148,19 @@ def fit_history_to_budget(
         candidate = [notice, *(m for turn in turns for m in turn)]
         if _encoded_size(candidate) <= max_bytes:
             return candidate
+    dropped_earlier = len(messages) > len(turns[0])
     remaining = _compact_tool_messages(turns[0], max_bytes)
-    return [notice, *remaining] if len(messages) > len(turns[0]) else remaining
+    candidate = [notice, *remaining] if dropped_earlier else remaining
+    if _encoded_size(candidate) <= max_bytes:
+        return candidate
+    # Progressively shrink large message bodies in the sole remaining turn so the
+    # request never exceeds max_bytes and permanently bricks the conversation.
+    for char_limit in (16_000, 4_000, 1_000, 256, 64):
+        shrunk = [_shrink_message_content(m, char_limit) for m in remaining]
+        candidate = [notice, *shrunk] if dropped_earlier else shrunk
+        if _encoded_size(candidate) <= max_bytes:
+            return candidate
+    return [notice] if _encoded_size([notice]) <= max_bytes else []
 
 
 def _collapse_synthetic_terminal(receipts: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
@@ -171,6 +213,7 @@ def load_interactive_history(
     """Load persisted native interactive history, falling back to full SQLite text history."""
     session_path = project_dir / SESSION_FILENAME
     history: list[dict[str, Any]] | None = None
+    last_job: str | None = None
     try:
         if session_path.is_file() and not session_path.is_symlink():
             payload = json.loads(session_path.read_text(encoding="utf-8"))
@@ -180,11 +223,25 @@ def load_interactive_history(
                 and isinstance(payload.get("messages"), list)
                 and all(isinstance(m, dict) and "role" in m for m in payload["messages"])
             ):
-                history = payload["messages"]
+                history = list(payload["messages"])
+                raw_last = payload.get("last_job")
+                last_job = raw_last if isinstance(raw_last, str) and raw_last else None
     except (OSError, ValueError):
         history = None
     if history is None:
         history = build_text_history(db_messages, current_job_id)
+    elif last_job and db_messages:
+        # Merge any SQLite turns (e.g. autonomous study/reproduce summaries or
+        # interrupted turns) recorded strictly after the saved interactive session.
+        last_idx = -1
+        for idx, entry in enumerate(db_messages):
+            if entry.get("job") == last_job:
+                last_idx = idx
+        if last_idx >= 0 and last_idx + 1 < len(db_messages):
+            tail_entries = db_messages[last_idx + 1 :]
+            tail_history = build_text_history(tail_entries, current_job_id)
+            if tail_history:
+                history.extend(tail_history)
     return fit_history_to_budget(history, max_bytes)
 
 

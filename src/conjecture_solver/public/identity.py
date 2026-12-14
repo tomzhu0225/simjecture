@@ -90,6 +90,14 @@ class Identities(_IdentitiesBase):
                 if not row or row["retiring"] or row["expired"]:
                     raise ValueError("Guest session ended; reload before signing in")
                 db.execute("DELETE FROM oauth_states WHERE expires<?", (now,))
+                pending_count = db.execute(
+                    "SELECT COUNT(*) FROM oauth_states WHERE visitor=? AND expires>?",
+                    (owner, now),
+                ).fetchone()[0]
+                if pending_count >= max_pending_per_ip:
+                    raise LimitReached(
+                        "Too many sign-in attempts for this connection; try again in a few minutes"
+                    )
                 db.execute(
                     "INSERT INTO oauth_states VALUES(?,?,?,?)",
                     (self.digest(state), owner, verifier, now + 600),

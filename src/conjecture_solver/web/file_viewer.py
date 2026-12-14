@@ -75,6 +75,9 @@ from ._file_viewer_paths import (
     _study_file_sort_key as _study_file_sort_key,
 )
 from ._file_viewer_paths import (
+    _trim_incomplete_utf8_tail as _trim_incomplete_utf8_tail,
+)
+from ._file_viewer_paths import (
     resolve_safe_file as _resolve_safe_file,
 )
 from ._file_viewer_renderers import (

@@ -502,9 +502,15 @@ def _resolve_hosted_target(
 
 
 def _check_storage_budget(files_root: Path, added_bytes: int = 0) -> None:
-    used = sum(
-        p.stat().st_size for p in files_root.rglob("*") if p.is_file() and not p.is_symlink()
-    )
+    used = 0
+    for p in files_root.rglob("*"):
+        if p.is_symlink():
+            continue
+        try:
+            if p.is_file():
+                used += p.stat().st_size
+        except OSError:
+            continue
     if used + added_bytes > _MAX_PROJECT_STORAGE_BYTES:
         raise ValueError("Project storage limit reached (512 MiB max)")
 
@@ -534,7 +540,7 @@ def _hosted_discover_artifacts(
         for sim in workspace.simulations(job):
             sim_id = str(sim.get("id") or "")
             for f in sim.get("files") or []:
-                rel = str(f.get("path") or "")
+                rel = str(f.get("path") or f.get("name") or "")
                 if not rel:
                     continue
                 q = urlencode({"id": target.target_id, "simulation": sim_id, "path": rel})
@@ -652,8 +658,29 @@ def _resolve_hosted_pdf_page(
     rel_path = query.get("path") or ""
     if not rel_path:
         raise ValueError("Specify path or render_key for PDF page preview")
+    if target.mode == "ro":
+        # Read-only showcase bundles never render/write on demand; serve pre-rendered cache only.
+        pdf_path, _ = writing_engine.resolve_writing_path(
+            target.files_root, rel_path, must_exist=True
+        )
+        if pdf_path.suffix.lower() != ".pdf":
+            raise ValueError("Only .pdf files can be rendered")
+        cached_sha = _sha256_file(pdf_path)
+        try:
+            png_path = writing_engine.get_render_artifact_path(
+                target.files_root, cached_sha, page
+            )
+        except ValueError as error:
+            raise LookupError("Pre-rendered PDF page not found") from error
+        return png_path, f"page_{page:03d}.png"
     raw_dpi = query.get("dpi")
-    dpi = max(72, min(300, int(raw_dpi))) if raw_dpi else DEFAULT_RENDER_DPI
+    if raw_dpi:
+        try:
+            dpi = max(72, min(300, int(raw_dpi)))
+        except (TypeError, ValueError) as error:
+            raise ValueError("dpi must be an integer") from error
+    else:
+        dpi = DEFAULT_RENDER_DPI
     source = (query.get("source") or "files").strip()
     prefer_compiled = query.get("compiled") in {"1", "true"}
     with workspace._upload_lock(target.target_id):
@@ -776,6 +803,8 @@ def _insert_hosted_artifact(
         src_path, _ = writing_engine.resolve_writing_path(
             target.files_root, rel_path, must_exist=True
         )
+    if src_path.stat().st_size > MAX_SNAPSHOT_PDF_BYTES:
+        raise ValueError("Artifact exceeds 20 MiB limit")
     raw = src_path.read_bytes()
     if len(raw) > MAX_SNAPSHOT_PDF_BYTES:
         raise ValueError("Artifact exceeds 20 MiB limit")
@@ -867,9 +896,17 @@ def hosted_writing_post(
         }
     if endpoint == "comments":
         adapter = _HostedCommentsAdapter(target)
-        return handle_writing_comments(
-            adapter, payload | {"project_id": target.target_id, "scope": "conversation"}
-        )
+        clean_payload = {
+            **payload,
+            "project_id": target.target_id,
+            "collection_id": None,
+            "scope": "conversation",
+            "root": None,
+        }
+        with workspace._upload_lock(target.target_id):
+            if str(payload.get("action") or "").strip().lower() == "scaffold_response_letter":
+                _check_storage_budget(target.files_root, 256 * 1024)
+            return handle_writing_comments(adapter, clean_payload)
     if endpoint == "insert-artifact":
         return _insert_hosted_artifact(workspace, target, payload, owner)
     cfg = workspace.settings()
@@ -879,10 +916,22 @@ def hosted_writing_post(
         if not isinstance(tex_path, str) or not tex_path.strip():
             raise ValueError("Specify path of a .tex file to compile")
         engine = str(payload.get("engine") or "auto")
-        dpi = max(72, min(300, int(payload.get("dpi") or DEFAULT_RENDER_DPI)))
-        timeout = max(
-            5, min(_HOSTED_COMPILE_MAX_TIMEOUT, int(payload.get("timeout_seconds") or 60))
-        )
+        try:
+            raw_dpi = payload.get("dpi")
+            dpi = max(
+                72,
+                min(300, int(raw_dpi if raw_dpi not in (None, "") else DEFAULT_RENDER_DPI)),
+            )
+            raw_timeout = payload.get("timeout_seconds")
+            timeout = max(
+                5,
+                min(
+                    _HOSTED_COMPILE_MAX_TIMEOUT,
+                    int(raw_timeout if raw_timeout not in (None, "") else 60),
+                ),
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError("Invalid compile numeric parameter") from error
         with _HOSTED_COMPILE_SEMAPHORE:
             if use_broker:
                 result = _compile_tex_via_broker(

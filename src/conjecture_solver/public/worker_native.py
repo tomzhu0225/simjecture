@@ -26,7 +26,8 @@ def run_native_case(
         raise ValueError("Choose a qualified installed native tool")
     if entry.get("runtime_only"):
         raise ValueError("This tool uses custom scripts through run_command, not a starter preset")
-    settings = json.loads((store.root / "settings.json").read_text())
+    settings_path = store.root / "settings.json"
+    settings = json.loads(settings_path.read_text()) if settings_path.exists() else {}
     if not store.job(job).get("privileged") and len(service._all("experiments")) >= settings.get(
         "experiments_per_job", 6
     ):
@@ -144,7 +145,8 @@ def native_instructions(store: Any) -> str:
     from .native import registry
 
     rows = registry(store.root)
-    settings = json.loads((store.root / "settings.json").read_text())
+    settings_path = store.root / "settings.json"
+    settings = json.loads(settings_path.read_text()) if settings_path.exists() else {}
     if settings.get("executor_qualified"):
         ready_reconnection = (
             "A ready 2D magnetic-island example is flash-island-2d: "

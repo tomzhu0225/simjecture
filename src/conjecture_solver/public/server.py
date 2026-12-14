@@ -93,7 +93,8 @@ class _PublicGuardsMiddleware:
         self, scope: Any, receive: Any, configured: str | None
     ) -> tuple[Any, Any]:
         req_headers = self._headers_cls(scope=scope)
-        if "application/json" not in req_headers.get("content-type", ""):
+        media_type = req_headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
             return self._error("JSON required", 415), receive
         origin = req_headers.get("origin")
         expected = configured or str(self._http_connection_cls(scope).base_url).rstrip("/")
@@ -116,7 +117,8 @@ class _PublicGuardsMiddleware:
                 return self._error("Session expired; reload the page and try again", 403), receive
             maximum = 90 * 1024**2
         try:
-            if int(req_headers.get("content-length", "0")) > maximum:
+            content_length = int(req_headers.get("content-length", "0"))
+            if content_length < 0 or content_length > maximum:
                 raise ValueError()
         except ValueError:
             return self._error("Request too large", 413), receive

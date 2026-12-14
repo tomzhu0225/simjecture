@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-import time
+import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -194,31 +195,34 @@ def save_writing_file(workspace: Any, payload: dict[str, Any]) -> dict[str, Any]
     if len(raw) > MAX_SOURCE_BYTES:
         raise ValueError(f"File content exceeds {MAX_SOURCE_BYTES // (1024 * 1024)} MiB limit")
     resolved, clean_path = resolve_writing_path(target.files_root, rel_path, must_exist=False)
-    existed = resolved.is_file()
-    base_sha = payload.get("base_sha256")
-    if base_sha is None:
-        base_sha = payload.get("expected_sha256")
-    if base_sha is not None and str(base_sha).strip():
-        current_sha = _sha256_file(resolved) if existed else None
-        current_mtime = resolved.stat().st_mtime if existed else None
-        if current_sha != str(base_sha).strip():
-            raise WebApplicationError(
-                "conflict",
-                status=409,
-                payload={
-                    "error": "conflict",
-                    "current_sha256": current_sha,
-                    "current_mtime": current_mtime,
-                },
-            )
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    tmp = resolved.with_name(f".{resolved.name}.{time.time_ns()}.tmp")
-    try:
-        tmp.write_bytes(raw)
-        tmp.replace(resolved)
-    finally:
-        tmp.unlink(missing_ok=True)
-    stat = resolved.stat()
+    lock_cm = workspace.lock() if hasattr(workspace, "lock") else nullcontext()
+    with lock_cm:
+        existed = resolved.is_file()
+        base_sha = payload.get("base_sha256")
+        if base_sha is None:
+            base_sha = payload.get("expected_sha256")
+        if base_sha is not None and str(base_sha).strip():
+            current_sha = _sha256_file(resolved) if existed else None
+            current_mtime = resolved.stat().st_mtime if existed else None
+            if current_sha != str(base_sha).strip():
+                raise WebApplicationError(
+                    "conflict",
+                    status=409,
+                    payload={
+                        "error": "conflict",
+                        "current_sha256": current_sha,
+                        "current_mtime": current_mtime,
+                    },
+                )
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        # Keep the temp basename short so ~240-byte filenames never hit NAME_MAX (255).
+        tmp = resolved.with_name(f".write.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp.write_bytes(raw)
+            tmp.replace(resolved)
+        finally:
+            tmp.unlink(missing_ok=True)
+        stat = resolved.stat()
     return {
         "project_id": target.target_id,
         "scope": target.scope,
@@ -449,12 +453,14 @@ def writing_snapshots(workspace: Any, query: dict[str, list[str]]) -> dict[str, 
         project_id=_one_opt(query, "project_id") or _one_opt(query, "id"),
         collection_id=_one_opt(query, "collection_id"),
         scope=_one_opt(query, "scope"),
+        root=_one_opt(query, "root"),
     )
     tc = writing_engine.detect_writing_toolchain()
     return {
         "project_id": target.target_id,
         "scope": target.scope,
+        "root": target.root_id,
         "enabled": get_writing_plugin_enabled(workspace),
         "can_latexdiff": bool(tc.get("can_latexdiff")),
-        "snapshots": list_snapshots(target.files_root),
+        "snapshots": list_snapshots(target.files_root, state_root=target.state_root),
     }

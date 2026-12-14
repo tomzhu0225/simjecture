@@ -120,6 +120,8 @@ def handle_writing_get(
         for key, value in ARTIFACT_SECURITY_HEADERS.items():
             handler.send_header(key, value)
         handler.end_headers()
+        if getattr(handler, "command", "GET") == "HEAD":
+            return
         with png_path.open("rb") as stream:
             while chunk := stream.read(64 * 1024):
                 handler.wfile.write(chunk)

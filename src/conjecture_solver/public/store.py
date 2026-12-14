@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import secrets
 import shutil
-import threading
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -33,11 +32,7 @@ __all__ = [
 
 class Store(StoreBase, Identities):
     def capacity_available(self) -> bool:
-        lock = getattr(self, "_capacity_lock", None)
-        if lock is None:
-            lock = threading.Lock()
-            self._capacity_lock = lock
-            self._capacity_cache: tuple[tuple[int, int, int] | None, int] = (None, 1024**3)
+        lock = self._capacity_lock
         path = self.root / "settings.json"
         try:
             st = path.stat()
@@ -311,9 +306,10 @@ class Store(StoreBase, Identities):
             return result.rowcount > 0
 
     def cancel(self, identifier, owner):
+        emitted = False
         with self.connect(write=True) as db:
             row = db.execute(
-                "SELECT status FROM jobs WHERE id=? AND " + self.owner_clause(),
+                "SELECT status FROM jobs WHERE id=? AND deleted=0 AND " + self.owner_clause(),
                 (identifier, owner, owner),
             ).fetchone()
             if not row:
@@ -325,7 +321,9 @@ class Store(StoreBase, Identities):
                     "THEN ? ELSE finished END WHERE id=?",
                     (time.time(), identifier),
                 )
-        self.event(identifier, "cancel_requested", {"message": "Cancellation requested"})
+                emitted = True
+        if emitted:
+            self.event(identifier, "cancel_requested", {"message": "Cancellation requested"})
         return self.job(identifier, owner=owner)
 
     def event(self, identifier, kind, body):
