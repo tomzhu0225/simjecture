@@ -90,6 +90,7 @@ _FAST_COMMANDS = frozenset(
         "resume",
         "solve",
         "template",
+        "update",
     }
 )
 
@@ -161,6 +162,13 @@ def build_parser(*, _command: str | None = None) -> argparse.ArgumentParser:
 
         configure_attention(
             subcommands.add_parser("attention", help="Check or configure scientific attention")
+        )
+
+    if _want("update"):
+        from .update_check import configure_update_parser
+
+        configure_update_parser(
+            subcommands.add_parser("update", help="Check for or install a newer Simjecture release")
         )
 
     if _command is None or _command in {"workspace", "project", "conversation"}:
