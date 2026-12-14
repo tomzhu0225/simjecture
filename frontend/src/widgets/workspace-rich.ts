@@ -131,9 +131,10 @@ export function createWorkspaceRich(): WorkspaceRichApi {
     const highlightCode = options.highlightCode !== false;
     const figureMap = new Map<string, HTMLElement>();
     const fallbackLabels = new Map<string, string>();
-    // Work on Markdown image tokens only. Raw HTML remains disabled by the shared sanitizer.
+    // Consume one path character or balanced pair per iteration. A streamed
+    // destination may still be missing its closing parenthesis.
     const source = String(text || "").replace(
-      /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`|(!?)\[([^\]]*)\]\(((?:[^\s()]+|\([^\s()]*\))+)(?:\s+"[^"]*")?\)/g,
+      /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`|(!?)\[([^\]]*)\]\(((?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"]*")?\)/g,
       (full: string, image: string, caption: string, path: string) => {
         if (!path) return full;
         if (!image) {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { runInNewContext } from "node:vm";
 import { sanitizeStreamingTail, splitStreamingMarkdown } from "../src/widgets/stream-markdown.ts";
 import { createWorkspaceRich } from "../src/widgets/workspace-rich.ts";
 
@@ -164,6 +165,40 @@ class FakeEl {
 }
 
 describe("WorkspaceRich.renderStreaming DOM memoization", () => {
+  it("keeps a partial report link responsive and resolves it when the destination closes", () => {
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    globalThis.document = { createElement: (tag) => new FakeEl(tag) };
+    globalThis.window = {
+      SimjectureMarkdown: {
+        render(target, source) {
+          target.textContent = source;
+        },
+      },
+    };
+
+    try {
+      const rich = createWorkspaceRich();
+      const target = new FakeEl("div");
+      const project = { id: "example" };
+      const partial = "[Report](research/temperature/comparison/results";
+      // A normal test timeout cannot interrupt a synchronous render.
+      runInNewContext("rich.renderStreaming(target, partial, project)", {
+        rich, target, partial, project,
+      }, { timeout: 1000 });
+      assert.equal(target.textContent, partial);
+
+      rich.renderStreaming(target, partial + "(final).md)", project);
+      assert.equal(
+        target.textContent,
+        "[Report](/api/workspace/file?id=example&path=research%2Ftemperature%2Fcomparison%2Fresults%28final%29.md)",
+      );
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+    }
+  });
+
   it("freezes completed blocks, patches streaming code fences in place, and highlights on close", () => {
     const prevWindow = globalThis.window;
     const prevDocument = globalThis.document;
