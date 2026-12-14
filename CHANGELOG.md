@@ -4,6 +4,9 @@ This project follows semantic versioning. Dates use ISO 8601.
 
 ## Unreleased
 
+- Fix a workspace freeze while an assistant response streams a long Markdown
+  link or image path.
+
 ## 0.9.3 - 2026-12-14
 
 - **Frontier harness unhobbling (interactive & autonomous, 64-trial fair-parity benchmarked):**
