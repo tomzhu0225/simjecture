@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, TextIO
 
+from ..process_identity import is_self_or_own_session
 from ..workspace_paths import public_error
 from .types import (
     BoolCheck,
@@ -164,10 +165,15 @@ class BuiltinPersistentTransport:
     def _signal_group(self, sig: int) -> None:
         with self._lock:
             proc = self._proc
-        if proc is None or proc.poll() is not None:
+        if proc is None or proc.poll() is not None or is_self_or_own_session(proc.pid):
+            return
+        if sys.platform == "win32":
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.kill(proc.pid, sig)
             return
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            os.killpg(proc.pid, sig)
+            if proc.pid != os.getpgrp():
+                os.killpg(proc.pid, sig)
 
     def warm(self) -> str | None:
         with self._lock:
@@ -186,9 +192,12 @@ class BuiltinPersistentTransport:
             payload["reasoning_effort"] = self._reasoning_effort
 
         events_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        proc: subprocess.Popen[str] | None = None
         try:
             _write_private_config(conn_path, payload)
             with self._lock:
+                if self._closed:
+                    raise PersistentFallbackError("Builtin persistent transport is closed")
                 self._conn_path = conn_path
                 self._events_queue = events_queue
             command = [
@@ -220,6 +229,10 @@ class BuiltinPersistentTransport:
                 start_new_session=True,
             )
             with self._lock:
+                if self._closed:
+                    self._proc = proc
+                    self._conn_path = conn_path
+                    raise PersistentFallbackError("Builtin persistent transport closed during warm")
                 self._proc = proc
             assert proc.stdout is not None and proc.stderr is not None
             threading.Thread(
@@ -254,8 +267,17 @@ class BuiltinPersistentTransport:
                     )
                 if msg.get("event") == "ready":
                     with self._lock:
+                        if self._closed:
+                            raise PersistentFallbackError(
+                                "Builtin persistent transport closed during warm"
+                            )
                         raw_pid = msg.get("pid")
-                        self._worker_pid = int(raw_pid) if isinstance(raw_pid, int) else proc.pid
+                        valid_pid = (
+                            isinstance(raw_pid, int)
+                            and not isinstance(raw_pid, bool)
+                            and raw_pid >= 1
+                        )
+                        self._worker_pid = raw_pid if valid_pid else proc.pid
                         self._ready = True
                     return None
                 if msg.get("event") == "startup_error":
@@ -263,9 +285,13 @@ class BuiltinPersistentTransport:
                     raise PersistentFallbackError(f"Warm builtin worker failed: {detail}")
         except PersistentFallbackError:
             self.close()
+            with contextlib.suppress(OSError):
+                conn_path.unlink(missing_ok=True)
             raise
         except Exception as error:
             self.close()
+            with contextlib.suppress(OSError):
+                conn_path.unlink(missing_ok=True)
             raise PersistentFallbackError(public_error(error, self._config)) from error
 
 
@@ -338,33 +364,33 @@ class BuiltinPersistentTransport:
         stop_sent_at: float | None = None
         sigterm_sent_at: float | None = None
         while True:
+            if stop_requested():
+                if stop_sent_at is None:
+                    with self._lock:
+                        recent = self._last_interrupt_at
+                    now = time.monotonic()
+                    if recent is not None and (now - recent) < 0.5:
+                        stop_sent_at = recent
+                    else:
+                        self.interrupt()
+                        stop_sent_at = now
+                elapsed = time.monotonic() - stop_sent_at
+                if elapsed >= _SIGINT_ESCALATION_SECONDS and sigterm_sent_at is None:
+                    self._signal_group(signal.SIGTERM)
+                    sigterm_sent_at = time.monotonic()
+                elif (
+                    sigterm_sent_at is not None
+                    and (time.monotonic() - sigterm_sent_at) >= _SIGTERM_ESCALATION_SECONDS
+                ):
+                    self.close()
+                    return TurnResult(
+                        answer="The agent turn was stopped.",
+                        is_error=True,
+                        interrupted=True,
+                    )
             try:
                 msg = events_queue.get(timeout=_POLL_INTERVAL_SECONDS)
             except queue.Empty:
-                if stop_requested():
-                    if stop_sent_at is None:
-                        with self._lock:
-                            recent = self._last_interrupt_at
-                        now = time.monotonic()
-                        if recent is not None and (now - recent) < 0.5:
-                            stop_sent_at = recent
-                        else:
-                            self.interrupt()
-                            stop_sent_at = now
-                    elapsed = time.monotonic() - stop_sent_at
-                    if elapsed >= _SIGINT_ESCALATION_SECONDS and sigterm_sent_at is None:
-                        self._signal_group(signal.SIGTERM)
-                        sigterm_sent_at = time.monotonic()
-                    elif (
-                        sigterm_sent_at is not None
-                        and (time.monotonic() - sigterm_sent_at) >= _SIGTERM_ESCALATION_SECONDS
-                    ):
-                        self.close()
-                        return TurnResult(
-                            answer="The agent turn was stopped.",
-                            is_error=True,
-                            interrupted=True,
-                        )
                 continue
 
             if msg is None:
@@ -420,13 +446,33 @@ class BuiltinPersistentTransport:
                     try:
                         proc.wait(timeout=_CLOSE_WAIT_SECONDS)
                     except subprocess.TimeoutExpired:
-                        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                            os.killpg(proc.pid, signal.SIGTERM)
+                        if not is_self_or_own_session(proc.pid):
+                            if sys.platform == "win32":
+                                with contextlib.suppress(
+                                    ProcessLookupError, PermissionError, OSError
+                                ):
+                                    proc.terminate()
+                            else:
+                                with contextlib.suppress(
+                                    ProcessLookupError, PermissionError, OSError
+                                ):
+                                    if proc.pid != os.getpgrp():
+                                        os.killpg(proc.pid, signal.SIGTERM)
                         try:
                             proc.wait(timeout=1.0)
                         except subprocess.TimeoutExpired:
-                            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                                os.killpg(proc.pid, signal.SIGKILL)
+                            if not is_self_or_own_session(proc.pid):
+                                if sys.platform == "win32":
+                                    with contextlib.suppress(
+                                        ProcessLookupError, PermissionError, OSError
+                                    ):
+                                        proc.kill()
+                                else:
+                                    with contextlib.suppress(
+                                        ProcessLookupError, PermissionError, OSError
+                                    ):
+                                        if proc.pid != os.getpgrp():
+                                            os.killpg(proc.pid, signal.SIGKILL)
                             with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                                 proc.wait(timeout=1.0)
                 for stream in (proc.stdin, proc.stdout, proc.stderr):

@@ -120,7 +120,12 @@ def native_usage(backend: str, turns: list[Path]) -> tuple[dict[str, int | None]
                             agy_latest = usage
             # AGY uses cumulative conversation totals. Cache semantics are undocumented.
             complete = False
-    if backend in {"codex", "codex-glm"} and cursor:
+    if (
+        backend in {"codex", "codex-glm"}
+        and isinstance(cursor, str)
+        and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", cursor)
+        and ".." not in cursor
+    ):
         logs = list((Path.home() / ".codex/sessions").glob("**/*" + cursor + "*.jsonl"))
         rolling: list[dict[str, Any]] = []
         session_sizes: list[int] = []

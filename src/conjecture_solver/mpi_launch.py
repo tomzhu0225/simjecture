@@ -33,8 +33,18 @@ def mpi_command(ranks, executable, args=(), *, launcher="/usr/bin/orterun", slot
             f"Reserve resources={{'cpus': {ranks}, ...}} before launch; "
             "do not use --oversubscribe to bypass the reservation."
         )
-    if not executable or not launcher:
-        raise ValueError("Choose an MPI launcher and executable")
+    if (
+        not isinstance(executable, str)
+        or not isinstance(launcher, str)
+        or not executable
+        or not launcher
+        or "\x00" in executable
+        or "\x00" in launcher
+        or executable.startswith("-")
+        or launcher.startswith("-")
+        or any(not isinstance(arg, str) or "\x00" in arg for arg in args)
+    ):
+        raise ValueError("Choose a valid MPI launcher and executable")
     return [
         launcher,
         "--host",

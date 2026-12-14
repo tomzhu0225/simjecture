@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -15,7 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from ..process_identity import is_self_or_own_session
+from ..process_identity import (
+    collect_session_members,
+    is_self_or_own_session,
+    read_process_stat,
+)
 from ..web.steering import format_steering_injection
 from .types import (
     BoolCheck,
@@ -33,6 +38,24 @@ _EMPTY_REPLY_FALLBACK = (
     "The agent finished without a text reply. Check your conversation files for saved output."
 )
 _REASONING_CONTENT_TYPES = frozenset({"thinking", "reasoning", "thought"})
+_ACP_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"Bearer\s+[A-Za-z0-9._\-/+=]{8,}", re.IGNORECASE), "Bearer [redacted]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{12,}\b"), "[redacted]"),
+    (
+        re.compile(
+            r"""((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret)["']?\s*[=:]\s*["']?)[^\s"',}]+""",
+            re.IGNORECASE,
+        ),
+        r"\1[redacted]",
+    ),
+)
+
+
+def _sanitize_acp_text(text: str) -> str:
+    cleaned = text
+    for pattern, replacement in _ACP_SECRET_PATTERNS:
+        cleaned = pattern.sub(replacement, cleaned)
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -179,6 +202,8 @@ class ACPPersistentTransport:
         self._extra_dirs = tuple(extra_dirs)
         self._initial_cursor = initial_cursor
         self._proc: subprocess.Popen[bytes] | None = None
+        self._proc_starttime: int | None = None
+        self._close_gen = 0
         self._cursor: str | None = None
         self._warmed = False
         self._next_id = 1
@@ -234,6 +259,8 @@ class ACPPersistentTransport:
     def _spawn(self) -> None:
         cmd = self._build_command()
         msg_queue: queue.Queue[_QueueItem] = queue.Queue()
+        with self._write_lock:
+            gen = self._close_gen
         with self._stderr_lock:
             self._stderr_buf.clear()
         try:
@@ -249,7 +276,23 @@ class ACPPersistentTransport:
             raise PersistentFallbackError(
                 f"Failed to launch {self.backend} ACP server: {exc}"
             ) from exc
-        self._proc = proc
+        stat_info = read_process_stat(proc.pid)
+        proc_start: int | None = None
+        if stat_info is not None:
+            with suppress(TypeError, ValueError):
+                proc_start = int(stat_info["starttime"])
+        with self._write_lock:
+            if self._close_gen != gen:
+                self._proc = proc
+                self._proc_starttime = proc_start
+                close_aborted = True
+            else:
+                self._proc = proc
+                self._proc_starttime = proc_start
+                close_aborted = False
+        if close_aborted:
+            self.close()
+            raise PersistentFallbackError(f"{self.backend} ACP transport closed during startup")
         self._msg_queue = msg_queue
         self._next_id = 1
         self._stdout_thread = threading.Thread(
@@ -318,7 +361,7 @@ class ACPPersistentTransport:
     def _stderr_tail(self, max_chars: int = 600) -> str:
         with self._stderr_lock:
             raw = bytes(self._stderr_buf)
-        text = raw.decode("utf-8", errors="replace").strip()
+        text = _sanitize_acp_text(raw.decode("utf-8", errors="replace").strip())
         if len(text) > max_chars:
             return text[-max_chars:]
         return text
@@ -988,8 +1031,11 @@ class ACPPersistentTransport:
     def close(self) -> None:
         """Close stdin, wait briefly for graceful exit, then terminate/kill process group."""
         with self._write_lock:
+            self._close_gen += 1
             proc = self._proc
+            proc_start = self._proc_starttime
             self._proc = None
+            self._proc_starttime = None
             self._warmed = False
             self._active_req_id = None
             self._cancel_sent_req_id = None
@@ -998,21 +1044,26 @@ class ACPPersistentTransport:
                     proc.stdin.close()
         if proc is None:
             return
-        if proc.poll() is None:
+        was_alive = proc.poll() is None
+        if was_alive:
             with suppress(subprocess.TimeoutExpired, OSError):
                 proc.wait(timeout=self._CLOSE_WAIT_SECONDS)
-        if proc.poll() is None:
-            _send_process_group_signal(proc.pid, signal.SIGTERM)
-            with suppress(subprocess.TimeoutExpired, OSError):
-                proc.wait(timeout=self._CLOSE_WAIT_SECONDS)
-        if sys.platform == "win32":
             if proc.poll() is None:
+                _send_process_group_signal(proc.pid, signal.SIGTERM)
+                with suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=self._CLOSE_WAIT_SECONDS)
+            if proc.poll() is None:
+                if sys.platform == "win32":
+                    with suppress(ProcessLookupError, PermissionError, OSError):
+                        proc.kill()
+                else:
+                    _send_process_group_signal(proc.pid, signal.SIGKILL)
+            with suppress(subprocess.TimeoutExpired, OSError):
+                proc.wait(timeout=self._CLOSE_WAIT_SECONDS)
+        if sys.platform != "win32" and proc_start is not None:
+            for member in collect_session_members([(proc.pid, proc_start)]):
                 with suppress(ProcessLookupError, PermissionError, OSError):
-                    proc.kill()
-        else:
-            _send_process_group_signal(proc.pid, signal.SIGKILL)
-        with suppress(subprocess.TimeoutExpired, OSError):
-            proc.wait(timeout=self._CLOSE_WAIT_SECONDS)
+                    os.kill(int(member["pid"]), signal.SIGKILL)
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
                 with suppress(OSError, ValueError):

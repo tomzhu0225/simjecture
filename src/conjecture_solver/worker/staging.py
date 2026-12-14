@@ -19,6 +19,8 @@ def stage(
     data: str,
     final: bool = False,
 ) -> dict[str, Any]:
+    if not isinstance(data, str):
+        raise ValueError("Input chunk data must be base64 text")
     raw = base64.b64decode(data, validate=True)
     if len(raw) > CHUNK_BYTES or type(offset) is not int or offset < 0:
         raise ValueError("Invalid input chunk size or offset")
@@ -65,6 +67,7 @@ def stage(
             raise ValueError("Input chunk skips data")
         if final:
             if checksum(partial) != expected:
+                partial.unlink(missing_ok=True)
                 raise ValueError("Staged input hash mismatch")
             partial.replace(destination)
         return {"offset": offset + len(raw), "complete": final}

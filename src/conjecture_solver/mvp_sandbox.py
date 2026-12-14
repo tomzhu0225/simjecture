@@ -421,7 +421,13 @@ class BubblewrapSandbox:
         """Resolve one regular file or explicitly permitted input directory."""
 
         requested = Path(relative)
-        if requested.is_absolute() or ".." in requested.parts or "\x00" in relative:
+        if (
+            not relative
+            or not requested.parts
+            or requested.is_absolute()
+            or ".." in requested.parts
+            or "\x00" in relative
+        ):
             raise ValueError("isolated workspace paths must stay relative and contained")
         lexical = self.root / requested
         component = self.root
@@ -435,7 +441,7 @@ class BubblewrapSandbox:
             resolved = lexical.resolve(strict=True)
         except FileNotFoundError as error:
             raise ValueError(f"isolated workspace file {relative!r} is unavailable") from error
-        if not resolved.is_relative_to(self.root) or not (
+        if resolved == self.root or not resolved.is_relative_to(self.root) or not (
             resolved.is_file() or (allow_directory and resolved.is_dir())
         ):
             suffix = " file or directory" if allow_directory else " regular file"
@@ -660,6 +666,7 @@ class BubblewrapSandbox:
                     workspace_measure=measured_workspace_bytes,
                 )
                 self._verify_sealed_mounts(mounts)
+                self._ensure_tree_traversable(view)
                 if not result.workspace_exceeded:
                     self._collect_declared_view_outputs(
                         view,
@@ -667,22 +674,52 @@ class BubblewrapSandbox:
                     )
                 return result.model_copy(update={"workspace_bytes": self.workspace_bytes()})
             finally:
+                self._ensure_tree_traversable(view)
                 if has_previous_live:
                     self.live_workspace = previous_live
                 elif hasattr(self, "live_workspace"):
                     delattr(self, "live_workspace")
 
     @staticmethod
+    def _ensure_tree_traversable(root: Path) -> None:
+        """Restore owner rwx bits on view directories so collection and cleanup succeed."""
+        stack: list[Path] = [root]
+        while stack:
+            current = stack.pop()
+            if current.is_symlink():
+                continue
+            with suppress(OSError):
+                st = current.lstat()
+                if (st.st_mode & 0o700) != 0o700:
+                    os.chmod(current, (st.st_mode & 0o777) | 0o700)
+            with suppress(OSError):
+                for entry in current.iterdir():
+                    if not entry.is_symlink() and entry.is_dir():
+                        stack.append(entry)
+
+    @staticmethod
     def _terminate(process: subprocess.Popen[bytes]) -> None:
         if process.poll() is not None:
             return
+        descendants: list[Any] = []
+        with suppress(Exception):
+            import psutil
+
+            descendants = psutil.Process(process.pid).children(recursive=True)
         process.terminate()
         try:
             process.wait(timeout=2)
         except subprocess.TimeoutExpired:
+            for child in descendants:
+                with suppress(Exception):
+                    child.kill()
             process.kill()
             with suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=2)
+        for child in descendants:
+            with suppress(Exception):
+                if child.is_running():
+                    child.kill()
 
     def _bounded_stream(self, stream: Any) -> tuple[str, bool]:
         stream.flush()
@@ -964,8 +1001,15 @@ class BubblewrapSandbox:
             return command
 
         previous_guard = getattr(self, "_resident_memory_guard", False)
-        self._resident_memory_guard = self.isolation_backend == "bubblewrap" and any(
+        uses_gpu_devices = any(
             path == "/dev/dxg" or path.startswith("/dev/nvidia") for path in installed.device_paths
+        )
+        uses_mpi_runtime = any(
+            key == "OPAL_PREFIX" or key.startswith("OMPI_")
+            for key in installed.environment
+        )
+        self._resident_memory_guard = self.isolation_backend == "bubblewrap" and (
+            uses_gpu_devices or uses_mpi_runtime
         )
         try:
             if input_artifacts is not None:

@@ -30,6 +30,20 @@ def force_statistics(cd, cl, nd, speed, cycles=10):
     """Use the final complete lift periods, with dimensionless time tU/D."""
     import numpy as np
 
+    if (
+        isinstance(nd, bool)
+        or not isinstance(nd, (int, float))
+        or not math.isfinite(nd)
+        or nd <= 0
+        or isinstance(speed, bool)
+        or not isinstance(speed, (int, float))
+        or not math.isfinite(speed)
+        or speed <= 0
+        or isinstance(cycles, bool)
+        or not isinstance(cycles, int)
+        or cycles < 1
+    ):
+        raise ValueError("nd and speed must be positive finite numbers and cycles >= 1")
     if len(cd) != len(cl) or len(cd) < 2 or not np.isfinite([cd, cl]).all():
         raise ValueError("Force histories must have equal finite samples")
     tail = cl[len(cl) // 2 :]
@@ -62,15 +76,21 @@ def force_statistics(cd, cl, nd, speed, cycles=10):
         if not len(segment):
             return baseline
         amplitudes.append(float(np.ptp(segment) / 2))
+    mean_period = float(periods.mean())
+    if not len(selected) or mean_period <= 0.0 or not amplitudes or amplitudes[0] <= 0.0:
+        return baseline
+    drift = amplitudes[-1] / amplitudes[0] - 1.0
+    if not math.isfinite(drift):
+        return baseline
     baseline.update(
         n_cycles=int(count),
-        St=float(nd / (speed * periods.mean())),
+        St=float(nd / (speed * mean_period)),
         Cd_mean=float(cd[first:last].mean()),
         Cl_mean=float(selected.mean()),
         Cl_rms=float(selected.std()),
         Cl_rms_about_zero=float(np.sqrt(np.mean(selected**2))),
-        period_relative_std=float(periods.std() / periods.mean()),
-        lift_amplitude_drift=float(amplitudes[-1] / amplitudes[0] - 1),
+        period_relative_std=float(periods.std() / mean_period),
+        lift_amplitude_drift=float(drift),
         window_tU_over_D=[(first + 1) * speed / nd, last * speed / nd],
         periodic_statistics_qualified=bool(count == cycles),
     )
@@ -190,7 +210,7 @@ def simulate(args):
         "completed_steps": len(forces),
         "final_tU_over_D": float(tstar[-1]),
         "solver_wall_seconds": elapsed,
-        "million_cell_updates_per_second": cells * len(forces) / elapsed / 1e6,
+        "million_cell_updates_per_second": cells * len(forces) / max(elapsed, 1e-12) / 1e6,
         "minimum_density": float(fields[0].min()),
         "maximum_density": float(fields[0].max()),
         "statistics": stats,

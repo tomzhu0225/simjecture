@@ -16,6 +16,10 @@ import psutil
 
 
 def digest(path):
+    if path.is_symlink():
+        raise ValueError("symlink in copied experiment input")
+    if not path.exists():
+        raise ValueError("sealed experiment input missing")
     h = hashlib.sha256()
     paths = sorted(path.rglob("*")) if path.is_dir() else [path]
     for p in paths:
@@ -120,13 +124,16 @@ def main():
         else:
             cwd = temporary
         proc = subprocess.Popen(cmd, env=env, cwd=cwd, start_new_session=True)
+        reaped = False
 
         def stop(*_):
-            with suppress(psutil.NoSuchProcess):
+            if reaped or proc.poll() is not None:
+                return
+            with suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
                 for child in psutil.Process(proc.pid).children(recursive=True):
-                    with suppress(psutil.NoSuchProcess):
+                    with suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
                         child.kill()
-            with suppress(ProcessLookupError):
+            with suppress(ProcessLookupError, PermissionError, OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
 
         signal.signal(signal.SIGTERM, stop)
@@ -137,19 +144,28 @@ def main():
                     parent = psutil.Process(proc.pid)
                     rss = 0
                     for child in [parent, *parent.children(recursive=True)]:
-                        with suppress(psutil.NoSuchProcess):
+                        with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
                             rss += child.memory_info().rss
                     if rss > max_rss:
                         print("cooperative runner: resident-memory limit exceeded", file=sys.stderr)
                         stop()
-                except psutil.NoSuchProcess:
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
                 time.sleep(0.05)
             rc = proc.wait()
+            reaped = True
         finally:
-            stop()
+            if not reaped:
+                stop()
+                with suppress(OSError):
+                    proc.wait(timeout=2)
         for path, expected in sealed:
-            if digest(path) != expected:
+            try:
+                actual_digest = digest(path)
+            except (ValueError, OSError):
+                print("cooperative runner: sealed input modified", file=sys.stderr)
+                return 125
+            if actual_digest != expected:
                 print("cooperative runner: sealed input modified", file=sys.stderr)
                 return 125
         return rc if rc >= 0 else 128 - rc

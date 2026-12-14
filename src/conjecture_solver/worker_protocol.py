@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Literal
 
@@ -146,7 +147,10 @@ class Experiment(BaseModel):
         if len(set(self.outputs)) != len(self.outputs) or set(self.outputs) & set(b["inputs"]):
             raise ValueError("Outputs must be distinct and separate from inputs")
         distinct_files([*b["inputs"], *self.outputs])
-        if any(not re.fullmatch(r"[a-f0-9]{64}", h) for h in b["inputs"].values()):
+        if any(
+            not isinstance(h, str) or not re.fullmatch(r"[a-f0-9]{64}", h)
+            for h in b["inputs"].values()
+        ):
             raise ValueError("Invalid input SHA256")
         for name, reference in self.remote_inputs.items():
             safe_relative(name)
@@ -262,5 +266,16 @@ def lock(root):
 def private_put(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    put(path, value)
-    os.chmod(path, 0o600)
+    payload = (json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(temporary, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)

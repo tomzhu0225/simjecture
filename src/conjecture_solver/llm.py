@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from enum import StrEnum
@@ -104,9 +105,16 @@ class OpenAICompatibleClient:
         credential_source: str | None = None,
         deepseek_thinking: Literal["enabled", "disabled"] | None = None,
     ) -> None:
-        if not api_key:
+        if not isinstance(api_key, str) or not api_key.strip():
             raise MissingCredential("API key is empty")
-        self._api_key = api_key
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("timeout_seconds must be a positive finite number")
+        self._api_key = api_key.strip()
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self.policy = policy or ModelPolicy.from_environment()
@@ -230,23 +238,33 @@ class OpenAICompatibleClient:
                 json=request,
             )
             response.raise_for_status()
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise IncompleteCompletion("provider returned non-JSON completion payload") from exc
+        if not isinstance(payload, dict):
+            raise IncompleteCompletion("provider returned non-object completion payload")
         choices = payload.get("choices") or []
-        if not choices:
+        if not isinstance(choices, list) or not choices:
             raise IncompleteCompletion("provider returned no completion choice")
         choice = choices[0]
-        content = (choice.get("message") or {}).get("content") or ""
+        if not isinstance(choice, dict):
+            raise IncompleteCompletion("provider returned malformed completion choice")
+        message = choice.get("message")
+        raw_content = message.get("content") if isinstance(message, dict) else None
+        content = raw_content if isinstance(raw_content, str) else ""
         if not content.strip():
             raise IncompleteCompletion(
                 "provider returned no usable completion content"
             )
         finish_reason = choice.get("finish_reason") or "unknown"
+        raw_usage = payload.get("usage")
         return CompletionResult(
             request_id=str(payload.get("id", "")),
             model=str(payload.get("model", selection.model)),
             content=content,
-            finish_reason=finish_reason,
-            usage=dict(payload.get("usage") or {}),
+            finish_reason=str(finish_reason),
+            usage=dict(raw_usage) if isinstance(raw_usage, dict) else {},
             route=selection.route,
             route_reason=selection.reason,
         )

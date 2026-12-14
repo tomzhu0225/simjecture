@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -89,6 +90,9 @@ def run_process(command, directory, stem, *, timeout, memory_gib, env, solver=Fa
 
     def limits():
         size = int(memory_gib * 1024**3)
+        _soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+        if hard != resource.RLIM_INFINITY and size > hard:
+            size = hard
         resource.setrlimit(resource.RLIMIT_AS, (size, size))
 
     start = time.monotonic()
@@ -120,12 +124,15 @@ def run_process(command, directory, stem, *, timeout, memory_gib, env, solver=Fa
                 time.sleep(0.2)
         finally:
             if child.poll() is None:
-                os.killpg(child.pid, signal.SIGTERM)
+                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                    os.killpg(child.pid, signal.SIGTERM)
                 try:
                     child.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
+                    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                        os.killpg(child.pid, signal.SIGKILL)
+                    with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                        child.wait(timeout=5)
         code = child.wait()
     logtext = logpath.read_text(errors="replace")
     # Elmer may echo an unused option named "Linear System Abort Not Converged".
@@ -164,6 +171,16 @@ def run_native(kind, case, arguments, *, timeout=900, memory_gib=8, threads=1, r
     solver, grid, env, identity = runtime()
     env["OMP_NUM_THREADS"] = str(threads)
     stem = record or f".simjecture/{kind}-{time.time_ns()}"
+    if record is not None:
+        rel_stem = Path(record)
+        require(
+            bool(record)
+            and "\x00" not in record
+            and not rel_stem.is_absolute()
+            and ".." not in rel_stem.parts
+            and (case / rel_stem).resolve().is_relative_to(case),
+            "record path must stay inside the case directory",
+        )
     (case / stem).parent.mkdir(parents=True, exist_ok=True)
     suffixes = {".sif", ".definitions", ".grd", ".msh"}
     inputs = {

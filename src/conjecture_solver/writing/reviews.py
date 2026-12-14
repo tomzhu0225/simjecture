@@ -118,15 +118,17 @@ def parse_review_comments(text: str, *, source_name: str = "pasted") -> list[dic
         and "\n\n" in items[0]["quote"]
         and not _COMMENT_START_RE.match(items[0]["quote"])
     ):
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", raw_text) if p.strip()]
+        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", items[0]["quote"]) if p.strip()]
         if len(paragraphs) > 1:
+            base_reviewer = items[0]["reviewer"]
+            base_code = items[0]["id"].rsplit("-", 1)[0]
             items = []
             for idx, para in enumerate(paragraphs, 1):
                 first = para.splitlines()[0].strip()
                 items.append(
                     {
-                        "id": f"R1-{idx}",
-                        "reviewer": "Reviewer 1",
+                        "id": f"{base_code}-{idx}",
+                        "reviewer": base_reviewer,
                         "number": str(idx),
                         "title": (first[:77] + "...") if len(first) > 80 else first,
                         "quote": para,
@@ -269,18 +271,19 @@ def scaffold_response_letter(
         for rev, rev_items in grouped.items():
             lines.append(f"\\section*{{{_latex_escape(rev)}}}")
             for item in rev_items:
-                cid = str(item.get("id") or "R1-1")
+                raw_cid = str(item.get("id") or "R1-1")
+                safe_marker_cid = re.sub(r"[\r\n\x00-\x1f]+", " ", raw_cid).strip() or "R1-1"
                 quote = _latex_escape(str(item.get("quote") or ""))
                 notes = _latex_escape(str(item.get("notes") or ""))
                 response_body = notes or "TODO: Summarize the new evidence and manuscript changes."
                 lines.extend(
                     [
-                        f"% BEGIN_COMMENT {cid}",
-                        f"\\textbf{{Comment {_latex_escape(cid)}:}} "
+                        f"% BEGIN_COMMENT {safe_marker_cid}",
+                        f"\\textbf{{Comment {_latex_escape(safe_marker_cid)}:}} "
                         f"{{\\color{{refquote}}\\itshape {quote}}}",
                         "",
                         f"\\textbf{{\\color{{respaccent}}Response:}} {response_body}",
-                        f"% END_COMMENT {cid}",
+                        f"% END_COMMENT {safe_marker_cid}",
                         "",
                     ]
                 )

@@ -72,7 +72,12 @@ def create_snapshot(
     elif not root.is_dir():
         raise ValueError("Workspace folder does not exist")
     resolved_root = root.resolve()
-    snap_dir = _snapshots_root(files_root, state_root) / clean_name
+    snaps_root = _snapshots_root(files_root, state_root)
+    if snaps_root.is_symlink():
+        raise ValueError("Snapshots directory cannot be a symlink")
+    snap_dir = snaps_root / clean_name
+    if snap_dir.is_symlink():
+        raise ValueError(f"Snapshot path cannot be a symlink: {clean_name}")
     if snap_dir.exists():
         if not overwrite:
             raise ValueError(f"Snapshot already exists: {clean_name}")

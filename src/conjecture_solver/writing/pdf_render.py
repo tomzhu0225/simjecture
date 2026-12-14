@@ -86,41 +86,44 @@ def _render_pdf_into_dir(
         import pypdfium2 as pdfium  # pyright: ignore[reportMissingImports]
 
         doc = pdfium.PdfDocument(str(pdf_path))
-        total = len(doc)
-        scale = dpi / 72.0
-        pages: list[dict[str, Any]] = []
-        for idx in range(min(total, max_pages)):
-            img = doc[idx].render(scale=scale).to_pil()
-            dest = out_dir / f"page_{idx + 1:03d}.png"
-            img.save(dest, format="PNG")
-            pages.append(
-                {
-                    "page": idx + 1,
-                    "width": img.width,
-                    "height": img.height,
-                    "bytes": dest.stat().st_size,
-                }
-            )
-        return total, pages
+        try:
+            total = len(doc)
+            scale = dpi / 72.0
+            pages: list[dict[str, Any]] = []
+            for idx in range(min(total, max_pages)):
+                img = doc[idx].render(scale=scale).to_pil()
+                dest = out_dir / f"page_{idx + 1:03d}.png"
+                img.save(dest, format="PNG")
+                pages.append(
+                    {
+                        "page": idx + 1,
+                        "width": img.width,
+                        "height": img.height,
+                        "bytes": dest.stat().st_size,
+                    }
+                )
+            return total, pages
+        finally:
+            doc.close()
     if backend == "inproc-fitz":
         import fitz  # pyright: ignore[reportMissingImports]
 
-        doc = fitz.open(pdf_path)
-        total = len(doc)
-        pages = []
-        for idx in range(min(total, max_pages)):
-            pix = doc[idx].get_pixmap(dpi=dpi, alpha=False)
-            dest = out_dir / f"page_{idx + 1:03d}.png"
-            pix.save(str(dest))
-            pages.append(
-                {
-                    "page": idx + 1,
-                    "width": pix.width,
-                    "height": pix.height,
-                    "bytes": dest.stat().st_size,
-                }
-            )
-        return total, pages
+        with fitz.open(pdf_path) as doc:
+            total = len(doc)
+            pages = []
+            for idx in range(min(total, max_pages)):
+                pix = doc[idx].get_pixmap(dpi=dpi, alpha=False)
+                dest = out_dir / f"page_{idx + 1:03d}.png"
+                pix.save(str(dest))
+                pages.append(
+                    {
+                        "page": idx + 1,
+                        "width": pix.width,
+                        "height": pix.height,
+                        "bytes": dest.stat().st_size,
+                    }
+                )
+            return total, pages
     if backend in {"subprocess-fitz", "subprocess-pypdfium2"}:
         script = (
             _SUBPROCESS_FITZ_SCRIPT
@@ -141,8 +144,13 @@ def _render_pdf_into_dir(
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"PDF render failed ({backend}): {proc.stderr.strip()[-400:]}")
-        parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+        stdout_lines = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()]
+        if not stdout_lines:
+            raise RuntimeError(f"PDF render failed ({backend}): empty renderer output")
+        parsed = json.loads(stdout_lines[-1])
         return int(parsed["total_pages"]), list(parsed["pages"])
+    for stale in out_dir.glob("raw-*.png"):
+        stale.unlink(missing_ok=True)
     if backend == "pdftoppm":
         prefix = out_dir / "raw"
         ppm_cmd = [
@@ -160,7 +168,6 @@ def _render_pdf_into_dir(
         proc = subprocess.run(ppm_cmd, capture_output=True, text=True, timeout=45, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"pdftoppm failed: {proc.stderr.strip()[-400:]}")
-        raw_pngs = sorted(out_dir.glob("raw-*.png"))
     elif backend == "gs":
         pattern = str(out_dir / "raw-%03d.png")
         proc = subprocess.run(
@@ -182,9 +189,14 @@ def _render_pdf_into_dir(
         )
         if proc.returncode != 0:
             raise RuntimeError(f"Ghostscript failed: {proc.stderr.strip()[-400:]}")
-        raw_pngs = sorted(out_dir.glob("raw-*.png"))
     else:
         raise RuntimeError(f"Unsupported PDF renderer backend: {backend}")
+
+    def _raw_page_key(path: Path) -> tuple[int, str]:
+        suffix = path.stem.rsplit("-", 1)[-1]
+        return (int(suffix), path.name) if suffix.isdigit() else (10**9, path.name)
+
+    raw_pngs = sorted(out_dir.glob("raw-*.png"), key=_raw_page_key)
     from PIL import Image
 
     pages = []
@@ -216,6 +228,7 @@ def _render_pdf_file_cached(
             if (
                 meta.get("sha256") == pdf_sha
                 and meta.get("dpi") == dpi
+                and not (meta.get("truncated") and int(meta.get("page_count", 0)) < max_pages)
                 and all(
                     (render_dir / f"page_{p['page']:03d}.png").is_file()
                     for p in meta.get("pages", [])

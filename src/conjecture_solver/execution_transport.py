@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -121,22 +122,36 @@ class Transport:
         if self.machine.user:
             arguments += ["-l", self.machine.user]
         if self.machine.identity_file:
+            identity_file = str(Path(self.machine.identity_file).expanduser())
+            if (
+                any(ch in identity_file for ch in ("\x00", "\r", "\n"))
+                or identity_file.startswith("-")
+            ):
+                raise ValueError("Invalid SSH identity_file path")
             arguments += [
                 "-i",
-                str(Path(self.machine.identity_file).expanduser()),
+                identity_file,
                 "-o",
                 "IdentitiesOnly=yes",
             ]
         if self.machine.known_hosts:
             known_hosts = str(Path(self.machine.known_hosts).expanduser())
+            if any(ch in known_hosts for ch in ("\x00", "\r", "\n", '"')):
+                raise ValueError("Invalid SSH known_hosts path")
             if any(ch.isspace() for ch in known_hosts):
                 known_hosts = f'"{known_hosts}"'
             arguments += ["-o", f"UserKnownHostsFile={known_hosts}"]
         control_path = self.machine.control_path
+        if control_path and (
+            any(ch in control_path for ch in ("\x00", "\r", "\n"))
+            or control_path.startswith("-")
+        ):
+            raise ValueError("Invalid SSH control_path")
         if not control_path:
             sockets = Path(tempfile.gettempdir()) / f"simjecture-ssh-{os.getuid()}"
             sockets.mkdir(mode=0o700, exist_ok=True)
-            if sockets.is_symlink() or sockets.stat().st_uid != os.getuid():
+            sock_stat = sockets.lstat()
+            if not stat.S_ISDIR(sock_stat.st_mode) or sock_stat.st_uid != os.getuid():
                 raise ValueError("SSH socket directory must belong to the coordinator user")
             sockets.chmod(0o700)
             control_hash = fingerprint(

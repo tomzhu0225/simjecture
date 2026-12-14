@@ -257,7 +257,19 @@ def token_cost(trial: dict[str, Any]) -> float | None:
     if "write" in rate and writes is None:
         return None
     writes = writes or 0
+    if any(
+        isinstance(val, bool) or not isinstance(val, int) or val < 0
+        for val in (
+            trial["input_tokens"],
+            trial["output_tokens"],
+            trial["cached_input_tokens"],
+            writes,
+        )
+    ):
+        return None
     uncached = trial["input_tokens"] - trial["cached_input_tokens"] - writes
+    if uncached < 0:
+        return None
     return (
         uncached * rate["input"]
         + trial["cached_input_tokens"] * rate["cached"]

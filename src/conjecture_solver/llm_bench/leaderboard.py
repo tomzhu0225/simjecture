@@ -138,6 +138,16 @@ def community_reports() -> list[dict[str, Any]]:
 
 
 def wilson(passes: int, trials: int) -> list[float]:
+    if (
+        isinstance(passes, bool)
+        or isinstance(trials, bool)
+        or not isinstance(passes, int)
+        or not isinstance(trials, int)
+        or trials < 1
+        or passes < 0
+        or passes > trials
+    ):
+        raise ValueError("passes must satisfy 0 <= passes <= trials and trials >= 1")
     z = 1.959963984540054
     p = passes / trials
     denominator = 1 + z * z / trials

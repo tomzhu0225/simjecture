@@ -65,7 +65,7 @@ def execute(worker: WorkerHost, identifier: str) -> None:
 
     while True:
         record, reserved = worker._reserve(identifier)
-        if record["status"] in TERMINAL:
+        if record["status"] in TERMINAL or record["status"] == "cancelling":
             return
         if reserved:
             break
