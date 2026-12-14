@@ -890,3 +890,58 @@ def test_d2_consolidated_eval_no_deadlock_on_review_report_wait(
     assert sup.state["status"] == "completed"
     assert worker_turns == 2
     assert eval_calls == 2
+
+
+
+def test_d2_compact_consolidated_packet_stays_inline_under_48kb(tmp_path: Path):
+    from conjecture_solver.review_assets import UNHOBBLED_INLINE_PACKET_BYTES, packet_view
+
+    svc, sup = _make_study(tmp_path, name="compact_pkt_200kb", wall_seconds=1800.0)
+    # Create >200 KB of distinct source code across 5 sequential experiments + large sweep tables.
+    for run_idx in range(5):
+        for mod_idx in range(4):
+            body = f"# run={run_idx} mod={mod_idx}\nDATA_{mod_idx} = " + repr(
+                f"x{run_idx}_{mod_idx}_" * 900
+            )
+            (svc.work / f"module_{mod_idx}.py").write_text(body + "\n")
+        (svc.work / "driver.py").write_text(
+            "import json\n"
+            "from pathlib import Path\n"
+            f"Path('metrics.json').write_text(json.dumps({{'run': {run_idx}, 'omega': 2.046}}))\n"
+            "rows = [{'i': i, 'val': i * 0.125, 'tag': 'row_' * 8} for i in range(160)]\n"
+            "Path('sweep_table.json').write_text(json.dumps({'rows': rows}))\n"
+        )
+        rec = svc.run(
+            "driver.py",
+            timeout=30,
+            stage="exploration",
+            key=f"r{run_idx}",
+            sync_outputs=(run_idx == 4),
+        )
+        assert rec["status"] == "succeeded"
+
+    (svc.work / "RESULTS.md").write_text(
+        "# Findings\n\nVerified omega = 2.046 across 5 runs.\n" + ("Summary detail.\n" * 60)
+    )
+    pkt = build_consolidated_packet(sup)
+    pkt_bytes = len(json.dumps(pkt).encode("utf-8"))
+    assert pkt_bytes <= UNHOBBLED_INLINE_PACKET_BYTES, f"packet was {pkt_bytes} bytes (>48 KB)"
+
+    # packet_view MUST stay 100% inline (no packet_reference spill)!
+    view = packet_view(svc.root, pkt, backend="agy")
+    assert "packet_reference" not in view
+    assert isinstance(view["report"], str) and "omega = 2.046" in view["report"]
+    assert "provenance_audit" in view
+
+    # Latest experiment keeps small metrics.json inline and freezes >4 KB sweep_table.json & sources
+    latest = view["experiments"][-1]
+    assert "sources" not in latest
+    assert latest["source_references"]
+    for ref in latest["source_references"].values():
+        assert (svc.root / ref["path"]).is_file()
+    assert isinstance(latest["documents"]["metrics.json"], str)
+    assert "2.046" in latest["documents"]["metrics.json"]
+    sweep_doc = latest["documents"]["sweep_table.json"]
+    assert isinstance(sweep_doc, dict) and ("reference" in sweep_doc or "same_as" in sweep_doc)
+    if "reference" in sweep_doc:
+        assert (svc.root / sweep_doc["reference"]["path"]).is_file()

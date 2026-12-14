@@ -12,16 +12,25 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agent_supervisor import parse_judge_stream
 from .autonomous_flags import unhobble_core_safe_enabled
+from .path_safety import resolve_contained_file
 from .provenance_audit import audit_study_provenance
 from .report_state import working_report
 from .research_audit import review_documents
 from .research_receipts import receipt_projection
 from .research_storage import dispatch_put as put
 from .research_storage import fingerprint, sha
-from .review_assets import freeze_file, packet_view, source_views
+from .review_assets import (
+    UNHOBBLED_INLINE_PACKET_BYTES,
+    freeze_file,
+    freeze_json,
+    packet_view,
+)
 
 MAX_CONSOLIDATED_REVISION_ROUNDS = 2
-_MAX_INLINE_REPORT_BYTES = 24 * 1024
+_MAX_INLINE_REPORT_BYTES = 20 * 1024
+_MAX_INLINE_DOC_BYTES = 4 * 1024
+_MAX_INLINE_STDIO_BYTES = 800
+_SOURCE_EXTS = (".py", ".sh", ".f90", ".F90", ".json", ".txt", ".par")
 
 
 class ConsolidatedVerdict(BaseModel):
@@ -139,6 +148,115 @@ def ready_for_consolidated_evaluation(
     return bool(worker_rc == 0 and has_report and has_terminal_exp)
 
 
+def _compact_receipt_for_eval(service: Any, rec: dict[str, Any]) -> dict[str, Any]:
+    projected = receipt_projection(service, rec)
+    raw_exec = projected.get("execution") or {}
+    compact_exec: dict[str, Any] = {
+        k: raw_exec[k]
+        for k in (
+            "isolation_backend",
+            "returncode",
+            "wall_seconds",
+            "timed_out",
+            "cancelled",
+            "workspace_exceeded",
+        )
+        if k in raw_exec
+    }
+    for key in ("stdout", "stderr"):
+        text = raw_exec.get(key)
+        if isinstance(text, str) and text:
+            if len(text.encode("utf-8")) > _MAX_INLINE_STDIO_BYTES:
+                compact_exec[key] = text[-_MAX_INLINE_STDIO_BYTES:]
+                compact_exec[key + "_excerpt"] = True
+            else:
+                compact_exec[key] = text
+    raw_binding = projected.get("binding") or {}
+    raw_inputs = raw_binding.get("inputs") if isinstance(raw_binding, dict) else None
+    src_name = raw_binding.get("source") if isinstance(raw_binding, dict) else None
+    compact_binding = (
+        {k: v for k, v in raw_binding.items() if k != "inputs"}
+        if isinstance(raw_binding, dict)
+        else {}
+    )
+    if isinstance(raw_inputs, dict):
+        compact_binding["source_sha256"] = (
+            raw_inputs.get(src_name) if isinstance(src_name, str) else None
+        )
+        compact_binding["input_count"] = len(raw_inputs)
+    raw_arts = projected.get("artifacts") or {}
+    compact_arts = (
+        {
+            name: {
+                "sha256": str(meta.get("sha256") or "")[:16],
+                "bytes": meta.get("bytes"),
+            }
+            for name, meta in raw_arts.items()
+            if isinstance(meta, dict)
+        }
+        if isinstance(raw_arts, dict)
+        else {}
+    )
+    out: dict[str, Any] = {
+        "id": projected.get("id"),
+        "status": projected.get("status"),
+        "scientific_status": projected.get("scientific_status"),
+        "created_at": projected.get("created_at"),
+        "finished_at": projected.get("finished_at"),
+        "commitment": projected.get("commitment"),
+        "key": projected.get("key"),
+        "binding": compact_binding,
+        "execution": compact_exec,
+        "artifacts": compact_arts,
+        "receipt_reference": projected.get("receipt_reference"),
+    }
+    for opt in ("sync_outputs", "synced_outputs", "missing_outputs", "input_mutations"):
+        val = projected.get(opt)
+        if val:
+            out[opt] = val
+    if projected.get("remote_artifact_index"):
+        out["remote_artifact_index"] = projected["remote_artifact_index"]
+    return out
+
+
+def _freeze_doc_if_large(
+    service: Any,
+    ws: Path,
+    rec: dict[str, Any],
+    doc_name: str,
+    doc_val: Any,
+    seen_doc_sha: dict[str, tuple[str, str]],
+) -> Any:
+    exp_id = rec["id"]
+    artifacts = rec.get("artifacts") or {}
+    meta = artifacts.get(doc_name) if isinstance(artifacts, dict) else None
+    doc_sha = meta.get("sha256") if isinstance(meta, dict) else None
+    if isinstance(doc_sha, str) and doc_sha in seen_doc_sha:
+        orig_exp, orig_name = seen_doc_sha[doc_sha]
+        return {"same_as": f"{orig_exp}:{orig_name}", "sha256": doc_sha}
+    encoded_size = len(json.dumps(doc_val, ensure_ascii=False).encode("utf-8"))
+    if encoded_size > _MAX_INLINE_DOC_BYTES:
+        try:
+            doc_path = resolve_contained_file(ws, doc_name)
+            ref = freeze_file(
+                service.root, doc_path, expected_sha256=doc_sha, source_root=ws
+            )
+        except (OSError, ValueError):
+            ref = freeze_json(service.root, doc_val)
+        if isinstance(doc_sha, str):
+            seen_doc_sha.setdefault(doc_sha, (exp_id, doc_name))
+        return {
+            "reference": ref,
+            "note": (
+                f"Document exceeds {_MAX_INLINE_DOC_BYTES} B inline limit; "
+                "read via read-only file tools."
+            ),
+        }
+    if isinstance(doc_sha, str):
+        seen_doc_sha.setdefault(doc_sha, (exp_id, doc_name))
+    return doc_val
+
+
 def _collect_experiment_entries(service: Any, *, max_items: int = 20) -> list[dict[str, Any]]:
     succeeded = [
         e for e in service._all("experiments") if e.get("status") == "succeeded"
@@ -147,52 +265,115 @@ def _collect_experiment_entries(service: Any, *, max_items: int = 20) -> list[di
     selected = succeeded[-max_items:]
     entries: list[dict[str, Any]] = []
     seen_source_sha: dict[str, tuple[str, str]] = {}
+    seen_doc_sha: dict[str, tuple[str, str]] = {}
     for rec in selected:
         exp_id = rec["id"]
         ws = service.root / "experiments" / exp_id / "workspace"
         inputs = (rec.get("binding") or {}).get("inputs") or {}
+        entry_src = (rec.get("binding") or {}).get("source")
         src_names = [
-            p
-            for p in inputs
-            if p == rec["binding"].get("source")
-            or p.endswith((".py", ".sh", ".f90", ".F90", ".json", ".txt", ".par"))
+            p for p in inputs if p == entry_src or p.endswith(_SOURCE_EXTS)
         ]
-        try:
-            sources, source_refs = source_views(service.root, ws, inputs, src_names)
-        except (OSError, ValueError):
-            sources, source_refs = {}, {}
-        dedup_sources: dict[str, Any] = {}
-        for sp, content in sources.items():
+        source_refs: dict[str, Any] = {}
+        unchanged_count = 0
+        for sp in src_names:
             digest = inputs.get(sp)
-            if (
-                isinstance(digest, str)
-                and digest in seen_source_sha
-                and isinstance(content, str)
-                and len(content) > 160
-            ):
-                orig_exp, orig_path = seen_source_sha[digest]
-                dedup_sources[sp] = f"[identical to {orig_exp}:{orig_path} sha256={digest[:16]}]"
+            if isinstance(digest, str) and digest in seen_source_sha and sp != entry_src:
+                unchanged_count += 1
+                continue
+            try:
+                path = resolve_contained_file(ws, sp)
+                ref = freeze_file(service.root, path, expected_sha256=digest, source_root=ws)
+            except (OSError, ValueError):
+                continue
+            if isinstance(digest, str) and digest in seen_source_sha:
+                orig_exp, orig_sp = seen_source_sha[digest]
+                source_refs[sp] = {
+                    "same_as": f"{orig_exp}:{orig_sp}",
+                    "path": ref["path"],
+                    "sha256": ref["sha256"],
+                }
             else:
-                if isinstance(digest, str) and digest not in seen_source_sha:
+                if isinstance(digest, str):
                     seen_source_sha[digest] = (exp_id, sp)
-                dedup_sources[sp] = content
+                source_refs[sp] = ref
         try:
-            documents, raw_artifacts, findings = review_documents(
+            raw_docs, raw_artifacts, findings = review_documents(
                 ws, rec, require_document=False, review_root=service.root
             )
         except (OSError, ValueError):
-            documents, raw_artifacts, findings = {}, {}, []
-        entries.append(
-            {
-                "record": receipt_projection(service, rec),
-                "sources": dedup_sources,
-                "source_references": source_refs,
-                "documents": documents,
-                "raw_artifacts": raw_artifacts,
-                "output_findings": findings,
-            }
-        )
+            raw_docs, raw_artifacts, findings = {}, {}, []
+        compact_docs = {
+            name: _freeze_doc_if_large(service, ws, rec, name, val, seen_doc_sha)
+            for name, val in raw_docs.items()
+        }
+        entry: dict[str, Any] = {
+            "record": _compact_receipt_for_eval(service, rec),
+            "source_references": source_refs,
+            "documents": compact_docs,
+            "output_findings": findings,
+        }
+        if raw_artifacts:
+            entry["raw_artifact_names"] = sorted(raw_artifacts)
+        if unchanged_count:
+            entry["unchanged_inputs_omitted"] = unchanged_count
+        entries.append(entry)
     return entries
+
+
+def _fit_packet_inline_budget(
+    root: Path, packet: dict[str, Any], *, budget_bytes: int = UNHOBBLED_INLINE_PACKET_BYTES
+) -> dict[str, Any]:
+    """Keep packet <= 48 KB inline by freezing older experiment payloads into review_objects."""
+    if len(json.dumps(packet).encode("utf-8")) <= budget_bytes:
+        return packet
+    exps = packet.get("experiments")
+    if isinstance(exps, list) and len(exps) > 3:
+        for entry in exps[:-3]:
+            docs = entry.get("documents")
+            if isinstance(docs, dict) and docs:
+                for name, val in list(docs.items()):
+                    if isinstance(val, dict) and ("reference" in val or "same_as" in val):
+                        continue
+                    docs[name] = {
+                        "reference": freeze_json(root, val),
+                        "note": "Historical run document frozen to keep packet inline.",
+                    }
+        if len(json.dumps(packet).encode("utf-8")) <= budget_bytes:
+            return packet
+        older = exps[:-3]
+        packet["historical_experiments_reference"] = {
+            "reference": freeze_json(root, older),
+            "count": len(older),
+            "note": "Older succeeded experiments frozen to keep packet inline.",
+        }
+        packet["experiments"] = exps[-3:]
+    if len(json.dumps(packet).encode("utf-8")) <= budget_bytes:
+        return packet
+    if isinstance(exps, list) and len(exps) > 1:
+        for entry in exps[:-1]:
+            docs = entry.get("documents")
+            if isinstance(docs, dict) and docs:
+                for name, val in list(docs.items()):
+                    if isinstance(val, dict) and ("reference" in val or "same_as" in val):
+                        continue
+                    docs[name] = {
+                        "reference": freeze_json(root, val),
+                        "note": "Non-latest run document frozen to keep packet inline.",
+                    }
+    if len(json.dumps(packet).encode("utf-8")) <= budget_bytes:
+        return packet
+    report = packet.get("report")
+    if isinstance(report, str) and len(report.encode("utf-8")) > 12 * 1024:
+        report_path = working_report(root)
+        if report_path is not None and report_path.is_file():
+            packet["report"] = {
+                "reference": freeze_file(
+                    root, report_path, expected_sha256=packet.get("report_sha256")
+                ),
+                "note": "Full report frozen to keep packet inline; read via read-only file tools.",
+            }
+    return packet
 
 
 def build_consolidated_packet(supervisor: Any) -> dict[str, Any]:
@@ -218,7 +399,15 @@ def build_consolidated_packet(supervisor: Any) -> dict[str, Any]:
                 "note": "Full report exceeds inline budget; read via read-only file tools.",
             }
     subs = _list_submissions(root)
-    latest_sub = subs[-1] if subs else None
+    latest_sub = (
+        {
+            k: v
+            for k, v in subs[-1].items()
+            if k not in {"provenance_summary", "provenance_audit"}
+        }
+        if subs
+        else None
+    )
     queued_reviews = [
         {
             "id": r["id"],
@@ -231,7 +420,7 @@ def build_consolidated_packet(supervisor: Any) -> dict[str, Any]:
         for r in service._all("reviews")
         if r.get("status") == "queued"
     ]
-    return {
+    packet = {
         "original_hypothesis": service.manifest["hypothesis"],
         "completion_policy": service.manifest.get("completion_policy", "repair"),
         "operator_protocol": service.manifest.get("operator_protocol"),
@@ -250,6 +439,7 @@ def build_consolidated_packet(supervisor: Any) -> dict[str, Any]:
         "knowledge": service.manifest.get("knowledge"),
         "study_root": str(root),
     }
+    return _fit_packet_inline_budget(root, packet)
 
 
 def consolidated_evaluator_prompt(
