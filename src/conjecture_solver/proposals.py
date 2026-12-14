@@ -24,6 +24,13 @@ from .models import (
 )
 
 
+def _reject_bool_param_map(mapping: object, *, label: str) -> None:
+    if isinstance(mapping, dict):
+        for key, value in mapping.items():
+            if isinstance(value, bool):
+                raise ValueError(f"{label} parameter {key!r} must be a number or string, not bool")
+
+
 class ProposalRequest(StrictModel):
     schema_version: Literal["0.1.0"] = "0.1.0"
     id: str = Field(default_factory=lambda: new_id("proposal_request"))
@@ -38,6 +45,14 @@ class ProposalRequest(StrictModel):
     fixed_parameters: dict[str, float | int | str] = Field(default_factory=dict)
     fixed_numerical_parameters: dict[str, float | int | str] = Field(default_factory=dict)
     additional_constraints: tuple[str, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_boolean_fixed_parameters(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            _reject_bool_param_map(data.get("fixed_parameters"), label="fixed")
+            _reject_bool_param_map(data.get("fixed_numerical_parameters"), label="fixed numerical")
+        return data
 
     @model_validator(mode="after")
     def required_diagnostics_must_be_available(self) -> ProposalRequest:
@@ -132,6 +147,27 @@ class ProposalDraft(StrictModel):
     rationale: str = Field(min_length=1)
     declared_unknowns: tuple[str, ...] = Field(min_length=1)
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_boolean_draft_parameters(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            hypothesis = data.get("hypothesis")
+            if isinstance(hypothesis, dict):
+                domain = hypothesis.get("domain")
+                if isinstance(domain, dict):
+                    _reject_bool_param_map(
+                        domain.get("fixed_parameters"), label="hypothesis domain fixed"
+                    )
+            experiment = data.get("experiment")
+            if isinstance(experiment, dict):
+                _reject_bool_param_map(
+                    experiment.get("physical_parameters"), label="experiment physical"
+                )
+                _reject_bool_param_map(
+                    experiment.get("numerical_parameters"), label="experiment numerical"
+                )
+        return data
+
     @model_validator(mode="after")
     def forbid_model_from_claiming_human_origin(self) -> ProposalDraft:
         if self.hypothesis.origin is HypothesisOrigin.HUMAN:
@@ -216,6 +252,16 @@ class CompletionClient(Protocol):
     ) -> CompletionResult: ...
 
 
+def _param_values_equal(actual: object, expected: object) -> bool:
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return type(actual) is type(expected) and actual == expected
+    return bool(actual == expected)
+
+
+def _reject_nonfinite(constant: str) -> Any:
+    raise ValueError(f"non-finite JSON constant: {constant}")
+
+
 def validate_proposal(
     request: ProposalRequest,
     draft: ProposalDraft,
@@ -261,12 +307,12 @@ def validate_proposal(
         errors.append("experiment omitted a human-required diagnostic")
 
     for name, fixed_value in request.fixed_parameters.items():
-        if hypothesis.domain.fixed_parameters.get(name) != fixed_value:
+        if not _param_values_equal(hypothesis.domain.fixed_parameters.get(name), fixed_value):
             errors.append(f"hypothesis domain changed fixed parameter {name}")
-        if experiment.physical_parameters.get(name) != fixed_value:
+        if not _param_values_equal(experiment.physical_parameters.get(name), fixed_value):
             errors.append(f"experiment changed fixed parameter {name}")
     for name, fixed_value in request.fixed_numerical_parameters.items():
-        if experiment.numerical_parameters.get(name) != fixed_value:
+        if not _param_values_equal(experiment.numerical_parameters.get(name), fixed_value):
             errors.append(f"experiment changed fixed numerical parameter {name}")
 
     if hypothesis.formal_predicate is None:
@@ -289,7 +335,14 @@ class ProposalGenerator:
         max_attempts: int = 2,
         max_escalation_attempts: int = 1,
     ) -> None:
-        if max_attempts < 1 or max_escalation_attempts < 1:
+        if (
+            isinstance(max_attempts, bool)
+            or not isinstance(max_attempts, int)
+            or isinstance(max_escalation_attempts, bool)
+            or not isinstance(max_escalation_attempts, int)
+            or max_attempts < 1
+            or max_escalation_attempts < 1
+        ):
             raise ValueError("attempt limits must be positive")
         if capabilities is None and adapter is None:
             raise ValueError("proposal generation requires capabilities or an adapter")
@@ -383,9 +436,9 @@ class ProposalGenerator:
                 last_errors = (f"incomplete completion: {result.finish_reason}",)
             else:
                 try:
-                    document = json.loads(result.content)
+                    document = json.loads(result.content, parse_constant=_reject_nonfinite)
                     draft = ProposalDraft.model_validate(document)
-                except (json.JSONDecodeError, ValidationError) as error:
+                except (json.JSONDecodeError, ValidationError, ValueError) as error:
                     last_errors = (f"invalid proposal document: {error}",)
                 else:
                     validation = validate_proposal(request, draft, self.capabilities)

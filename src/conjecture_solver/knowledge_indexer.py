@@ -5,7 +5,9 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import queue
 import re
+import selectors
 import sqlite3
 import subprocess
 import sys
@@ -13,6 +15,7 @@ import threading
 import time
 import zipfile
 from collections.abc import Iterator, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +27,7 @@ from .knowledge_extract import (
     document_title,
     extract,
 )
+from .knowledge_rbac import contentless_fts_sql, namespace_fts_table
 from .knowledge_store import (
     MAX_FILE_BYTES,
     MAX_NOTEBOOK_BYTES,
@@ -31,7 +35,9 @@ from .knowledge_store import (
     PARSER_VERSION,
     KnowledgeStore,
     _facade_attr,
+    decode_version_content,
     digest,
+    encode_version_content,
     read_json,
     tokens,
 )
@@ -59,10 +65,199 @@ EXCLUDED_DIRS = {
 DEFAULT_EXCLUDES = ["**/plt[0-9]*", "**/chk[0-9]*", "**/*_checkpoint*", "**/output.log"]
 MAX_FILES = 20_000
 SYNC_BATCH_SIZE = 200
+EXTRACT_WORKER_TIMEOUT = 35.0
+EXTRACT_WORKER_MAX_DOCS = 64
+EXTRACT_WORKER_MAX_RESPONSE_BYTES = 16 * 1024**2
 _SECRET_NAME_RE = re.compile(
     r"(^|[_.-])(credentials?|secrets?|tokens?|private[-_]key)([_.-]|$)", re.I
 )
 _SIM_OUTPUT_DIR_RE = re.compile(r"^(plt|chk)\d")
+
+
+class _DocumentExtractWorker:
+    """Bounded persistent isolated subprocess for PDF/PPTX/DOCX extraction."""
+
+    def __init__(
+        self,
+        *,
+        timeout: float = EXTRACT_WORKER_TIMEOUT,
+        max_docs: int = EXTRACT_WORKER_MAX_DOCS,
+        cmd: list[str] | None = None,
+    ) -> None:
+        self.timeout = float(timeout)
+        self.max_docs = max(1, int(max_docs))
+        self._cmd = cmd or [
+            sys.executable,
+            "-m",
+            "conjecture_solver.knowledge_extract",
+            "--worker",
+        ]
+        self._proc: Any = None
+        self._read_buf = bytearray()
+        self._docs_handled = 0
+        self._req_id = 0
+        self.spawns = 0
+        self.restarts = 0
+
+    def __enter__(self) -> _DocumentExtractWorker:
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
+    def _ensure_started(self) -> Any:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        subprocess_mod = _facade_attr("subprocess", subprocess)
+        self._read_buf.clear()
+        self._docs_handled = 0
+        self._proc = subprocess_mod.Popen(
+            self._cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+        )
+        self.spawns += 1
+        return self._proc
+
+    def _kill(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._read_buf.clear()
+        self._docs_handled = 0
+        if proc is None:
+            return
+        with suppress(OSError):
+            if proc.stdin is not None:
+                proc.stdin.close()
+        with suppress(OSError):
+            proc.kill()
+        with suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=2.0)
+        with suppress(OSError):
+            if proc.stdout is not None:
+                proc.stdout.close()
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._read_buf.clear()
+        self._docs_handled = 0
+        if proc is None:
+            return
+        with suppress(OSError):
+            if proc.stdin is not None:
+                proc.stdin.close()
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            with suppress(OSError):
+                proc.terminate()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                with suppress(OSError):
+                    proc.kill()
+                with suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=2.0)
+        with suppress(OSError):
+            if proc.stdout is not None:
+                proc.stdout.close()
+
+    def _read_line(self, proc: Any, deadline: float) -> bytes | None:
+        stdout = proc.stdout
+        if stdout is None:
+            return None
+        if os.name == "posix":
+            fd = stdout.fileno()
+            while True:
+                nl = self._read_buf.find(b"\n")
+                if nl != -1:
+                    line = bytes(self._read_buf[:nl])
+                    del self._read_buf[: nl + 1]
+                    return line
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(self._cmd, self.timeout)
+                with selectors.DefaultSelector() as sel:
+                    sel.register(fd, selectors.EVENT_READ)
+                    if not sel.select(timeout=remaining):
+                        raise subprocess.TimeoutExpired(self._cmd, self.timeout)
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    return None
+                self._read_buf.extend(chunk)
+                if len(self._read_buf) > EXTRACT_WORKER_MAX_RESPONSE_BYTES:
+                    raise ValueError("Document parser exceeded its resource limit")
+        result_q: queue.Queue[bytes] = queue.Queue(maxsize=1)
+
+        def _reader() -> None:
+            with suppress(OSError):
+                result_q.put(stdout.readline())
+
+        threading.Thread(target=_reader, daemon=True).start()
+        remaining = max(0.01, deadline - time.monotonic())
+        try:
+            raw = result_q.get(timeout=remaining)
+        except queue.Empty:
+            raise subprocess.TimeoutExpired(self._cmd, self.timeout) from None
+        if len(raw) > EXTRACT_WORKER_MAX_RESPONSE_BYTES:
+            raise ValueError("Document parser exceeded its resource limit")
+        return raw.rstrip(b"\r\n") if raw else None
+
+    def extract(self, path: Path) -> dict[str, Any]:
+        if self._proc is not None and (
+            self._proc.poll() is not None or self._docs_handled >= self.max_docs
+        ):
+            self.restarts += 1
+            self.close()
+        for attempt in range(2):
+            reused = self._proc is not None and self._docs_handled > 0
+            proc = self._ensure_started()
+            self._req_id += 1
+            req_id = self._req_id
+            payload = (json.dumps({"id": req_id, "path": str(path)}) + "\n").encode("utf-8")
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+            except OSError:
+                self._kill()
+                if attempt == 0 and reused:
+                    self.restarts += 1
+                    continue
+                raise ValueError("Document parser exceeded its resource limit") from None
+            deadline = time.monotonic() + self.timeout
+            try:
+                line = self._read_line(proc, deadline)
+            except (subprocess.TimeoutExpired, ValueError, OSError):
+                self._kill()
+                self.restarts += 1
+                raise
+            if line is None:
+                self._kill()
+                if attempt == 0 and reused:
+                    self.restarts += 1
+                    continue
+                self.restarts += 1
+                raise ValueError("Document parser exceeded its resource limit")
+            try:
+                parsed = json.loads(line.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                self._kill()
+                raise ValueError("Document parser exceeded its resource limit") from None
+            if not isinstance(parsed, dict) or parsed.get("id") != req_id:
+                self._kill()
+                raise ValueError("Document parser exceeded its resource limit")
+            self._docs_handled += 1
+            if not parsed.get("ok"):
+                raise ValueError(str(parsed.get("error", "Document extraction failed")))
+            result = parsed.get("result")
+            if not isinstance(result, dict):
+                raise ValueError("Document extraction failed")
+            return result
+        raise ValueError("Document parser exceeded its resource limit")
 
 
 class KnowledgeIndexerMixin(KnowledgeStore):
@@ -244,6 +439,7 @@ class KnowledgeIndexerMixin(KnowledgeStore):
         revision: str,
         *,
         db: sqlite3.Connection | None = None,
+        worker: _DocumentExtractWorker | None = None,
     ) -> dict[str, Any]:
         document_suffixes = _facade_attr("DOCUMENT_SUFFIXES", DOCUMENT_SUFFIXES)
         document_title_fn = _facade_attr("document_title", document_title)
@@ -259,13 +455,15 @@ class KnowledgeIndexerMixin(KnowledgeStore):
                     "SELECT content FROM versions WHERE revision=? LIMIT 1", (revision,)
                 ).fetchone()
         if cached:
-            prepared: dict[str, Any] = json.loads(cached["content"])
+            prepared: dict[str, Any] = decode_version_content(cached["content"])
             prepared["title"] = document_title_fn(path, prepared["sections"])
             return prepared
         if path.suffix.lower() in document_suffixes:
             # Never hold a SQLite write lock across an external parser subprocess.
             if db is not None and db.in_transaction:
                 db.commit()
+            if worker is not None:
+                return worker.extract(path)
             process = subprocess_mod.run(
                 [
                     sys.executable,
@@ -348,7 +546,7 @@ class KnowledgeIndexerMixin(KnowledgeStore):
         seen: set[str] = set()
         issues: list[dict[str, str]] = []
         complete = False
-        with self.db() as db:
+        with self.db() as db, _DocumentExtractWorker() as worker:
             self._set_state(key, db=db, state="indexing", checked=now, error="", progress=0)
             db.commit()
             pending_writes = 0
@@ -443,7 +641,9 @@ class KnowledgeIndexerMixin(KnowledgeStore):
                                 pending_writes += 1
                                 flush_if_needed()
                                 continue
-                            prepared = self._extract_folder_document(path, revision, db=db)
+                            prepared = self._extract_folder_document(
+                                path, revision, db=db, worker=worker
+                            )
                             prepared["source_sha256"] = source_sha256
                             after = path.stat()
                             if (stat.st_mtime_ns, stat.st_size) != (
@@ -496,14 +696,11 @@ class KnowledgeIndexerMixin(KnowledgeStore):
         path_tokens = " ".join(tokens_fn(path))
 
         def _write(conn: sqlite3.Connection) -> None:
-            for row in conn.execute(
-                "SELECT id FROM passages WHERE document=?", (document,)
-            ).fetchall():
-                conn.execute("DELETE FROM search WHERE rowid=?", (row["id"],))
+            self._delete_search_rows(conn, document)
             conn.execute("DELETE FROM passages WHERE document=?", (document,))
             conn.execute(
                 "INSERT OR IGNORE INTO versions VALUES(?,?,?)",
-                (document, revision, json.dumps(parsed, ensure_ascii=False)),
+                (document, revision, encode_version_content(parsed)),
             )
             conn.execute(
                 """
@@ -524,20 +721,37 @@ class KnowledgeIndexerMixin(KnowledgeStore):
                     json.dumps(metadata),
                 ),
             )
+            ns_rows = conn.execute(
+                "SELECT namespace FROM source_acl WHERE source=?", (source,)
+            ).fetchall()
+            is_restricted = (
+                conn.execute(
+                    "SELECT 1 FROM restricted_sources WHERE source=? LIMIT 1", (source,)
+                ).fetchone()
+                is not None
+            )
+            fts_tables: list[str]
+            if ns_rows:
+                fts_tables = []
+                for ns in ns_rows:
+                    tbl = namespace_fts_table(ns["namespace"])
+                    conn.execute(contentless_fts_sql(tbl))
+                    fts_tables.append(tbl)
+            elif not is_restricted:
+                fts_tables = ["search"]
+            else:
+                fts_tables = []
             for number, section in enumerate(parsed["sections"]):
                 cursor = conn.execute(
                     "INSERT INTO passages(document,ordinal,location,text) VALUES(?,?,?,?)",
                     (document, number, section["location"], section["text"]),
                 )
-                conn.execute(
-                    "INSERT INTO search(rowid,title,path,body) VALUES(?,?,?,?)",
-                    (
-                        cursor.lastrowid,
-                        title_tokens,
-                        path_tokens,
-                        " ".join(tokens_fn(section["text"])),
-                    ),
-                )
+                body_tokens = " ".join(tokens_fn(section["text"]))
+                for tbl in fts_tables:
+                    conn.execute(
+                        f"INSERT INTO {tbl}(rowid,title,path,body) VALUES(?,?,?,?)",
+                        (cursor.lastrowid, title_tokens, path_tokens, body_tokens),
+                    )
 
         if db is not None:
             _write(db)

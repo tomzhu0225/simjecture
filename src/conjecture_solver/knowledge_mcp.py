@@ -25,6 +25,9 @@ DEFINITIONS: tuple[dict[str, Any], ...] = (
             "properties": {
                 "query": {"type": "string"},
                 "kind": {"type": "string", "default": "all"},
+                "path_glob": {"type": "string"},
+                "sources": {"type": "array", "items": {"type": "string"}},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 30},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -32,15 +35,55 @@ DEFINITIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "knowledge_read",
-        "description": "Read an exact indexed source section with its revision and citation URL.",
+        "description": (
+            "Read an exact indexed source section or bounded chunk range with its revision "
+            "and citation URL."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "id": {"type": "string"},
                 "revision": {"type": "string"},
                 "chunk": {"type": "integer", "minimum": 0, "default": 0},
+                "chunk_end": {"type": "integer", "minimum": 0},
             },
             "required": ["id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "knowledge_outline",
+        "description": (
+            "Return a structured table of contents (headings, LaTeX sections, code definitions, "
+            "PDF pages, PPTX slides) mapped to chunk ordinals."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "revision": {"type": "string"},
+            },
+            "required": ["id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "knowledge_find_in_doc",
+        "description": (
+            "Search inside one indexed document by regex or substring and return matching "
+            "chunk ordinals and line snippets."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "pattern": {"type": "string"},
+                "revision": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+                "regex": {"type": "boolean"},
+                "case_sensitive": {"type": "boolean", "default": False},
+            },
+            "required": ["id", "pattern"],
             "additionalProperties": False,
         },
     },
@@ -63,6 +106,9 @@ def create_server(knowledge: Any, conversation: str | None = None) -> Any:
                     knowledge.search,
                     arguments["query"],
                     kind=arguments.get("kind", "all"),
+                    sources=arguments.get("sources"),
+                    path_glob=arguments.get("path_glob"),
+                    limit=arguments.get("limit", 30),
                     conversation=conversation,
                 )
             elif name == "knowledge_read":
@@ -71,10 +117,29 @@ def create_server(knowledge: Any, conversation: str | None = None) -> Any:
                     arguments["id"],
                     revision=arguments.get("revision"),
                     chunk=arguments.get("chunk", 0),
+                    chunk_end=arguments.get("chunk_end"),
                     conversation=conversation,
                 )
                 if conversation:
                     knowledge.receipt(conversation, result)
+            elif name == "knowledge_outline":
+                result = await asyncio.to_thread(
+                    knowledge.outline,
+                    arguments["id"],
+                    revision=arguments.get("revision"),
+                    conversation=conversation,
+                )
+            elif name == "knowledge_find_in_doc":
+                result = await asyncio.to_thread(
+                    knowledge.find_in_doc,
+                    arguments["id"],
+                    arguments["pattern"],
+                    revision=arguments.get("revision"),
+                    limit=arguments.get("limit", 20),
+                    regex=arguments.get("regex"),
+                    case_sensitive=arguments.get("case_sensitive", False),
+                    conversation=conversation,
+                )
             elif name == "knowledge_status":
                 result = knowledge.status()
                 allowed = knowledge.allowed(conversation=conversation)

@@ -20,8 +20,12 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def _finite_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def duration_milliseconds(seconds):
-    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or seconds < 0:
+    if not _finite_number(seconds) or seconds < 0:
         return None
     try:
         return round(seconds * 1000)
@@ -113,8 +117,9 @@ def observation(
         # Avoid literal duplicate structured records; distinct log excerpts stay visible.
         if event.get("body") == public:
             continue
-        observed_at = event.get("observed_at", wall_time)
-        age = max(0, round((wall_time - observed_at) * 1000))
+        raw_observed_at = event.get("observed_at", wall_time)
+        observed_at = raw_observed_at if _finite_number(raw_observed_at) else wall_time
+        age = max(0, round((wall_time - observed_at) * 1000)) if _finite_number(wall_time) else 0
         append(
             f"worker_event_{index}",
             "tool_result",
@@ -123,7 +128,7 @@ def observation(
             age_ms=age,
         )
     quiet_until = plan.get("quiet_until")
-    if quiet_until is None:
+    if not _finite_number(quiet_until) or not _finite_number(wall_time):
         quiet, remaining, after = "unknown", None, None
     elif wall_time < quiet_until:
         quiet, remaining, after = "active", max(1, round((quiet_until - wall_time) * 1000)), None
@@ -171,7 +176,7 @@ def observation(
         assistance=assistance,
         timing=core.Timing(
             phase_elapsed_ms=max(0, round((wall_time - plan["started_at"]) * 1000))
-            if plan.get("started_at") is not None
+            if _finite_number(plan.get("started_at")) and _finite_number(wall_time)
             else None,
             progress_age_ms=progress_age_ms,
             heartbeat_age_ms=0 if public.get("process_alive") else None,
@@ -179,8 +184,8 @@ def observation(
             quiet_remaining_ms=remaining,
             since_quiet_end_ms=after,
             retries_remaining=telemetry.get("retry_budget_remaining"),
-            budget_remaining_ms=round(host["remaining_seconds"] * 1000)
-            if host.get("remaining_seconds") is not None
+            budget_remaining_ms=max(0, round(host["remaining_seconds"] * 1000))
+            if _finite_number(host.get("remaining_seconds"))
             else None,
         ),
         evidence=evidence,

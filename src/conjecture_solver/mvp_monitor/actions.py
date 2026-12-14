@@ -126,7 +126,7 @@ def action_details(action: MVPAgentAction) -> dict[str, Any]:
 
 def _iteration_of(record: dict[str, Any]) -> int | None:
     value = record.get("iteration")
-    return value if isinstance(value, int) and value >= 1 else None
+    return value if not isinstance(value, bool) and isinstance(value, int) and value >= 1 else None
 
 
 def _action_from_assistant(record: dict[str, Any]) -> MVPAgentAction | None:
@@ -195,7 +195,9 @@ def _execution_metrics(tool: dict[str, Any] | None) -> dict[str, Any]:
     nested = result.get("execution_result")
     execution = nested if isinstance(nested, dict) else result
     metrics: dict[str, Any] = {}
-    if isinstance(execution.get("returncode"), int):
+    if not isinstance(execution.get("returncode"), bool) and isinstance(
+        execution.get("returncode"), int
+    ):
         metrics["returncode"] = execution["returncode"]
     if isinstance(execution.get("timed_out"), bool):
         metrics["timed_out"] = execution["timed_out"]

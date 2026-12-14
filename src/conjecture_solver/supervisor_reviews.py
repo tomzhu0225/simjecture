@@ -46,7 +46,15 @@ def run_judge_case(
         if rc != 0:
             raise RuntimeError(f"Judge process did not complete (exit {rc})")
         try:
-            payload = parse_stream(judge / "response.json", backend)
+            task_txt = judge / "task.txt"
+            allow_ro = bool(
+                backend == "agy" and task_txt.is_file() and task_txt.stat().st_size > 64000
+            )
+            payload = (
+                parse_stream(judge / "response.json", backend, allow_readonly_tools=True)
+                if allow_ro
+                else parse_stream(judge / "response.json", backend)
+            )
             if purpose == "adjudication":
                 from .mvp_agent import MVPJudgeVerdict
 

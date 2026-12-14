@@ -10,16 +10,21 @@ from __future__ import annotations
 
 import hashlib
 import html
+import ipaddress
+import math
 from datetime import datetime
 from enum import StrEnum
 from html.parser import HTMLParser
 from typing import Annotated, Any, Literal, Protocol
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from .models import StrictModel, utc_now
+
+_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+_MAX_INVERTED_INDEX_TOKENS = 5000
 
 
 class LiteratureSearchStatus(StrEnum):
@@ -120,6 +125,52 @@ def _bounded_text(value: object, maximum: int) -> str:
     return _compact_space(str(value))[:maximum]
 
 
+def _safe_http_url(value: object, *, maximum: int = 4000) -> str | None:
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate or len(candidate) > maximum:
+        return None
+    if any(ch.isspace() or ord(ch) < 32 for ch in candidate):
+        return None
+    parsed = urlparse(candidate)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return None
+    return candidate
+
+
+def _is_forbidden_redirect_host(host: str | None) -> bool:
+    if not host:
+        return True
+    normalized = host.strip("[]").lower().rstrip(".")
+    if normalized in {"localhost", "localhost.localdomain"} or normalized.endswith(".local"):
+        return True
+    try:
+        addr = ipaddress.ip_address(normalized)
+    except ValueError:
+        return False
+    return (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def _valid_year(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 1400 <= value <= 3000 else None
+
+
+def _valid_nonneg_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 def _abstract_from_inverted_index(value: object) -> str | None:
     if not isinstance(value, dict):
         return None
@@ -128,12 +179,16 @@ def _abstract_from_inverted_index(value: object) -> str | None:
         if not isinstance(word, str) or not isinstance(positions, list):
             continue
         for position in positions:
-            if isinstance(position, int) and position >= 0:
+            if not isinstance(position, bool) and isinstance(position, int) and position >= 0:
                 positioned.append((position, word))
+                if len(positioned) >= _MAX_INVERTED_INDEX_TOKENS:
+                    break
+        if len(positioned) >= _MAX_INVERTED_INDEX_TOKENS:
+            break
     if not positioned:
         return None
     positioned.sort()
-    return _bounded_text(" ".join(word for _position, word in positioned), 3000)
+    return _bounded_text(" ".join(word for _position, word in positioned), 3000) or None
 
 
 def _doi_key(value: str | None) -> str | None:
@@ -213,8 +268,9 @@ class _DuckDuckGoParser(HTMLParser):
         if candidate.startswith("//"):
             candidate = "https:" + candidate
         parsed = urlparse(candidate)
+        host = (parsed.hostname or "").lower()
         redirect = parse_qs(parsed.query).get("uddg")
-        if parsed.netloc.endswith("duckduckgo.com") and redirect:
+        if (host == "duckduckgo.com" or host.endswith(".duckduckgo.com")) and redirect:
             return unquote(redirect[0])
         return candidate
 
@@ -228,9 +284,14 @@ class PublicLiteratureSearchClient:
         timeout_seconds: float = 20.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        if timeout_seconds <= 0:
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
             raise ValueError("literature search timeout must be positive")
-        self.timeout_seconds = timeout_seconds
+        self.timeout_seconds = float(timeout_seconds)
         self.transport = transport
 
     @property
@@ -244,11 +305,27 @@ class PublicLiteratureSearchClient:
             "credentials_required": False,
         }
 
+    @staticmethod
+    def _validate_redirect(response: httpx.Response) -> None:
+        if not response.is_redirect:
+            return
+        location = response.headers.get("location")
+        if not location:
+            return
+        target = urljoin(str(response.url), location)
+        parsed = urlparse(target)
+        if parsed.scheme.lower() not in {"http", "https"} or _is_forbidden_redirect_host(
+            parsed.hostname
+        ):
+            raise ValueError(f"Blocked unsafe literature redirect target: {target}")
+
     def _client(self) -> httpx.Client:
         return httpx.Client(
             timeout=self.timeout_seconds,
             follow_redirects=True,
+            max_redirects=5,
             transport=self.transport,
+            event_hooks={"response": [self._validate_redirect]},
             headers={
                 "User-Agent": "simjecture/0.1 literature reconnaissance",
                 "Accept": "application/json, text/html;q=0.9, */*;q=0.5",
@@ -256,110 +333,183 @@ class PublicLiteratureSearchClient:
         )
 
     @staticmethod
-    def _openalex_sources(payload: dict[str, Any]) -> list[LiteratureSource]:
+    def _openalex_sources(payload: object) -> list[LiteratureSource]:
+        if not isinstance(payload, dict):
+            return []
         sources: list[LiteratureSource] = []
-        for item in payload.get("results") or []:
+        raw_results = payload.get("results")
+        if not isinstance(raw_results, list):
+            return []
+        for item in raw_results:
             if not isinstance(item, dict) or not item.get("title") or not item.get("id"):
                 continue
+            title = _bounded_text(item["title"], 1000)
+            if not title:
+                continue
             authors = tuple(
-                _bounded_text(authorship.get("author", {}).get("display_name"), 300)
-                for authorship in item.get("authorships") or []
+                name
+                for authorship in (item.get("authorships") or [])
                 if isinstance(authorship, dict)
                 and isinstance(authorship.get("author"), dict)
                 and authorship["author"].get("display_name")
+                and (name := _bounded_text(authorship["author"]["display_name"], 300))
             )[:50]
-            primary = item.get("primary_location") or {}
-            best = item.get("best_oa_location") or {}
-            content_urls = item.get("content_urls") or {}
-            doi = _doi_key(item.get("doi"))
-            url = (
-                (f"https://doi.org/{doi}" if doi else None)
-                or primary.get("landing_page_url")
-                or best.get("landing_page_url")
-                or str(item["id"])
+            primary = item.get("primary_location")
+            primary = primary if isinstance(primary, dict) else {}
+            best = item.get("best_oa_location")
+            best = best if isinstance(best, dict) else {}
+            content_urls = item.get("content_urls")
+            content_urls = content_urls if isinstance(content_urls, dict) else {}
+            raw_doi = _doi_key(item.get("doi") if isinstance(item.get("doi"), str) else None)
+            doi = raw_doi[:1000] if raw_doi else None
+            url = next(
+                (
+                    valid
+                    for candidate in (
+                        f"https://doi.org/{doi}" if doi else None,
+                        primary.get("landing_page_url"),
+                        best.get("landing_page_url"),
+                        str(item["id"]),
+                    )
+                    if (valid := _safe_http_url(candidate)) is not None
+                ),
+                None,
             )
-            full_text_url = (
-                content_urls.get("grobid_xml")
-                or content_urls.get("pdf")
-                or best.get("pdf_url")
-                or primary.get("pdf_url")
+            if url is None:
+                continue
+            full_text_url = next(
+                (
+                    valid
+                    for candidate in (
+                        content_urls.get("grobid_xml"),
+                        content_urls.get("pdf"),
+                        best.get("pdf_url"),
+                        primary.get("pdf_url"),
+                    )
+                    if (valid := _safe_http_url(candidate)) is not None
+                ),
+                None,
             )
-            source = primary.get("source") or {}
-            open_access = item.get("open_access") or {}
-            sources.append(
-                LiteratureSource(
-                    id="openalex:" + str(item["id"]).rstrip("/").rsplit("/", 1)[-1],
-                    kind="paper",
-                    provider="openalex",
-                    title=_bounded_text(item["title"], 1000),
-                    authors=authors,
-                    publication_year=item.get("publication_year"),
-                    doi=doi,
-                    url=str(url),
-                    full_text_url=(str(full_text_url) if full_text_url else None),
-                    abstract=_abstract_from_inverted_index(
-                        item.get("abstract_inverted_index")
-                    ),
-                    source_name=(
-                        str(source.get("display_name"))
-                        if source.get("display_name")
-                        else None
-                    ),
-                    cited_by_count=item.get("cited_by_count"),
-                    open_access=(
-                        bool(open_access.get("is_oa"))
-                        if "is_oa" in open_access
-                        else None
-                    ),
+            source = primary.get("source")
+            source = source if isinstance(source, dict) else {}
+            open_access = item.get("open_access")
+            open_access = open_access if isinstance(open_access, dict) else {}
+            source_id = _bounded_text(
+                "openalex:" + str(item["id"]).rstrip("/").rsplit("/", 1)[-1], 1200
+            )
+            source_name = (
+                _bounded_text(source["display_name"], 1000) or None
+                if source.get("display_name")
+                else None
+            )
+            try:
+                sources.append(
+                    LiteratureSource(
+                        id=source_id,
+                        kind="paper",
+                        provider="openalex",
+                        title=title,
+                        authors=authors,
+                        publication_year=_valid_year(item.get("publication_year")),
+                        doi=doi,
+                        url=url,
+                        full_text_url=full_text_url,
+                        abstract=_abstract_from_inverted_index(
+                            item.get("abstract_inverted_index")
+                        ),
+                        source_name=source_name,
+                        cited_by_count=_valid_nonneg_int(item.get("cited_by_count")),
+                        open_access=(
+                            bool(open_access.get("is_oa"))
+                            if "is_oa" in open_access
+                            else None
+                        ),
+                    )
                 )
-            )
+            except ValidationError:
+                continue
         return sources
 
     @staticmethod
-    def _crossref_sources(payload: dict[str, Any]) -> list[LiteratureSource]:
+    def _crossref_sources(payload: object) -> list[LiteratureSource]:
+        if not isinstance(payload, dict):
+            return []
         sources: list[LiteratureSource] = []
-        message = payload.get("message") or {}
-        for item in message.get("items") or []:
-            titles = item.get("title") or []
-            doi = _doi_key(item.get("DOI"))
-            if not titles or not doi:
+        message = payload.get("message")
+        if not isinstance(message, dict):
+            return []
+        raw_items = message.get("items")
+        if not isinstance(raw_items, list):
+            return []
+        for item in raw_items:
+            if not isinstance(item, dict):
                 continue
-            authors = tuple(
-                _bounded_text(
-                    " ".join(
-                        part
-                        for part in (author.get("given"), author.get("family"))
-                        if part
-                    ),
-                    300,
-                )
-                for author in item.get("author") or []
-                if isinstance(author, dict)
-            )[:50]
-            date_parts = (item.get("published") or {}).get("date-parts") or []
+            titles = item.get("title")
+            raw_doi = _doi_key(item.get("DOI") if isinstance(item.get("DOI"), str) else None)
+            doi = raw_doi[:1000] if raw_doi else None
+            if not isinstance(titles, list) or not titles or not doi:
+                continue
+            title = _bounded_text(titles[0], 1000)
+            if not title:
+                continue
+            author_names: list[str] = []
+            for author in item.get("author") or []:
+                if not isinstance(author, dict):
+                    continue
+                parts = [
+                    str(part)
+                    for part in (author.get("given"), author.get("family"))
+                    if isinstance(part, str) and part.strip()
+                ]
+                joined = " ".join(parts)
+                if not joined and isinstance(author.get("name"), str):
+                    joined = author["name"]
+                bounded = _bounded_text(joined, 300)
+                if bounded:
+                    author_names.append(bounded)
+                if len(author_names) >= 50:
+                    break
+            published = item.get("published")
+            date_parts = published.get("date-parts") if isinstance(published, dict) else None
             year = None
-            if date_parts and date_parts[0] and isinstance(date_parts[0][0], int):
-                year = date_parts[0][0]
-            containers = item.get("container-title") or []
-            sources.append(
-                LiteratureSource(
-                    id="crossref:" + doi,
-                    kind="paper",
-                    provider="crossref",
-                    title=_bounded_text(titles[0], 1000),
-                    authors=authors,
-                    publication_year=year,
-                    doi=doi,
-                    url=str(item.get("URL") or f"https://doi.org/{doi}"),
-                    abstract=(
-                        _bounded_text(item["abstract"], 3000)
-                        if item.get("abstract")
-                        else None
-                    ),
-                    source_name=(str(containers[0]) if containers else None),
-                    cited_by_count=item.get("is-referenced-by-count"),
-                )
+            if (
+                isinstance(date_parts, list)
+                and date_parts
+                and isinstance(date_parts[0], list)
+                and date_parts[0]
+            ):
+                year = _valid_year(date_parts[0][0])
+            containers = item.get("container-title")
+            source_name = (
+                _bounded_text(containers[0], 1000) or None
+                if isinstance(containers, list) and containers
+                else None
             )
+            url = _safe_http_url(item.get("URL")) or _safe_http_url(f"https://doi.org/{doi}")
+            if url is None:
+                continue
+            try:
+                sources.append(
+                    LiteratureSource(
+                        id=_bounded_text("crossref:" + doi, 1200),
+                        kind="paper",
+                        provider="crossref",
+                        title=title,
+                        authors=tuple(author_names),
+                        publication_year=year,
+                        doi=doi,
+                        url=url,
+                        abstract=(
+                            _bounded_text(item["abstract"], 3000) or None
+                            if item.get("abstract")
+                            else None
+                        ),
+                        source_name=source_name,
+                        cited_by_count=_valid_nonneg_int(item.get("is-referenced-by-count")),
+                    )
+                )
+            except ValidationError:
+                continue
         return sources
 
     @staticmethod
@@ -369,22 +519,27 @@ class PublicLiteratureSearchClient:
         parser.close()
         sources: list[LiteratureSource] = []
         for index, item in enumerate(parser.results):
-            title = item.get("title")
-            url = item.get("url")
-            if not title or not url or not url.startswith(("http://", "https://")):
+            title = _bounded_text(item.get("title") or "", 1000)
+            url = _safe_http_url(item.get("url"))
+            if not title or not url:
                 continue
             digest = hashlib.sha256(url.encode()).hexdigest()[:16]
-            sources.append(
-                LiteratureSource(
-                    id=f"web:{digest}:{index}",
-                    kind="web",
-                    provider="duckduckgo_html",
-                    title=title,
-                    url=url,
-                    snippet=item.get("snippet") or None,
-                    source_name=urlparse(url).netloc or None,
+            snippet = _bounded_text(item["snippet"], 1000) or None if item.get("snippet") else None
+            source_name = _bounded_text(urlparse(url).netloc, 1000) or None
+            try:
+                sources.append(
+                    LiteratureSource(
+                        id=f"web:{digest}:{index}",
+                        kind="web",
+                        provider="duckduckgo_html",
+                        title=title,
+                        url=url,
+                        snippet=snippet,
+                        source_name=source_name,
+                    )
                 )
-            )
+            except ValidationError:
+                continue
         return sources
 
     @staticmethod
@@ -435,7 +590,11 @@ class PublicLiteratureSearchClient:
             raise ValueError("literature query must contain 3 to 500 characters")
         if len(purpose) < 3 or len(purpose) > 1000:
             raise ValueError("literature search purpose must contain 3 to 1000 characters")
-        if not 1 <= max_results <= 20:
+        if (
+            isinstance(max_results, bool)
+            or not isinstance(max_results, int)
+            or not 1 <= max_results <= 20
+        ):
             raise ValueError("literature search max_results must lie in [1, 20]")
 
         providers: dict[str, str] = {}
@@ -477,6 +636,8 @@ class PublicLiteratureSearchClient:
                 try:
                     response = client.get(url, params=parameters)
                     response.raise_for_status()
+                    if len(response.content) > _MAX_RESPONSE_BYTES:
+                        raise ValueError("provider response exceeded maximum size")
                     found = parser(response.json())
                     sources.extend(found)
                     providers[name] = f"ok:{len(found)}"
@@ -491,6 +652,8 @@ class PublicLiteratureSearchClient:
                     headers={"Accept": "text/html"},
                 )
                 response.raise_for_status()
+                if len(response.content) > _MAX_RESPONSE_BYTES:
+                    raise ValueError("provider response exceeded maximum size")
                 found = self._web_sources(response.text)
                 sources.extend(found)
                 providers["duckduckgo_html"] = f"ok:{len(found)}"

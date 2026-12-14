@@ -384,7 +384,7 @@ class MVPClaimLedger(StrictModel):
     def compact_summary(self, *, max_claims: int = 24) -> dict[str, Any]:
         """Short ledger view safe to inject into tool results / context."""
         ordered = sorted(self.claims, key=lambda claim: claim.updated_iteration)
-        tail = ordered[-max_claims:]
+        tail = ordered[-max_claims:] if max_claims > 0 else []
         return {
             "schema_version": self.schema_version,
             "root_hypothesis": self.root_hypothesis,

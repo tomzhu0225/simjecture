@@ -67,6 +67,58 @@ def _extract_json_object(raw: str) -> dict:
     return json.loads(text[start : end + 1])
 
 
+EXTERNAL_REVIEW_BACKENDS = {"agy", "codex", "codex-glm", "grok"}
+
+
+def _run_external_cli_review(
+    prompt: str, review_dir: Path, config: dict, *, model: str, wall_seconds: float = 180.0
+) -> dict:
+    """Execute a read-only independent review on a configured external CLI backend."""
+    import argparse
+
+    from ..agent_routes import review_route
+    from ..agent_supervisor import AgentSupervisor, parse_judge_stream
+
+    backend = str(config["backend"])
+    route = review_route(
+        backend,
+        config.get("executable") or backend,
+        None,
+        judge_backend=config.get("judge_backend"),
+        judge_executable=config.get("judge_executable"),
+    )
+    review_backend = str(route["backend"])
+    executable = str(route["executable"] or review_backend)
+    if not shutil.which(executable):
+        raise ValueError(
+            f"Reviewer CLI executable {executable!r} not found; "
+            "install it or configure an API endpoint"
+        )
+    sup = AgentSupervisor(
+        argparse.Namespace(
+            campaign=review_dir,
+            state_dir=review_dir / "cli_review",
+            backend=review_backend,
+            judge_backend=review_backend,
+            executable=executable,
+            judge_executable=executable,
+            model=model,
+            judge_model=model,
+            wall_seconds=wall_seconds,
+            turn_seconds=wall_seconds,
+            workflow="frontier",
+            reasoning_effort=config.get("judge_reasoning_effort") or config.get("reasoning_effort"),
+            judge_reasoning_effort=config.get("judge_reasoning_effort"),
+        )
+    )
+    run_dir = sup.directory / "review-001"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    rc = sup.launch(run_dir, prompt, judge=True)
+    if rc:
+        raise ValueError(f"External CLI reviewer ({review_backend}) exited with code {rc}")
+    return parse_judge_stream(run_dir / "response.json", review_backend, allow_readonly_tools=True)
+
+
 def review_work(workspace, identifier: str, payload: dict) -> dict:
     """Run an independent skeptical review over frozen SHA-256 project files."""
     spec = IndependentReviewSpec.model_validate(payload)
@@ -74,16 +126,20 @@ def review_work(workspace, identifier: str, payload: dict) -> dict:
     files_root = (directory / "files").resolve()
     project = json.loads((directory / "project.json").read_text())
     review_config = workspace.project_connection(project)
+    use_external_cli = False
     if review_config.get("backend") != "builtin":
-        review_config = workspace.api_config()
-        if not review_config.get("base_url"):
+        api_cfg = workspace.api_config()
+        if api_cfg.get("base_url"):
+            review_config = api_cfg | {"backend": "builtin"}
+        elif review_config.get("backend") in EXTERNAL_REVIEW_BACKENDS:
+            use_external_cli = True
+        else:
             raise ValueError("Configure an API endpoint and model for independent review")
-        review_config = review_config | {"backend": "builtin"}
     model = spec.reviewer_model or review_config.get("judge_model") or review_config.get("model")
-    if not model:
+    if not model and not use_external_cli:
         model = workspace.models("builtin")["default"]
     if not model:
-        raise ValueError("Pass reviewer_model with a chat model ID from the review API endpoint")
+        raise ValueError("Pass reviewer_model with a chat model ID from the review endpoint")
     review_config = review_config | {"model": model}
     with workspace.lock():
         reviews_root = directory / "reviews"
@@ -130,16 +186,22 @@ def review_work(workspace, identifier: str, payload: dict) -> dict:
         f"{json.dumps(IndependentReviewVerdict.model_json_schema())}\n"
         f"REVIEW PACKET:\n{json.dumps(packet, ensure_ascii=False)}"
     )
-    raw = run_agent(
-        prompt,
-        review_dir,
-        review_config,
-        model=model,
-        wall_seconds=180,
-        judge=True,
-        review_root=review_dir,
-    )
-    verdict = IndependentReviewVerdict.model_validate(_extract_json_object(raw))
+    if use_external_cli:
+        parsed_verdict = _run_external_cli_review(
+            prompt, review_dir, review_config, model=model, wall_seconds=180.0
+        )
+        verdict = IndependentReviewVerdict.model_validate(parsed_verdict)
+    else:
+        raw = run_agent(
+            prompt,
+            review_dir,
+            review_config,
+            model=model,
+            wall_seconds=180,
+            judge=True,
+            review_root=review_dir,
+        )
+        verdict = IndependentReviewVerdict.model_validate(_extract_json_object(raw))
     result = dict(
         review_id=review_id,
         claim=spec.claim,

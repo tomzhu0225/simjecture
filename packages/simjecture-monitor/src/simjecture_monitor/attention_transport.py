@@ -17,13 +17,17 @@ from pathlib import Path
 LIMIT = 2_000_000
 
 
+def _reject_nonfinite(constant):
+    raise ValueError(f"Non-finite JSON constant: {constant}")
+
+
 def relay(
     payload: bytes, upstream: Path | list[Path], *, deadline: float, retry_delay: float = 0.2
 ):
     """Return one complete response; never replay a returned application error."""
     if not payload.endswith(b"\n") or len(payload) > LIMIT:
         raise ValueError("Invalid attention request framing")
-    value = json.loads(payload)
+    value = json.loads(payload, parse_constant=_reject_nonfinite)
     if not isinstance(value, dict) or value.get("operation") not in (None, "health"):
         raise ValueError("Only stateless inference and health requests may be relayed")
     links = [upstream] if isinstance(upstream, Path) else list(upstream)
@@ -53,10 +57,11 @@ def relay(
                 client.settimeout(remaining)
                 receipt["send_attempts"] += 1
                 client.sendall(payload)
-                response = client.makefile("rb").readline(LIMIT + 1)
+                with client.makefile("rb") as stream:
+                    response = stream.readline(LIMIT + 1)
             if not response.endswith(b"\n") or len(response) > LIMIT:
                 raise ConnectionError("Incomplete or oversized attention response")
-            parsed = json.loads(response)
+            parsed = json.loads(response, parse_constant=_reject_nonfinite)
             if not isinstance(parsed, dict):
                 raise ValueError("Attention response must be an object")
             receipt.update(status="returned", ended_at=time.time(), returned_link_index=index)
@@ -83,9 +88,10 @@ def serve(
     stop_by: float,
     request_seconds: float,
 ):
-    if public.exists():
+    if public.exists() or public.is_symlink():
         raise ValueError("Refuse to replace an existing attention listener")
     public.parent.mkdir(parents=True, exist_ok=True)
+    log.parent.mkdir(parents=True, exist_ok=True)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(public))
         public.chmod(0o600)
@@ -101,7 +107,8 @@ def serve(
                     started = time.monotonic()
                     client.settimeout(request_seconds)
                     try:
-                        payload = client.makefile("rb").readline(LIMIT + 1)
+                        with client.makefile("rb") as stream:
+                            payload = stream.readline(LIMIT + 1)
                         response, receipt = relay(
                             payload,
                             upstream,

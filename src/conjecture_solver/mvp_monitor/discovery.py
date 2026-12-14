@@ -56,7 +56,7 @@ def discover_recent_runs(
         key=lambda item: item.modified_at or datetime.fromtimestamp(0, UTC),
         reverse=True,
     )
-    return tuple(ordered[:limit])
+    return tuple(ordered[: max(0, limit)])
 
 
 def _default_run_roots() -> list[Path]:
@@ -75,12 +75,12 @@ def _candidate_manifests(root: Path) -> list[Path]:
     except OSError:
         return []
     for child in children:
-        if not child.is_dir() or child.name.startswith("."):
+        if child.is_symlink() or not child.is_dir() or child.name.startswith("."):
             continue
         manifest = child / (
             "research.json" if (child / "research.json").is_file() else "mvp_manifest.json"
         )
-        if manifest.is_file():
+        if not manifest.is_symlink() and manifest.is_file():
             matches.append(manifest)
             continue
         try:
@@ -88,12 +88,18 @@ def _candidate_manifests(root: Path) -> list[Path]:
         except OSError:
             continue
         for grandchild in grandchildren:
+            if (
+                grandchild.is_symlink()
+                or not grandchild.is_dir()
+                or grandchild.name.startswith(".")
+            ):
+                continue
             nested = grandchild / (
                 "research.json"
                 if (grandchild / "research.json").is_file()
                 else "mvp_manifest.json"
             )
-            if grandchild.is_dir() and nested.is_file():
+            if not nested.is_symlink() and nested.is_file():
                 matches.append(nested)
     return matches
 
