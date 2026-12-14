@@ -280,6 +280,10 @@ def test_live_activity_updates_preserve_completed_message_nodes(tmp_path, make_c
         page = context.new_page()
         page.goto(f"{base}/#project=" + project["id"], wait_until="domcontentloaded")
         page.locator("#chat-input").wait_for()
+        page.wait_for_function(
+            "(id) => globalThis.state?.project?.id === id",
+            arg=project["id"],
+        )
         result = page.evaluate("""() => {
           state.view='home'; // keep polling out of this synthetic activity test
           const original = {role:'assistant',turn:'old',content:'Completed result',

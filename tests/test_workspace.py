@@ -568,10 +568,16 @@ def test_terminal_timeout_stops_descendant_commands(tmp_path):
     assert "timed out" in result
     child_pid = int((tmp_path / "child.pid").read_text())
     stat = Path(f"/proc/{child_pid}/stat")
-    try:
-        state = stat.read_text().split(") ")[1].split()[0]
-    except (FileNotFoundError, ProcessLookupError):
-        return  # The stopped child has already been reaped.
+    state = ""
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            state = stat.read_text().split(") ")[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return  # The stopped child has already been reaped.
+        if state in {"Z", "X"} or time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
     assert state in {"Z", "X"}, f"Timed-out child {child_pid} is still in state {state}"
 
 
