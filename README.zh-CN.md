@@ -71,7 +71,7 @@ v0.9.0 默认开启**多智能体并行集群（Swarm）**。主代理可以按�
 
 - **等离子体与磁流体：** WarpX（CPU / CUDA）、FLASH、SOLPS-ITER、JOREK、DINA-PS、ITER 诊断包
 - **流体力学：** Warp-LBM GPU [圆柱绕流](https://drawingsword.com/simjecture/how-to/cylinder-flow.html)（由 [Zifei Meng](https://github.com/ZifeiMengSPH) 贡献）
-- **CAD、网格与有限元：** [FreeCAD、Gmsh、Elmer](https://drawingsword.com/simjecture/how-to/cad-and-simulation.html)；实验性 Windows 适配器支持 [CST](https://drawingsword.com/simjecture/how-to/cst-windows.html) 和 SOLIDWORKS
+- **CAD、光学、网格与有限元：** [FreeCAD、Gmsh、Elmer](https://drawingsword.com/simjecture/how-to/cad-and-simulation.html)；Windows 适配器支持 [CST](https://drawingsword.com/simjecture/how-to/cst-windows.html)、SOLIDWORKS 与 Zemax OpticStudio（ZOS-API）
 - **材料与辐射物理：** [Quantum ESPRESSO DFT](https://drawingsword.com/simjecture/how-to/quantum-espresso.html)、Frankfurt FEOS、Material EOS / 不透明度、FAC 原子物理
 
 **Lean 4 + Mathlib。** 解析推导和离散守恒律可以直接用 Lean 4.24 和 Mathlib 检查，每次都会保存 `.lean` 源码、零 `sorry` 检查结果以及传递依赖到的全部公理（`propext`、`Classical.choice`、`Quot.sound`）。
@@ -89,6 +89,19 @@ v0.9.0 默认开启**多智能体并行集群（Swarm）**。主代理可以按�
     <img alt="LaTeX 源码编辑与实时 PDF 编译分栏预览" src="https://raw.githubusercontent.com/tomzhu0225/simjecture/main/docs/_static/readme/v090-writing-split-zh.png" width="100%">
   </picture>
 </p>
+
+## 与裸版 CLI 智能体的公平对照评测
+
+在 v0.9.3 中，我们对照前沿模型脚手架反模式（每轮破坏 KV 缓存、冗长仪式化提示词、多角色冷启动、本地求解器串行争用）进行了系统重构，并在完全公平的条件下（同一模型 `gemini-4-neon-medium`、完全相同的原始文件、已安装求解器、提示词与时间预算）完成了 **64 组独立审计的实测对照**：
+
+| 评测任务（公平对照） | 裸版 `agy` | Simjecture v0.9.2 | **Simjecture v0.9.3（去束缚版）** | 核心结论 |
+|---|---|---|---|---|
+| **交互式 QE 7.4 DFT（`fcc-Ni`，600s/轮）** | `0/2`（`0.000`），`1,691.8s` | `0/2`（`0.456`），`1,805.5s`，`300.9k` 未缓存 | **`3/3`（`1.000`），`1,256.4s`（`-25.7%`），`102–142k` 未缓存** | 校准后的 QE 技能 + 持久化工作区将通过率从 `0/2` 提升至 `3/3`，首步缓存命中率 `90–94%` |
+| **交互式杂乱实验室知识库（265 份文档 / 15.6 MB + 勘误）** | `2/2`（`1.000`），`282.1s`，`878.8k` 提示词，`0` 回执 | `2/2`（`1.000`），`333.6s`，`284.0k` 未缓存 | **`2/2`（`1.000`），`244.9s`（`-13.2%`），`873.9k` 提示词** | 耗时、提示词总量与步数（`17.5` vs `20.0`）全面胜过裸版，并自动产出 `18.0` 次 MCP 检索与 `6.5` 条引用核验回执 |
+| **自主 2D 电阻 MHD 扫参 + LaTeX/PDF（`2700s`）** | `2/2`（`1.000`），`518.3s`，`107.8k` 未缓存 | `2/2`（`1.000`），`907.7s`，`493.1k` 未缓存（`6` 会话） | **`2/2`（`1.000`），`557.0s`（`1.07×`），`202.3k` 未缓存（`-59.0%`）** | Worker 未缓存仅 `117.1k`（`1.09×` 裸版）+ `<= 48 KB` 内联独立只读评审（`85.1k`，`2` 会话） |
+| **自主 QE 7.4 PBE+U 反铁磁 NiO（`1800s`）** | `2/2`（`1.000`），`1,635.7s`，`131.5k` 未缓存 | `0/1`（`0.9625`），`1,801.1s`，`1,440.6k` 未缓存（`8` 会话） | **`t1: 1.000`（`approved`），`1,751.8s`，`281.4k` 未缓存（`-80.5%`）** | 相比 v0.9.2 节省 `5.12×` 未缓存 token，`14/14` 组 Bubblewrap 沙箱 SHA-256 QE 算例全过（`t2` 在 `1800s` 耗尽，评审零浪费） |
+
+*适用边界说明：*对于短小独立的纯 Python 脚本，前沿模型裸跑本身就能拿到 `1.000` 且没有独立评审的冷启动开销。Simjecture 的真正优势在于裸版 CLI 力所不及的场景：带自动核验回执的本地预索引知识库、面向专业 HPC/DFT 求解器的领域工作流、Bubblewrap + SHA-256 可复现溯源以及独立只读冷启动评审。
 
 ## 公开案例
 
