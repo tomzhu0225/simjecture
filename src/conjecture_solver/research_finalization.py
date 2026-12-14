@@ -206,13 +206,13 @@ class ResearchFinalization(_FinalizationBase):
         if _sha(frozen / "packet.json") != packet_sha256:
             raise ReportSnapshotChanged("Report packet changed during assessment")
         dispatch_put(frozen / "assessment.json", verdict.model_dump(mode="json"))
-        # A worker may queue this same frozen report while drafting. The final
-        # assessor fulfils that request; do not leave a false pending review.
+        # A worker may queue this same frozen report while drafting or right before
+        # claim approval. The final assessor fulfils that request (even if packet_sha256
+        # advanced when claim reviews settled); do not leave a false pending review.
         for request in self.service._all("report_requests"):
             if (
                 request["status"] in {"queued", "running", "failed", "deferred"}
                 and request["report_sha256"] == packet["report_sha256"]
-                and request["packet_sha256"] == packet_sha256
             ):
                 if request.get("error"):
                     request.setdefault("previous_errors", []).append(request.pop("error"))
@@ -338,19 +338,16 @@ class ResearchFinalization(_FinalizationBase):
         )
         paused = False
         try:
-            prompt = build_finalization_draft_prompt(self.prompt(), budget)
-            self._draft_report(prompt, budget * 0.4)
-            self.service.cancel_active()
-            boundary = self.boundary()
-            if boundary:
-                paused = boundary == "paused"
-                return
-            # Drafting may legitimately queue an independent claim review. Give it
-            # bounded time without letting it consume the separate report assessment.
-            if any(r["status"] == "queued" for r in self.service._all("reviews")):
+            # 1. Settle any already-queued unblocked claim reviews FIRST so the final report
+            # reflects actual adjudicated claim verdicts rather than "pending review".
+            if any(
+                r["status"] == "queued" and not self.service.review_blockers(r)
+                for r in self.service._all("reviews")
+            ):
                 previous = getattr(self, "launch_deadline", None)
+                review_cap = max(120.0, budget * 0.45)
                 self.launch_deadline = min(
-                    finish_deadline - budget * 0.4, time.time() + budget * 0.2
+                    finish_deadline - min(90.0, budget * 0.3), time.time() + review_cap
                 )
                 try:
                     self.process_reviews()
@@ -362,6 +359,83 @@ class ResearchFinalization(_FinalizationBase):
             if boundary:
                 paused = boundary == "paused"
                 return
+
+            # 2. If scientific claims are already completed and a non-empty RESULTS.md already
+            # exists, skip redundant drafting (saving a full cold-cache resume turn); if an
+            # identical accepted report assessment already exists, reuse it directly.
+            existing_report = working_report(self.root)
+            completed_now = bool(self.service.status().get("completed"))
+            reused_verdict = None
+            accepted_reqs = [
+                req
+                for req in self.service._all("report_requests")
+                if req.get("status") == "resolved"
+                and (req.get("assessment") or {}).get("decision") == "accepted"
+            ]
+            if (
+                completed_now
+                and accepted_reqs
+                and existing_report is not None
+                and existing_report.stat().st_size > 0
+            ):
+                frozen_check, packet_check = self._report_packet()
+                pkt_sha = _sha(frozen_check / "packet.json")
+                for req in accepted_reqs:
+                    if (
+                        req.get("report_sha256") == packet_check["report_sha256"]
+                        and req.get("packet_sha256") == pkt_sha
+                    ):
+                        reused_verdict = ReportAssessment.model_validate(req["assessment"])
+                        dispatch_put(
+                            frozen_check / "assessment.json",
+                            reused_verdict.model_dump(mode="json"),
+                        )
+                        prior_fin = _read(self.root / "finalization.json")
+                        prior_rev = int(prior_fin.get("assessment_revision") or 0)
+                        self._finish_state(
+                            report_status="reviewed",
+                            assessment=reused_verdict.model_dump(mode="json"),
+                            assessment_revision=prior_rev + 1,
+                            error=None,
+                            report=str((frozen_check / "RESULTS.md").relative_to(self.root)),
+                            packet=str((frozen_check / "packet.json").relative_to(self.root)),
+                            report_sha256=packet_check["report_sha256"],
+                            packet_sha256=pkt_sha,
+                        )
+                        break
+            if reused_verdict is not None:
+                return
+            has_existing_report = (
+                completed_now
+                and existing_report is not None
+                and existing_report.stat().st_size > 0
+            )
+            if not has_existing_report:
+                prompt = build_finalization_draft_prompt(self.prompt(), budget)
+                self._draft_report(prompt, budget * 0.4)
+                self.service.cancel_active()
+                boundary = self.boundary()
+                if boundary:
+                    paused = boundary == "paused"
+                    return
+                # Drafting may legitimately queue an independent claim review. Give it
+                # adequate bounded time without letting it consume the separate report review.
+                if any(r["status"] == "queued" for r in self.service._all("reviews")):
+                    previous = getattr(self, "launch_deadline", None)
+                    self.launch_deadline = min(
+                        finish_deadline - min(75.0, budget * 0.35),
+                        time.time() + max(120.0, budget * 0.35),
+                    )
+                    try:
+                        self.process_reviews()
+                    except (ValueError, RuntimeError) as error:
+                        self.event("final_claim_review_deferred", error=str(error))
+                    finally:
+                        self.launch_deadline = previous
+                boundary = self.boundary()
+                if boundary:
+                    paused = boundary == "paused"
+                    return
             # Donate unused drafting time to review rather than losing it to a
             # fixed fraction. A transport timeout gets one remaining-budget retry.
             left = max(0.0, finish_deadline - time.time())
