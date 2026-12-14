@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol
@@ -304,6 +305,7 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
         supervisor.recover_swarms()
         clear_provider_cooldown(supervisor.root)
         failures = 0
+        cancelled_active = False
         supervisor.state["status"] = "running"
         supervisor.save()
         try:
@@ -420,6 +422,7 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                         supervisor.stop_swarms("Study completed")
                         supervisor.stop_helpers()
                         supervisor.service.cancel_active()
+                        cancelled_active = True
                         snapshot = supervisor.service.status()
                         # Completion is the publication barrier for the final report.
                         # Readers must not observe it alongside the preceding report.
@@ -492,6 +495,7 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                                 supervisor.stop_swarms("Study completed")
                                 supervisor.stop_helpers()
                                 supervisor.service.cancel_active()
+                                cancelled_active = True
                                 _write_report(
                                     supervisor.service, supervisor.state | {"status": "completed"}
                                 )
@@ -509,6 +513,7 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                                 supervisor.stop_swarms("Evaluation rounds exhausted")
                                 supervisor.stop_helpers()
                                 supervisor.service.cancel_active()
+                                cancelled_active = True
                                 _write_report(
                                     supervisor.service,
                                     supervisor.state | {"status": "needs_revision"},
@@ -598,6 +603,7 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                                 supervisor.stop_swarms("Study completed")
                                 supervisor.stop_helpers()
                                 supervisor.service.cancel_active()
+                                cancelled_active = True
                                 _write_report(
                                     supervisor.service, supervisor.state | {"status": "completed"}
                                 )
@@ -615,6 +621,7 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                                 supervisor.stop_swarms("Evaluation rounds exhausted")
                                 supervisor.stop_helpers()
                                 supervisor.service.cancel_active()
+                                cancelled_active = True
                                 _write_report(
                                     supervisor.service,
                                     supervisor.state | {"status": "needs_revision"},
@@ -652,6 +659,9 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                     clear_provider_cooldown(supervisor.root)
                 except ProviderFailure as error:
                     if not wait_for_provider(supervisor, error):
+                        supervisor.service.cancel_active()
+                        cancelled_active = True
+                        supervisor.report()
                         return 1
                 except Exception as error:
                     failures += 1
@@ -660,6 +670,9 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
                     if failures >= 3:
                         supervisor.state["status"] = "paused_external_error"
                         supervisor.save()
+                        supervisor.service.cancel_active()
+                        cancelled_active = True
+                        supervisor.report()
                         return 1
                     clock.sleep(min(3, max(0, float(supervisor.state["deadline"]) - clock.time())))
             final_status = supervisor.boundary()
@@ -670,6 +683,7 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
             supervisor.stop_helpers()
             if final_status in ["budget_exhausted", "cancelled"]:
                 supervisor.service.cancel_active()
+                cancelled_active = True
             supervisor.state.pop("waiting_for", None)
             supervisor.state["activity"] = status_label
             supervisor.report()
@@ -684,4 +698,7 @@ def run_research_loop(supervisor: ResearchRunnerHost) -> int:
             supervisor.stop_background_director()
             supervisor.stop_swarms("Research supervisor stopped")
             supervisor.stop_helpers()
+            if not cancelled_active and supervisor.state.get("status") != "paused":
+                with suppress(Exception):
+                    supervisor.service.cancel_active()
             supervisor.save()

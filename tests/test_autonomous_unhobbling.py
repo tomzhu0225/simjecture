@@ -1233,4 +1233,68 @@ def test_frontier_profile_skips_midrun_method_oversight_raises_storage_and_slims
         )
 
 
+def test_bug6_paused_external_error_and_unhandled_exit_terminate_local_experiments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Exiting on ProviderFailure (403), 3x errors, or KeyboardInterrupt leaves zero orphans."""
+    from conjecture_solver.mvp_launch import ProcessIdentity, process_identity_matches
+    from conjecture_solver.provider_retry import ProviderFailure
+
+    # Case 1: Non-retryable ProviderFailure (403 permission) terminates active local job cleanly.
+    svc1, sup1 = _make_study(tmp_path, name="bug6_403", wall_seconds=300.0)
+    (svc1.work / "sleeper.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    rec1 = svc1.run("sleeper.py", stage="exploration", timeout=60, wait=False)
+    ident1 = ProcessIdentity.model_validate(rec1["worker_identity"])
+    assert process_identity_matches(ident1)
+
+    def raise_403(directory: Path, prompt: str, **kw: Any) -> int:
+        raise ProviderFailure("permission", returncode=1)
+
+    monkeypatch.setattr(sup1, "launch", raise_403)
+    try:
+        rc = sup1.run()
+        assert rc == 1
+        assert sup1.state["status"] == "paused_external_error"
+        assert not process_identity_matches(ident1)
+        assert svc1._read("experiments", rec1["id"])["status"] == "cancelled"
+    finally:
+        svc1.cancel_active()
+
+    # Case 2: Unhandled KeyboardInterrupt terminates active local job via finally cleanup.
+    svc2, sup2 = _make_study(tmp_path, name="bug6_sigint", wall_seconds=300.0)
+    (svc2.work / "sleeper.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    rec2 = svc2.run("sleeper.py", stage="exploration", timeout=60, wait=False)
+    ident2 = ProcessIdentity.model_validate(rec2["worker_identity"])
+    assert process_identity_matches(ident2)
+
+    def raise_kb(directory: Path, prompt: str, **kw: Any) -> int:
+        raise KeyboardInterrupt("aborted")
+
+    monkeypatch.setattr(sup2, "launch", raise_kb)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            sup2.run()
+        assert not process_identity_matches(ident2)
+        assert svc2._read("experiments", rec2["id"])["status"] == "cancelled"
+    finally:
+        svc2.cancel_active()
+
+    # Case 3: Intentional operator pause preserves active local experiment cleanly.
+    svc3, sup3 = _make_study(tmp_path, name="bug6_pause", wall_seconds=300.0)
+    (svc3.work / "sleeper.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    rec3 = svc3.run("sleeper.py", stage="exploration", timeout=60, wait=False)
+    ident3 = ProcessIdentity.model_validate(rec3["worker_identity"])
+    assert process_identity_matches(ident3)
+    (sup3.directory / "control.json").write_text(json.dumps({"command": "pause"}))
+    try:
+        assert sup3.run() == 0
+        assert sup3.state["status"] == "paused"
+        assert process_identity_matches(ident3)
+        assert svc3._read("experiments", rec3["id"])["status"] in {"queued", "running"}
+    finally:
+        svc3.cancel_active()
+        assert not process_identity_matches(ident3)
+
+
+
 

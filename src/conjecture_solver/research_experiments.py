@@ -708,6 +708,7 @@ class ExperimentService(_ExperimentHost):
         for record in self._all("experiments"):
             if record.get("machine") and cancellable(record):
                 cancel_remote(self, record)
+        signalled: list[Any] = []
         with self.lock():
             for record in self._all("experiments"):
                 if cancellable(record):
@@ -718,10 +719,27 @@ class ExperimentService(_ExperimentHost):
 
                         identity = ProcessIdentity.model_validate(record["worker_identity"])
                         if process_identity_matches(identity):
-                            with suppress(ProcessLookupError):
+                            with suppress(ProcessLookupError, PermissionError):
                                 os.killpg(identity.pid, signal.SIGTERM)
-                    record.update(status="cancelled", finished_at=clock.time())
+                            signalled.append(identity)
+                    record.update(
+                        status="cancelled",
+                        cancel_requested=True,
+                        finished_at=clock.time(),
+                    )
                     put(self.root / "experiments" / (record["id"] + ".json"), record)
+        if signalled:
+            from .mvp_launch import process_identity_matches
+
+            grace_deadline = clock.monotonic() + 3.0
+            alive = [ident for ident in signalled if process_identity_matches(ident)]
+            while alive and clock.monotonic() < grace_deadline:
+                clock.sleep(0.05)
+                alive = [ident for ident in alive if process_identity_matches(ident)]
+            for ident in alive:
+                if process_identity_matches(ident):
+                    with suppress(ProcessLookupError, PermissionError):
+                        os.killpg(ident.pid, signal.SIGKILL)
 
     def machines(self) -> dict[str, Any]:
         """Frozen execution pool and machine-scoped instrument identities."""
