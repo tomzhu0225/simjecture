@@ -244,7 +244,7 @@ if (cwd / "CONTEXT.json").is_file():
     name = ctx["member_name"]
     assert "Time remaining:" not in prompt, f"Countdown leaked into {name}"
     assert any(d.endswith("/supervisor") for d in add_dirs), f"Unstable add_dir: {add_dirs}"
-    time.sleep(0.35)
+    time.sleep(0.05)
     out_file = ctx["outputs"][0]
     (cwd / out_file).write_text(
         json.dumps({"subsystem": name, "ok": True, "t": time.time()}),
@@ -279,7 +279,7 @@ members = [
 ]
 t0 = time.monotonic()
 s = lab.swarm_spawn(members, title="4-way parallel commissioning")
-res = lab.swarm_wait(s["id"], timeout=60, poll_seconds=0.1)
+res = lab.swarm_wait(s["id"], timeout=60, poll_seconds=0.05)
 elapsed = time.monotonic() - t0
 assert res["status"] == "completed", res
 assert res["counts"]["succeeded"] == 4
@@ -361,7 +361,7 @@ def test_frontier_four_way_parallel_swarm_end_to_end_usage_and_completion(
         (pkg / "solver.py").write_text(f"SUB = {i}\n", encoding="utf-8")
 
     sup = ResearchSupervisor(args)
-    sup.launch_poll_seconds = 0.05
+    sup.launch_poll_seconds = 0.02
     rc = sup.run()
     assert rc == 0
     assert sup.state["status"] == "completed"

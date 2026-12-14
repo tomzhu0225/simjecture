@@ -1085,11 +1085,13 @@ def test_cpu_capability_runs_concurrently_without_gpu_lock_and_accepts_local_res
     )
     assert svc._local_job_needs_gpu({"binding": {"capability": "gpu-sim-1.0"}}, slots) is True
     monkeypatch.setattr(MVPCapabilityRegistry, "discover", orig_discover)
+    # Ensure 3 CPU slots are available even on 2-4 core CI runners so gpu-0.lock absence is tested.
+    monkeypatch.setenv("SIMJECTURE_CPU_SLOTS", "3")
     # Launch 3 concurrent CPU capability runs with local resources={cpus:2, gpus:0}!
     (svc.work / "sleep_run.py").write_text(
         "import json, sys, time\n"
         "from pathlib import Path\n"
-        "t0 = time.time(); time.sleep(1.8); t1 = time.time()\n"
+        "t0 = time.time(); time.sleep(0.8); t1 = time.time()\n"
         "Path('timing.json').write_text(json.dumps({'tag': sys.argv[1], 't0': t0, 't1': t1}))\n",
         encoding="utf-8",
     )
