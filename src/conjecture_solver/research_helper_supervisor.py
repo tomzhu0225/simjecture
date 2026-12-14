@@ -278,6 +278,10 @@ class SwarmSupervision(_SwarmBase):
         self.process_swarms(dispatch=False)
 
     def _maybe_send_swarm_drain_notice(self, now: float) -> None:
+        from .autonomous_flags import unhobble_core_enabled
+
+        if unhobble_core_enabled(self.service.manifest):
+            return
         policy = self.service.manifest.get("finalization_policy")
         if not isinstance(policy, dict) or "compute_deadline" not in policy:
             return

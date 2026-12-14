@@ -54,6 +54,7 @@ class NativeStudyRequest(MVPLaunchRequest):
     agent_executable: str | None = None
     machine_registry: str | None = None
     machine_ids: list[str] = []
+    knowledge_paths: list[str] = Field(default_factory=list)
     method_review_scope: Literal["study", "used_instruments"] = "study"
     artifact_policy: Literal["remote", "eager"] | None = None
 
@@ -157,6 +158,12 @@ def materialize_native(request: NativeStudyRequest, *, resume: bool = False) -> 
         )
     elif request.capability_directory == "none":
         request = request.model_copy(update={"capability_directory": None})
+    if request.knowledge_paths:
+        from .study_knowledge import normalize_knowledge_paths
+
+        request = request.model_copy(
+            update={"knowledge_paths": normalize_knowledge_paths(request.knowledge_paths)}
+        )
     if saved_request:
         # Omitted optional fields inherit the saved launch contract on resume.
         if resume:
@@ -169,10 +176,13 @@ def materialize_native(request: NativeStudyRequest, *, resume: bool = False) -> 
                         "report_reserve_seconds",
                         "artifact_policy",
                         "max_swarm_workers",
+                        "knowledge_paths",
                     )
                     if name not in request.model_fields_set
                 }
             )
+        if "knowledge_paths" not in saved_request:
+            saved_request = saved_request | {"knowledge_paths": []}
         if "director_enabled" not in saved_request:
             saved_request = saved_request | {"director_enabled": False}
         if "allow_solver_development" not in saved_request:
@@ -227,6 +237,17 @@ def materialize_native(request: NativeStudyRequest, *, resume: bool = False) -> 
             max_swarm_workers=request.max_swarm_workers,
         )
         service.freeze_protocol(protocol)
+        if request.knowledge_paths:
+            import json
+
+            from .study_knowledge import prepare_study_knowledge
+
+            kb_meta = prepare_study_knowledge(root, request.knowledge_paths)
+            with service.lock():
+                manifest = json.loads((service.root / "research.json").read_text())
+                manifest["knowledge"] = kb_meta
+                put(service.root / "research.json", manifest)
+                service.manifest = manifest
     directory = Path(existing.get("state_dir") or root / "supervisor")
     if resume:
         state = read(directory / "state.json")
@@ -311,6 +332,8 @@ def materialize_native(request: NativeStudyRequest, *, resume: bool = False) -> 
         argv += ["--max-swarm-workers", str(request.max_swarm_workers)]
     if request.attention_config:
         argv += ["--attention-config", str(Path(request.attention_config).expanduser().resolve())]
+    for kb_path in request.knowledge_paths:
+        argv += ["--knowledge", str(Path(kb_path).expanduser().resolve())]
     if request.mode == "minimal" and request.allow_solver_development is not None:
         argv += [
             "--allow-solver-development"

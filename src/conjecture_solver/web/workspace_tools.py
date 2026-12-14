@@ -50,37 +50,43 @@ class ToolWorkspaceMixin(_ToolBase):
         except TypeError:
             return fn()
 
-    def inventory_context(self) -> str:
+    def inventory_context(self, *, installed_only: bool | None = None) -> str:
         """Small current inventory for chat, without installation logs or source scans."""
+        from ..interactive_flags import lean_interactive_enabled
+
+        filter_installed = lean_interactive_enabled() if installed_only is None else installed_only
         cards = []
         for card in self._catalogue_cards(include_logs=False):
+            if filter_installed and not card.get("installed"):
+                continue
             variants = card.get("variants", [])
-            cards.append(
-                {
-                    "id": card["id"],
-                    "name": card["name"],
-                    "installed": card["installed"],
-                    "registered": card.get("registered", False),
-                    "readiness": card.get("readiness", "unchecked"),
-                    "capability_directory": card.get("path"),
-                    "installation_count": len(variants),
-                    "installations": [
-                        {
-                            k: v[k]
-                            for k in (
-                                "label",
-                                "runtime",
-                                "executable",
-                                "interface",
-                                "python_bindings",
-                                "output_formats",
-                            )
-                            if k in v
-                        }
-                        for v in variants[:3]
-                    ],
-                }
-            )
+            entry: dict[str, Any] = {
+                "id": card["id"],
+                "name": card["name"],
+                "installed": card["installed"],
+                "registered": card.get("registered", False),
+                "readiness": card.get("readiness", "unchecked"),
+                "capability_directory": card.get("path"),
+                "installation_count": len(variants),
+                "installations": [
+                    {
+                        k: v[k]
+                        for k in (
+                            "label",
+                            "runtime",
+                            "executable",
+                            "interface",
+                            "python_bindings",
+                            "output_formats",
+                        )
+                        if k in v
+                    }
+                    for v in variants[:3]
+                ],
+            }
+            if card.get("skill"):
+                entry["skill"] = card["skill"]
+            cards.append(entry)
         return json.dumps(cards)
 
 

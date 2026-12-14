@@ -376,6 +376,17 @@ nav { display: grid; gap: 5px; }
 .sidebar-notice p { margin: 7px 0; line-height: 1.5; }
 .sidebar-notice summary { cursor: pointer; }
 .sidebar-notice pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: inherit; }
+.update-notice { margin-bottom: 8px; border: 1px solid rgba(125, 168, 255, 0.35); }
+.update-notice-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; flex-wrap: wrap; }
+.update-action-btn {
+  border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.08);
+  color: #eef2ff; border-radius: var(--radius-xs, 4px); padding: 3px 8px;
+  font-size: var(--text-xs, 12px); cursor: pointer;
+}
+.update-action-btn:hover { background: rgba(255, 255, 255, 0.16); }
+.sidebar-bottom .update-release-link {
+  display: inline; margin: 0; font-size: var(--text-xs, 12px); color: #9ec0ff; text-decoration: underline;
+}
 .workspace-details { font-size: var(--text-sm, 13px); margin-top: 8px; }
 .workspace-details summary { cursor: pointer; color: var(--sidebar-muted, #a4acc1); }
 .workspace-details > div { margin-top: 10px; }

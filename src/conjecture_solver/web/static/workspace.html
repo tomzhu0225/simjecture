@@ -113,6 +113,29 @@
           <p class="muted" data-i18n="workspace.projectEmpty">Your work will appear here.</p>
         </div>
         <div class="sidebar-bottom">
+          <div
+            id="update-notice"
+            class="sidebar-notice update-notice"
+            role="status"
+            hidden
+          >
+            <div class="sidebar-notice-heading">
+              <strong id="update-notice-title"></strong>
+              <button
+                id="dismiss-update-notice"
+                type="button"
+                aria-label="Dismiss update notice"
+                data-i18n-aria-label="workspace.update.dismissLabel"
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M4 4l8 8"/><path d="M12 4l-8 8"/></svg>
+              </button>
+            </div>
+            <p id="update-notice-message"></p>
+            <div class="update-notice-actions">
+              <button id="copy-update-command" class="update-action-btn" type="button" data-i18n="workspace.update.copyCommand">Copy command</button>
+              <a id="update-release-link" class="update-release-link" target="_blank" rel="noopener noreferrer" data-i18n="workspace.update.releaseNotes">Release notes</a>
+            </div>
+          </div>
           <button
             id="execution-status"
             class="sidebar-status"
@@ -370,6 +393,14 @@
               </div>
             </div>
             <p id="machine-result" class="field-help" role="status"></p>
+            <div id="settings-version-row" class="settings-row">
+              <span class="settings-row-label" data-i18n="workspace.update.versionLabel">Version</span>
+              <div class="settings-row-value">
+                <div id="version-card" class="machine-card"></div>
+                <button id="check-update" class="secondary" type="button" data-i18n="workspace.update.checkButton">Check for updates</button>
+              </div>
+            </div>
+            <p id="update-result" class="field-help" role="status"></p>
             <div class="settings-row">
               <span class="settings-row-label" data-i18n="workspace.settings.agents">Coding agents</span>
               <div id="detected-agents" class="settings-row-value"></div>

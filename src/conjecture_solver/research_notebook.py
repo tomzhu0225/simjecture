@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .autonomous_flags import unhobble_core_safe_enabled
 from .evidence_paths import evidence_value
 from .path_safety import resolve_contained_file
 from .research_audit import strict_json
@@ -270,10 +271,27 @@ class NotebookService(_NotebookServiceBase):
             row = rows[0]
             return {k: row[k] for k in ("id", "status") if k in row}
 
+        no_countdown = unhobble_core_safe_enabled(self.manifest)
+        progress_keys = (
+            "id",
+            "experiment",
+            "quantity",
+            "unit",
+            "value",
+            "baseline",
+            "target",
+            "series",
+            "integrity",
+            "target_reached",
+            "estimated_additional_seconds",
+            "authority",
+            "estimate_note",
+        ) + (() if no_countdown else ("exceeds_remaining_budget",))
+
         brief: dict[str, Any] = dict(
             hypothesis=shorten(self.manifest["hypothesis"], min(900, max_bytes // 16)),
             authority="Worker notes are unreviewed.",
-            remaining_seconds=snapshot["remaining_seconds"],
+            **({} if no_countdown else {"remaining_seconds": snapshot["remaining_seconds"]}),
             completed=snapshot["completed"],
             original_disposition=snapshot["original_disposition"],
             scientific_completed=snapshot["scientific_completed"],
@@ -288,27 +306,9 @@ class NotebookService(_NotebookServiceBase):
                 receipts="../experiments/ID.json",
                 notebook="lab.notes(limit=20, offset=0)",
             ),
-            budget_warning=snapshot["audit"].get("budget_warning"),
+            **({} if no_countdown else {"budget_warning": snapshot["audit"].get("budget_warning")}),
             progress=[
-                {
-                    k: r.get(k)
-                    for k in (
-                        "id",
-                        "experiment",
-                        "quantity",
-                        "unit",
-                        "value",
-                        "baseline",
-                        "target",
-                        "series",
-                        "integrity",
-                        "target_reached",
-                        "estimated_additional_seconds",
-                        "exceeds_remaining_budget",
-                        "authority",
-                        "estimate_note",
-                    )
-                }
+                {k: r.get(k) for k in progress_keys}
                 for r in snapshot.get("progress", [])[-6:]
             ],
             # These small receipt references are never evicted by prose notes.
@@ -428,12 +428,13 @@ class NotebookService(_NotebookServiceBase):
                     e["id"] for e in experiments if e.get("plan") == note["id"]
                 ][:8]
                 estimate = note.get("estimated_seconds")
-                note["estimated_to_fit"] = (
-                    estimate + snapshot["audit"]["recommended_review_reserve_seconds"]
-                    <= snapshot["remaining_seconds"]
-                    if estimate is not None
-                    else None
-                )
+                if not no_countdown:
+                    note["estimated_to_fit"] = (
+                        estimate + snapshot["audit"]["recommended_review_reserve_seconds"]
+                        <= snapshot["remaining_seconds"]
+                        if estimate is not None
+                        else None
+                    )
         for key in ("methods",):
             for row in brief[key]:
                 if row.get("verdict"):
@@ -513,10 +514,11 @@ class NotebookService(_NotebookServiceBase):
                 key=lambda e: e["created_at"],
                 reverse=True,
             )
+            no_countdown = unhobble_core_safe_enabled(self.manifest)
             body: dict[str, Any] = dict(
                 hypothesis=shorten(self.manifest["hypothesis"], 250),
                 authority="Fallback recovery summary.",
-                remaining_seconds=snapshot["remaining_seconds"],
+                **({} if no_countdown else {"remaining_seconds": snapshot["remaining_seconds"]}),
                 completed=snapshot["completed"],
                 original_disposition=snapshot["original_disposition"],
                 scientific_completed=snapshot["scientific_completed"],

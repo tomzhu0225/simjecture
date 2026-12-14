@@ -13,6 +13,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .agent_routes import review_route
+from .autonomous_flags import (
+    lean_autonomous_safe_enabled,
+    unhobble_core_enabled,
+    unhobble_core_safe_enabled,
+)
 from .research_service import ResearchService, put
 
 StudyMode = Literal["minimal"]
@@ -94,8 +99,27 @@ def _resolve_core_contract(
     chosen_director = getattr(args, "director_enabled", None)
     if previous and chosen_director is not None and chosen_director != saved_director:
         raise ValueError("Research director policy is part of the saved launch contract")
+    saved_profile = (
+        previous.get("harness_profile")
+        or previous.get("request", {}).get("harness_profile")
+        or (
+            json.loads((args.campaign / "research.json").read_text()).get("harness_profile")
+            if (args.campaign / "research.json").is_file()
+            else None
+        )
+    )
+    chosen_profile = getattr(args, "profile", None)
+    if previous and chosen_profile is not None and chosen_profile != saved_profile:
+        raise ValueError("Harness profile is part of the saved launch contract")
+    args.profile = chosen_profile if chosen_profile is not None else saved_profile
+    profile_manifest = {"harness_profile": args.profile} if args.profile else None
+    default_director = not unhobble_core_safe_enabled(profile_manifest)
     args.director_enabled = (
-        chosen_director if chosen_director is not None else saved_director if previous else True
+        chosen_director
+        if chosen_director is not None
+        else saved_director
+        if previous
+        else default_director
     )
     saved_attention = previous.get("request", {}).get("attention_config")
     attention = getattr(args, "attention_config", None)
@@ -168,7 +192,10 @@ def _apply_swarm_contract(
         args.swarm_enabled = saved_swarm
         args.max_swarm_workers = saved_max_swarm
     else:
-        args.swarm_enabled = True if chosen_swarm is None else chosen_swarm
+        profile = getattr(args, "profile", None)
+        profile_manifest = {"harness_profile": profile} if profile else None
+        default_swarm = not lean_autonomous_safe_enabled(profile_manifest)
+        args.swarm_enabled = default_swarm if chosen_swarm is None else chosen_swarm
         args.max_swarm_workers = chosen_max_swarm
 
 
@@ -355,6 +382,19 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
     pool, execution_probe, machine_ids, machine_registry = _resolve_execution_pool(
         args, previous, mode
     )
+    from .study_knowledge import normalize_knowledge_paths, prepare_study_knowledge
+
+    raw_kb_paths = getattr(args, "knowledge_paths", None) or []
+    saved_kb_paths = list(
+        previous.get("request", {}).get("knowledge_paths")
+        or existing_research.get("knowledge", {}).get("input_paths")
+        or []
+    )
+    resolved_kb_paths = normalize_knowledge_paths(raw_kb_paths)
+    saved_kb_norm = normalize_knowledge_paths(saved_kb_paths) if saved_kb_paths else []
+    if (previous or existing_research) and resolved_kb_paths and resolved_kb_paths != saved_kb_norm:
+        raise ValueError("Knowledge sources are part of the saved launch contract")
+    args.knowledge_paths = resolved_kb_paths or saved_kb_norm
     hypothesis: str | None = args.hypothesis_file.read_text() if args.hypothesis_file else None
     parent = getattr(args, "continue_from", None)
     if parent:
@@ -379,9 +419,17 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
     from .research_finalization import default_report_reserve
 
     reserve: float | None = getattr(args, "report_reserve_seconds", None)
+    profile = getattr(args, "profile", None)
+    profile_manifest = {"harness_profile": profile} if profile else None
+    frontier_core = unhobble_core_enabled(profile_manifest)
     if reserve is None and not existing_research:
-        default_reserve = default_report_reserve(args.wall_seconds)
+        default_reserve = default_report_reserve(args.wall_seconds, soft=frontier_core)
         reserve = default_reserve if default_reserve > 0 else None
+    max_exp_bytes = getattr(args, "max_experiment_bytes", None)
+    max_total_bytes = getattr(args, "max_total_bytes", None)
+    if not existing_research and frontier_core and max_total_bytes is None and pool is None:
+        exp_unit = max_exp_bytes if max_exp_bytes is not None else 4 * 1024**3
+        max_total_bytes = max(24 * 1024**3, 6 * exp_unit)
     if args.max_swarm_workers is not None and not args.swarm_enabled:
         raise ValueError("--max-swarm-workers cannot be set when --no-swarm is active")
     allow_dev = args.allow_solver_development
@@ -396,8 +444,8 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
         completion_policy=getattr(args, "completion_policy", None),
         execution_pool=pool,
         report_reserve_seconds=reserve,
-        max_experiment_bytes=getattr(args, "max_experiment_bytes", None),
-        max_total_bytes=getattr(args, "max_total_bytes", None),
+        max_experiment_bytes=max_exp_bytes,
+        max_total_bytes=max_total_bytes,
         allow_solver_development=allow_dev,
         artifact_policy=getattr(args, "artifact_policy", None),
         swarm_enabled=args.swarm_enabled,
@@ -407,6 +455,22 @@ def prepare_study_launch(args: argparse.Namespace) -> PreparedStudyLaunch:
         else "used_instruments",
     )
     service.freeze_protocol(protocol)
+    chosen_profile = getattr(args, "profile", None)
+    if chosen_profile in {"frontier", "legacy"}:
+        with service.lock():
+            manifest = json.loads((service.root / "research.json").read_text())
+            if "harness_profile" not in manifest:
+                manifest["harness_profile"] = chosen_profile
+                put(service.root / "research.json", manifest)
+                service.manifest = manifest
+    if args.knowledge_paths and not existing_research.get("knowledge"):
+        kb_meta = prepare_study_knowledge(args.campaign, args.knowledge_paths)
+        with service.lock():
+            manifest = json.loads((service.root / "research.json").read_text())
+            if "knowledge" not in manifest:
+                manifest["knowledge"] = kb_meta
+                put(service.root / "research.json", manifest)
+                service.manifest = manifest
     if getattr(args, "requirements_file", None):
         service.freeze_requirements(json.loads(args.requirements_file.read_text()))
     if getattr(args, "guided_commission", None):
@@ -482,6 +546,7 @@ def persist_study_launch_record(
             provider_config=getattr(args, "provider_config", None),
             machine_registry=str(prepared.machine_registry) if prepared.machine_registry else None,
             machine_ids=prepared.machine_ids,
+            knowledge_paths=list(getattr(args, "knowledge_paths", None) or []),
             completion_policy=supervisor.service.manifest.get("completion_policy", "repair"),
         ).model_dump(mode="json")
         operator = args.campaign / "operator_input"
@@ -500,5 +565,9 @@ def persist_study_launch_record(
         protocol_sha256=prepared.protocol_hash,
         execution_preflight=prepared.execution_probe,
     )
+    if getattr(args, "profile", None) in {"frontier", "legacy"}:
+        record["harness_profile"] = args.profile
+    if supervisor.service.manifest.get("knowledge"):
+        record["knowledge"] = supervisor.service.manifest["knowledge"]
     put(args.campaign / "study-launch.json", record)
     return record

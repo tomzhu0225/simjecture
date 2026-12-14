@@ -12,15 +12,20 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from .autonomous_flags import unhobble_core_enabled, unhobble_core_safe_enabled
+
 
 def _time_module() -> Any:
     facade = sys.modules.get("conjecture_solver.research_finalization")
     return getattr(facade, "time", time) if facade is not None else time
 
 
-def default_report_reserve(wall_seconds: float) -> float:
+def default_report_reserve(wall_seconds: float, *, soft: bool | None = None) -> float:
     if wall_seconds < 600:
         return 0.0
+    use_soft = unhobble_core_enabled() if soft is None else soft
+    if use_soft:
+        return min(120.0, wall_seconds * 0.10)
     return min(wall_seconds / 2, 600, max(120, wall_seconds / 4))
 
 
@@ -142,10 +147,17 @@ def build_diagnostic_followup_prompt(identifiers: Iterable[str]) -> str:
     )
 
 
-def build_report_review_prompt(root: Path, frozen: Path, seconds: float) -> str:
+def build_report_review_prompt(
+    root: Path, frozen: Path, seconds: float, *, backend: str | None = None
+) -> str:
     from .review_assets import packet_view
 
     packet = json.loads((frozen / "packet.json").read_text())
+    deadline_line = (
+        ""
+        if unhobble_core_safe_enabled()
+        else f"\nReturn a structured verdict within {max(0, seconds):.0f} seconds. "
+    )
     return (
         "Independently assess this scientific report (report acceptance is separate from "
         "claim approval and does not change experiment stages). "
@@ -172,19 +184,24 @@ def build_report_review_prompt(root: Path, frozen: Path, seconds: float) -> str:
         + json.dumps(ReportAssessment.model_json_schema())
         + "\nRead the frozen packet at: "
         + str(frozen / "packet.json")
-        + f"\nReturn a structured verdict within {max(0, seconds):.0f} seconds. "
+        + deadline_line
         + "\nStudy root: "
         + str(root)
         + "\nPACKET:\n"
-        + json.dumps(packet_view(root, packet))
+        + json.dumps(packet_view(root, packet, backend=backend))
     )
 
 
 def build_finalization_draft_prompt(base_prompt: str, budget_seconds: float) -> str:
+    countdown = (
+        ""
+        if unhobble_core_safe_enabled()
+        else f"You have at most {budget_seconds * 0.4:.0f} seconds for this draft. "
+    )
     return (
         base_prompt
         + "\nPROTECTED FINALIZATION PHASE\n"
-        + f"You have at most {budget_seconds * 0.4:.0f} seconds for this draft. "
+        + countdown
         + "Stop launching simulations and write RESULTS.md now, updating incrementally so "
         "a complete report survives the cutoff. Include the research question, findings, "
         "quantitative analysis, figure paths, experiment IDs and provenance, uncertainty, "

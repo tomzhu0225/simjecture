@@ -112,13 +112,15 @@ else:
                 "The Simjecture workspace Python bridge and simulation, subagent, swarm, "
                 "and study tools from earlier turns still apply." in task
             )
-            assert "instrument with its installed catalogue tool or variant ID" not in task
+            assert "WORKSPACE_TOOLS.md" not in task
             assert "Current request" in task
         else:
-            assert "instrument with its installed catalogue tool or variant ID" in task
-            assert "Omitted tool fields preserve" in task
+            assert "WORKSPACE_TOOLS.md" in task
+            tools_ref = (root.parent / "WORKSPACE_TOOLS.md").read_text()
+            assert "instrument` with its installed catalogue tool or variant ID" in tools_ref
+            assert "Omitted tool fields preserve" in tools_ref
             for name in ("start_subagents", "subagent_status", "run_micro_study", "review_work"):
-                sample = re.search(rf"w\.{name}\([^)]*\)", task)
+                sample = re.search(rf"w\.{name}\([^)]*\)", tools_ref)
                 assert sample, name
                 assert isinstance(ast.parse(sample[0], mode="eval").body, ast.Call)
         args = json.loads((root / "argv.json").read_text())
@@ -180,13 +182,15 @@ def test_api_preserves_structured_history_between_turns(tmp_path, provider):
     assert "Previous conversation" in (turns[0] / "prompt.txt").read_text()
     assert "Previous conversation" not in (turns[1] / "prompt.txt").read_text()
     assert "CURRENT MACHINE INVENTORY" in (turns[1] / "prompt.txt").read_text()
-    for turn in turns:
-        prompt = (turn / "prompt.txt").read_text()
-        assert "When the user wants to brainstorm" in prompt
-        assert "Check the actual run inputs and outputs" in prompt
-        assert prompt.index("When the user wants to brainstorm") < prompt.index(
-            "CURRENT USER REQUEST"
-        )
+    turn0_prompt = (turns[0] / "prompt.txt").read_text()
+    assert "When the user wants to brainstorm" in turn0_prompt
+    assert "check the actual run inputs and outputs" in turn0_prompt.lower()
+    assert turn0_prompt.index("When the user wants to brainstorm") < turn0_prompt.index(
+        "CURRENT USER REQUEST"
+    )
+    turn1_prompt = (turns[1] / "prompt.txt").read_text()
+    assert "When the user wants to brainstorm" not in turn1_prompt
+    assert "CURRENT USER REQUEST" in turn1_prompt
 
 
 def test_deepseek_thinking_tools_and_plain_answers_resume_privately(tmp_path, provider):
@@ -348,7 +352,8 @@ def test_context_hash_update_session_bridge_dedup_and_serve_stdio(tmp_path, monk
     ws = types.SimpleNamespace(root=tmp_path / ".workspace")
     full, bridge_hash = build_external_bridge(ws, "conv-1", tmp_path / "files", session={})
     assert bridge_hash == context_hash(full)
-    assert "Omitted tool fields preserve" in full
+    assert "WORKSPACE_TOOLS.md" in full
+    assert "Omitted tool fields preserve" in (tmp_path / "WORKSPACE_TOOLS.md").read_text()
 
     # Without a cursor, full bridge is still returned even if hash matches.
     text_no_cursor, _ = build_external_bridge(
@@ -374,7 +379,8 @@ def test_context_hash_update_session_bridge_dedup_and_serve_stdio(tmp_path, monk
         session={"cursor": "cur-1", "context_hashes": {"bridge": bridge_hash}},
     )
     assert changed_hash != bridge_hash
-    assert "Omitted tool fields preserve" in changed_text
+    assert "WORKSPACE_TOOLS.md" in changed_text
+    assert str(tmp_path / "other-files") in changed_text
 
     # --serve-stdio dispatches to workspace_stdio_worker.serve_stdio without --prompt-file.
     received: dict[str, object] = {}

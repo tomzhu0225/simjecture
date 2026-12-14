@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         def resource_policy(self) -> dict[str, Any]: ...
         def registration_status(self) -> dict[str, Any]: ...
         def solver_development_status(self, *, compact: bool = False) -> dict[str, Any]: ...
+        def consolidated_approval(self) -> dict[str, Any]: ...
 else:
     _SnapshotHost = object
 
@@ -55,6 +56,18 @@ class SnapshotService(_SnapshotHost):
             original_falsified
             and (repair_supported or self.manifest.get("completion_policy") == "answer")
         )
+        consolidated = (
+            self.consolidated_approval() if hasattr(self, "consolidated_approval") else {}
+        )
+        if consolidated and (consolidated.get("verdict") or {}).get("decision") == "approved":
+            c_verdict = consolidated["verdict"]
+            if c_verdict.get("original_disposition") == "supported":
+                original_supported = True
+            elif c_verdict.get("original_disposition") == "falsified":
+                original_falsified = True
+                if c_verdict.get("repair_disposition") == "supported":
+                    repair_supported = True
+            scientific_completed = True
         closeout = self.campaign_closeout()
         now = clock.time()
         experiments = self._all("experiments")
@@ -88,6 +101,7 @@ class SnapshotService(_SnapshotHost):
             else "unresolved",
             completed=scientific_completed or bool(closeout),
             scientific_completed=scientific_completed,
+            consolidated_approval=consolidated or None,
             campaign_closeout=closeout,
             experiments=experiments,
             commitments=commitments,

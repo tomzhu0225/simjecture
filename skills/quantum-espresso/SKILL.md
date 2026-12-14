@@ -22,15 +22,14 @@ smoke case available in both source checkouts and release installs, see
 [si_smoke_case.json](examples/si_smoke_case.json) and
 [si_smoke_protocol.md](examples/si_smoke_protocol.md).
 
-## Confirm the research plan before running
+## Research plan and optional confirmation
 
-Before executing a DFT calculation, follow
-[research plan confirmation](references/research-plan.md): run `plan` to
-preview effective parameters, defaults, and acceptance bounds with the user,
-obtain explicit user approval of the displayed SHA256, and record it with
-`confirm`. Both `dft_workflow.py run` and `scripts/run_qe_in_simjecture.py`
-require matching plan, protocol, and confirmation files; any edit requires a
-new plan and confirmation.
+`dft_workflow.py run` executes directly by default while preserving full UPF
+`z_valence`/`nbnd` and LibXC pre-checks, SHA-256 pseudopotential verification,
+`effective_case.json` receipt logging, and XML convergence/band/PDOS parsing.
+Pass `--require-confirmation` (or supply `--plan`/`--confirmation` via `plan`
+and `confirm` per [research plan confirmation](references/research-plan.md))
+whenever an explicit SHA-256 sign-off gate is desired before running.
 
 ## Configure and run calculations
 

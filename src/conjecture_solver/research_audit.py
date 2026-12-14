@@ -11,6 +11,7 @@ import uuid
 from collections import Counter
 from pathlib import Path
 
+from .autonomous_flags import unhobble_core_enabled
 from .path_safety import resolve_contained_file
 
 TEXT_SUFFIXES = {".json", ".txt", ".md", ".csv", ".log"}
@@ -200,16 +201,17 @@ def study_findings(snapshot, manifest):
         "reserve_seconds", min(300, max(0, manifest["deadline"] - manifest["created_at"]) * 0.05)
     )
     budget_warning = None
-    if snapshot["remaining_seconds"] < review_reserve + (estimate_total or 0):
-        budget_warning = (
-            "Remaining budget may not cover outstanding committed cases plus analysis and review. "
-            "Prioritize required validation and independent review."
-        )
-    if any(r.get("exceeds_remaining_budget") for r in snapshot.get("progress", [])):
-        budget_warning = (
-            "A scientific target exceeds remaining time at current throughput. "
-            "Adjust the experiment strategy or report partial coverage."
-        )
+    if not unhobble_core_enabled(manifest):
+        if snapshot["remaining_seconds"] < review_reserve + (estimate_total or 0):
+            budget_warning = (
+                "Remaining budget may not cover outstanding committed cases plus analysis and "
+                "review. Prioritize required validation and independent review."
+            )
+        if any(r.get("exceeds_remaining_budget") for r in snapshot.get("progress", [])):
+            budget_warning = (
+                "A scientific target exceeds remaining time at current throughput. "
+                "Adjust the experiment strategy or report partial coverage."
+            )
     return dict(
         recommended_review_reserve_seconds=review_reserve,
         budget_warning=budget_warning,

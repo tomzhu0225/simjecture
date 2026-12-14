@@ -13,11 +13,18 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from .autonomous_flags import (
+    lean_autonomous_safe_enabled,
+    unhobble_core_enabled,
+    unhobble_core_safe_enabled,
+)
 from .mvp_agent import BubblewrapSandbox
 from .mvp_skills import MVPCapabilityRegistry
 from .research_control import ExperimentMonitor
 from .research_storage import dispatch_put as put
 from .research_storage import fingerprint, sha
+
+FRONTIER_MAX_CONCURRENT_LOCAL_CPU_RUNS = 4
 
 if TYPE_CHECKING:
     from .research_protocols import ResearchServiceHost
@@ -57,6 +64,80 @@ def _positive_finite_seconds(value: Any) -> bool:
     )
 
 
+_AUTO_INPUT_CODE_SUFFIXES = frozenset(
+    {
+        ".py",
+        ".pyx",
+        ".c",
+        ".h",
+        ".cpp",
+        ".hpp",
+        ".f90",
+        ".F90",
+        ".sh",
+        ".par",
+        ".in",
+        ".UPF",
+        ".upf",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".cfg",
+    }
+)
+_AUTO_INPUT_DATA_DIRS = frozenset({"data", "inputs", "configs", "pseudos", "fixtures"})
+_AUTO_INPUT_SKIP_NAMES = frozenset(
+    {"lab.py", "RESEARCH_GUIDE.md", "RESEARCH_BRIEF.md", "RESULTS.md"}
+)
+
+
+def _auto_snapshot_inputs(
+    base: Path,
+    source: str,
+    explicit_outputs: set[str],
+    max_bytes: int,
+    *,
+    extra_paths: set[str] | None = None,
+) -> list[str]:
+    """Auto-discover local code/config/input files without grabbing mutable output files."""
+    if not base.is_dir():
+        return []
+    extra = extra_paths or set()
+    found: list[str] = []
+    total = 0
+    file_cap = min(max_bytes // 4, 32 * 1024 * 1024)
+    budget_cap = min(max_bytes // 2, 128 * 1024 * 1024)
+    src_posix = Path(source).as_posix()
+    for path in sorted(base.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(base).as_posix()
+        parts = path.relative_to(base).parts
+        if (
+            rel == src_posix
+            or rel in explicit_outputs
+            or rel in _AUTO_INPUT_SKIP_NAMES
+            or "__pycache__" in parts
+            or any(part.startswith(".") for part in parts)
+        ):
+            continue
+        in_data_dir = bool(parts and parts[0] in _AUTO_INPUT_DATA_DIRS)
+        if not (in_data_dir or rel in extra or path.suffix in _AUTO_INPUT_CODE_SUFFIXES):
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size > file_cap or total + size > budget_cap:
+            continue
+        found.append(rel)
+        total += size
+        if len(found) >= 200:
+            break
+    return found
+
+
 class ExperimentService(_ExperimentHost):
     def analyze(self, source: Any, args: Any = (), **kwargs: Any) -> dict[str, Any]:
         """Record frozen exploratory postprocessing without claiming method approval."""
@@ -72,8 +153,8 @@ class ExperimentService(_ExperimentHost):
         source: Any,
         args: Any = (),
         *,
-        inputs: Any = (),
-        outputs: Any = (),
+        inputs: Any = None,
+        outputs: Any = None,
         capability: Any = None,
         commitment: Any = None,
         timeout: Any = 600,
@@ -88,8 +169,9 @@ class ExperimentService(_ExperimentHost):
         resources: Any = None,
         monitor: Any = None,
         remote_inputs: Any = None,
-        wait: bool = False,
+        wait: bool | None = None,
         wait_timeout: Any = None,
+        sync_outputs: Any = False,
         _source_root: Any = None,
         _swarm_id: Any = None,
         _swarm_member: Any = None,
@@ -111,17 +193,56 @@ class ExperimentService(_ExperimentHost):
                 raise ValueError("Swarm workers cannot submit committed claim experiments")
             if method is not None:
                 raise ValueError("Swarm workers cannot run approved-method claim experiments")
-        if not outputs or not _positive_finite_seconds(timeout):
+        lean_mode = lean_autonomous_safe_enabled(self.manifest)
+        auto_outputs = outputs is None and lean_mode
+        explicit_outputs = () if outputs is None else outputs
+        if not _positive_finite_seconds(timeout) or (not auto_outputs and not explicit_outputs):
             raise ValueError("Declare result paths and a positive finite timeout")
-        if type(wait) is not bool:
+        explicit_wait = wait is not None
+        if explicit_wait and type(wait) is not bool:
             raise ValueError("wait must be a boolean")
         if wait_timeout is not None and not _positive_finite_seconds(wait_timeout):
             raise ValueError("wait_timeout must be positive and finite")
-        for p in outputs:
+        if not isinstance(sync_outputs, bool):
+            if not isinstance(sync_outputs, (list, tuple)) or any(
+                not isinstance(p, str) or not p or Path(p).is_absolute() or ".." in Path(p).parts
+                for p in sync_outputs
+            ):
+                raise ValueError(
+                    "sync_outputs must be a bool or list of workspace-relative output paths"
+                )
+            sync_outputs_spec: Any = list(dict.fromkeys(Path(p).as_posix() for p in sync_outputs))
+        else:
+            sync_outputs_spec = sync_outputs
+        for p in explicit_outputs:
             if Path(p).is_absolute() or ".." in Path(p).parts:
                 raise ValueError("Result paths must stay inside the experiment workspace")
+        if inputs is None:
+            if lean_mode and commitment is None and method is None and isinstance(source, str):
+                base_root = Path(_source_root).resolve() if _source_root is not None else self.work
+                imported: set[str] = set()
+                if _source_root is None and (self.root / "swarm_imports").is_dir():
+                    import json
+
+                    for rec_path in (self.root / "swarm_imports").glob("*.json"):
+                        with suppress(OSError, ValueError):
+                            rec = json.loads(rec_path.read_text(encoding="utf-8"))
+                            dest = rec.get("destination") if isinstance(rec, dict) else None
+                            if isinstance(dest, str) and dest:
+                                imported.add(Path(dest).as_posix())
+                resolved_inputs: Any = _auto_snapshot_inputs(
+                    base_root,
+                    source,
+                    {Path(p).as_posix() for p in explicit_outputs},
+                    self.storage_limits()["max_experiment_bytes"],
+                    extra_paths=imported,
+                )
+            else:
+                resolved_inputs = ()
+        else:
+            resolved_inputs = inputs
         binding = self._binding(
-            source, args, inputs, capability, remote_inputs, source_root=_source_root
+            source, args, resolved_inputs, capability, remote_inputs, source_root=_source_root
         )
         resident = binding.get("remote_inputs", {})
         sizes = [
@@ -139,25 +260,32 @@ class ExperimentService(_ExperimentHost):
                 )
             machine = input_machine
         selected_machine = None
-        if pool and (not capability or capability in pool["capabilities"] or machine):
+        use_pool_dispatch = bool(
+            pool and (not capability or capability in pool["capabilities"] or machine)
+        )
+        if use_pool_dispatch:
             from .worker_protocol import Resources
 
             resources = Resources.model_validate(resources or {}).model_dump(mode="json")
-        elif machine or resources:
+        elif machine:
             raise ValueError("Configure a study execution pool before selecting worker resources")
+        elif resources is not None:
+            from .worker_protocol import Resources
+
+            resources = Resources.model_validate(resources).model_dump(mode="json")
         if stage not in {"exploration", "evidence"}:
             raise ValueError("stage must be exploration or evidence")
         if review_documents is not None and (
-            not review_documents or any(p not in outputs for p in review_documents)
+            not review_documents or any(p not in explicit_outputs for p in review_documents)
         ):
             raise ValueError("review_documents must be nonempty declared outputs")
-        if {Path(p).as_posix() for p in outputs} & (
+        if {Path(p).as_posix() for p in explicit_outputs} & (
             {Path(p).as_posix() for p in binding["inputs"]} | set(resident)
         ):
             raise ValueError("Declared outputs cannot also be supplied inputs")
         from .worker_protocol import distinct_files
 
-        distinct_files([*binding["inputs"], *resident, *outputs])
+        distinct_files([*binding["inputs"], *resident, *explicit_outputs])
         self.check_method(binding, method, stage)
         self.validate_experiment_context(parent_experiment, purpose, plan)
         if commitment:
@@ -165,8 +293,10 @@ class ExperimentService(_ExperimentHost):
             if binding not in frozen["bindings"]:
                 raise ValueError("Execution differs from the prospective commitment")
         identity: dict[str, Any] = dict(
-            binding=binding, outputs=list(outputs), commitment=commitment, key=key
+            binding=binding, outputs=list(explicit_outputs), commitment=commitment, key=key
         )
+        if auto_outputs:
+            identity["auto_outputs"] = True
         if monitor is not None:
             identity["monitor"] = ExperimentMonitor.model_validate(monitor).model_dump(mode="json")
         if resources is not None:
@@ -197,9 +327,17 @@ class ExperimentService(_ExperimentHost):
                     self.manifest, diagnostic=stage == "exploration" and purpose == "diagnostic"
                 )
                 if clock.time() >= cutoff:
-                    raise ValueError(
-                        "Protected report time: experiment admission is closed; finish RESULTS.md"
-                    )
+                    if (
+                        unhobble_core_safe_enabled(self.manifest)
+                        and timeout <= 120
+                        and clock.time() < self.manifest["deadline"] - 15.0
+                    ):
+                        cutoff = self.manifest["deadline"] - 15.0
+                    else:
+                        raise ValueError(
+                            "Protected report time: experiment admission is closed; "
+                            "finish RESULTS.md"
+                        )
                 self.check_director(stage, purpose, timeout)
                 if clock.time() >= self.manifest["deadline"]:
                     raise ValueError("Study deadline exhausted")
@@ -214,7 +352,7 @@ class ExperimentService(_ExperimentHost):
                     raise ValueError(
                         "Insufficient study storage reservation; await active experiments"
                     )
-                if resources is not None:
+                if use_pool_dispatch and resources is not None:
                     from .execution_pool import job_identifier, reserve_worker
 
                     selected_machine, resources = reserve_worker(
@@ -248,6 +386,7 @@ class ExperimentService(_ExperimentHost):
                         timeout=min(timeout, cutoff - clock.time()),
                         execution_deadline=cutoff,
                         workspace_limit_bytes=workspace_limit,
+                        **({"sync_outputs": sync_outputs_spec} if sync_outputs_spec else {}),
                         **identity,
                         **({"machine": selected_machine} if selected_machine else {}),
                     )
@@ -261,8 +400,22 @@ class ExperimentService(_ExperimentHost):
                         shutil.rmtree(exp_dir, ignore_errors=True)
                     raise
         assert record is not None
-        if wait and not record.get("machine"):
-            cap = 120.0 if wait_timeout is None else float(wait_timeout)
+        should_wait = (
+            bool(wait)
+            if explicit_wait
+            else bool(
+                (auto_outputs or _swarm_id is not None)
+                and not record.get("machine")
+                and record.get("pid") is not None
+                and float(timeout) <= 120.0
+            )
+        )
+        if should_wait and not record.get("machine"):
+            cap = (
+                float(wait_timeout)
+                if wait_timeout is not None
+                else (min(float(record["timeout"]) + 5.0, 600.0) if explicit_wait else 120.0)
+            )
             eff_cutoff = float(record.get("execution_deadline") or self.manifest["deadline"])
             wait_limit = min(
                 cap, float(record["timeout"]) + 2.0, max(0.0, eff_cutoff - clock.time())
@@ -271,10 +424,59 @@ class ExperimentService(_ExperimentHost):
             while clock.time() < deadline_wait:
                 current = self._read("experiments", record["id"])
                 if current["status"] not in {"queued", "running"}:
+                    if sync_outputs_spec and current["status"] == "succeeded":
+                        self._sync_verified_outputs(current, sync_outputs_spec)
                     return current
                 clock.sleep(0.2)
-            return self._read("experiments", record["id"])
+            final_rec = self._read("experiments", record["id"])
+            if sync_outputs_spec and final_rec["status"] == "succeeded":
+                self._sync_verified_outputs(final_rec, sync_outputs_spec)
+            return final_rec
+        if sync_outputs_spec and record["status"] == "succeeded":
+            self._sync_verified_outputs(record, sync_outputs_spec)
         return record
+
+    def _sync_verified_outputs(self, record: dict[str, Any], sync_spec: Any) -> list[str]:
+        """Atomically copy SHA-256-verified sealed outputs into research/ post-execution."""
+        import uuid as _uuid
+
+        if not sync_spec or record.get("status") != "succeeded" or record.get("swarm_id"):
+            return []
+        ws = self.root / "experiments" / record["id"] / "workspace"
+        artifacts = record.get("artifacts") or {}
+        inputs = set((record.get("binding") or {}).get("inputs") or {})
+        candidates = (
+            [p for p in record.get("outputs") or [] if p not in inputs and not p.endswith(".py")]
+            if sync_spec is True
+            else list(sync_spec)
+        )
+        synced: list[str] = []
+        work_resolved = self.work.resolve()
+        for rel in candidates:
+            rel_posix = Path(rel).as_posix()
+            if rel_posix in _AUTO_INPUT_SKIP_NAMES or ".." in Path(rel_posix).parts:
+                continue
+            meta = artifacts.get(rel_posix)
+            src = ws / rel_posix
+            if not isinstance(meta, dict) or not src.is_file() or src.is_symlink():
+                continue
+            if sha(src) != meta.get("sha256"):
+                raise ValueError(f"Refusing to sync modified artifact: {rel_posix}")
+            dst = (work_resolved / rel_posix).resolve()
+            if not dst.is_relative_to(work_resolved) or dst.is_symlink():
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(f".{dst.name}.{_uuid.uuid4().hex}.tmp")
+            try:
+                shutil.copyfile(src, tmp)
+                os.replace(tmp, dst)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+            synced.append(rel_posix)
+        if synced:
+            record["synced_outputs"] = synced
+        return synced
 
     def _spawn_experiment(self, record: dict[str, Any]) -> None:
         from .mvp_launch import read_process_identity
@@ -306,17 +508,17 @@ class ExperimentService(_ExperimentHost):
     def _local_job_needs_gpu(self, record: dict[str, Any], slots: dict[str, Any]) -> bool:
         if slots["gpu_count"] <= 0:
             return False
-        if (record.get("resources") or {}).get("gpus", 0) > 0:
-            return True
+        resources = record.get("resources")
+        if isinstance(resources, dict) and resources.get("gpus") is not None:
+            return int(resources["gpus"]) > 0
         capability = (record.get("binding") or {}).get("capability")
         if capability and self.manifest.get("capabilities"):
             with suppress(Exception):
                 registry = MVPCapabilityRegistry.discover(
                     self.manifest["capabilities"], names=(capability,)
                 )
-                if registry.get(capability).device_paths:
-                    return True
-        return record.get("purpose") != "diagnostic"
+                return bool(registry.get(capability).device_paths)
+        return False
 
     def execute(self, identifier: str) -> None:
         from .mvp_launch import read_process_identity
@@ -381,10 +583,16 @@ class ExperimentService(_ExperimentHost):
                 raise ValueError("Study deadline exhausted before launch")
             slots = detect_local_compute_slots()
             needs_gpu = self._local_job_needs_gpu(record, slots)
+            frontier_cap = (
+                FRONTIER_MAX_CONCURRENT_LOCAL_CPU_RUNS
+                if unhobble_core_enabled(self.manifest)
+                else None
+            )
             with local_compute_slot(
                 self.root,
                 job_id=identifier,
                 needs_gpu=needs_gpu,
+                max_cpu_slots=frontier_cap,
                 deadline=slot_deadline,
                 cancel_check=is_cancelled,
             ) as slot:
@@ -400,7 +608,12 @@ class ExperimentService(_ExperimentHost):
                     gpu_ids = []
                 else:
                     gpu_ids = None
-                cpus = slot.get("cpus_per_slot")
+                total_cpus = max(1, os.cpu_count() or 1)
+                req_cpus = (record.get("resources") or {}).get("cpus")
+                if isinstance(req_cpus, int) and req_cpus > 0:
+                    cpus: int | None = min(total_cpus, req_cpus)
+                else:
+                    cpus = max(int(slot.get("cpus_per_slot") or 1), min(total_cpus, 4))
                 if gpu_ids:
                     record["assigned_gpu_ids"] = gpu_ids
                     self._execution_progress(identifier, {"assigned_gpu_ids": gpu_ids})
@@ -422,6 +635,7 @@ class ExperimentService(_ExperimentHost):
                             identifier, event
                         ),
                         monitor=record.get("monitor"),
+                        auto_outputs=bool(record.get("auto_outputs")),
                     )
                 )
         except InterruptedError:
@@ -443,6 +657,13 @@ class ExperimentService(_ExperimentHost):
                 if k in current:
                     record[k] = current[k]
             put(path, record)
+        if record.get("status") == "succeeded" and record.get("sync_outputs"):
+            synced = self._sync_verified_outputs(record, record["sync_outputs"])
+            if synced:
+                with self.lock():
+                    latest = self._read("experiments", identifier)
+                    latest["synced_outputs"] = synced
+                    put(path, latest)
 
     def _execution_progress(self, identifier: str, event: dict[str, Any]) -> None:
         with self.lock():
@@ -450,6 +671,13 @@ class ExperimentService(_ExperimentHost):
             if current["status"] in {"queued", "running"}:
                 current.update(event)
                 put(self.root / "experiments" / (identifier + ".json"), current)
+
+    def has_active_experiments(self) -> bool:
+        """True while any experiment in this study is currently queued or running."""
+        return any(
+            record.get("status") in {"queued", "running"}
+            for record in self._all("experiments")
+        )
 
     def reconcile_workers(self) -> None:
         """A dead experiment process is a recorded failure, never an eternal wait."""
@@ -499,6 +727,7 @@ class ExperimentService(_ExperimentHost):
         for record in self._all("experiments"):
             if record.get("machine") and cancellable(record):
                 cancel_remote(self, record)
+        signalled: list[Any] = []
         with self.lock():
             for record in self._all("experiments"):
                 if cancellable(record):
@@ -509,10 +738,27 @@ class ExperimentService(_ExperimentHost):
 
                         identity = ProcessIdentity.model_validate(record["worker_identity"])
                         if process_identity_matches(identity):
-                            with suppress(ProcessLookupError):
+                            with suppress(ProcessLookupError, PermissionError):
                                 os.killpg(identity.pid, signal.SIGTERM)
-                    record.update(status="cancelled", finished_at=clock.time())
+                            signalled.append(identity)
+                    record.update(
+                        status="cancelled",
+                        cancel_requested=True,
+                        finished_at=clock.time(),
+                    )
                     put(self.root / "experiments" / (record["id"] + ".json"), record)
+        if signalled:
+            from .mvp_launch import process_identity_matches
+
+            grace_deadline = clock.monotonic() + 3.0
+            alive = [ident for ident in signalled if process_identity_matches(ident)]
+            while alive and clock.monotonic() < grace_deadline:
+                clock.sleep(0.05)
+                alive = [ident for ident in alive if process_identity_matches(ident)]
+            for ident in alive:
+                if process_identity_matches(ident):
+                    with suppress(ProcessLookupError, PermissionError):
+                        os.killpg(ident.pid, signal.SIGKILL)
 
     def machines(self) -> dict[str, Any]:
         """Frozen execution pool and machine-scoped instrument identities."""

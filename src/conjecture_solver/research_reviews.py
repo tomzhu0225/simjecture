@@ -141,6 +141,85 @@ class ReviewService(_ReviewHost):
                 )
         return self.review_status(identifier)
 
+    def submit(
+        self,
+        summary: str,
+        *,
+        report: str = "RESULTS.md",
+        evidence: Any = None,
+        disposition: str = "supported",
+        repaired_claim: str | None = None,
+    ) -> dict[str, Any]:
+        """Zero-ceremony end-of-run submission for consolidated cold evaluation.
+
+        Never approves or closes a study; host-only evaluator retains sole approval authority.
+        """
+        from .provenance_audit import audit_study_provenance
+
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("Provide a non-empty summary of your scientific findings")
+        if disposition not in {"supported", "falsified", "unresolved"}:
+            raise ValueError("disposition must be 'supported', 'falsified', or 'unresolved'")
+        report_rel = (
+            report.removeprefix("research/")
+            if isinstance(report, str)
+            and report.startswith("research/")
+            and not (self.work / report).is_file()
+            and (self.work / report.removeprefix("research/")).is_file()
+            else report
+        )
+        report_path = self._source(report_rel)
+        if not report_path.read_text(encoding="utf-8", errors="replace").strip():
+            raise ValueError("Submitted report file must be non-empty")
+        report_sha256 = sha(report_path)
+        if evidence is None:
+            exp_ids = [
+                e["id"]
+                for e in sorted(self._all("experiments"), key=lambda r: (r["created_at"], r["id"]))
+                if e.get("status") == "succeeded"
+            ]
+        else:
+            if not isinstance(evidence, (list, tuple)) or any(
+                not isinstance(x, str) or not x for x in evidence
+            ):
+                raise ValueError("evidence must be a list of experiment receipt IDs")
+            exp_ids = list(dict.fromkeys(evidence))
+            for eid in exp_ids:
+                rec = self._read("experiments", eid)
+                if rec.get("status") != "succeeded":
+                    raise ValueError(f"{eid} is not a succeeded experiment")
+                ws = self.root / "experiments" / eid / "workspace"
+                for rel, meta in (rec.get("artifacts") or {}).items():
+                    if sha(ws / rel) != meta["sha256"]:
+                        raise ValueError(f"Recorded artifact changed for {eid}: {rel}")
+        audit = audit_study_provenance(self.root)
+        body: dict[str, Any] = {
+            "summary": summary.strip(),
+            "report": report_path.relative_to(self.root).as_posix(),
+            "report_sha256": report_sha256,
+            "evidence": exp_ids,
+            "disposition": disposition,
+            **({"repaired_claim": repaired_claim.strip()} if repaired_claim else {}),
+        }
+        identifier = "sub_" + fingerprint(body)[:24]
+        with self.lock():
+            sub_dir = self.root / "submissions"
+            sub_dir.mkdir(exist_ok=True)
+            path = sub_dir / (identifier + ".json")
+            record = {
+                "id": identifier,
+                "status": "queued",
+                "created_at": _service_time().time(),
+                "provenance_summary": audit["summary"],
+                "provenance_blocking": audit["blocking_findings"],
+                **body,
+            }
+            if not path.exists():
+                put(path, record)
+            else:
+                record = self._read("submissions", identifier)
+        return record
+
     def review_status(self, identifier: str) -> dict[str, Any]:
         request = self._read("reviews", identifier)
         if request["status"] == "queued":

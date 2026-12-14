@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .agent_supervisor import parse_judge_stream
+from .autonomous_flags import unhobble_core_enabled
 from .provider_retry import ProviderFailure
 from .research_audit import strict_json
 from .research_storage import dispatch_put as put
@@ -144,6 +145,10 @@ class JournalSynthesis(BaseModel):
 class AutomaticJournal(_AutomaticJournalBase):
     def maintain_journal(self):
         sync_journal(self.service)
+        if unhobble_core_enabled(self.service.manifest) and not self.service.manifest.get(
+            "journal_synthesis_enabled"
+        ):
+            return
         entries = journal_entries(self.service)
         completed = [e for e in entries if e["execution"] in TERMINAL]
         if not completed or self.boundary() or self.worker_checkpoint_requested():

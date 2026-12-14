@@ -8,9 +8,12 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .autonomous_flags import unhobble_core_safe_enabled
+from .interactive_flags import stable_add_dir_enabled
 from .provider_retry import provider_failure
 from .supervisor_io import (
     GROK_JUDGE_DISABLED_TOOLS,
@@ -141,10 +144,48 @@ def _build_launch_command(
             "stream-json",
         ]
         if not judge:
-            command += ["--dangerously-skip-permissions", "--add-dir", str(directory)]
-            for extra in getattr(supervisor.args, "extra_dirs", None) or ():
-                if extra and str(extra) != str(directory):
-                    command += ["--add-dir", str(extra)]
+            if stable_add_dir_enabled():
+                add_dir = str(directory)
+                try:
+                    resolved_dir = directory.resolve()
+                except OSError:
+                    resolved_dir = directory
+                configured = getattr(supervisor.args, "stable_add_dir", None)
+                if configured:
+                    try:
+                        candidate = Path(str(configured)).resolve()
+                        if resolved_dir.is_relative_to(candidate):
+                            add_dir = str(candidate)
+                    except OSError:
+                        pass
+                elif supervisor.workflow == "frontier":
+                    try:
+                        sup_dir = supervisor.directory.resolve()
+                        if resolved_dir.is_relative_to(sup_dir):
+                            add_dir = str(sup_dir)
+                    except OSError:
+                        pass
+                try:
+                    cwd_resolved = str(work_directory.resolve())
+                except OSError:
+                    cwd_resolved = str(work_directory)
+                command += ["--dangerously-skip-permissions"]
+                seen_add_dirs: set[str] = {cwd_resolved}
+                if add_dir and add_dir not in seen_add_dirs:
+                    command += ["--add-dir", add_dir]
+                    seen_add_dirs.add(add_dir)
+                for extra in getattr(supervisor.args, "extra_dirs", None) or ():
+                    if not extra:
+                        continue
+                    extra_str = str(extra)
+                    if extra_str not in seen_add_dirs:
+                        command += ["--add-dir", extra_str]
+                        seen_add_dirs.add(extra_str)
+            else:
+                command += ["--dangerously-skip-permissions", "--add-dir", str(directory)]
+                for extra in getattr(supervisor.args, "extra_dirs", None) or ():
+                    if extra and str(extra) != str(directory):
+                        command += ["--add-dir", str(extra)]
             can_resume = supervisor.workflow == "frontier" or getattr(
                 supervisor.args, "interactive_activity", False
             )
@@ -240,20 +281,43 @@ def launch_process(
     worker_backend = getattr(supervisor.args, "backend", "agy")
     backend = supervisor.review_backend() if judge else worker_backend
     if judge and (supervisor.root / "review_objects").is_dir():
-        prompt += (
-            f"\nRead-only review object store: {supervisor.root / 'review_objects'}. "
-            "Source/packet references contain complete hashed files. Use native read-only "
-            "file tools or read_review_asset with the reference SHA256 and byte offsets. "
-            "Omitted content remains uninspected until retrieved; it is not absent evidence."
-        )
+        if unhobble_core_safe_enabled() and backend != "builtin":
+            prompt += (
+                f"\nRead-only review object store: {supervisor.root / 'review_objects'}. "
+                "Source/packet references contain complete hashed files. Use native read-only "
+                "file tools on paths under this store. Omitted content remains uninspected "
+                "until retrieved; it is not absent evidence."
+            )
+        else:
+            prompt += (
+                f"\nRead-only review object store: {supervisor.root / 'review_objects'}. "
+                "Source/packet references contain complete hashed files. Use native read-only "
+                "file tools or read_review_asset with the reference SHA256 and byte offsets. "
+                "Omitted content remains uninspected until retrieved; it is not absent evidence."
+            )
     if (
         judge
         and backend == "agy"
         and (supervisor.workflow == "frontier" or len(prompt.encode("utf-8")) > 64000)
     ):
+        from .study_knowledge import build_study_knowledge_mcp_spec
+
+        has_kb_mcp = (
+            supervisor.workflow == "frontier"
+            and build_study_knowledge_mcp_spec(
+                getattr(getattr(supervisor, "service", None), "manifest", None)
+            )
+            is not None
+        )
+        kb_clause = (
+            " and read-only knowledge MCP tools (knowledge_search, knowledge_outline, "
+            "knowledge_find_in_doc, knowledge_read, knowledge_status)"
+            if has_kb_mcp
+            else ""
+        )
         prompt += (
             "\nFor AGY review, use only read-only inspection tools "
-            "(read_file, view_file, list_dir, find_by_name, grep_search); "
+            f"(read_file, view_file, list_dir, find_by_name, grep_search){kb_clause}; "
             "do not call run_command or any file-editing tools."
         )
     (directory / "task.txt").write_text(prompt)
@@ -275,6 +339,26 @@ def launch_process(
     if not judge and supervisor.workflow == "frontier":
         work_directory = supervisor.directory / "research"
         work_directory.mkdir(exist_ok=True)
+        if stable_add_dir_enabled():
+            with suppress(OSError):
+                work_directory = work_directory.resolve()
+    from .supervisor_acp import try_launch_acp_turn
+
+    acp_rc = try_launch_acp_turn(
+        supervisor,
+        directory,
+        work_directory,
+        prompt,
+        backend=backend,
+        executable=executable,
+        model=model,
+        effort=effort,
+        judge=judge,
+        unbounded=unbounded,
+        duration=duration,
+    )
+    if acp_rc is not None:
+        return acp_rc
     command, prompt_on_stdin = _build_launch_command(
         supervisor,
         directory,
@@ -381,7 +465,12 @@ def _run_launched_child(
                         (p.stat().st_size, p.stat().st_mtime_ns) if p.exists() else (0, 0)
                         for p in paths
                     )
-                    if observed != activity:
+                    service = getattr(supervisor, "service", None)
+                    active_work = bool(
+                        getattr(service, "pending_swarm_work", lambda: False)()
+                        or getattr(service, "has_active_experiments", lambda: False)()
+                    )
+                    if observed != activity or active_work:
                         activity = observed
                         limit = time.monotonic() + float(supervisor.args.turn_seconds)
                 boundary = supervisor.boundary()
