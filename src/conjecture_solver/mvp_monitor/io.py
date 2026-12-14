@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import stat
 from contextlib import suppress
@@ -176,6 +177,8 @@ def list_contained_artifacts(
     *,
     max_entries: int = 200,
 ) -> tuple[ContainedArtifact, ...]:
+    if max_entries <= 0:
+        return ()
     root = Path(run_directory).resolve()
     if not root.is_dir():
         return ()
@@ -236,13 +239,13 @@ def _existing_path(path: Path) -> str | None:
 
 
 def _as_int(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return int(value)
 
 
 def _as_float(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return float(value)
 

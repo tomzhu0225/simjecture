@@ -211,12 +211,14 @@ def workflow_advantages(rows, root):
         if kind(behavior) != plan.get("decision_distribution", INDEPENDENT):
             raise ValueError("Behavior distribution differs from the prospective plan")
         answers, logp = replay(behavior, rendered)
+        recorded_logp = behavior.get("sampled_joint_log_probability")
         if (
             answers != behavior["sampled_answers"]
             or answers != {key: target["label"] for key, target in row["targets"].items()}
-            or not math.isclose(
-                logp, behavior["sampled_joint_log_probability"], abs_tol=1e-10, rel_tol=1e-10
-            )
+            or isinstance(recorded_logp, bool)
+            or not isinstance(recorded_logp, (int, float))
+            or not math.isfinite(recorded_logp)
+            or not math.isclose(logp, recorded_logp, abs_tol=1e-10, rel_tol=1e-10)
         ):
             raise ValueError("Decision was not drawn from the recorded behavior distribution")
         invalid[episode["id"]] += result["decision"]["status"] == "inference_error"

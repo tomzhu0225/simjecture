@@ -4,6 +4,7 @@ import { $, action as sharedAction, el, toast as sharedToast } from "../shared/d
 import { icon } from "../shared/icons.ts";
 import { scrollIntoViewSafe } from "../shared/motion.ts";
 import { workspaceURL } from "../shared/url.ts";
+import { safeExternalHttpUrl, safeHref } from "../shared/url-safety.ts";
 
 export interface KnowledgeSourceRecord {
   id: string;
@@ -945,9 +946,19 @@ export function createWorkspaceKnowledge(): WorkspaceKnowledgeApi {
       ),
     );
     for (const citation of citations) {
-      const link = el("a", `${citation.title} \u00b7 ${citation.location}`);
-      link.href = citation.url;
-      details.append(link);
+      const label = `${citation.title} \u00b7 ${citation.location}`;
+      const href = safeHref(citation.url);
+      if (href) {
+        const link = el("a", label);
+        link.href = href;
+        if (safeExternalHttpUrl(href)) {
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
+        details.append(link);
+      } else {
+        details.append(el("span", label));
+      }
     }
     article.append(details);
   }

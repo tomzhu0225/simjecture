@@ -158,16 +158,12 @@ class AutomaticJournal(_AutomaticJournalBase):
         recovered = self.state.get("session_recoveries", 0) > self.state.get(
             "journal_recoveries", 0
         )
-        meaningful = (
-            len(fresh) >= 3
-            or (len(fresh) >= 2 and any(e["implementation_changed"] for e in fresh))
-            or recovered
-        )
+        meaningful = len(fresh) >= 3 or recovered
         total = self.service.manifest["deadline"] - self.service.manifest["created_at"]
         allowance = min(300, total * 0.03) - self.state.get("journal_summary_seconds", 0)
         remaining = self.state["deadline"] - time.time()
-        # Small tasks use deterministic bookkeeping only. Synthesis cannot consume the run.
-        if not meaningful or time.time() - since < 300 or allowance < 15 or remaining < 90:
+        # Small tasks use deterministic bookkeeping only. Synthesis needs >= 60s to finish cleanly.
+        if not meaningful or time.time() - since < 300 or allowance < 60 or remaining < 90:
             return
         packet: dict[str, Any] = dict(
             hypothesis=self.service.manifest["hypothesis"],
@@ -201,7 +197,7 @@ class AutomaticJournal(_AutomaticJournalBase):
         )
         started = time.monotonic()
         old_limit = self.args.turn_seconds
-        self.args.turn_seconds = min(45, allowance, remaining - 60)
+        self.args.turn_seconds = min(120, allowance, remaining - 60)
         try:
             rc = self.launch(directory, prompt, judge=True)
             if rc or self.boundary():

@@ -32,8 +32,17 @@ export const MARKDOWN_FRAGMENT_SANITIZE_OPTIONS: DOMPurifyConfig & {
   RETURN_DOM_FRAGMENT: true,
 };
 
+function escapeHtmlFallback(raw: string): string {
+  return String(raw)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 export function sanitizeMarkdownHtml(html: string): string {
-  if (!globalThis.DOMPurify) return html;
+  if (!globalThis.DOMPurify) return escapeHtmlFallback(html);
   return globalThis.DOMPurify.sanitize(html, MARKDOWN_SANITIZE_OPTIONS);
 }
 

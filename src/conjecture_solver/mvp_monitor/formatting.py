@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from .models import MVPRunSnapshot, RunPhase
 
 
 def format_duration(seconds: float | None) -> str:
-    if seconds is None:
+    if seconds is None or not math.isfinite(seconds):
         return "--:--:--"
     total = max(0, int(seconds))
     hours, remainder = divmod(total, 3600)
@@ -30,7 +31,7 @@ def format_bytes(size: int | None) -> str:
 
 
 def format_age(seconds: float | None) -> str:
-    if seconds is None:
+    if seconds is None or not math.isfinite(seconds):
         return "unknown"
     if seconds < 1:
         return "just now"

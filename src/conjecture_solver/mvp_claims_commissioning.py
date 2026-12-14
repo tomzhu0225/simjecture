@@ -237,6 +237,8 @@ def _check_prior_interface_stage(
             or sibling.status != ClaimDisposition.SUPPORTED
         ):
             continue
+        if not sibling.evidence_contracts:
+            continue
         contracts = {contract.version: contract for contract in sibling.evidence_contracts}
         decisive_version = (
             sibling.decisive_contract_version or sibling.evidence_contracts[-1].version

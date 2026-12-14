@@ -23,9 +23,15 @@ from simjecture_monitor.events import put
 from simjecture_monitor.measured_wait import read_receipt
 
 
+def _reject_nonfinite(constant):
+    raise ValueError(f"Non-finite JSON constant: {constant}")
+
+
 def read_data(path):
-    with path.open() as stream:
-        rows = [json.loads(line) for line in stream if line.strip()]
+    with path.open(encoding="utf-8") as stream:
+        rows = [
+            json.loads(line, parse_constant=_reject_nonfinite) for line in stream if line.strip()
+        ]
     if not rows or len({row["id"] for row in rows}) != len(rows):
         raise ValueError("Training rows must have distinct identities and cannot be empty")
     if any(row.get("split") not in (None, "train") for row in rows):
@@ -161,13 +167,13 @@ def main():
         if distribution == CONTRACT:
             for row in rows:
                 answers, logp = replay(row["behavior"], row)
-                if answers != {
-                    k: t["label"] for k, t in row["targets"].items()
-                } or not math.isclose(
-                    logp,
-                    row["behavior"]["sampled_joint_log_probability"],
-                    abs_tol=1e-10,
-                    rel_tol=1e-10,
+                recorded_logp = row["behavior"].get("sampled_joint_log_probability")
+                if (
+                    answers != {k: t["label"] for k, t in row["targets"].items()}
+                    or isinstance(recorded_logp, bool)
+                    or not isinstance(recorded_logp, (int, float))
+                    or not math.isfinite(recorded_logp)
+                    or not math.isclose(logp, recorded_logp, abs_tol=1e-10, rel_tol=1e-10)
                 ):
                     raise ValueError("Training choice differs from constrained behavior")
     advantage_audit = None
@@ -303,22 +309,42 @@ def main():
                 raise ValueError("Behavior prompt mismatch")
             for field, values in prediction["probabilities"].items():
                 old = row["behavior"]["probabilities"][field]
-                if set(old) != set(values) or abs(sum(old.values()) - 1) > 1e-5:
+                if (
+                    set(old) != set(values)
+                    or any(
+                        isinstance(p, bool)
+                        or not isinstance(p, (int, float))
+                        or not math.isfinite(p)
+                        or p < 0
+                        for p in old.values()
+                    )
+                    or not math.isclose(sum(old.values()), 1.0, abs_tol=1e-5, rel_tol=1e-5)
+                ):
                     raise ValueError("Behavior probability support mismatch")
-                maximum_error = max(maximum_error, max(abs(old[k] - v) for k, v in values.items()))
+                field_error = max(abs(old[k] - v) for k, v in values.items())
+                if not math.isfinite(field_error):
+                    raise ValueError("Nonfinite behavior probability comparison")
+                maximum_error = max(maximum_error, field_error)
             if distribution == CONTRACT:
                 actual = log_probability(
                     prediction["probabilities"], row["behavior"]["sampled_answers"], distribution
                 )
+                recorded_logp = row["behavior"].get("sampled_joint_log_probability")
+                if (
+                    isinstance(recorded_logp, bool)
+                    or not isinstance(recorded_logp, (int, float))
+                    or not math.isfinite(recorded_logp)
+                ):
+                    raise ValueError("Nonfinite behavior joint log probability")
                 maximum_joint_logp_error = max(
                     maximum_joint_logp_error,
-                    abs(actual - row["behavior"]["sampled_joint_log_probability"]),
+                    abs(actual - recorded_logp),
                 )
-        if maximum_error > 0.002:
+        if not math.isfinite(maximum_error) or maximum_error > 0.002:
             raise ValueError(f"Initial checkpoint does not reproduce behavior: {maximum_error}")
         status["behavior_probability_max_error"] = maximum_error
         if distribution == CONTRACT:
-            if maximum_joint_logp_error > 0.002:
+            if not math.isfinite(maximum_joint_logp_error) or maximum_joint_logp_error > 0.002:
                 raise ValueError(
                     "Initial checkpoint does not reproduce constrained action probabilities"
                 )
@@ -423,8 +449,8 @@ def main():
             seconds=time.time() - step_started,
         )
         history.append(record)
-        with (args.output / "history.jsonl").open("a") as stream:
-            stream.write(json.dumps(record) + "\n")
+        with (args.output / "history.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, allow_nan=False) + "\n")
         status.update(
             optimizer_steps=step + 1,
             last_update=record,
