@@ -6,7 +6,8 @@ from pathlib import Path
 
 root = Path(sys.argv[1]).resolve()
 runtime = root / ".runtime/warpx-cuda-openpmd"
-config = json.loads((root / "capabilities/warpx-cuda-openpmd-26.07.json").read_text())
+cap_name = "warpx-cuda-openpmd-26.12.json"
+config = json.loads((root / "capabilities" / cap_name).read_text())
 config["runtime_root"] = str(runtime)
 package = runtime / "lib/python3.12/site-packages/pywarpx"
 # Source-built wheels can place the active binding and pyAMReX under a nested
@@ -42,6 +43,6 @@ if not config["device_paths"]:
     raise SystemExit("No GPU devices are available for capability registration")
 output = runtime / "capabilities"
 output.mkdir(exist_ok=True)
-path = output / "warpx-cuda-openpmd-26.07.json"
+path = output / cap_name
 path.write_text(json.dumps(config, indent=2) + "\n")
 print(f"Host CUDA capability: {path}")

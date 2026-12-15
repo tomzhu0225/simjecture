@@ -65,10 +65,11 @@ can yield uninitialized values without a useful exception.
 ## Strict 2D XZ coordinate and periodicity contract
 
 For every 2D XZ analyzer, reuse `examples/openpmd_xz_reader.py` (or enforce
-the same invariants). In WarpX 26.07, native mesh arrays are written in
-record-declared `["z", "x"]` order (`shape == (nz, nx)`, indexed as
-`field[iz, ix]`). Permute any differently labeled record using
-`mesh_record.axis_labels` into `(z, x)`.
+the same invariants; note `openpmd_xz_reader.py` expects file-based encoding
+`warpx_openpmd_encoding="f"` — group-based `"g"` files raise `ValueError`). In
+WarpX 26.12, native mesh arrays are written in record-declared `["z", "x"]`
+order (`shape == (nz, nx)`, indexed as `field[iz, ix]`). Permute any
+differently labeled record using `mesh_record.axis_labels` into `(z, x)`.
 
 Grid metadata belongs to the mesh record; staggering and units belong to the
 record component. For each native axis `a`, construct SI coordinates as

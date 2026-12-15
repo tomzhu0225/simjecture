@@ -268,6 +268,24 @@ def test_oracle_5_mtf_diffraction_ceiling_passes_and_catches_aliasing_and_dc_bug
 def test_oracle_6_energy_polarization_and_optics_prt_crosscheck_pass_and_fail(tmp_path):
     ar = oracles.abeles_thin_film_rt([(1.38, 106.4)], 1.0, 1.5168, 587.56, polarization="p")
     assert ar["R"] + ar["T"] == pytest.approx(1.0, abs=1e-12)
+    # 0-layer Abeles TMM must match exact Fresnel (rs, rp, ts, tp) for both dielectrics and metals.
+    for n_sub in (1.5168 + 0.0j, 2.87 + 6.62j):
+        for deg in (0.0, 30.0, 45.0, 65.0):
+            rad = math.radians(deg)
+            rs_f, rp_f, ts_f, tp_f = oracles.fresnel_coefficients(1.0 + 0.0j, n_sub, rad)
+            ab_s = oracles.abeles_thin_film_rt(
+                [], 1.0, n_sub, 587.56, theta_i_rad=rad, polarization="s"
+            )
+            ab_p = oracles.abeles_thin_film_rt(
+                [], 1.0, n_sub, 587.56, theta_i_rad=rad, polarization="p"
+            )
+            assert ab_s["r"] == pytest.approx(rs_f, abs=1e-12)
+            assert ab_p["r"] == pytest.approx(rp_f, abs=1e-12)
+            assert ab_s["t"] == pytest.approx(ts_f, abs=1e-12)
+            assert ab_p["t"] == pytest.approx(tp_f, abs=1e-12)
+            m_fresnel = oracles.jones_to_mueller(np.diag([rs_f, rp_f]))
+            m_abeles = oracles.jones_to_mueller(np.diag([ab_s["r"], ab_p["r"]]))
+            assert np.allclose(m_fresnel, m_abeles, atol=1e-12)
     rs, rp, _, _ = oracles.fresnel_coefficients(1.0 + 0.0j, 2.87 + 6.62j, math.radians(45.0))
     m_metal = oracles.jones_to_mueller(np.diag([rs, rp]))
 

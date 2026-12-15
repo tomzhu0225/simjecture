@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -216,7 +217,7 @@ def qualify_warpx_picmi_compiler(
     *,
     python_executable: Path,
     work_directory: Path,
-    profile_id: str = "warpx_cpu_26_07_compile",
+    profile_id: str = "warpx_cpu_26_12_compile",
 ) -> WarpXQualificationRecord:
     """Import WarpX and compile both generated PICMI cases without evolving them."""
 
@@ -227,6 +228,7 @@ def qualify_warpx_picmi_compiler(
     compiled: dict[str, str] = {}
     observed_version: str | None = None
     work_directory.mkdir(parents=True, exist_ok=True)
+    isolated_env = {**os.environ, "PYTHONNOUSERSITE": "1"}
     try:
         version = subprocess.run(
             [
@@ -234,6 +236,7 @@ def qualify_warpx_picmi_compiler(
                 "-c",
                 "import importlib.metadata; print(importlib.metadata.version('pywarpx'))",
             ],
+            env=isolated_env,
             capture_output=True,
             text=True,
             timeout=60,
@@ -264,6 +267,7 @@ def qualify_warpx_picmi_compiler(
             execution = subprocess.run(
                 [str(python_executable), str(script_path), "--compile-only"],
                 cwd=case_dir,
+                env=isolated_env,
                 capture_output=True,
                 text=True,
                 timeout=180,

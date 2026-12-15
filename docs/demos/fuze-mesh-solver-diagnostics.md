@@ -55,7 +55,7 @@ by one step.
 
 The WarpX work uses a **modified native RZ CUDA/PETSc build**, with base source
 revision `9a685ce598192acde30a0f99f963867ba6441f42`, local Hall/QDSMC development
-and checkpoint hooks. It is separate from the packaged WarpX 26.07 PICMI
+and checkpoint hooks. It is separate from the packaged WarpX 26.12 PICMI
 capability. Executable identities are retained for the v7 RNG candidate and
 v8 composition with the axis-boundary candidate.
 

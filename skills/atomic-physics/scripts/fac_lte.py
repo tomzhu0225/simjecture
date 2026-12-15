@@ -205,11 +205,7 @@ def gaussian_bins(edges, centers, sigma, areas):
         raise ValueError("Photon bin edges must be finite, nonnegative, and increasing")
     centers, sigma, areas = [np.asarray(x, dtype=float) for x in (centers, sigma, areas)]
     if (
-        edges.ndim != 1
-        or len(edges) < 2
-        or not np.all(np.isfinite(edges))
-        or np.any(np.diff(edges) <= 0)
-        or centers.ndim != 1
+        centers.ndim != 1
         or centers.shape != sigma.shape
         or centers.shape != areas.shape
         or not all(np.all(np.isfinite(x)) for x in (centers, sigma, areas))

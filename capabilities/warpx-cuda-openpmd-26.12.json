@@ -5,20 +5,20 @@
   "environment": {
     "CUDA_VISIBLE_DEVICES": "0",
     "CUDA_PATH": "/opt/acs-dependencies/cuda",
-    "LD_LIBRARY_PATH": "/opt/acs-dependencies/wsl-lib:/opt/acs-dependencies/cuda/lib:/opt/acs-dependencies/cuda/lib64:/opt/acs-dependencies/io/lib:/opt/acs-capabilities/warpx-cuda-openpmd-26.07/lib/python3.12/site-packages/pywarpx",
+    "LD_LIBRARY_PATH": "/opt/acs-dependencies/wsl-lib:/opt/acs-dependencies/cuda/lib:/opt/acs-dependencies/cuda/lib64:/opt/acs-dependencies/io/lib:/opt/acs-capabilities/warpx-cuda-openpmd-26.12/lib/python3.12/site-packages/pywarpx",
     "MPLBACKEND": "Agg",
     "OMP_NUM_THREADS": "1",
     "OPENBLAS_NUM_THREADS": "1",
     "PYTHONDONTWRITEBYTECODE": "1",
-    "PYTHONPATH": "/opt/acs-capabilities/warpx-cuda-openpmd-26.07/lib/python3.12/site-packages/pywarpx/site-packages:/opt/acs-capabilities/warpx-cuda-openpmd-26.07/lib/python3.12/site-packages",
+    "PYTHONPATH": "/opt/acs-capabilities/warpx-cuda-openpmd-26.12/lib/python3.12/site-packages/pywarpx/site-packages:/opt/acs-capabilities/warpx-cuda-openpmd-26.12/lib/python3.12/site-packages",
     "PYTHONNOUSERSITE": "1",
-    "CONDA_PREFIX": "/opt/acs-capabilities/warpx-cuda-openpmd-26.07"
+    "CONDA_PREFIX": "/opt/acs-capabilities/warpx-cuda-openpmd-26.12"
   },
   "executable": "bin/python",
   "manifest": {
-    "description": "WarpX 26.07 2D CUDA PICMI runtime with HDF5 openPMD diagnostics (single GPU)",
+    "description": "WarpX 26.12 2D CUDA PICMI runtime with HDF5 openPMD diagnostics (single GPU)",
     "executable_kind": "python-picmi-cuda-openpmd",
-    "name": "warpx-cuda-openpmd-26.07",
+    "name": "warpx-cuda-openpmd-26.12",
     "preflight_checks": [
       "checks.completed",
       "checks.openpmd_format_native",
@@ -31,7 +31,7 @@
     "preflight_result": "openpmd_capability_smoke.json",
     "schema_version": "0.1.0",
     "skill": "warpx",
-    "version": "26.07"
+    "version": "26.12"
   },
   "read_only_mounts": {
     "/opt/acs-dependencies/cuda": "../.runtime/cuda-toolkit-12.4",

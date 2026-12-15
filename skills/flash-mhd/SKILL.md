@@ -24,6 +24,29 @@ FLASH source or binary is bundled with Simjecture.
 - Inspect authorized local source read-only to verify interfaces and numerical
   implementations; place new problem files or patches in a separate workspace.
 
+## Critical FLASH 4.8 UG/HDF5 & MPI Invariants
+
+- **Uniform-grid (`+ug`) MPI decomposition:** `iProcs * jProcs * kProcs * meshCopyCount` MUST
+  equal the MPI rank count (`-np N`) or `Driver_init` aborts immediately (e.g., `iProcs = 2`,
+  `jProcs = 2`, `kProcs = 1` for 4 ranks).
+- **Duplicate final-time snapshot (`*_forced_hdf5_plt_cnt_0000`):** At `t = tmax`, FLASH writes
+  both `*_hdf5_plt_cnt_NNNN` and `*_forced_hdf5_plt_cnt_0000`. Always exclude `*_forced_*` (or
+  deduplicate strictly increasing `real scalars["time"]`) before computing finite-difference time
+  derivatives such as $d\psi/dt$ to avoid `dt = 0` (`inf`/`nan`) spikes.
+- **Plotfile (`float32`) vs Checkpoint (`float64` + staggered faces):** Plotfiles store cell-centered
+  single-precision `magx`/`magy`; checkpoints store double-precision `magx`/`magy` PLUS exact
+  staggered face fields `fcx1` `(1, 1, ny, nx+1)` and `fcy1` `(1, 1, ny+1, nx)` required for
+  machine-precision constrained-transport $\nabla\cdot\mathbf{B} \sim 10^{-14}$.
+- **UG single-block HDF5 array order:** With `+ug -nofbs`, HDF5 datasets have shape `(1, 1, ny, nx)`
+  with axis order `(block, z, y, x)` even across multiple MPI ranks; never swap `(y, x)` for `(x, y)`.
+- **Dimensionless resistive-MHD units:** With `UnitSystem = "none"` and `resistivityForm = "parallel"`,
+  the `resistivity` runtime parameter is directly the dimensionless magnetic diffusivity $\eta$
+  in Heaviside-Lorentz units ($\mu_0 = 1$, $p_{\text{mag}} = \tfrac{1}{2}(B_x^2 + B_y^2)$).
+- **Sandbox MPI & Python packages:** Set `OMPI_MCA_osc=^ucx` and `UCX_LOG_LEVEL=fatal` under
+  Bubblewrap (`--unshare-all`) and include `OMPI_*`/`OPAL_PREFIX` in custom descriptors so
+  OpenMPI is not capped at 4 GiB `RLIMIT_AS`. Managed FLASH sandboxes ship `numpy`/`scipy`/`h5py`
+  (run plotting in standard Python if `matplotlib` is absent).
+
 ## Recommended steps
 
 1. **Choose the fluid model.** Read [model validity](references/model-validity.md)

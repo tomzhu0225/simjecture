@@ -22,16 +22,22 @@ import glob
 import zipfile
 import h5py
 import numpy as np
-from matplotlib import pyplot as plt
 
 with zipfile.ZipFile(archive_path) as archive:
     archive.extractall("fields")
 frames = []
-for path in glob.glob("fields/*hdf5_plt_cnt_*"):
+seen_times: set[float] = set()
+for path in sorted(glob.glob("fields/*hdf5_plt_cnt_*")):
+    if "_forced_" in path:
+        continue
     with h5py.File(path, "r") as data:
         scalars = {row[0].decode().strip(): float(row[1])
                    for row in data["real scalars"]}
-    frames.append((scalars["time"], path))
+    t_val = scalars["time"]
+    if any(abs(t_val - prev) <= 1e-12 for prev in seen_times):
+        continue
+    seen_times.add(t_val)
+    frames.append((t_val, path))
 frames.sort()
 with h5py.File(frames[-1][1], "r") as data:
     bx, by = np.asarray(data["magx"])[0, 0], np.asarray(data["magy"])[0, 0]
@@ -39,14 +45,13 @@ with h5py.File(frames[-1][1], "r") as data:
 ny, nx = bx.shape
 x = bounds[0, 0] + (np.arange(nx) + .5) * np.diff(bounds[0])[0] / nx
 y = bounds[1, 0] + (np.arange(ny) + .5) * np.diff(bounds[1])[0] / ny
-fig, axis = plt.subplots(layout="constrained")
-image = axis.pcolormesh(x, y, np.hypot(bx, by), shading="nearest")
-axis.streamplot(x, y, bx, by, color="white", density=.8)
-axis.set(xlabel="x (code length)", ylabel="y (code length)", aspect="equal",
-         title=f"Magnetic geometry · t={frames[-1][0]:.4g}")
-fig.colorbar(image, ax=axis, label="|B| (code units)")
-fig.savefig("magnetic_geometry.png", dpi=160)
 ```
+
+For plotting (in standard Python where `matplotlib` is installed, as managed FLASH sandboxes ship
+only `numpy`/`scipy`/`h5py`), plot `np.hypot(bx, by)` over `(x, y)` with `pcolormesh` and
+`streamplot`. For exact constrained-transport $\nabla\cdot\mathbf{B}$ or `float64` flux integrals,
+read staggered face fields `fcx1` `(1, 1, ny, nx+1)` and `fcy1` `(1, 1, ny+1, nx)` from checkpoint
+files (`*hdf5_chk_*`) rather than single-precision `float32` plotfiles.
 
 Pass the archive and analysis script as `inputs`, and declare plots and metrics
 as `outputs`. This snippet assumes one block and one z plane; for AMR,

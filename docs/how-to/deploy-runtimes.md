@@ -43,7 +43,7 @@ therefore more expensive and hardware-specific:
 
 ```bash
 uv run simjecture install warpx-cuda \
-  --source /absolute/path/to/pinned/warpx-26.07 \
+  --source /absolute/path/to/pinned/warpx-26.12 \
   --jobs 8
 ```
 

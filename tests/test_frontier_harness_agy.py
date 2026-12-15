@@ -659,7 +659,7 @@ def test_skill_context_capability_scoping_and_backward_compatibility() -> None:
         assert f"- {excluded}:" not in python_only
     assert len(python_only) < len(full) * 0.35
 
-    matched = skill_context(capabilities=["warpx-cpu-26.07", "flash-custom--at-node1"])
+    matched = skill_context(capabilities=["warpx-cpu-26.12", "flash-custom--at-node1"])
     assert "- warpx:" in matched and "- flash-mhd:" in matched and "- python-experiment:" in matched
     assert "- quantum-espresso:" not in matched and "- elmer:" not in matched
 
@@ -764,7 +764,7 @@ def test_research_guide_trims_unused_sections_and_keeps_active_ones(tmp_path: Pa
     full_study.freeze_protocol("Verify the claim.")
     manifest = full_study.manifest
     manifest["execution_pool"] = {"workers": {"node-a": {}}, "capabilities": {}}
-    manifest["capability_hashes"] = {"warpx-cpu-26.07": "abc123"}
+    manifest["capability_hashes"] = {"warpx-cpu-26.12": "abc123"}
     put(full_study.root / "research.json", manifest)
     full_sup = ResearchSupervisor(
         argparse.Namespace(
@@ -793,6 +793,23 @@ def test_research_guide_trims_unused_sections_and_keeps_active_ones(tmp_path: Pa
     ):
         assert present in full_guide
     assert len(slim_guide) < len(full_guide) * 0.70
+    assert "AGY stream reliability" in full_guide
+    # Non-AGY backends must not receive the AGY-specific chunking note.
+    codex_sup = ResearchSupervisor(
+        argparse.Namespace(
+            campaign=full_study.root,
+            state_dir=full_study.root / "supervisor_codex",
+            instructions_file=inst,
+            wall_seconds=1800,
+            turn_seconds=60,
+            backend="codex",
+            executable="unused",
+            model="fixture",
+            judge_model="fixture",
+            director_enabled=True,
+        )
+    )
+    assert "AGY stream reliability" not in codex_sup._full_prompt()
 
 
 def test_swarm_worker_prompt_omits_skill_catalog_unless_requested(tmp_path: Path) -> None:

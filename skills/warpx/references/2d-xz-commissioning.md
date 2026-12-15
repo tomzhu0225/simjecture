@@ -14,10 +14,11 @@ Read this reference before authoring a 2D Cartesian WarpX simulation.
   from array indices alone), inspecting centering and guard cells per component
   and testing extraction on an asymmetric analytic field.
 - MultiFab vector directions (`Direction.x=0`, `Direction.y=1`, `Direction.z=2`)
-  are physical components, distinct from 2D array axes.
-  `MultiFabWrapper.to_numpy()` returns a list of per-box arrays that may
-  include guard cells and singleton dimensions—record box bounds, centering,
-  and interior slices explicitly.
+  are physical components, distinct from 2D array axes. Use
+  `simulation.fields.get("Bfield_fp", dir=Direction.y, level=0)` (preferred over
+  deprecated `MultiFabWrapper.to_numpy()`); iterate boxes with interior slices
+  explicitly, and on CUDA builds copy device arrays to host (`cupy.asnumpy(...)`
+  or `mf.to_xp()`) before NumPy/SciPy analysis.
 
 ## Initial-state and physics checks
 
@@ -47,14 +48,14 @@ named booleans (`{"metrics": {...}, "checks": {...}}`):
 
 - **`AnalyticInitialField`** initializes grid fields via WarpX external-grid
   controls (`Ex_expression`..`Bz_expression`; see `picmi-interface.md`). In
-  WarpX 26.07 this invokes initial divergence cleaning whose MLMG projection
+  WarpX 26.12 this invokes initial divergence cleaning whose MLMG projection
   rejects `open` field boundaries; pass `warpx_do_initial_div_cleaning` if
   needed, or choose a boundary-compatible topology rather than silently
   switching boundaries.
 - **`ConstantAppliedField` / `AnalyticAppliedField`** apply external fields
   directly to particles (`E_ext_particle_*`, `B_ext_particle_*`) and are
   separate from self-consistent mesh fields (their bounds are ignored in WarpX
-  26.07). When using applied fields, specify whether observables measure the
+  26.12). When using applied fields, specify whether observables measure the
   self-consistent, applied, or total field.
 - Periodic, reflecting, absorbing, open, and Silver–Mueller boundaries do not
   inject sustained drive; add an explicit source/injection mechanism when

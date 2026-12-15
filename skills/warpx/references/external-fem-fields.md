@@ -3,7 +3,7 @@
 Use this guide when a WarpX simulation consumes electromagnetic fields exported
 from an external FEM solver (for example, Elmer). Verify your target WarpX
 build's supported dimensionality and field-import options first (the packaged
-`warpx-cuda-openpmd-26.07` runtime is 2D; 3D field imports require a 3D build).
+`warpx-cuda-openpmd-26.12` runtime is 2D; 3D field imports require a 3D build).
 
 ## Define the coupling scope
 

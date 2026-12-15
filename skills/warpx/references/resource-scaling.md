@@ -11,9 +11,10 @@ solver, boundaries, and diagnostics, then scale one fidelity axis at a time.
 
 ## Choosing between CPU and GPU capabilities
 
-- `warpx-cpu-26.07`: 8-thread OpenMP CPU runtime (multi-dimensional).
-- `warpx-cuda-openpmd-26.07`: single-GPU non-MPI 2D CUDA runtime with HDF5
-  openPMD output.
+- `warpx-cpu-26.12`: 8-thread OpenMP CPU runtime (all 6 geometries, `EB`/`FFT`/`QED`,
+  plus standalone `warpx.*` CLI binaries).
+- `warpx-cuda-openpmd-26.12`: single-GPU non-MPI Python-only 2D CUDA runtime
+  (`EB=OFF`, `FFT=OFF`, `QED=OFF`, HDF5 openPMD output).
 
 Read `cpu-launch-tuning.md` or `gpu-launch-tuning.md` before long sweeps, and
 benchmark a short pilot with your actual workload rather than assuming GPU is

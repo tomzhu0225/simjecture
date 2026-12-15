@@ -32,18 +32,22 @@ def main() -> None:
     marker.write_text(json.dumps({"profile": "optics-prt", "ready": False}))
     started = time.time()
     print("Creating isolated Optics PRT environment…", flush=True)
-    if sys.version_info[:2] in {(3, 11), (3, 12)} and not (prefix / "conda-meta").exists():
+    if (
+        sys.version_info[:2] in {(3, 11), (3, 12)}
+        and Path(sys.base_prefix).is_relative_to("/usr")
+        and not (prefix / "conda-meta").exists()
+    ):
         venv.EnvBuilder(with_pip=True, symlinks=False).create(prefix)
     else:
-        subprocess.run(
-            [
-                sys.executable,
-                str(args.project_root / "scripts/prepare_runtime.py"),
-                "optics-prt",
-                str(prefix),
-            ],
-            check=True,
-        )
+        prep_cmd = [
+            sys.executable,
+            str(args.project_root / "scripts/prepare_runtime.py"),
+            "optics-prt",
+            str(prefix),
+        ]
+        if args.repair:
+            prep_cmd.append("--repair")
+        subprocess.run(prep_cmd, check=True)
     python = str(prefix / "bin/python")
     requirements = Path(__file__).with_name("requirements.txt")
     env = os.environ | {"MPLBACKEND": "Agg"}

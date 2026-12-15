@@ -1,13 +1,16 @@
 ---
 name: warpx
-description: Author, tune, and diagnose particle-in-cell plasma simulations with WarpX 26.07 PICMI (`warpx-cpu-26.07` and `warpx-cuda-openpmd-26.07`).
+description: Author, tune, and diagnose particle-in-cell plasma simulations with WarpX 26.12 PICMI (`warpx-cpu-26.12` and `warpx-cuda-openpmd-26.12`).
 ---
 
-# WarpX 26.07 PICMI
+# WarpX 26.12 PICMI
 
 Use this skill for kinetic, electromagnetic, or hybrid particle-in-cell
-simulations running under `warpx-cpu-26.07` (8-thread OpenMP CPU) or
-`warpx-cuda-openpmd-26.07` (single-GPU 2D CUDA with HDF5 openPMD diagnostics).
+simulations running under `warpx-cpu-26.12` (8-thread OpenMP CPU; all 6
+geometries `1D/2D/3D/RZ/RCYLINDER/RSPHERE`, `EB=ON`, `FFT=ON`, `QED=ON`, plus
+standalone `warpx.*` CLI binaries) or `warpx-cuda-openpmd-26.12` (single-GPU
+**Python-only 2D CUDA**: `WARPX_DIMS=2`, `EB=OFF`, `FFT=OFF`, `QED=OFF`,
+`MPI=OFF`, no standalone `warpx.*` CLI binaries, HDF5 openPMD enabled).
 
 - For photon emission and absorption, read `references/radiation.md`.
 - For importing external CAD/FEM device fields, read
@@ -23,7 +26,7 @@ at runtime):
 lab.run(
     "program.py",
     args=[...],
-    capability="warpx-cuda-openpmd-26.07",  # or "warpx-cpu-26.07"
+    capability="warpx-cuda-openpmd-26.12",  # or "warpx-cpu-26.12"
     inputs=[...],
     outputs=[...],
     stage="exploration",
@@ -40,7 +43,12 @@ lab.run(
   postprocessing.
 - Under the default Bubblewrap backend, runs have no network, host home, or
   writes outside `/work`. Read `references/gpu-launch-tuning.md` before GPU
-  runs (`warpx-cuda-openpmd-26.07` is non-MPI and 2D-only).
+  runs (`warpx-cuda-openpmd-26.12` is non-MPI, Python-only 2D without EB/FFT/QED).
+- **AMReX GPU VRAM arena guard:** Always set `warpx_amrex_the_arena_init_size`
+  (e.g. `536870912` for 512 MiB) on `picmi.Simulation(...)` for small/medium 2D
+  CUDA runs; omitting it causes AMReX to pre-allocate 75% of GPU VRAM (~15+ GB).
+- Direct CLI / host sessions outside `lab.run` can run PICMI scripts with the
+  capability Python (`WARPX_PYTHON` or `skills/warpx/scripts/run_local_cuda.sh`).
 - Preflight health checks are cached per capability build; skip redundant
   import/CUDA/openPMD smokes when `capability_preflight` is healthy.
 
@@ -66,7 +74,7 @@ lab.run(
 ## References
 
 - `references/picmi-interface.md`: PICMI object construction, units, and WarpX
-  26.07 keyword rules.
+  26.12 keyword rules.
 - `references/2d-xz-commissioning.md`: 2D Cartesian `[x, z]` coordinate
   conventions, field-source distinctions, and equilibrium checks.
 - `references/diagnostics.md`: openPMD/HDF5 field and particle outputs, strict
@@ -93,7 +101,7 @@ lab.run(
 
 ## Examples and scripts
 
-- `examples/minimal_smoke.py`: one-step neutral-plasma wiring smoke test.
+- `examples/minimal_smoke.py`: one-step 1D (`Cartesian1DGrid`) CPU-only neutral-plasma wiring smoke test (requires `warpx-cpu-26.12`, not the 2D CUDA runtime).
 - `examples/implicit_em_smoke.py`: one-step 2D theta-implicit EM wiring check.
 - `examples/openpmd_field_smoke.py`: one-step 2D openPMD/HDF5 field write/read
   preflight check (cached by the harness).
@@ -108,7 +116,7 @@ lab.run(
   by exact header to avoid double-counting components).
 - Host/operator tools (run on the host, not inside the capability sandbox):
   - `scripts/bootstrap_local_cuda.sh`: builds the pinned CUDA 12.4, non-MPI
-    HDF5, openPMD, and 2D WarpX runtime (auto-fetches the pinned WarpX 26.07
+    HDF5, openPMD, and 2D WarpX runtime (auto-fetches the pinned WarpX 26.12
     commit unless `--source` is supplied).
   - `scripts/run_local_cuda.sh`: host launcher for `.runtime/warpx-cuda-openpmd`.
   - `scripts/probe_local_cuda.py`: verifies CUDA-aware AMReX, CuPy kernel
@@ -116,7 +124,7 @@ lab.run(
   - `scripts/benchmark_cpu_threads.py` & `scripts/benchmark_gpu.py`: isolated
     OpenMP thread and CUDA block-size scaling harnesses.
 
-Official WarpX 26.07 documentation:
+Official WarpX 26.12 documentation:
 
 - <https://warpx.readthedocs.io/en/latest/usage/python.html>
 - <https://warpx.readthedocs.io/en/latest/usage/parameters.html>

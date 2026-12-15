@@ -2783,7 +2783,7 @@ wheels = [
 
 [[package]]
 name = "simjecture"
-version = "0.9.4"
+version = "0.9.5rc1"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

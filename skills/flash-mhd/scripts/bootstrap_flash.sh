@@ -14,7 +14,7 @@ source_tree=""
 git_url="${FLASH_GIT_URL:-}"
 git_ref="${FLASH_GIT_REF:-}"
 jobs=8
-repair=0
+runtime_repair=0
 while (($#)); do
     case "$1" in
         --prefix) prefix="$2"; shift 2 ;;
@@ -23,7 +23,7 @@ while (($#)); do
         --git-url) git_url="$2"; shift 2 ;;
         --git-ref) git_ref="$2"; shift 2 ;;
         --jobs) jobs="$2"; shift 2 ;;
-        --repair) repair=1; shift ;;
+        --repair) runtime_repair=1; shift ;;
         *) usage; exit 2 ;;
     esac
 done
@@ -102,7 +102,7 @@ chmod +x "$prefix/bin/flash4"
 cp "$FLASH_PREFLIGHT_PARFILE" "$prefix/share/preflight/flash.par"
 
 cat >"$prefix/bin/flash-python" <<'EOF'
-#!/bin/sh
+#!/usr/bin/sh
 HERE="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 exec "$HERE/python" "$@"
 EOF

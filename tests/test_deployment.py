@@ -50,7 +50,7 @@ def _capability_payload(name: str, runtime_root: str) -> dict[str, object]:
             "name": name,
             "schema_version": "0.1.0",
             "skill": "warpx",
-            "version": "26.07",
+            "version": "26.12",
         },
         "runtime_root": runtime_root,
     }
@@ -63,16 +63,16 @@ def _project(tmp_path: Path) -> Path:
     (root / "skills/warpx/scripts").mkdir(parents=True)
     (root / "pyproject.toml").write_text("[project]\nname='test-deployment'\n")
     (root / "environments/warpx-cpu.yml").write_text(
-        "name: acs-warpx-cpu-26-07\nchannels: [conda-forge]\n"
-        "dependencies: [python=3.11, warpx=26.07]\n"
+        "name: acs-warpx-cpu-26-12\nchannels: [conda-forge]\n"
+        "dependencies: [python=3.11, warpx=26.12]\n"
     )
-    (root / "capabilities/warpx-cpu-26.07.json").write_text(
-        json.dumps(_capability_payload("warpx-cpu-26.07", "../.runtime/warpx-cpu"))
+    (root / "capabilities/warpx-cpu-26.12.json").write_text(
+        json.dumps(_capability_payload("warpx-cpu-26.12", "../.runtime/warpx-cpu"))
     )
-    (root / "capabilities/warpx-cuda-openpmd-26.07.json").write_text(
+    (root / "capabilities/warpx-cuda-openpmd-26.12.json").write_text(
         json.dumps(
             _capability_payload(
-                "warpx-cuda-openpmd-26.07",
+                "warpx-cuda-openpmd-26.12",
                 "../.runtime/warpx-cuda-openpmd",
             )
         )
@@ -458,7 +458,7 @@ def test_cpu_install_creates_and_validates_managed_runtime(
     assert report.changed is True
     assert (root / ".runtime/deployment/warpx-cpu.json").is_file()
     assert any(
-        item.name == "capability.warpx-cpu-26.07.preflight"
+        item.name == "capability.warpx-cpu-26.12.preflight"
         and item.status is DeploymentCheckStatus.PASS
         for item in report.checks
     )

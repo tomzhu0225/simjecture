@@ -5493,7 +5493,7 @@ def test_cancelled_action_writes_terminal_report(
 def test_builtin_warpx_skill_executes_smoke_inside_sandbox(tmp_path: Path) -> None:
     skills, capabilities = discover_builtin_mvp_resources(Path(__file__).resolve().parents[1])
     assert "warpx" in skills
-    assert "warpx-cpu-26.07" in capabilities
+    assert "warpx-cpu-26.12" in capabilities
     interface = skills.read(
         "warpx",
         "references/picmi-interface.md",
@@ -5518,7 +5518,6 @@ def test_builtin_warpx_skill_executes_smoke_inside_sandbox(tmp_path: Path) -> No
     assert "`Ex_expression`, `Ey_expression`, `Ez_expression`" in interface
     assert "**no** `.iteration` attribute" in diagnostics
     assert "`warpx_momentum_spread_expressions`" in interface
-    assert "disappearing from the realized native\ninput" in interface
     assert "series.flush()" in diagnostics
     assert "Do not close the series before `flush()`" in diagnostics
     assert 'warpx_format="openpmd"' in diagnostics
@@ -5528,31 +5527,26 @@ def test_builtin_warpx_skill_executes_smoke_inside_sandbox(tmp_path: Path) -> No
     assert "field[:, 2] + particle[:, 2]" in diagnostics
     assert "decline in field energy alone" in diagnostics
     assert "identical step/time coordinates" in diagnostics
-    assert "boundary\nflux/work/source terms" in diagnostics
+    assert "boundary\nfluxes, external work" in diagnostics
     assert "`picmi.ThetaImplicitEMEvolveScheme" in time_integration
     assert "`picmi.SemiImplicitEMEvolveScheme" in time_integration
-    assert "c*dt*sqrt(sum_i(1/dx_i**2)) < 1" in time_integration
-    assert "does not remove accuracy restrictions" in time_integration
-    assert "Require nonlinear\nconvergence" in time_integration
+    assert "c * dt * sqrt(sum_i(1 / dx_i**2)) < 1" in time_integration
+    assert "verify temporal\nconvergence" in time_integration
     commissioning_2d = skills.read(
         "warpx",
         "references/2d-xz-commissioning.md",
         max_chars=100_000,
     )["content"]
-    assert "vectors as `[x, z]`" in commissioning_2d
-    assert "`AnalyticInitialField` initializes grid fields" in commissioning_2d
-    assert "`AnalyticAppliedField` configure external fields" in commissioning_2d
-    assert "checks.interior" in commissioning_2d
-    assert "field assigned a periodic boundary has matching values" in commissioning_2d
-    assert "cannot\n  be made periodic merely by moving" in commissioning_2d
-    assert "MLMG projection rejects `open` field" in commissioning_2d
-    assert "does not expose\n  a `do_initial_div_cleaning` keyword" in commissioning_2d
-    assert "Evaluate `curl(B)/mu0`" in commissioning_2d
-    assert "`physics_controls` validation check" in commissioning_2d
-    assert "initial seed perturbation as continuing drive" in commissioning_2d
-    assert "multiplying by `1e6`" in commissioning_2d
-    assert "reject it\n  if `abs(v) >= c`" in commissioning_2d
-    assert "convert its energy\n  `k_B*T` to eV" in commissioning_2d
+    assert "vectors use `[x, z]`" in commissioning_2d
+    assert "`AnalyticInitialField`** initializes grid fields" in commissioning_2d
+    assert "`AnalyticAppliedField`** apply external fields" in commissioning_2d
+    assert "periodic-seam continuity" in commissioning_2d
+    assert "MLMG projection\n  rejects `open` field boundaries" in commissioning_2d
+    assert "warpx_do_initial_div_cleaning" in commissioning_2d
+    assert "`curl(B)/mu0`" in commissioning_2d
+    assert "multiplying\n  `cm^-3` by `1e6` once" in commissioning_2d
+    assert "`|v| < c`" in commissioning_2d
+    assert "`k_B * T / e`" in commissioning_2d
     example = skills.read(
         "warpx",
         "examples/minimal_smoke.py",
@@ -5561,7 +5555,7 @@ def test_builtin_warpx_skill_executes_smoke_inside_sandbox(tmp_path: Path) -> No
     config = _config(max_command_seconds=30)
     sandbox = BubblewrapSandbox(tmp_path / "warpx", config, capabilities)
     sandbox.write_file("minimal_smoke.py", example)
-    result = sandbox.run_capability("warpx-cpu-26.07", ("minimal_smoke.py",))
+    result = sandbox.run_capability("warpx-cpu-26.12", ("minimal_smoke.py",))
     assert result.returncode == 0, result.stderr
     observed = json.loads((tmp_path / "warpx/capability_smoke.json").read_text())
     implicit_example = skills.read(
@@ -5571,7 +5565,7 @@ def test_builtin_warpx_skill_executes_smoke_inside_sandbox(tmp_path: Path) -> No
     )["content"]
     implicit_sandbox = BubblewrapSandbox(tmp_path / "warpx-implicit", config, capabilities)
     implicit_sandbox.write_file("implicit_em_smoke.py", implicit_example)
-    implicit_result = implicit_sandbox.run_capability("warpx-cpu-26.07", ("implicit_em_smoke.py",))
+    implicit_result = implicit_sandbox.run_capability("warpx-cpu-26.12", ("implicit_em_smoke.py",))
     assert implicit_result.returncode == 0, implicit_result.stderr
     implicit_observed = json.loads(
         (tmp_path / "warpx-implicit/implicit_capability_smoke.json").read_text()
@@ -5592,7 +5586,7 @@ def test_builtin_warpx_skill_executes_smoke_inside_sandbox(tmp_path: Path) -> No
     )["content"]
     openpmd_sandbox = BubblewrapSandbox(tmp_path / "warpx-openpmd", config, capabilities)
     openpmd_sandbox.write_file("openpmd_field_smoke.py", openpmd_example)
-    openpmd_result = openpmd_sandbox.run_capability("warpx-cpu-26.07", ("openpmd_field_smoke.py",))
+    openpmd_result = openpmd_sandbox.run_capability("warpx-cpu-26.12", ("openpmd_field_smoke.py",))
     assert openpmd_result.returncode == 0, openpmd_result.stderr
     openpmd_observed = json.loads(
         (tmp_path / "warpx-openpmd/openpmd_capability_smoke.json").read_text()
@@ -5924,9 +5918,9 @@ def test_builtin_warpx_cuda_openpmd_executes_inside_sandbox(
     tmp_path: Path,
 ) -> None:
     skills, capabilities = discover_builtin_mvp_resources(Path(__file__).resolve().parents[1])
-    assert "warpx-cuda-openpmd-26.07" in capabilities
+    assert "warpx-cuda-openpmd-26.12" in capabilities
     descriptor = next(
-        item for item in capabilities.descriptors() if item["name"] == "warpx-cuda-openpmd-26.07"
+        item for item in capabilities.descriptors() if item["name"] == "warpx-cuda-openpmd-26.12"
     )
     assert descriptor["executable_kind"] == "python-picmi-cuda-openpmd"
     example = skills.read(
@@ -5943,7 +5937,7 @@ def test_builtin_warpx_cuda_openpmd_executes_inside_sandbox(
     sandbox = BubblewrapSandbox(tmp_path / "warpx-cuda", config, capabilities)
     sandbox.write_file("openpmd_field_smoke.py", example)
     probe = sandbox.run_capability(
-        "warpx-cuda-openpmd-26.07",
+        "warpx-cuda-openpmd-26.12",
         (
             "-c",
             "import json, pathlib, amrex.space2d as a; "
@@ -5958,7 +5952,7 @@ def test_builtin_warpx_cuda_openpmd_executes_inside_sandbox(
         "backend": "CUDA",
         "dxg": True,
     }
-    result = sandbox.run_capability("warpx-cuda-openpmd-26.07", ("openpmd_field_smoke.py",))
+    result = sandbox.run_capability("warpx-cuda-openpmd-26.12", ("openpmd_field_smoke.py",))
     assert result.returncode == 0, result.stderr
     observed = json.loads((tmp_path / "warpx-cuda/openpmd_capability_smoke.json").read_text())
     assert all(observed["checks"].values()) is False
