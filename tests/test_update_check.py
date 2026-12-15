@@ -22,6 +22,9 @@ def test_semver_parse_and_compare() -> None:
     assert update_check.is_newer_version("1.0.0", "0.9.3") is True
     assert update_check.is_newer_version("0.9.3", "0.9.3") is False
     assert update_check.is_newer_version("0.9.2", "0.9.3") is False
+    assert update_check.is_newer_version("0.9.5", "0.9.5rc1") is True
+    assert update_check.is_newer_version("0.9.4", "0.9.5rc1") is False
+    assert update_check.is_newer_version("0.9.5rc1", "0.9.4") is False
 
 
 def test_check_for_update_validates_tag_and_ignores_untrusted_html_url() -> None:

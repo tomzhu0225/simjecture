@@ -516,7 +516,7 @@ class ACPPersistentTransport:
                 {
                     "protocolVersion": 1,
                     "clientCapabilities": {},
-                    "clientInfo": {"name": "simjecture", "version": "0.9.4"},
+                    "clientInfo": {"name": "simjecture", "version": "0.9.5rc1"},
                 },
                 timeout=self._INIT_TIMEOUT_SECONDS,
             )

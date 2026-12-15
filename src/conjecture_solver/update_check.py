@@ -30,6 +30,7 @@ INSTALLER_LATEST_URL = (
     f"https://github.com/{GITHUB_REPO}/releases/latest/download/install.sh"
 )
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+_CURRENT_PEP440_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:rc(\d+))?$")
 _SAFE_RELEASE_URL_RE = re.compile(
     rf"^https://github\.com/{re.escape(GITHUB_REPO)}/releases/tag/v\d+\.\d+\.\d+$"
 )
@@ -54,12 +55,18 @@ def parse_semver(raw: str | None) -> tuple[int, int, int] | None:
 
 
 def is_newer_version(latest: str | None, current: str | None) -> bool:
-    """Return True when both strings are valid X.Y.Z versions and latest > current."""
+    """Return True when latest is a valid X.Y.Z release newer than current (including rcN)."""
     parsed_latest = parse_semver(latest)
-    parsed_current = parse_semver(current)
-    if parsed_latest is None or parsed_current is None:
+    if parsed_latest is None or not isinstance(current, str):
         return False
-    return parsed_latest > parsed_current
+    match = _CURRENT_PEP440_RE.fullmatch(current.strip())
+    if not match:
+        return False
+    cur_base = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    cur_is_final = match.group(4) is None
+    if parsed_latest != cur_base:
+        return parsed_latest > cur_base
+    return not cur_is_final
 
 
 def _update_check_disabled() -> bool:
