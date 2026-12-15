@@ -90,15 +90,17 @@ def main() -> int:
         default=1,
         help="Parallel calibration pair workers (default: 1; 0 or 'auto' uses CPU count)",
     )
+    parser.add_argument("--expected-version", default="26.12")
     args = parser.parse_args()
     project_root = Path(__file__).resolve().parents[1]
     warpx_python = args.warpx_python.resolve()
     work_root = args.work_root.resolve()
     physical = WarpXPhysicalConfig(perturbation_amplitude=0.02)
+    ver_tag = args.expected_version.replace(".", "_")
     unqualified_profile = WarpXExecutionProfile(
-        profile_id="warpx_26_07_matrix_calibration_unqualified",
+        profile_id=f"warpx_{ver_tag}_matrix_calibration_unqualified",
         runner_kind=WarpXRunnerKind.LOCAL_CPU,
-        warpx_version="26.07",
+        warpx_version=args.expected_version,
     )
     scheduler = SubprocessWarpXScheduler(
         work_root=work_root / "jobs",
@@ -176,7 +178,7 @@ def main() -> int:
         compile_run,
         python_executable=warpx_python,
         work_directory=work_root / "compile",
-        profile_id="warpx_26_07_picmi_v2_matrix_compile",
+        profile_id=f"warpx_{ver_tag}_picmi_v2_matrix_compile",
     )
     reference = GaussianMixture(components=(GaussianComponent(weight=1.0, drift=0.0, sigma=1.0),))
     analytic_reference = solve_modes(

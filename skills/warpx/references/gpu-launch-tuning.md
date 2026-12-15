@@ -1,8 +1,8 @@
 # Local CUDA launch and tuning
 
 Use this guide to verify and tune GPU launches for a frozen 2D WarpX PICMI
-program on a local NVIDIA GPU (`warpx-cuda-openpmd-26.07` is non-MPI, 2D-only,
-with HDF5 openPMD diagnostics).
+program on a local NVIDIA GPU (`warpx-cuda-openpmd-26.12` is non-MPI, Python-only
+2D with `EB=OFF`, `FFT=OFF`, `QED=OFF`, and HDF5 openPMD diagnostics).
 
 ## Verify the CUDA stack
 

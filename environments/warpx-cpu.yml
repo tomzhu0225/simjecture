@@ -1,8 +1,9 @@
-name: acs-warpx-cpu-26-07
+name: acs-warpx-cpu-26-12
 channels:
   - conda-forge
 dependencies:
   - python=3.11
-  - warpx=26.07
-  - openpmd-api
+  - warpx=26.12
+  - picmistandard=0.35.0
+  - openpmd-api=0.17.1
   - numpy>=1.26

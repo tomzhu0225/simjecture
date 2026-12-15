@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .._deployment.specs import CAPABILITY_BY_PROFILE, DeploymentProfile
 from .workspace_io import (
     CATALOGUE,
     latest_activity,
@@ -146,20 +147,17 @@ class ToolWorkspaceMixin(_ToolBase):
                 # A user-stopped attempt is neither a failure nor new readiness evidence.
                 result = {}
             descriptor = next(manager.capability_root.glob(name + "-*.json"), None)
-            if name == "warpx-cuda":
-                generated = (
-                    manager.runtime_root
-                    / "warpx-cuda-openpmd/capabilities/warpx-cuda-openpmd-26.07.json"
-                )
-                if generated.is_file():
-                    descriptor = generated
-            if name == "warp-lbm":
-                generated = (
-                    manager.runtime_root
-                    / "warp-lbm-cylinder-1.0/capabilities/warp-lbm-cylinder-1.0.json"
-                )
-                if generated.is_file():
-                    descriptor = generated
+            with suppress(ValueError):
+                spec = CAPABILITY_BY_PROFILE.get(DeploymentProfile(name))
+                if spec is not None and spec.generated_runtime_subdir:
+                    generated = (
+                        manager.runtime_root
+                        / spec.generated_runtime_subdir
+                        / "capabilities"
+                        / spec.config_filename
+                    )
+                    if generated.is_file():
+                        descriptor = generated
             variants = [item for item in detected if item["name"].startswith(name + "-")]
             if variants:
                 variants.sort(

@@ -21,7 +21,7 @@ that kinetic, gyro, collision, transit, and source timescales are also resolved.
 
 ## Implicit electromagnetic PIC
 
-WarpX 26.07 PICMI exposes:
+WarpX 26.12 PICMI exposes (with substepping and `pc_algmg` preconditioner support):
 
 - `picmi.ThetaImplicitEMEvolveScheme(nonlinear_solver=..., theta=...)`
 - `picmi.SemiImplicitEMEvolveScheme(nonlinear_solver=...)`
@@ -34,7 +34,7 @@ Pass the evolve object via `warpx_evolve_scheme=...` and inspect
 tolerances, iteration limits, and convergence histories, and verify temporal
 convergence against a smaller `dt` at fixed physics, seed policy, and estimator.
 
-> **Known issue on `warpx-cuda-openpmd-26.07`:** `theta_implicit_em` with
-> Picard fails with CUDA error 700 inside current deposition on loaded 2D
-> electromagnetic plasmas (even though the one-step wiring smoke passes). Use
-> `ExplicitEvolveScheme` with CFL-compliant stepping on CUDA.
+> **Known issue on `warpx-cuda-openpmd-26.12`:** Verify CUDA `theta_implicit_em`
+> on your target build before relying on it (earlier 26.07 CUDA builds hit
+> CUDA error 700 inside current deposition with Picard). Use
+> `ExplicitEvolveScheme` with CFL-compliant stepping as the validated baseline on CUDA.

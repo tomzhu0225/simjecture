@@ -3,7 +3,7 @@ set -euo pipefail
 export PYTHONNOUSERSITE=1
 
 # Reproduce the non-MPI 2D CUDA + openPMD WarpX runtime on a Linux/WSL host.
-# Automatically fetches the pinned WarpX 26.07 commit unless --source is given
+# Automatically fetches the pinned WarpX 26.12 commit unless --source is given
 # (which must match the same pinned commit).
 
 usage() {
@@ -50,9 +50,9 @@ for spec in "cuda-toolkit:$cuda_root" "cuda-io:$io_root" "cuda-python:$python_ro
     "$bootstrap_python" "$repo_root/scripts/prepare_runtime.py" "${spec%%:*}" "${spec#*:}"
 done
 
-pinned_revision="312d507407a1bf6f01ae43fb41b5c3a3700d053c"
+pinned_revision="a95aa2044002130552cda6fe6be7f71c28b9d2b9"
 if [[ -z "$source_tree" ]]; then
-    source_tree="$repo_root/.runtime/src-cache/warpx-26.07"
+    source_tree="$repo_root/.runtime/src-cache/warpx-26.12"
     git="$python_root/bin/git"
     "$git" init "$source_tree"
     "$git" -C "$source_tree" remote remove origin 2>/dev/null || true
@@ -102,7 +102,7 @@ export WARPX_PYTHON_IPO=OFF BUILD_PARALLEL="$jobs"
 "$python_root/bin/python" - "$source_tree" "$cuda_arch" > "$python_root/share/build-record.json" <<'PYRECORD'
 import json, subprocess, sys
 print(json.dumps({
-    "package": "WarpX", "version": "26.07", "dimensions": "2", "compute": "CUDA",
+    "package": "WarpX", "version": "26.12", "dimensions": "2", "compute": "CUDA",
     "revision": subprocess.check_output(["git", "-C", sys.argv[1], "rev-parse", "HEAD"], text=True).strip(),
     "cuda_architecture": sys.argv[2], "openpmd_probe_passed": True,
 }, indent=2))

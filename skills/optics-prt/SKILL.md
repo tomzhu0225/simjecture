@@ -1,3 +1,8 @@
+---
+name: optics-prt
+description: 3D global-frame Chipman/Yun polarization ray tracing, Abeles thin-film stacks, Cloude/Lu-Chipman Mueller diagnostics, and thermo-optical coupling (`optics-prt-1.0`).
+---
+
 # Optics PRT (`optics-prt-1.0`)
 
 Use this capability for sequential/non-sequential 3D optical ray tracing, global-frame

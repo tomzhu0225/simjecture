@@ -38,15 +38,16 @@ the used-inputs record. Parser keyword arguments must actually occur in at
 least one expression consumed by that object; unused keywords are rejected by
 PICMI, so pass only the constants used by each distribution or field.
 
-For the pinned 26.07 runtime, use the concrete names implemented by the
-installed interface. Important multidimensional entries include
-`Cartesian2DGrid`, `AnalyticDistribution`, `AnalyticInitialField`,
-`ConstantAppliedField`, `AnalyticAppliedField`, and `CoulombCollisions`. Do not
-invent generic aliases such as `Grid` or `BinaryCollision`. Wire the objects
-with the exact methods `simulation.add_species(species, layout=layout)`,
+For the pinned 26.12 runtime (`picmistandard==0.35.0`, Pydantic v2 PICMI), use
+the concrete names implemented by the installed interface. Important
+multidimensional entries include `Cartesian2DGrid`, `AnalyticDistribution`,
+`AnalyticInitialField`, `ConstantAppliedField`, `AnalyticAppliedField`,
+`CoulombCollisions`, and `BremsstrahlungCollisions`. Do not invent generic
+aliases such as `Grid` or `BinaryCollision`. Wire the objects with the exact
+methods `simulation.add_species(species, layout=layout)`,
 `simulation.add_applied_field(field)`, and
-`simulation.add_diagnostic(diagnostic)`. In WarpX 26.07,
-`CoulombCollisions` is not a standard PICMI interaction: pass a list through
+`simulation.add_diagnostic(diagnostic)`. In WarpX 26.12, `CoulombCollisions` is
+not a standard PICMI interaction: pass a list through
 `picmi.Simulation(..., warpx_collisions=[collision])`; do not use
 `simulation.add_interaction(collision)`, which routes through the standard
 interaction path. Construct it as
@@ -72,11 +73,11 @@ input for `B_ext_grid_init_style = parse_b_ext_grid_function` (and the analogous
 electric entry when used); particle-applied external fields are a different
 mechanism.
 
-For a spatially varying thermal spread in `AnalyticDistribution`, the pinned
-WarpX subclass consumes `warpx_momentum_spread_expressions`, not the generic
-`momentum_spread_expressions` argument inherited from `picmistandard`. The
-generic argument can be accepted while disappearing from the realized native
-input, leaving only the directed momentum parser. Use numeric-literal strings
+For a spatially varying thermal spread in `AnalyticDistribution`, WarpX 26.11+
+accepts both `momentum_spread_expressions` and `warpx_momentum_spread_expressions`
+(prefer `warpx_momentum_spread_expressions` when backward compatibility with
+older 26.07 runtimes is needed, where the generic argument can be silently
+dropped). Use numeric-literal strings
 for constant spreads, or make every parser symbol part of an expression path
 that the installed constructor actually registers. Verify native
 `momentum_distribution_type = "maxwellian"`, all three
@@ -98,7 +99,7 @@ Call `simulation.write_input_file(file_name="inputs")` before stepping and set
 Inspect both records. Do not repeatedly introspect the runtime for the wiring
 listed here.
 
-`PseudoRandomLayout(seed=...)` prints a warning because WarpX 26.07 does not
+`PseudoRandomLayout(seed=...)` prints a warning because WarpX 26.12 does not
 honor a layout-local seed. Use the simulation/runtime seed controls, retain the
 warning, and verify stochastic reproducibility rather than assuming the
 requested layout seed took effect.

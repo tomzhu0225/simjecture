@@ -130,9 +130,20 @@ Use that path, **not the host installation path**, in `FLASH_EXECUTABLE` and
 ```json
 {
   "FLASH_EXECUTABLE": "/opt/acs-capabilities/flash-orszag-tang-2d-4.8/bin/flash4",
-  "FLASH_PREFLIGHT_PARFILE": "/opt/acs-capabilities/flash-orszag-tang-2d-4.8/share/preflight/flash.par"
+  "FLASH_MPI_LAUNCHER": "/usr/bin/orterun",
+  "FLASH_MPI_RANKS": "4",
+  "FLASH_PREFLIGHT_PARFILE": "/opt/acs-capabilities/flash-orszag-tang-2d-4.8/share/preflight/flash.par",
+  "OMPI_MCA_btl": "self,vader",
+  "OMPI_MCA_osc": "^ucx",
+  "OMPI_MCA_pml": "ob1",
+  "OMP_NUM_THREADS": "1",
+  "UCX_LOG_LEVEL": "fatal"
 }
 ```
+
+Include `OMPI_*` (or `OPAL_PREFIX`) in custom MPI capability descriptors so Bubblewrap detects
+the MPI runtime and lifts the 4 GiB `RLIMIT_AS` address-space cap, and ensure the preflight
+`flash.par` matches `FLASH_MPI_RANKS` (`iProcs * jProcs * kProcs == FLASH_MPI_RANKS` for `+ug`).
 
 The descriptor's `runtime_root` is the host path (absolute, or relative to the
 JSON file). The executable is relative to that root. A managed MPI launcher

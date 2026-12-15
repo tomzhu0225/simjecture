@@ -202,8 +202,11 @@ def build_finalization_draft_prompt(base_prompt: str, budget_seconds: float) -> 
         base_prompt
         + "\nPROTECTED FINALIZATION PHASE\n"
         + countdown
-        + "Stop launching simulations and write RESULTS.md now, updating incrementally so "
-        "a complete report survives the cutoff. Include the research question, findings, "
+        + "Stop launching simulations and write RESULTS.md now, updating incrementally "
+        "(keeping each write_file/edit_file call <= 90 lines) so a complete report survives "
+        "the cutoff. If required summary/metrics JSON deliverables are missing, run fast "
+        "parse-only postprocessing on existing on-disk artifacts to materialize them alongside "
+        "RESULTS.md. Include the research question, findings, "
         "quantitative analysis, figure paths, experiment IDs and provenance, uncertainty, "
         "failed tests, and open questions. Distinguish inherited or exploratory results "
         "from reviewed claims. "

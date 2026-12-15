@@ -35,11 +35,11 @@ def main() -> int:
         type=Path,
         default=Path("artifacts/warpx_compile_qualification.json"),
     )
-    parser.add_argument("--expected-version", default="26.07")
+    parser.add_argument("--expected-version", default="26.12")
     args = parser.parse_args()
 
     profile = WarpXExecutionProfile(
-        profile_id="warpx_cpu_26_07_compile",
+        profile_id=f"warpx_cpu_{args.expected_version.replace('.', '_')}_compile",
         runner_kind=WarpXRunnerKind.LOCAL_CPU,
         warpx_version=args.expected_version,
     )

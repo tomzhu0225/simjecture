@@ -170,12 +170,14 @@ def main() -> int:
     ):
         raise ValueError("run package does not contain the required ordered matched pair")
 
+    isolated_env = {**os.environ, "PYTHONNOUSERSITE": "1"}
     version_call = subprocess.run(
         [
             str(warpx_python),
             "-c",
             "import importlib.metadata; print(importlib.metadata.version('pywarpx'))",
         ],
+        env=isolated_env,
         capture_output=True,
         text=True,
         timeout=60,
@@ -188,7 +190,7 @@ def main() -> int:
 
     project_root = Path(__file__).resolve().parents[1]
     postprocessor = project_root / "scripts" / "postprocess_warpx_case.py"
-    environment = os.environ.copy()
+    environment = isolated_env.copy()
     environment["OMP_NUM_THREADS"] = str(args.omp_threads)
     environment["OPENBLAS_NUM_THREADS"] = "1"
     source_path = str(project_root / "src")

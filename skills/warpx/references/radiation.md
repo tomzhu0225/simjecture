@@ -1,8 +1,9 @@
 # WarpX photon radiation
 
-WarpX supports collisional bremsstrahlung photon production and inverse
-bremsstrahlung absorption (separate from quantum synchrotron emission, which
-requires a QED build and its lookup tables). Inspect the installed binary's
+WarpX 26.12 supports collisional bremsstrahlung photon production (including
+`picmi.BremsstrahlungCollisions` in PICMI) and inverse bremsstrahlung absorption
+(separate from quantum synchrotron emission, which requires a QED build such as
+`warpx-cpu-26.12`, not the `QED=OFF` CUDA runtime). Inspect the installed
 build metadata and source for enabled physics modules.
 
 ## Running standalone radiation binaries (hosted workspaces)

@@ -5,10 +5,12 @@
     "FLASH_MPI_RANKS": "4",
     "FLASH_PREFLIGHT_PARFILE": "/opt/acs-capabilities/flash-island-coalescence-resistive-mhd-4.8/share/preflight/flash.par",
     "OMPI_MCA_btl": "self,vader",
+    "OMPI_MCA_osc": "^ucx",
     "OMPI_MCA_pml": "ob1",
     "OMP_NUM_THREADS": "1",
     "PYTHONDONTWRITEBYTECODE": "1",
-    "PYTHONPATH": "/opt/acs-capabilities/flash-island-coalescence-resistive-mhd-4.8/lib/python3.12/site-packages"
+    "PYTHONPATH": "/opt/acs-capabilities/flash-island-coalescence-resistive-mhd-4.8/lib/python3.12/site-packages",
+    "UCX_LOG_LEVEL": "fatal"
   },
   "executable": "bin/flash-python",
   "identity_files": [

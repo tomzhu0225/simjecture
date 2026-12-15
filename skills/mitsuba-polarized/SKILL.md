@@ -1,3 +1,8 @@
+---
+name: mitsuba-polarized
+description: Differentiable 3D polarized spectral path tracing, microfacet depolarization, full-Stokes Mueller rendering, and reverse-mode AD (`mitsuba-polarized-1.0`).
+---
+
 # Mitsuba Polarized (`mitsuba-polarized-1.0`)
 
 Use this capability for physically based 3D polarized spectral path tracing, microfacet
@@ -34,8 +39,13 @@ except Exception:
 
 Read `references/polarized-rendering.md` before building 3D scenes:
 
-- Wrap your inner integrator in `{"type": "stokes", "integrator": {"type": "path", ...}}` and
-  verify Stokes physicality (`S0 >= 0`, `sqrt(Q^2 + U^2 + V^2) <= S0`) on every render.
+- Wrap your inner integrator in `{"type": "stokes", "integrator": {"type": "path", ...}}`, unpack
+  `(S0, S1, S2, S3)` via `dict(scene.sensors()[0].film().bitmap().split())` (never slice raw
+  `mi.render()` channels `0:3` as `S0` — raw tensors prepend unpolarized `<root>` RGB/RGBA!),
+  and verify Stokes physicality (`S0 >= 0`, `sqrt(S1^2 + S2^2 + S3^2) <= S0 + eps`) on every render.
+- Reconcile Mitsuba's Collett 2005 / `e^{+i omega t}` circular-polarization handedness (`M[2,3]`,
+  `M[3,2]` sign flip vs `e^{-i omega t}` PRT) and sensor Stokes reference axes (`+S1` horizontal
+  perpendicular to camera `up`) before cross-checking against external PRT/Fresnel solvers.
 - Always repair mesh winding normals (`trimesh.repair.fix_normals`) and wrap open thin shells
   in `twosided` BSDFs; single-sided PLY meshes with inverted normals silently render black.
 - Mitsuba `cylinder` primitives are open-ended tubes; cap ends explicitly with `disk` shapes

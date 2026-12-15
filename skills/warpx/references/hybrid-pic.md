@@ -1,6 +1,7 @@
 # WarpX hybrid PIC
 
-Reference for `picmi.HybridPICSolver` in WarpX 26.07.
+Reference for `picmi.HybridPICSolver` in WarpX 26.12 (includes the electron
+energy equation and RKF45/RK4 substep fixes added across 26.08–26.12).
 
 ## Model scope
 

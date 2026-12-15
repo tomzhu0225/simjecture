@@ -803,8 +803,8 @@ def abeles_thin_film_rt(
         eta = (n_val * cos_t) if polarization == "s" else (n_val / cos_t)
         return cos_t, eta
 
-    _, eta_0 = _cos_and_eta(c_inc)
-    _, eta_s = _cos_and_eta(c_sub)
+    cos_0, eta_0 = _cos_and_eta(c_inc)
+    cos_s, eta_s = _cos_and_eta(c_sub)
     k0 = 2.0 * math.pi / float(wavelength_nm)
     m = np.eye(2, dtype=complex)
     for n_layer, d_nm in layers:
@@ -817,10 +817,18 @@ def abeles_thin_film_rt(
         m = m @ layer_m
 
     denom = eta_0 * m[0, 0] + eta_0 * eta_s * m[0, 1] + m[1, 0] + eta_s * m[1, 1]
-    r_amp = (eta_0 * m[0, 0] + eta_0 * eta_s * m[0, 1] - m[1, 0] - eta_s * m[1, 1]) / denom
-    t_amp = (2.0 * eta_0) / denom
-    reflectance = float(abs(r_amp) ** 2)
-    transmittance = float((np.real(eta_s) / np.real(eta_0)) * (abs(t_amp) ** 2))
+    r_tan = (eta_0 * m[0, 0] + eta_0 * eta_s * m[0, 1] - m[1, 0] - eta_s * m[1, 1]) / denom
+    t_tan = (2.0 * eta_0) / denom
+    # Macleod's tangential E_x/H_y matrix gives r_tan = -r_p and t_tan = t_p * (cos_s / cos_0)
+    # relative to the standard Fresnel (s, p) electric-field basis used in fresnel_coefficients().
+    if polarization == "p":
+        r_amp = -r_tan
+        t_amp = t_tan * (cos_0 / cos_s) if abs(cos_s) > 0.0 else complex("nan")
+    else:
+        r_amp = r_tan
+        t_amp = t_tan
+    reflectance = float(abs(r_tan) ** 2)
+    transmittance = float((np.real(eta_s) / np.real(eta_0)) * (abs(t_tan) ** 2))
     return {
         "r": complex(r_amp),
         "t": complex(t_amp),

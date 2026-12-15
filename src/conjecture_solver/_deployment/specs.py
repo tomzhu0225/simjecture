@@ -8,8 +8,8 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
 
-WARPX_CPU_CAPABILITY: Final[str] = "warpx-cpu-26.07"
-WARPX_CUDA_CAPABILITY: Final[str] = "warpx-cuda-openpmd-26.07"
+WARPX_CPU_CAPABILITY: Final[str] = "warpx-cpu-26.12"
+WARPX_CUDA_CAPABILITY: Final[str] = "warpx-cuda-openpmd-26.12"
 FLASH_MHD_CAPABILITY: Final[str] = "flash-island-coalescence-resistive-mhd-4.8"
 ATOMEC_CAPABILITY: Final[str] = "atomec-1.4.0"
 SINGULARITY_EOS_CAPABILITY: Final[str] = "singularity-eos-1.12.1"
@@ -28,7 +28,7 @@ WARP_LBM_CAPABILITY: Final[str] = "warp-lbm-cylinder-1.0"
 OPTICS_PRT_CAPABILITY: Final[str] = "optics-prt-1.0"
 MITSUBA_POLARIZED_CAPABILITY: Final[str] = "mitsuba-polarized-1.0"
 
-PINNED_WARPX_REVISION: Final[str] = "312d507407a1bf6f01ae43fb41b5c3a3700d053c"
+PINNED_WARPX_REVISION: Final[str] = "a95aa2044002130552cda6fe6be7f71c28b9d2b9"
 PINNED_ATOMEC_REVISION: Final[str] = "4b05849a1bcf6a9d682673c360ec2ebfb4eceab3"
 PINNED_SINGULARITY_EOS_REVISION: Final[str] = "760ac3f8e106addc13dad8a47b9d4ad75e44ea48"
 PINNED_MANEOS_REVISION: Final[str] = "58d75bc499a371c98de28d5bd7f772b43f97037f"
@@ -222,7 +222,7 @@ _CAPABILITY_SPEC_ROWS: Final[tuple[CapabilitySpec, ...]] = (
     CapabilitySpec(
         capability=WARPX_CPU_CAPABILITY,
         profile=DeploymentProfile.WARPX_CPU,
-        config_filename="warpx-cpu-26.07.json",
+        config_filename="warpx-cpu-26.12.json",
         preflight_remedy=(
             "Inspect the runtime and rerun the CPU profile installer with --repair."
         ),
@@ -230,7 +230,7 @@ _CAPABILITY_SPEC_ROWS: Final[tuple[CapabilitySpec, ...]] = (
     CapabilitySpec(
         capability=WARPX_CUDA_CAPABILITY,
         profile=DeploymentProfile.WARPX_CUDA,
-        config_filename="warpx-cuda-openpmd-26.07.json",
+        config_filename="warpx-cuda-openpmd-26.12.json",
         preflight_remedy=(
             "Move or remove the existing CUDA runtime directories, then run "
             "`simjecture install warpx-cuda`."
@@ -391,6 +391,7 @@ _CAPABILITY_SPEC_ROWS: Final[tuple[CapabilitySpec, ...]] = (
             "Inspect the Mitsuba Polarized preflight report and rerun "
             "`simjecture install mitsuba-polarized --repair`."
         ),
+        generated_runtime_subdir=MITSUBA_POLARIZED_CAPABILITY,
         bootstrap=_BootstrapSpec(
             capability=MITSUBA_POLARIZED_CAPABILITY,
             script="skills/mitsuba-polarized/scripts/bootstrap.sh",

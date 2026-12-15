@@ -1,12 +1,13 @@
 # Deploy the local CUDA instrument
 
-Use this procedure to reproduce the WarpX 26.07 non-MPI, 2D CUDA instrument
+Use this procedure to reproduce the WarpX 26.12 non-MPI, 2D CUDA instrument
 with HDF5 openPMD diagnostics on a Linux or WSL machine.
 
 ## Preconditions
 
-- The bootstrap obtains pinned WarpX 26.07 source at commit
-  `312d507407a1bf6f01ae43fb41b5c3a3700d053c` automatically. An optional
+- The bootstrap obtains pinned WarpX 26.12 source at commit
+  `a95aa2044002130552cda6fe6be7f71c28b9d2b9` automatically (with
+  `picmistandard=0.35.0` and `openpmd-api=0.17.1`). An optional
   `--source` checkout must match that revision.
 - Install an NVIDIA driver visible to Linux or WSL, `nvidia-smi`, and Simjecture itself. The bootstrap installs its own
   compiler, CUDA toolkit, Python headers and I/O dependencies using the verified
@@ -44,7 +45,7 @@ Do not stop after compilation or a host-only import test.
 
 ## Why the bootstrap is strict
 
-- WarpX 26.07 rejects CUDA 12.0; use CUDA 12.2 or newer. The pinned toolkit is
+- WarpX 26.12 requires CUDA 12.2 or newer. The pinned toolkit is
   CUDA 12.4.
 - A minimal `cuda-nvcc` package is insufficient. AMReX/WarpX also requires the
   development packages for CUDA runtime, cuBLAS, cuRAND, cuSPARSE, profiler
@@ -93,8 +94,7 @@ WARPX_CUDA_RUNTIME=/absolute/path/to/runtime \
 | Missing `cuda_profiler_api.h` | Install `cuda-profiler-api`. |
 | Missing `nvToolsExt.h` | Install `cuda-nvtx-dev`. |
 | HDF5 config under `/mnt/c/...` requests MPI | Windows CMake contamination; restrict `PATH` and point HDF5 discovery to the Linux non-MPI prefix. |
-| Missing `x86_64-linux-gnu/python*/pyconfig.h` | Add `/usr/include` to `CPATH`; do not add only the multiarch leaf because that mixes libc sysroots. |
-| C++20 filesystem test fails after adding the multiarch leaf | Remove that leaf from `CPATH` and use `/usr/include`. |
+| Missing `x86_64-linux-gnu/python*/pyconfig.h` | Point `CPATH` to `$python_root/include/python3.12` (the managed runtime headers); keep host `/usr/include` out of `CPATH` to avoid conda/system libc sysroot mixing. |
 
 Preserve the build log and package lists with deployment artifacts. Re-run the
 probe after driver, CUDA, Python, WarpX, HDF5, or openPMD changes.

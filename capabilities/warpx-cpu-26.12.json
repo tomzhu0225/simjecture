@@ -10,9 +10,9 @@
   },
   "executable": "bin/python",
   "manifest": {
-    "description": "WarpX 26.07 PICMI CPU runtime (8-thread OpenMP)",
+    "description": "WarpX 26.12 PICMI CPU runtime (8-thread OpenMP)",
     "executable_kind": "python-picmi",
-    "name": "warpx-cpu-26.07",
+    "name": "warpx-cpu-26.12",
     "preflight_checks": [
       "checks.completed",
       "checks.openpmd_format_native",
@@ -25,7 +25,7 @@
     "preflight_result": "openpmd_capability_smoke.json",
     "schema_version": "0.1.0",
     "skill": "warpx",
-    "version": "26.07"
+    "version": "26.12"
   },
   "runtime_root": "../.runtime/warpx-cpu"
 }

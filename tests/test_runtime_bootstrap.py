@@ -1,6 +1,8 @@
 import hashlib
 import io
+import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -203,7 +205,7 @@ def test_cuda_registration_tracks_nested_active_native_library(tmp_path, monkeyp
     for name in ("cuda-toolkit-12.4", "warpx-cuda-openpmd-deps"):
         (tmp_path / ".runtime" / name).mkdir()
     (tmp_path / "capabilities").mkdir()
-    template = "warpx-cuda-openpmd-26.07.json"
+    template = "warpx-cuda-openpmd-26.12.json"
     (tmp_path / "capabilities" / template).write_bytes(
         (repo / "capabilities" / template).read_bytes()
     )
@@ -225,3 +227,71 @@ def test_cuda_registration_tracks_nested_active_native_library(tmp_path, monkeyp
     with pytest.raises(RuntimeError, match="changed after campaign discovery"):
         installed.assert_runtime_identity()
     assert MVPCapabilityInstallation.read(descriptor).contract_hash != installed.contract_hash
+
+
+def test_flash_bootstrap_uses_bwrap_shell_and_runtime_repair() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    script = (repo / "skills/flash-mhd/scripts/bootstrap_flash.sh").read_text(encoding="utf-8")
+    assert "#!/usr/bin/sh" in script
+    assert "#!/bin/sh" not in script
+    assert "runtime_repair=1" in script
+
+
+def test_warpx_cuda_python_pins_pydantic_picmi_and_openpmd() -> None:
+    from conjecture_solver.runtime_bootstrap import RUNTIME_PACKAGES
+
+    cuda_pkgs = RUNTIME_PACKAGES["cuda-python"]
+    assert "picmistandard=0.35.0" in cuda_pkgs
+    assert "openpmd-api=0.17.1" in cuda_pkgs
+
+
+def test_mitsuba_bootstrap_generates_gpu_capability_descriptor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+
+    repo = Path(__file__).resolve().parents[1]
+    mod_path = repo / "skills/mitsuba-polarized/scripts/bootstrap.py"
+    spec = importlib.util.spec_from_file_location("mitsuba_bootstrap", mod_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    proj = tmp_path / "proj"
+    (proj / "capabilities").mkdir(parents=True)
+    (proj / "capabilities/mitsuba-polarized-1.0.json").write_bytes(
+        (repo / "capabilities/mitsuba-polarized-1.0.json").read_bytes()
+    )
+    prefix = proj / ".runtime/mitsuba-polarized-1.0"
+    prefix.mkdir(parents=True)
+    fake_optix_dir = tmp_path / "optix"
+    fake_optix_dir.mkdir()
+    fake_optix = fake_optix_dir / "libnvoptix.so.1"
+    fake_optix.write_bytes(b"\x00" * 1_100_000)
+
+    monkeypatch.setenv("DRJIT_LIBOPTIX_PATH", str(fake_optix))
+    real_exists = Path.exists
+    real_is_file = Path.is_file
+
+    def fake_exists(p: Path) -> bool:
+        if str(p) == "/dev/dxg":
+            return True
+        return real_exists(p)
+
+    def fake_is_file(p: Path) -> bool:
+        if str(p) == "/usr/lib/wsl/lib/libcuda.so.1":
+            return True
+        return real_is_file(p)
+
+    monkeypatch.setattr(Path, "exists", fake_exists)
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    mod._write_host_descriptor(proj, prefix)
+
+    generated = prefix / "capabilities/mitsuba-polarized-1.0.json"
+    data = json.loads(generated.read_text(encoding="utf-8"))
+    assert data["device_paths"] == ["/dev/dxg"]
+    env = data["environment"]
+    assert env["DRJIT_LIBCUDA_PATH"] == "/opt/acs-dependencies/wsl-lib/libcuda.so.1"
+    assert env["DRJIT_LIBOPTIX_PATH"] == "/opt/acs-dependencies/optix/libnvoptix.so.1"
+    assert "/opt/acs-dependencies/optix" in data["read_only_mounts"]
+    assert "/opt/acs-dependencies/wsl-lib" in data["read_only_mounts"]

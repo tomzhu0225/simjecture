@@ -65,7 +65,9 @@ def read_cases(path: Path) -> tuple[dict[str, Any], ...]:
     return tuple(result)
 
 
-def amrex_capabilities(python: Path) -> dict[str, object]:
+def amrex_capabilities(
+    python: Path, env: dict[str, str] | None = None
+) -> dict[str, object]:
     code = (
         "import json, amrex.space2d as a; "
         "print(json.dumps({'have_mpi': bool(a.Config.have_mpi), "
@@ -74,7 +76,7 @@ def amrex_capabilities(python: Path) -> dict[str, object]:
         "'gpu_backend': str(a.Config.gpu_backend)}))"
     )
     probe = subprocess.run(
-        [str(python), "-c", code], check=True, text=True, capture_output=True
+        [str(python), "-c", code], check=True, text=True, capture_output=True, env=env
     )
     return json.loads(probe.stdout)
 
@@ -192,7 +194,8 @@ def main() -> int:
     required = contained_paths(args.required_path)
     if args.repeats <= 0:
         raise ValueError("--repeats must be positive")
-    capabilities = amrex_capabilities(args.python)
+    env = capability_environment(args.python)
+    capabilities = amrex_capabilities(args.python, env=env)
     if not capabilities["have_gpu"]:
         raise RuntimeError("refusing benchmark: loaded AMReX reports have_gpu=false")
     if str(capabilities["gpu_backend"]).upper() != "CUDA":
@@ -200,7 +203,6 @@ def main() -> int:
             f"this harness expects CUDA, got {capabilities['gpu_backend']}"
         )
     args.output.mkdir(parents=True, exist_ok=False)
-    env = capability_environment(args.python)
     rows = [
         run_one(args, case, required, repeat, env)
         for case in cases

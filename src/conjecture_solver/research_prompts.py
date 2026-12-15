@@ -328,6 +328,10 @@ def build_turn_prompt(supervisor: ResearchPromptHost) -> str:
     return supervisor._full_prompt() + feedback + context
 
 
+def _is_agy_backend(supervisor: ResearchPromptHost) -> bool:
+    return getattr(getattr(supervisor, "args", None), "backend", None) == "agy"
+
+
 def _study_skill_names(service: ResearchService) -> list[str]:
     """Extract explicit skill names declared by installed capability descriptors."""
     names: list[str] = []
@@ -638,6 +642,12 @@ Original hypothesis (immutable):
             "\nFinish numerical work before compute_deadline; the remaining wall time is "
             "reserved for writing RESULTS.md and independent report review.\n"
         )
+    if _is_agy_backend(supervisor):
+        header += (
+            "\n- **AGY stream reliability:** Keep every `write_file` / `edit_file` call <= 90 "
+            "lines (chunk larger scripts or reports via `Append=true` or modular files) to avoid "
+            "60-second buffered tool-call stream cutoffs.\n"
+        )
     header += "\nOperator task and resources:\n" + supervisor.service.manifest["operator_protocol"]
     (supervisor.service.work / "RESEARCH_GUIDE.md").write_text(header)
     if lean_autonomous_enabled(manifest):
@@ -710,6 +720,11 @@ def _build_lean_research_prompt(
     kb_note = study_knowledge_prompt_note(manifest)
     if kb_note:
         extras.append(kb_note)
+    if _is_agy_backend(supervisor):
+        extras.append(
+            "- **AGY stream reliability:** Keep every `write_file`/`edit_file` call <= 90 lines "
+            "(chunk larger files via `Append=true` or modules) to prevent 60s stream cutoffs."
+        )
     extras_block = ("\n" + "\n".join(extras)) if extras else ""
     return (
         f"# Research Task\n\n"
@@ -717,30 +732,25 @@ def _build_lean_research_prompt(
         f"## Hypothesis (immutable)\n{manifest['hypothesis']}\n\n"
         f"## Core Workflow (`from lab import lab`)\n"
         f"- `lab.run('script.py', args=[], inputs=None, outputs=None, timeout=120, key=None, "
-        f"sync_outputs=False)`: run a script in an isolated Bubblewrap sandbox with automatic "
-        f"SHA-256 receipts and strict finite-JSON checks. Local runs with `timeout<=120` wait "
-        f"synchronously by default; `inputs=None` auto-snapshots workspace code/data; "
-        f"`outputs=None` auto-harvests created files; `sync_outputs=True` copies verified outputs "
-        f"back into `{supervisor.service.work}` (all required deliverables like `RESULTS.md`, "
-        f"`metrics.json`, `sweep_table.json`, plots, and PDFs must exist in the workspace, not "
-        f"only inside `experiments/ID/workspace/`).\n"
-        f"- `lab.status()`: inspect experiment IDs, statuses, and read-only output paths "
+        f"sync_outputs=False)`: isolated Bubblewrap run with SHA-256 receipts & finite-JSON "
+        f"checks. Local runs (`timeout<=120`) wait synchronously; `inputs=None`/`outputs=None` "
+        f"auto-snapshot/harvest; `sync_outputs=True` copies outputs to `{supervisor.service.work}` "
+        f"(all required deliverables must exist in the workspace, not only `experiments/ID/`).\n"
+        f"- `lab.status()`: experiment IDs, statuses, and output paths "
         f"(`{supervisor.root}/experiments/ID/workspace/`).\n"
         f"- `lab.note('...', kind='observation'|'interpretation'|'implementation'|'question'|"
         f"'next_test', experiments=['exp_ID'])`: optional evidence-linked notes.\n"
         f"- `lab.submit(summary='...', report='RESULTS.md', evidence=['exp_ID', ...], "
-        f"disposition='supported'|'falsified', repaired_claim=None)`: submit deliverables for "
-        f"independent cold scientific & provenance evaluation (or exit cleanly after writing "
-        f"`RESULTS.md` and running all verification scripts).\n"
-        f"- Full API reference (methods, remote pools, swarms): `RESEARCH_GUIDE.md`."
+        f"disposition='supported'|'falsified', repaired_claim=None)`: submit for cold scientific "
+        f"review (or exit cleanly after writing `RESULTS.md` and verifying outputs).\n"
+        f"- Full API reference: `RESEARCH_GUIDE.md`."
         f"{extras_block}\n\n"
         f"## Scientific & Provenance Standards\n"
-        f"- Test numerical convergence, physical invariants (conservation, symmetry, detailed "
-        f"balance), controls, and adversarial edge cases before claiming support.\n"
-        f"- Separate implementation bugs from physical falsifications; after fixing code, "
-        f"re-run fresh `lab.run(...)` receipts against the final files on disk.\n"
-        f"- Keep all reported numbers in `RESULTS.md` and JSON deliverables strictly finite and "
-        f"directly backed by current-code receipts. Cite experiment IDs.\n"
+        f"- Test convergence, invariants, controls, and edge cases before claiming support.\n"
+        f"- Separate code bugs from physical falsifications; after edits, re-run fresh "
+        f"`lab.run(...)` receipts.\n"
+        f"- Keep all numbers in `RESULTS.md`/JSON finite and backed by current receipts; cite raw "
+        f"solver output filenames and experiment IDs.\n"
         f"- Completion policy (`{manifest.get('completion_policy', 'repair')}`): "
         f"{completion_rule}\n\n"
         f"## Operator Task & Resources\n"

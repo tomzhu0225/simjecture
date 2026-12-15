@@ -1,11 +1,11 @@
 {
   "capability_names": [
-    "warpx-cpu-26.07",
-    "warpx-cuda-openpmd-26.07"
+    "warpx-cpu-26.12",
+    "warpx-cuda-openpmd-26.12"
   ],
-  "description": "Author, tune, and diagnose WarpX 26.07 PICMI particle-in-cell simulations",
+  "description": "Author, tune, and diagnose WarpX 26.12 PICMI particle-in-cell simulations",
   "entrypoint": "SKILL.md",
   "name": "warpx",
   "schema_version": "0.1.0",
-  "version": "26.07.32"
+  "version": "26.12.0"
 }
