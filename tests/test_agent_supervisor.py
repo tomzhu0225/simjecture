@@ -505,6 +505,75 @@ def test_codex_startup_diagnostic_is_not_judge_tool_use(tmp_path):
         parse_judge_stream(path, "codex", allow_readonly_tools=True)
 
 
+def _codex_tool_event(stage, tool="exec", call_id="item_1", **extra):
+    return {
+        "type": f"item.{stage}",
+        "item": {"type": "tool_call", "id": call_id, "tool": tool, **extra},
+    }
+
+
+def _codex_judge_stream(tmp_path, events, *, phase="final_answer"):
+    path = tmp_path / "response.json"
+    final = {"type": "agent_message", "phase": phase, "text": '{"decision":"continue"}'}
+    turns = [*events, {"type": "item.completed", "item": final}, {"type": "turn.completed"}]
+    path.write_text("\n".join(json.dumps(event) for event in turns))
+    return path
+
+
+@pytest.mark.parametrize("backend", ["codex", "codex-glm"])
+def test_codex_judge_readonly_tool_markers(tmp_path, backend):
+    events = [
+        _codex_tool_event("started"),
+        {"type": "item.started", "item": {"type": "command_execution", "id": "item_2"}},
+        _codex_tool_event("started", "view_image", "item_3"),
+        {"type": "item.completed", "item": {"type": "command_execution", "id": "item_2"}},
+        _codex_tool_event("completed"),
+        _codex_tool_event("completed", "view_image", "item_3"),
+    ]
+    path = _codex_judge_stream(tmp_path, events)
+    with pytest.raises(ValueError, match="used a tool"):
+        parse_judge_stream(path, backend)
+    assert parse_judge_stream(path, backend, allow_readonly_tools=True) == {"decision": "continue"}
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [
+            _codex_tool_event("started", "apply_patch"),
+            _codex_tool_event("completed", "apply_patch"),
+        ],
+        [_codex_tool_event("started", name="other"), _codex_tool_event("completed")],
+        [_codex_tool_event("started", call_id=""), _codex_tool_event("completed", call_id="")],
+        [_codex_tool_event("started")],
+        [_codex_tool_event("completed")],
+        [_codex_tool_event("started"), _codex_tool_event("completed", "view_image")],
+        [_codex_tool_event("started"), _codex_tool_event("completed", call_id="other")],
+        [
+            _codex_tool_event("started"),
+            _codex_tool_event("started"),
+            _codex_tool_event("completed"),
+        ],
+        [
+            _codex_tool_event("started"),
+            {"type": "item.completed", "item": {"type": "file_change"}},
+            _codex_tool_event("completed"),
+        ],
+        [{"type": "tool_call", "tool": "exec"}],
+    ],
+)
+def test_codex_judge_rejects_unsafe_or_unmatched_tool_markers(tmp_path, events):
+    path = _codex_judge_stream(tmp_path, events)
+    with pytest.raises(ValueError, match="verdict rejected"):
+        parse_judge_stream(path, "codex", allow_readonly_tools=True)
+
+
+def test_codex_judge_commentary_is_not_a_verdict(tmp_path):
+    path = _codex_judge_stream(tmp_path, [], phase="commentary")
+    with pytest.raises(ValueError, match="successful complete"):
+        parse_judge_stream(path, "codex", allow_readonly_tools=True)
+
+
 @pytest.mark.parametrize("workflow", ["structured", "frontier"])
 def test_rollover_reuses_instrument_descendants_without_granting_other_branches(tmp_path, workflow):
     from conjecture_solver.role_assignments import AssignmentStore

@@ -4,6 +4,8 @@ This project follows semantic versioning. Dates use ISO 8601.
 
 ## Unreleased
 
+- Fix independent Codex reviews that rejected valid verdicts when the CLI emitted paired `tool_call` events for `exec` or `view_image` during read-only inspection.
+
 ## 0.9.4 - 2026-12-14
 
 - **Fix workspace browser freeze while streaming Markdown links (`#159`, contributed by `@trttoi`):** eliminate catastrophic exponential backtracking (`((?:[^\s()]+|\([^\s()]*\))+)`) in `frontend/src/widgets/workspace-rich.ts` so streamed unclosed Markdown links and image paths render in linear time while preserving parenthesized filenames.
