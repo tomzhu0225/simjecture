@@ -237,6 +237,29 @@ def next_assignment(claims: list[dict[str, Any]]) -> tuple[str, str]:
     raise RuntimeError("No open claims remain to work on. Reopen or add a claim to continue.")
 
 
+def _check_codex_tool_call(
+    event_type: str, item: dict[str, Any], pending: dict[str, str]
+) -> None:
+    """Validate Codex CLI tool markers from an explicitly read-only judge."""
+    # exec may wrap zero or several command_execution items. Check those items
+    # separately as usual. The launch sandbox enforces read-only execution.
+    tool = item.get("tool")
+    call_id = item.get("id")
+    if (
+        set(item) != {"id", "type", "tool"}
+        or tool not in ("exec", "view_image")
+        or not isinstance(call_id, str)
+        or not call_id.strip()
+    ):
+        raise ValueError("Independent judge used a tool; verdict rejected")
+    if event_type == "item.started" and call_id not in pending:
+        pending[call_id] = tool
+    elif event_type == "item.completed" and pending.get(call_id) == tool:
+        del pending[call_id]
+    else:
+        raise ValueError("Unmatched Codex judge tool call; verdict rejected")
+
+
 def parse_judge_stream(
     path: Path, backend: str = "agy", *, allow_readonly_tools: bool = False
 ) -> dict[str, Any]:
@@ -244,6 +267,7 @@ def parse_judge_stream(
     result: str | None = None
     response_text: str | None = None
     acp_chunks: list[str] = []
+    pending_calls: dict[str, str] = {}
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
@@ -309,19 +333,38 @@ def parse_judge_stream(
                 success = payload.get("status") == "SUCCESS"
                 response = payload.get("response")
         elif backend in {"codex", "codex-glm"}:
-            item = event.get("item") or {}
+            if not isinstance(event, dict):
+                raise ValueError("Malformed Codex judge event; verdict rejected")
+            event_type = event.get("type", "")
+            item = event.get("item", {})
+            if (
+                not isinstance(item, dict)
+                or (item and not isinstance(item.get("type"), str))
+                or event_type == "tool_call"
+            ):
+                raise ValueError("Independent judge used a tool; verdict rejected")
             allowed = {"agent_message", "reasoning", "error"}
             if allow_readonly_tools:
                 allowed.update({"command_execution", "web_search"})
-            if item and item.get("type") not in allowed:
+            if item.get("type") == "tool_call" and allow_readonly_tools:
+                _check_codex_tool_call(event_type, item, pending_calls)
+            elif item and item.get("type") not in allowed:
                 raise ValueError("Independent judge used a tool; verdict rejected")
-            if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+            if (
+                event_type == "item.completed"
+                and item.get("type") == "agent_message"
+                and item.get("phase") in (None, "final_answer")
+            ):
                 reply = item.get("text", "")
                 if isinstance(reply, str) and reply.strip():
                     response_text = reply
-            if event.get("type") in {"error", "turn.failed"}:
+            if event_type in {"error", "turn.failed"}:
                 raise ValueError("Judge did not return a successful complete result")
-            terminal = event.get("type") == "turn.completed"
+            terminal = event_type == "turn.completed"
+            if terminal and pending_calls:
+                raise ValueError("Incomplete Codex judge tool call; verdict rejected")
+            if result is not None and not terminal:
+                raise ValueError("Unexpected event after Codex judge result")
             success = terminal
             response = response_text
         else:
