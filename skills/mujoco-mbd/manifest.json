@@ -1,0 +1,8 @@
+{
+  "schema_version": "0.1.0",
+  "name": "mujoco-mbd",
+  "version": "1.0.0",
+  "entrypoint": "SKILL.md",
+  "description": "3D multibody dynamics, closed-loop articulated linkages, springs, contact, and trip-free switchgear mechanisms with MuJoCo",
+  "capability_names": ["mujoco-mbd-1.0"]
+}

@@ -20,6 +20,16 @@
     "focus": "Follow the documented Elmer setup route (`simjecture install elmer --source PATH` or build/register a local Elmer installation) and verify with the heat-conduction smoke check (`simjecture doctor --profile elmer`).",
     "ask": "where my prebuilt Elmer installation or source is if none is already on this machine"
   },
+  "mujoco-mbd": {
+    "skill": "mujoco-mbd",
+    "read": ["references/switchgear-mechanisms.md"],
+    "focus": "Use its managed installer (`simjecture install mujoco-mbd`) and verify closed-loop linkage and sear-release dynamics (`simjecture doctor --profile mujoco-mbd`)."
+  },
+  "cad-fem": {
+    "skill": "cad-fem",
+    "read": ["references/electromechanical-multiphysics.md"],
+    "focus": "Use its managed installer (`simjecture install cad-fem`) and verify STEP round-trip, Gmsh meshing, and 3D elasticity/Joule FEA (`simjecture doctor --profile cad-fem`)."
+  },
   "warp-lbm": {
     "skill": "warp-lbm",
     "read": [],

@@ -37,6 +37,18 @@ CATALOGUE: list[tuple[str, str, str, str]] = [
         "agent",
     ),
     (
+        "mujoco-mbd",
+        "MuJoCo MBD",
+        "3D multibody dynamics, closed-loop linkages, springs, and contact mechanisms",
+        "install",
+    ),
+    (
+        "cad-fem",
+        "CAD-FEM",
+        "Parametric OpenCASCADE 3D CAD, Gmsh meshing, and 3D multiphysics FEA",
+        "install",
+    ),
+    (
         "warp-lbm",
         "Cylinder flow · Warp-LBM",
         "2D GPU fluid dynamics · contributed by Zifei Meng",

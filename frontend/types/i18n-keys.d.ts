@@ -979,6 +979,7 @@ export interface I18nKeyParamMap {
   readonly "ui.move-to-simulations": never;
   readonly "ui.moved-to-commands": never;
   readonly "ui.moved-to-simulations": never;
+  readonly "ui.multibody-mechanism-dynamics": never;
   readonly "ui.my-research-solver": never;
   readonly "ui.name": never;
   readonly "ui.native-process": never;
@@ -1109,6 +1110,7 @@ export interface I18nKeyParamMap {
   readonly "ui.papers": never;
   readonly "ui.parallel-trials": never;
   readonly "ui.parametric-cad": never;
+  readonly "ui.parametric-cad-and-multiphysics-fea": never;
   readonly "ui.parent": "p0";
   readonly "ui.pareto-frontier": never;
   readonly "ui.pareto-frontier-2": never;
@@ -1530,6 +1532,7 @@ export interface I18nKeyParamMap {
   readonly "ui.token-usage": never;
   readonly "ui.tool-access": never;
   readonly "ui.tool-description.atomec": never;
+  readonly "ui.tool-description.cad-fem": never;
   readonly "ui.tool-description.conjecture-1": never;
   readonly "ui.tool-description.cst": never;
   readonly "ui.tool-description.dina": never;
@@ -1545,6 +1548,7 @@ export interface I18nKeyParamMap {
   readonly "ui.tool-description.m-aneos": never;
   readonly "ui.tool-description.material-eos": never;
   readonly "ui.tool-description.mitsuba-polarized": never;
+  readonly "ui.tool-description.mujoco-mbd": never;
   readonly "ui.tool-description.optab": never;
   readonly "ui.tool-description.optics-prt": never;
   readonly "ui.tool-description.quantum-espresso": never;

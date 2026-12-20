@@ -144,6 +144,7 @@ how-to/deploy-runtimes
 how-to/campaign-deployment
 how-to/material-eos
 how-to/cad-and-simulation
+how-to/electromechanical-mbd-and-cad-fem
 how-to/iter-pack
 how-to/optics-and-polarized-raytracing
 how-to/windows-applications

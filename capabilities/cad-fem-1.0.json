@@ -1,0 +1,31 @@
+{
+  "environment": {
+    "MPLBACKEND": "Agg",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "executable": "bin/python",
+  "identity_files": [
+    "share/build-record.json",
+    "share/installed-requirements.txt"
+  ],
+  "manifest": {
+    "description": "Parametric OpenCASCADE 3D CAD, Gmsh tetrahedral meshing, and 3D structural/electro-thermal/magnetic FEA (build123d + gmsh + scikit-fem)",
+    "executable_kind": "python-cad-fem",
+    "name": "cad-fem-1.0",
+    "preflight_checks": [
+      "checks.completed",
+      "checks.build123d_step_roundtrip",
+      "checks.gmsh_tet_mesh",
+      "checks.cantilever_elasticity_fea",
+      "checks.joule_heating_fea"
+    ],
+    "preflight_resource": "examples/preflight_cad_fem.py",
+    "preflight_result": "cad_fem_preflight.json",
+    "schema_version": "0.1.0",
+    "skill": "cad-fem",
+    "version": "1.0"
+  },
+  "runtime_root": "../.runtime/cad-fem-1.0"
+}

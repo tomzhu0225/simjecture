@@ -58,6 +58,18 @@ export function getToolLabels(): Record<string, [unknown, unknown, string, strin
   elmer: ["Elmer", SimjectureI18n.message("ui.finite-element-simulation"), "FE", "CAD & simulation"],
   freecad: ["FreeCAD", SimjectureI18n.message("ui.parametric-cad"), "CAD", "CAD & simulation"],
   gmsh: ["Gmsh", SimjectureI18n.message("ui.geometry-and-meshing"), "MS", "CAD & simulation"],
+  "mujoco-mbd": [
+    "MuJoCo MBD",
+    SimjectureI18n.message("ui.multibody-mechanism-dynamics"),
+    "MB",
+    "CAD & simulation",
+  ],
+  "cad-fem": [
+    "CAD-FEM",
+    SimjectureI18n.message("ui.parametric-cad-and-multiphysics-fea"),
+    "CF",
+    "CAD & simulation",
+  ],
   python: [
     SimjectureI18n.message("ui.python-research-stack"),
     SimjectureI18n.message("ui.numerical-exploration"),

@@ -1,24 +1,21 @@
 {
-  "schema_version": 1,
-  "generated_at": "2026-12-07T02:56:58Z",
-  "source_run": "local-7shard-sysmon-post-wave2",
-  "defaults": {
-    "unit_seconds": 5.0,
-    "browser_seconds": 15.0
-  },
-  "budgets": {
-    "max_unit_file_seconds": 45.0,
-    "max_browser_file_seconds": 60.0,
-    "max_unit_test_seconds": 15.0,
-    "max_browser_test_seconds": 25.0,
-    "max_shard_pytest_seconds": 180.0,
-    "hard_fail_shard_pytest_seconds": 210.0,
-    "setup_overhead_budget_seconds": 60.0,
-    "max_projected_ci_wall_seconds": 270.0,
-    "max_lpt_skew_ratio": 1.2,
-    "max_override_cap_seconds": 120.0
-  },
   "budget_overrides": {},
+  "budgets": {
+    "hard_fail_shard_pytest_seconds": 210.0,
+    "max_browser_file_seconds": 60.0,
+    "max_browser_test_seconds": 25.0,
+    "max_lpt_skew_ratio": 1.2,
+    "max_override_cap_seconds": 120.0,
+    "max_projected_ci_wall_seconds": 270.0,
+    "max_shard_pytest_seconds": 180.0,
+    "max_unit_file_seconds": 45.0,
+    "max_unit_test_seconds": 15.0,
+    "setup_overhead_budget_seconds": 60.0
+  },
+  "defaults": {
+    "browser_seconds": 15.0,
+    "unit_seconds": 5.0
+  },
   "files": {
     "packages/simjecture-monitor/tests/test_action_distribution.py": 0.12,
     "packages/simjecture-monitor/tests/test_adapter_export.py": 0.01,
@@ -265,5 +262,9 @@
     "tests/test_writing_api.py": 6.14,
     "tests/test_writing_engine.py": 9.14,
     "tests/test_writing_skills.py": 0.09
-  }
+  },
+  "generated_at": "2026-12-07T02:56:58Z",
+  "schema_version": 1,
+  "source_run": "local-7shard-sysmon-post-wave2",
+  "tests/test_electromechanical_capabilities.py": 1.5
 }
