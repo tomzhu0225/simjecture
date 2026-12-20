@@ -212,7 +212,7 @@ def test_catalog_search_filters_keyboard_and_setup_permissions(
             expect(visible).to_have_attribute("data-tool", "custom-spectrometer")
             search.fill("")
             category.select_option("CAD & simulation")
-            expect(visible).to_have_count(3)
+            expect(visible).to_have_count(5)
             expect(available_dividers).to_have_count(1)
             expect(available_dividers.first).to_have_attribute(
                 "data-tool-category-header", "CAD & simulation"
@@ -220,9 +220,13 @@ def test_catalog_search_filters_keyboard_and_setup_permissions(
             assert available_dividers.first.evaluate(
                 "n => n.classList.contains('is-first-visible')"
             )
-            expect(available_dividers.first.locator(".tool-category-count")).to_have_text("3")
+            expect(available_dividers.first.locator(".tool-category-count")).to_have_text("5")
             assert set(visible.evaluate_all("nodes => nodes.map(n => n.dataset.tool)")) == {
-                "freecad", "gmsh", "elmer"
+                "freecad",
+                "gmsh",
+                "elmer",
+                "mujoco-mbd",
+                "cad-fem",
             }
             category.select_option("Materials & radiation")
             expect(visible).to_have_count(10)
@@ -313,9 +317,13 @@ def test_catalog_search_filters_keyboard_and_setup_permissions(
             # out of the filtered shelf without closing its progress dialog.
             page.get_by_role("button", name="Available to add", exact=True).click()
             category.select_option("CAD & simulation")
-            expect(visible).to_have_count(3)
+            expect(visible).to_have_count(5)
             assert set(visible.evaluate_all("nodes => nodes.map(n => n.dataset.tool)")) == {
-                "freecad", "gmsh", "elmer"
+                "freecad",
+                "gmsh",
+                "elmer",
+                "mujoco-mbd",
+                "cad-fem",
             }
             category.select_option("Materials & radiation")
             search.fill("atomec")

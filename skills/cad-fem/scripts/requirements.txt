@@ -1,0 +1,8 @@
+build123d>=0.9,<1
+gmsh>=4.13,<6
+meshio>=5.3,<6
+scikit-fem>=10.0,<13
+trimesh>=4.5,<6
+scipy>=1.14,<2
+numpy>=2.0,<3
+matplotlib>=3.9,<4

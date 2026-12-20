@@ -151,6 +151,8 @@ RUNTIME_PACKAGES = {
     "iter-pack": ["python=3.12", "pip", "git"],
     "optics-prt": ["python=3.12", "pip"],
     "mitsuba-polarized": ["python=3.12", "pip"],
+    "mujoco-mbd": ["python=3.12", "pip"],
+    "cad-fem": ["python=3.12", "pip", "libglu=9.0.3"],
     "cuda-toolkit": [
         "cuda-nvcc=12.4",
         "cuda-cudart-dev=12.4",

@@ -27,6 +27,8 @@ ITER_PACK_CAPABILITY: Final[str] = "iter-pack-1.0"
 WARP_LBM_CAPABILITY: Final[str] = "warp-lbm-cylinder-1.0"
 OPTICS_PRT_CAPABILITY: Final[str] = "optics-prt-1.0"
 MITSUBA_POLARIZED_CAPABILITY: Final[str] = "mitsuba-polarized-1.0"
+MUJOCO_MBD_CAPABILITY: Final[str] = "mujoco-mbd-1.0"
+CAD_FEM_CAPABILITY: Final[str] = "cad-fem-1.0"
 
 PINNED_WARPX_REVISION: Final[str] = "a95aa2044002130552cda6fe6be7f71c28b9d2b9"
 PINNED_ATOMEC_REVISION: Final[str] = "4b05849a1bcf6a9d682673c360ec2ebfb4eceab3"
@@ -72,6 +74,8 @@ class DeploymentProfile(StrEnum):
     FAC = "fac"
     OPTICS_PRT = "optics-prt"
     MITSUBA_POLARIZED = "mitsuba-polarized"
+    MUJOCO_MBD = "mujoco-mbd"
+    CAD_FEM = "cad-fem"
     QUANTUM_ESPRESSO = "quantum-espresso"
 
 
@@ -398,6 +402,44 @@ _CAPABILITY_SPEC_ROWS: Final[tuple[CapabilitySpec, ...]] = (
             managed_marker="share/build-record.json",
             pinned_revision="1.0",
             source_label="Mitsuba 3 polarized spectral ray tracing",
+            verify_revision=False,
+            supports_source=False,
+        ),
+    ),
+    CapabilitySpec(
+        capability=MUJOCO_MBD_CAPABILITY,
+        profile=DeploymentProfile.MUJOCO_MBD,
+        config_filename="mujoco-mbd-1.0.json",
+        missing_runtime_remedy="Run `simjecture install mujoco-mbd`.",
+        preflight_remedy=(
+            "Inspect the MuJoCo MBD preflight report and rerun "
+            "`simjecture install mujoco-mbd --repair`."
+        ),
+        bootstrap=_BootstrapSpec(
+            capability=MUJOCO_MBD_CAPABILITY,
+            script="skills/mujoco-mbd/scripts/bootstrap.sh",
+            managed_marker="share/build-record.json",
+            pinned_revision="1.0",
+            source_label="MuJoCo 3D multibody dynamics and closed-loop mechanisms",
+            verify_revision=False,
+            supports_source=False,
+        ),
+    ),
+    CapabilitySpec(
+        capability=CAD_FEM_CAPABILITY,
+        profile=DeploymentProfile.CAD_FEM,
+        config_filename="cad-fem-1.0.json",
+        missing_runtime_remedy="Run `simjecture install cad-fem`.",
+        preflight_remedy=(
+            "Inspect the CAD-FEM preflight report and rerun "
+            "`simjecture install cad-fem --repair`."
+        ),
+        bootstrap=_BootstrapSpec(
+            capability=CAD_FEM_CAPABILITY,
+            script="skills/cad-fem/scripts/bootstrap.sh",
+            managed_marker="share/build-record.json",
+            pinned_revision="1.0",
+            source_label="OpenCASCADE 3D CAD (build123d), Gmsh, and scikit-fem FEA",
             verify_revision=False,
             supports_source=False,
         ),
