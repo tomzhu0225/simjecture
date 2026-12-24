@@ -11,6 +11,11 @@ multibyte titles fit safely in generated filenames. This only shortens the
 folder name, not the displayed title. Existing conversation folders stay in
 place and can continue to receive messages.
 
+In a `/btw` **Side Chat**, **Produced files** starts collapsed. The row shows
+the file count and up to two filenames. Select the row to expand the scrollable
+list and access each file's copy action. The workspace file index supplies up
+to 200 files from the conversation folder.
+
 A **project** groups conversations around a question, device, or program. Its
 shared instructions and files provide context for those conversations. Each
 conversation can still have its own interactive work and autonomous studies.

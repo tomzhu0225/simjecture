@@ -42,7 +42,10 @@ interface BtwSkeleton {
   forkLabel: HTMLSpanElement;
   forkPreview: HTMLDivElement;
   stream: HTMLDivElement;
-  artifacts: HTMLDivElement;
+  artifacts: HTMLDetailsElement;
+  artifactCount: HTMLSpanElement;
+  artifactPreview: HTMLSpanElement;
+  artifactList: HTMLDivElement;
   composer: HTMLFormElement;
   input: HTMLTextAreaElement;
   sendBtn: HTMLButtonElement;
@@ -574,8 +577,20 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
     const forkPreview = el("div", undefined, "btw-fork-preview");
     forkPreview.hidden = true;
     const stream = el("div", undefined, "btw-messages");
-    const artifacts = el("div", undefined, "btw-artifacts");
+    const artifacts = el("details", undefined, "btw-artifacts");
     artifacts.hidden = true;
+    const artifactSummary = el("summary", undefined, "btw-artifacts-summary");
+    const artifactCount = el("span", undefined, "btw-artifacts-count");
+    const artifactPreview = el("span", undefined, "btw-artifacts-preview");
+    artifactPreview.setAttribute("aria-hidden", "true");
+    const artifactList = el("div", undefined, "btw-artifacts-list");
+    artifactSummary.append(
+      icon("chevron-right", { size: 12 }),
+      el("span", msg("workspace.btw.artifactsHeading"), "btw-artifacts-label"),
+      artifactCount,
+      artifactPreview,
+    );
+    artifacts.append(artifactSummary, artifactList);
 
     const composer = el("form", undefined, "btw-composer");
     const input = el("textarea");
@@ -672,6 +687,9 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
       forkPreview,
       stream,
       artifacts,
+      artifactCount,
+      artifactPreview,
+      artifactList,
       composer,
       input,
       sendBtn,
@@ -841,14 +859,21 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
     ]);
     if (artSig !== sk.lastArtifactsSig) {
       sk.lastArtifactsSig = artSig;
+      sk.artifactList.replaceChildren();
       if (files.length && detail && !isDisabled()) {
         sk.artifacts.hidden = false;
-        sk.artifacts.replaceChildren(
-          el("span", msg("workspace.btw.artifactsHeading"), "btw-artifacts-label"),
-        );
+        sk.artifactCount.textContent = String(files.length);
+        const previews = files.slice(0, 2).map((f) => {
+          const name = el("span", f.name, "btw-artifact-name");
+          name.title = f.name;
+          return name;
+        });
+        sk.artifactPreview.replaceChildren(...previews);
         for (const f of files) {
           const chip = el("div", undefined, "msg-ref-chip");
-          chip.append(refIcon("artifact", "ref-svg-icon", 12), el("span", f.name));
+          const name = el("span", f.name, "btw-artifact-name");
+          name.title = f.name;
+          chip.append(refIcon("artifact", "ref-svg-icon", 12), name);
           chip.append(
             deps.onBuildPromoteButton({
               project_id: ctx?.project()?.id,
@@ -858,11 +883,10 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
               expected_sha256: f.sha256 || null,
             }),
           );
-          sk.artifacts.append(chip);
+          sk.artifactList.append(chip);
         }
       } else {
         sk.artifacts.hidden = true;
-        sk.artifacts.replaceChildren();
       }
     }
   }
