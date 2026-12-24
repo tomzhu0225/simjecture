@@ -19,19 +19,25 @@ Computer Use is **fail-closed** and disabled in hosted mode:
 ## DOM/ARIA-First Workflow (No Screenshots Needed)
 
 Always prefer semantic DOM/ARIA snapshots over screenshots:
-1. Call `browser_navigate(url=...)` — opens the URL in Simjecture's managed
-   Windows Edge/Chrome window (or local Chromium) and returns an ARIA tree with
-   interactive element refs (`e1`, `e2`, ...).
-2. Inspect the returned `tree` and `elements` list (`[e1] link "Docs"`,
+1. When the user refers to an already-open tab or logged-in site, call
+   `browser_tabs(action="list")` first to see open tabs, and
+   `browser_tabs(action="switch", query="...")` to switch to the right tab.
+   Simjecture automatically attaches to the user's live Edge/Chrome browser when
+   remote debugging is enabled (`edge://inspect/#remote-debugging` or
+   `chrome://inspect/#remote-debugging`), and otherwise launches the same browser
+   Simjecture is running in.
+2. Call `browser_navigate(url=...)` — opens the URL and returns an ARIA tree
+   with interactive element refs (`e1`, `e2`, ...).
+3. Inspect the returned `tree` and `elements` list (`[e1] link "Docs"`,
    `[e2] searchbox "Search"`, `[e3] button "Submit"`).
-3. Interact semantically:
+4. Interact semantically:
    - `browser_click(ref="e3")`
    - `browser_type(ref="e2", text="query", submit=True)`
    - `browser_select(ref="e5", value="Option A")`
    - `browser_press(key="Enter")` / `browser_scroll(direction="down")`
    - `browser_snapshot()` after dynamic updates to refresh refs.
    - `browser_extract_text()` for clean full-page or section text.
-4. Only use `browser_screenshot` when inspecting visual layouts, plots, or
+5. Only use `browser_screenshot` when inspecting visual layouts, plots, or
    `<canvas>` elements that have no DOM text.
 
 ## CLI Fallback (One-Shot / Non-MCP Agents)

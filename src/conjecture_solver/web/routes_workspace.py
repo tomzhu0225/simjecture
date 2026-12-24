@@ -423,7 +423,13 @@ def handle_workspace_get(
                 handle_writing_get(handler, workspace, space, endpoint, query)
         elif endpoint == "bootstrap":
             from .. import __version__
+            from ..computer_use.browser_launch import record_client_browser
 
+            if not getattr(workspace, "hosted", False):
+                headers = getattr(handler, "headers", None)
+                ua = headers.get("User-Agent", "") if headers is not None else ""
+                host_hdr = headers.get("Host", "") if headers is not None else ""
+                record_client_browser(workspace.root / "computer-use", ua, host_hdr)
             if srv.application.allow_mutations and space == "personal":
                 srv.application.sync_cli_studies(workspace)
             handler._json(

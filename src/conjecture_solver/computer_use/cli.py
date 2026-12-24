@@ -113,14 +113,23 @@ def _handle_browser(args: argparse.Namespace) -> int:
         approval_wait_seconds=0.0 if args.no_wait else 180.0,
     )
     sub = args.browser_action
-    mapping: dict[str, tuple[str, dict[str, Any]]] = {
-        "navigate": ("browser_navigate", {"url": args.url, "wait_seconds": args.wait_seconds}),
-        "snapshot": (
+    if sub == "navigate":
+        tool_name, tool_args = (
+            "browser_navigate",
+            {"url": args.url, "wait_seconds": args.wait_seconds},
+        )
+    elif sub == "snapshot":
+        tool_name, tool_args = (
             "browser_snapshot",
             {"max_elements": args.max_elements, "include_text": not args.no_text},
-        ),
-        "click": ("browser_click", {"ref": args.ref, "selector": args.selector, "text": args.text}),
-        "type": (
+        )
+    elif sub == "click":
+        tool_name, tool_args = (
+            "browser_click",
+            {"ref": args.ref, "selector": args.selector, "text": args.text},
+        )
+    elif sub == "type":
+        tool_name, tool_args = (
             "browser_type",
             {
                 "text": args.value,
@@ -129,37 +138,52 @@ def _handle_browser(args: argparse.Namespace) -> int:
                 "clear": not args.append,
                 "submit": bool(args.submit),
             },
-        ),
-        "press": ("browser_press", {"key": args.key}),
-        "select": (
+        )
+    elif sub == "press":
+        tool_name, tool_args = ("browser_press", {"key": args.key})
+    elif sub == "select":
+        tool_name, tool_args = (
             "browser_select",
             {"value": args.value, "ref": args.ref, "selector": args.selector},
-        ),
-        "scroll": (
+        )
+    elif sub == "scroll":
+        tool_name, tool_args = (
             "browser_scroll",
             {"direction": args.direction, "amount": args.amount, "ref": args.ref},
-        ),
-        "wait": (
+        )
+    elif sub == "wait":
+        tool_name, tool_args = (
             "browser_wait",
             {"seconds": args.seconds, "text": args.text, "selector": args.selector},
-        ),
-        "tabs": (
+        )
+    elif sub == "tabs":
+        tool_name, tool_args = (
             "browser_tabs",
-            {"action": args.tab_action, "tab_id": args.tab_id, "url": args.url},
-        ),
-        "back": ("browser_back", {}),
-        "forward": ("browser_forward", {}),
-        "extract-text": (
+            {
+                "action": args.tab_action,
+                "tab_id": args.tab_id,
+                "url": args.url,
+                "query": args.query,
+            },
+        )
+    elif sub == "back":
+        tool_name, tool_args = ("browser_back", {})
+    elif sub == "forward":
+        tool_name, tool_args = ("browser_forward", {})
+    elif sub == "extract-text":
+        tool_name, tool_args = (
             "browser_extract_text",
             {"selector": args.selector, "max_chars": args.max_chars},
-        ),
-        "screenshot": (
+        )
+    elif sub == "screenshot":
+        tool_name, tool_args = (
             "browser_screenshot",
             {"filename": args.filename, "full_page": bool(args.full_page)},
-        ),
-        "close": ("browser_close", {"stop_browser": bool(args.stop_browser)}),
-    }
-    tool_name, tool_args = mapping[sub]
+        )
+    elif sub == "close":
+        tool_name, tool_args = ("browser_close", {"stop_browser": bool(args.stop_browser)})
+    else:
+        raise ValueError(f"Unknown browser action: {sub}")
     try:
         result = disp.call(tool_name, {k: v for k, v in tool_args.items() if v is not None})
     except ComputerUsePermissionError as exc:
@@ -264,6 +288,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
     b_tabs.add_argument("--tab-id", default=None)
     b_tabs.add_argument("--url", default=None)
+    b_tabs.add_argument("--query", default=None)
     b_tabs.set_defaults(handler=_handle_browser)
 
     bsub.add_parser("back").set_defaults(handler=_handle_browser)

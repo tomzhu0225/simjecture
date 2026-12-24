@@ -189,13 +189,18 @@ BROWSER_TOOL_DEFINITIONS = BROWSER_TOOL_DEFINITIONS + (
     },
     {
         "name": "browser_tabs",
-        "description": "List, open, switch, or close browser tabs.",
+        "description": (
+            "List, open, switch, or close browser tabs. Use action='list' to inspect "
+            "already-open tabs, and action='switch' with tab_id or query (URL/title substring) "
+            "to jump to an existing tab."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["list", "new", "switch", "close"]},
                 "tab_id": {"type": "string"},
                 "url": {"type": "string"},
+                "query": {"type": "string"},
             },
             "additionalProperties": False,
         },
@@ -465,6 +470,7 @@ class ComputerUseDispatcher:
                 action=str(args.get("action") or "list"),
                 tab_id=args.get("tab_id"),
                 url=args.get("url"),
+                query=args.get("query"),
             )
         if name == "browser_back":
             return session.back()

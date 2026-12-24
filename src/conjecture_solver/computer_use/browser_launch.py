@@ -14,10 +14,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .cdp_client import CDPError, http_get_loopback_json
+from .cdp_client import CDPError, http_get_loopback_json, probe_loopback_port
 
 _MANAGED_STATE_FILENAME = "managed_browser.json"
+_CLIENT_BROWSER_FILENAME = "client_browser.json"
 _ALLOWED_NAV_SCHEMES = frozenset({"http", "https"})
+_DEFAULT_BROWSER_CACHE: tuple[float, str | None] | None = None
+_DEFAULT_BROWSER_TTL_SECONDS = 300.0
+_LOCALAPPDATA_CACHE: tuple[float, Path | None] | None = None
 
 # Strict allow-list of browser binary locations (no shell execution, no arbitrary binaries).
 _WINDOWS_CHROME_CANDIDATES = (
@@ -71,9 +75,14 @@ def validate_navigation_url(raw: str) -> str:
 
 
 def _windows_localappdata_wsl() -> Path | None:
-    """Resolve Windows %LOCALAPPDATA% as a WSL path without invoking a shell."""
+    """Resolve Windows %LOCALAPPDATA% as a WSL path without invoking a shell (cached)."""
+    global _LOCALAPPDATA_CACHE
+    now = time.monotonic()
+    if _LOCALAPPDATA_CACHE is not None and (now - _LOCALAPPDATA_CACHE[0]) < 300.0:
+        return _LOCALAPPDATA_CACHE[1]
     ps = shutil.which("powershell.exe")
     wslpath = shutil.which("wslpath")
+    result: Path | None = None
     if ps and wslpath:
         with suppress(OSError, subprocess.SubprocessError):
             res = subprocess.run(
@@ -95,8 +104,117 @@ def _windows_localappdata_wsl() -> Path | None:
                     check=False,
                 )
                 if conv.returncode == 0 and conv.stdout.strip():
-                    return Path(conv.stdout.strip())
+                    result = Path(conv.stdout.strip())
+    _LOCALAPPDATA_CACHE = (now, result)
+    return result
+
+
+def parse_browser_from_user_agent(user_agent: str | None) -> str | None:
+    """Identify Chromium browser family from an HTTP User-Agent string."""
+    ua = str(user_agent or "").lower()
+    if not ua:
+        return None
+    if "edg/" in ua or "edga/" in ua or "edgios/" in ua or "edge/" in ua:
+        return "edge"
+    if "chromium/" in ua:
+        return "chromium"
+    if "chrome/" in ua and "opr/" not in ua and "opera" not in ua:
+        return "chrome"
     return None
+
+
+def record_client_browser(
+    state_dir: Path, user_agent: str | None, host_header: str | None = None
+) -> dict[str, Any] | None:
+    """Record which browser the user opened Simjecture in (so Computer Use matches it)."""
+    kind = parse_browser_from_user_agent(user_agent)
+    if not kind:
+        return None
+    host = str(host_header or "").strip()
+    origin = f"http://{host}" if host and "://" not in host and "/" not in host else ""
+    existing = load_client_browser(state_dir)
+    if existing and existing.get("browser") == kind and existing.get("origin") == origin:
+        return existing
+    payload = {"browser": kind, "origin": origin, "updated_at": time.time()}
+    with suppress(OSError):
+        state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        (state_dir / _CLIENT_BROWSER_FILENAME).write_text(
+            json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8"
+        )
+    return payload
+
+
+def load_client_browser(state_dir: Path | None) -> dict[str, Any]:
+    if state_dir is None:
+        return {}
+    path = state_dir / _CLIENT_BROWSER_FILENAME
+    try:
+        if path.is_symlink() or not path.is_file():
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def detect_default_browser() -> str | None:
+    """Detect the OS default Chromium browser (Edge/Chrome/Chromium), cached for 5 min."""
+    global _DEFAULT_BROWSER_CACHE
+    now = time.monotonic()
+    if (
+        _DEFAULT_BROWSER_CACHE is not None
+        and (now - _DEFAULT_BROWSER_CACHE[0]) < _DEFAULT_BROWSER_TTL_SECONDS
+    ):
+        return _DEFAULT_BROWSER_CACHE[1]
+    detected: str | None = None
+    if is_wsl() or sys.platform == "win32":
+        ps = shutil.which("powershell.exe")
+        if ps:
+            with suppress(OSError, subprocess.SubprocessError):
+                res = subprocess.run(
+                    [
+                        ps,
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "(Get-ItemProperty "
+                        "'HKCU:\\Software\\Microsoft\\Windows\\Shell\\Associations\\"
+                        "UrlAssociations\\https\\UserChoice' -EA SilentlyContinue).ProgId",
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                prog = (res.stdout or "").strip().lower()
+                if "edge" in prog:
+                    detected = "edge"
+                elif "chrome" in prog:
+                    detected = "chrome"
+                elif "chromium" in prog:
+                    detected = "chromium"
+    elif sys.platform == "linux":
+        xdg = shutil.which("xdg-settings")
+        if xdg:
+            with suppress(OSError, subprocess.SubprocessError):
+                res = subprocess.run(
+                    [xdg, "get", "default-web-browser"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                )
+                desktop = (res.stdout or "").strip().lower()
+                if "edge" in desktop:
+                    detected = "edge"
+                elif "chrome" in desktop:
+                    detected = "chrome"
+                elif "chromium" in desktop:
+                    detected = "chromium"
+    _DEFAULT_BROWSER_CACHE = (now, detected)
+    return detected
 
 
 def detect_browsers() -> list[dict[str, Any]]:
@@ -178,23 +296,183 @@ def detect_browsers() -> list[dict[str, Any]]:
     return found
 
 
+def _browser_priority_order(
+    preferred: str = "auto", state_dir: Path | None = None
+) -> list[str]:
+    """Return ordered browser family preference: explicit > active Simjecture UI > OS default."""
+    order: list[str] = []
+    pref = (preferred or "auto").strip().lower()
+    if pref and pref != "auto":
+        order.append(pref)
+    client = str(load_client_browser(state_dir).get("browser") or "").strip().lower()
+    if client and client not in order:
+        order.append(client)
+    default = detect_default_browser()
+    if default and default not in order:
+        order.append(default)
+    for fallback in ("edge", "chrome", "chromium"):
+        if fallback not in order:
+            order.append(fallback)
+    return order
+
+
 def select_browser(
-    preferred: str = "auto", detected: list[dict[str, Any]] | None = None
+    preferred: str = "auto",
+    detected: list[dict[str, Any]] | None = None,
+    *,
+    state_dir: Path | None = None,
 ) -> dict[str, Any] | None:
     browsers = detected if detected is not None else detect_browsers()
     if not browsers:
         return None
-    pref = (preferred or "auto").strip().lower()
-    if pref != "auto":
-        # Prefer host Windows browser on WSL when matching kind.
-        matches = [b for b in browsers if b["id"] == pref]
+    for kind in _browser_priority_order(preferred, state_dir):
+        matches = [b for b in browsers if b["id"] == kind]
         if matches:
-            return matches[0]
-    # In auto mode on WSL, prefer Windows browsers first (Chrome or Edge).
+            wsl_matches = [b for b in matches if b.get("via_wsl")]
+            return wsl_matches[0] if wsl_matches else matches[0]
     wsl_browsers = [b for b in browsers if b.get("via_wsl")]
-    if wsl_browsers:
-        return wsl_browsers[0]
-    return browsers[0]
+    return wsl_browsers[0] if wsl_browsers else browsers[0]
+
+
+def _parse_devtools_active_port(path: Path) -> tuple[int, str] | None:
+    """Parse Chromium's DevToolsActivePort file -> (port, ws_path) if valid."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        raw = path.read_text(encoding="utf-8", errors="ignore")
+        lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    except OSError:
+        return None
+    if len(lines) < 2 or not lines[0].isdigit():
+        return None
+    port = int(lines[0])
+    ws_path = lines[1]
+    if not (1 <= port <= 65535) or not ws_path.startswith("/devtools/browser/"):
+        return None
+    return port, ws_path
+
+
+def _live_profile_dap_candidates(
+    preferred: str = "auto", state_dir: Path | None = None
+) -> list[tuple[str, str, Path, bool]]:
+    """Return candidate (browser_id, label, DevToolsActivePort_path, via_wsl) in priority order."""
+    order = _browser_priority_order(preferred, state_dir)
+    out: list[tuple[str, str, Path, bool]] = []
+    if is_wsl():
+        local_app = _windows_localappdata_wsl()
+        if local_app is not None:
+            win_map = {
+                "edge": (
+                    (
+                        "Microsoft Edge (live profile)",
+                        local_app / "Microsoft/Edge/User Data/DevToolsActivePort",
+                    ),
+                    (
+                        "Microsoft Edge Beta (live profile)",
+                        local_app / "Microsoft/Edge Beta/User Data/DevToolsActivePort",
+                    ),
+                ),
+                "chrome": (
+                    (
+                        "Google Chrome (live profile)",
+                        local_app / "Google/Chrome/User Data/DevToolsActivePort",
+                    ),
+                ),
+                "chromium": (
+                    (
+                        "Chromium (live profile)",
+                        local_app / "Chromium/User Data/DevToolsActivePort",
+                    ),
+                ),
+            }
+            for kind in order:
+                for label, p in win_map.get(kind, ()):
+                    out.append((kind, label, p, True))
+    elif sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or "")
+        win_map = {
+            "edge": (
+                (
+                    "Microsoft Edge (live profile)",
+                    local_app / "Microsoft/Edge/User Data/DevToolsActivePort",
+                ),
+            ),
+            "chrome": (
+                (
+                    "Google Chrome (live profile)",
+                    local_app / "Google/Chrome/User Data/DevToolsActivePort",
+                ),
+            ),
+            "chromium": (
+                (
+                    "Chromium (live profile)",
+                    local_app / "Chromium/User Data/DevToolsActivePort",
+                ),
+            ),
+        }
+        for kind in order:
+            for label, p in win_map.get(kind, ()):
+                out.append((kind, label, p, False))
+    elif sys.platform == "darwin":
+        app_sup = Path.home() / "Library/Application Support"
+        mac_map = {
+            "edge": (
+                ("Microsoft Edge (live profile)", app_sup / "Microsoft Edge/DevToolsActivePort"),
+            ),
+            "chrome": (
+                ("Google Chrome (live profile)", app_sup / "Google/Chrome/DevToolsActivePort"),
+            ),
+            "chromium": (
+                ("Chromium (live profile)", app_sup / "Chromium/DevToolsActivePort"),
+            ),
+        }
+        for kind in order:
+            for label, p in mac_map.get(kind, ()):
+                out.append((kind, label, p, False))
+    if sys.platform == "linux":
+        cfg = Path.home() / ".config"
+        lin_map = {
+            "edge": (("Microsoft Edge (live profile)", cfg / "microsoft-edge/DevToolsActivePort"),),
+            "chrome": (
+                ("Google Chrome (live profile)", cfg / "google-chrome/DevToolsActivePort"),
+            ),
+            "chromium": (("Chromium (live profile)", cfg / "chromium/DevToolsActivePort"),),
+        }
+        for kind in order:
+            for label, p in lin_map.get(kind, ()):
+                out.append((kind, label, p, False))
+    return out
+
+
+def discover_live_profile_cdp(
+    state_dir: Path | None = None, *, preferred_browser: str = "auto"
+) -> dict[str, Any] | None:
+    """Attach automatically to the user's already-open Edge/Chrome live profile if debug-enabled."""
+    for kind, label, dap_path, via_wsl in _live_profile_dap_candidates(
+        preferred_browser, state_dir
+    ):
+        parsed = _parse_devtools_active_port(dap_path)
+        if parsed is None:
+            continue
+        port, ws_path = parsed
+        reachable, used_relay = probe_loopback_port(port, use_wsl_relay=via_wsl, timeout=1.0)
+        if not reachable:
+            continue
+        http_base = f"http://127.0.0.1:{port}"
+        info = _probe_cdp_endpoint(http_base, use_wsl_relay=used_relay)
+        ws_url = str(info["webSocketDebuggerUrl"]) if info else f"ws://127.0.0.1:{port}{ws_path}"
+        return {
+            "mode": "live_profile",
+            "browser_id": kind,
+            "browser": str(info.get("Browser") or label) if info else label,
+            "port": port,
+            "cdp_url": ws_url,
+            "ws_url": ws_url,
+            "via_wsl": via_wsl,
+            "use_wsl_relay": used_relay,
+            "is_user_profile": True,
+        }
+    return None
 
 
 def _profile_dir_for(state_dir: Path, *, via_wsl: bool) -> tuple[str, Path]:
@@ -260,9 +538,15 @@ def browser_runtime_status(
     preferred_browser: str = "auto",
     cdp_url: str = "",
 ) -> dict[str, Any]:
-    """Non-mutating status check of detected browsers and any active managed session."""
+    """Non-mutating status check of detected browsers and any active session."""
     browsers = detect_browsers()
-    selected = select_browser(preferred_browser, browsers)
+    client_info = load_client_browser(state_dir)
+    client_browser = str(client_info.get("browser") or "") or None
+    default_browser = detect_default_browser()
+    selected = select_browser(preferred_browser, browsers, state_dir=state_dir)
+    live_profile = None if cdp_url else discover_live_profile_cdp(
+        state_dir, preferred_browser=preferred_browser
+    )
     managed = _read_managed_state(state_dir)
     active_info: dict[str, Any] | None = None
     via_wsl = bool(managed.get("via_wsl")) if managed else is_wsl()
@@ -276,6 +560,8 @@ def browser_runtime_status(
                 "browser": info.get("Browser", ""),
                 "via_wsl": is_wsl(),
             }
+    elif live_profile is not None:
+        active_info = live_profile
     elif managed.get("port"):
         http_base = f"http://127.0.0.1:{int(managed['port'])}"
         use_relay = bool(managed.get("use_wsl_relay"))
@@ -290,10 +576,20 @@ def browser_runtime_status(
                 "via_wsl": via_wsl,
                 "profile_dir": managed.get("profile_dir", ""),
             }
+    target_kind = (selected or {}).get("id") or client_browser or default_browser or "edge"
+    setup_url = (
+        "edge://inspect/#remote-debugging"
+        if target_kind == "edge"
+        else "chrome://inspect/#remote-debugging"
+    )
     return {
         "platform": "wsl" if is_wsl() else sys.platform,
+        "client_browser": client_browser,
+        "default_browser": default_browser,
         "detected_browsers": browsers,
         "selected_browser": selected,
+        "live_profile_available": live_profile is not None,
+        "live_profile_setup_url": setup_url,
         "active": active_info,
         "ready": bool(active_info or selected or cdp_url),
     }
@@ -307,7 +603,7 @@ def ensure_browser_cdp(
     headless: bool = False,
     startup_timeout: float = 15.0,
 ) -> dict[str, Any]:
-    """Return a live CDP endpoint dict, launching a managed browser window if needed."""
+    """Return a live CDP endpoint dict: explicit CDP > live user browser > managed browser."""
     if cdp_url:
         if cdp_url.startswith("ws://"):
             return {
@@ -330,6 +626,10 @@ def ensure_browser_cdp(
             "via_wsl": is_wsl(),
         }
 
+    live_profile = discover_live_profile_cdp(state_dir, preferred_browser=preferred_browser)
+    if live_profile is not None:
+        return live_profile
+
     managed = _read_managed_state(state_dir)
     if managed.get("port"):
         http_base = f"http://127.0.0.1:{int(managed['port'])}"
@@ -349,7 +649,7 @@ def ensure_browser_cdp(
                 "profile_dir": str(managed.get("profile_dir") or ""),
             }
 
-    selected = select_browser(preferred_browser)
+    selected = select_browser(preferred_browser, state_dir=state_dir)
     if selected is None:
         raise CDPError(
             "No Chromium-based browser (Edge, Chrome, or Chromium) was detected. "

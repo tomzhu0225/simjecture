@@ -12,6 +12,7 @@ from typing import Any
 from .browser_launch import (
     browser_runtime_status,
     ensure_browser_cdp,
+    load_client_browser,
     stop_managed_browser,
     validate_navigation_url,
 )
@@ -119,6 +120,13 @@ class BrowserSession:
         info["active_tab_id"] = self._target_id
         return info
 
+    def _is_simjecture_tab(self, url: str) -> bool:
+        origin = str(load_client_browser(self._state_dir).get("origin") or "").rstrip("/")
+        clean = str(url or "").strip()
+        if not origin or not clean:
+            return False
+        return clean == origin or clean.startswith(f"{origin}/") or clean.startswith(f"{origin}?")
+
     def _ensure_connected(self) -> tuple[CDPClient, str]:
         if self._client is None or not self._client.is_open:
             self._endpoint = ensure_browser_cdp(
@@ -127,9 +135,11 @@ class BrowserSession:
                 cdp_url=self._cdp_url,
                 headless=self._headless,
             )
+            timeout = 45.0 if self._endpoint.get("mode") == "live_profile" else 15.0
             self._client = CDPClient(
                 str(self._endpoint["ws_url"]),
                 use_wsl_relay=bool(self._endpoint.get("use_wsl_relay")),
+                timeout=timeout,
             )
             self._target_id = None
             self._session_id = None
@@ -147,7 +157,9 @@ class BrowserSession:
             for t in infos
             if isinstance(t, dict)
             and t.get("type") == "page"
-            and not str(t.get("url") or "").startswith(("devtools://", "chrome-extension://"))
+            and not str(t.get("url") or "").startswith(
+                ("devtools://", "chrome-extension://", "extension://")
+            )
         ]
 
     def _attach_target(self, target_id: str) -> None:
@@ -168,11 +180,16 @@ class BrowserSession:
     def _attach_best_page(self) -> None:
         assert self._client is not None
         pages = self._page_targets()
-        if not pages:
+        non_sim = [p for p in pages if not self._is_simjecture_tab(str(p.get("url") or ""))]
+        web_pages = [
+            p for p in non_sim if str(p.get("url") or "").startswith(("http://", "https://"))
+        ]
+        chosen = web_pages[0] if web_pages else (non_sim[0] if non_sim else None)
+        if chosen is None:
             created = self._client.call("Target.createTarget", {"url": "about:blank"})
             target_id = str(created.get("targetId") or "")
         else:
-            target_id = str(pages[0]["targetId"])
+            target_id = str(chosen["targetId"])
         self._attach_target(target_id)
 
     def _page_call(
@@ -293,6 +310,8 @@ class BrowserSession:
             "url": meta["url"],
             "title": meta["title"],
             "tab_id": self._target_id,
+            "browser_mode": self._endpoint.get("mode"),
+            "browser": self._endpoint.get("browser"),
             "interactive_count": len(elements),
             "tree": "\n".join(lines),
             "elements": elements,
@@ -360,7 +379,13 @@ class BrowserSession:
 
     def navigate(self, url: str, *, wait_seconds: float = 10.0) -> dict[str, Any]:
         safe_url = validate_navigation_url(url)
-        self._ensure_connected()
+        client, _ = self._ensure_connected()
+        with suppress(CDPError):
+            if self._is_simjecture_tab(self._page_meta().get("url", "")):
+                created = client.call("Target.createTarget", {"url": "about:blank"})
+                tid = str(created.get("targetId") or "")
+                if tid:
+                    self._attach_target(tid)
         nav = self._page_call("Page.navigate", {"url": safe_url}, timeout=30.0)
         if nav.get("errorText"):
             raise CDPError(f"Navigation failed: {nav['errorText']}")
@@ -600,12 +625,15 @@ class BrowserSession:
         *,
         tab_id: str | None = None,
         url: str | None = None,
+        query: str | None = None,
     ) -> dict[str, Any]:
         client, _ = self._ensure_connected()
         act = str(action or "list").strip().lower()
         if act == "list":
             pages = self._page_targets()
             return {
+                "browser_mode": self._endpoint.get("mode"),
+                "browser": self._endpoint.get("browser"),
                 "active_tab_id": self._target_id,
                 "tabs": [
                     {
@@ -613,6 +641,7 @@ class BrowserSession:
                         "title": str(t.get("title") or ""),
                         "url": str(t.get("url") or ""),
                         "active": str(t["targetId"]) == self._target_id,
+                        "is_simjecture": self._is_simjecture_tab(str(t.get("url") or "")),
                     }
                     for t in pages
                 ],
@@ -624,11 +653,24 @@ class BrowserSession:
             self._attach_target(tid)
             return {"ok": True, "tab_id": tid, **self._page_meta()}
         if act == "switch":
-            if not tab_id:
-                raise ValueError("Specify tab_id to switch tabs")
-            client.call("Target.activateTarget", {"targetId": tab_id})
-            self._attach_target(tab_id)
-            return {"ok": True, "tab_id": tab_id, **self._page_meta()}
+            target = tab_id
+            if not target and query:
+                needle = str(query).strip().lower()
+                pages = self._page_targets()
+                non_sim = [p for p in pages if not self._is_simjecture_tab(str(p.get("url") or ""))]
+                for pool in (non_sim, pages):
+                    for p in pool:
+                        hay = f"{p.get('title', '')} {p.get('url', '')}".lower()
+                        if needle in hay:
+                            target = str(p["targetId"])
+                            break
+                    if target:
+                        break
+            if not target:
+                raise ValueError("Specify tab_id or matching query to switch tabs")
+            client.call("Target.activateTarget", {"targetId": target})
+            self._attach_target(target)
+            return {"ok": True, "tab_id": target, **self._page_meta()}
         if act == "close":
             target = tab_id or self._target_id
             if not target:

@@ -559,3 +559,94 @@ def test_require_permission_live_blocking_approve_and_deny(tmp_path: Path) -> No
         )
     t2.join(timeout=2.0)
     assert exc_info.value.code == "permission_denied"
+
+
+
+def test_active_client_and_default_browser_selection_and_live_dap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from conjecture_solver.computer_use import browser_launch
+
+    state_dir = tmp_path / "cu-state"
+    detected = [
+        {
+            "id": "chrome",
+            "name": "Google Chrome (Windows)",
+            "path": "/c/chrome.exe",
+            "via_wsl": True,
+        },
+        {
+            "id": "edge",
+            "name": "Microsoft Edge (Windows)",
+            "path": "/c/msedge.exe",
+            "via_wsl": True,
+        },
+    ]
+    # Active Simjecture browser (Edge User-Agent) overrides Chrome-first scan order.
+    edge_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/159.0 Edg/159.0"
+    assert browser_launch.parse_browser_from_user_agent(edge_ua) == "edge"
+    browser_launch.record_client_browser(state_dir, edge_ua, "127.0.0.1:8765")
+    chosen = browser_launch.select_browser("auto", detected, state_dir=state_dir)
+    assert chosen is not None and chosen["id"] == "edge"
+
+    # Without client record, OS default browser wins over static order.
+    monkeypatch.setattr(browser_launch, "detect_default_browser", lambda: "edge")
+    chosen2 = browser_launch.select_browser("auto", detected, state_dir=tmp_path / "empty")
+    assert chosen2 is not None and chosen2["id"] == "edge"
+
+    # Live DevToolsActivePort auto-connect works even when /json/version returns 404.
+    server = _FakeCDPServer()
+    try:
+        dap_file = tmp_path / "DevToolsActivePort"
+        dap_file.write_text(f"{server.port}\n/devtools/browser/live-1\n", encoding="utf-8")
+        monkeypatch.setattr(
+            browser_launch,
+            "_live_profile_dap_candidates",
+            lambda pref="auto", sd=None: [
+                ("edge", "Microsoft Edge (live profile)", dap_file, False)
+            ],
+        )
+        live = browser_launch.discover_live_profile_cdp(state_dir)
+        assert live is not None
+        assert live["mode"] == "live_profile"
+        assert live["browser_id"] == "edge"
+
+        # Browser CLI subcommands do not crash with eager-dict AttributeError.
+        from conjecture_solver.cli import main as cli_main
+
+        w, p1, _ = _make_workspace(tmp_path)
+        w.set_computer_use_permission(p1, {"tier": "browser", "decision": "allow_session"})
+        assert (
+            cli_main(
+                [
+                    "computer",
+                    "browser",
+                    "--workspace",
+                    str(w.root),
+                    "--project",
+                    p1,
+                    "--no-wait",
+                    "tabs",
+                    "list",
+                ]
+            )
+            == 0
+        )
+        assert (
+            cli_main(
+                [
+                    "computer",
+                    "browser",
+                    "--workspace",
+                    str(w.root),
+                    "--project",
+                    p1,
+                    "--no-wait",
+                    "navigate",
+                    "https://example.org",
+                ]
+            )
+            == 0
+        )
+    finally:
+        server.close()

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import queue
+import shutil
 import socket
 import struct
 import subprocess
@@ -237,6 +238,47 @@ def open_loopback_transport(
         return _SocketTransport(host, port, timeout=min(timeout, 2.0), read_timeout=read_timeout)
     except OSError:
         return _WindowsLoopbackRelay(host, port, timeout=timeout)
+
+
+def probe_loopback_port(
+    port: int,
+    *,
+    host: str = "127.0.0.1",
+    use_wsl_relay: bool = False,
+    timeout: float = 1.2,
+) -> tuple[bool, bool]:
+    """Return (reachable, used_relay) for a loopback TCP port."""
+    clean_host = _validate_loopback_host(host)
+    if not (1 <= int(port) <= 65535):
+        return False, False
+    try:
+        with socket.create_connection((clean_host, int(port)), timeout=timeout):
+            return True, False
+    except OSError:
+        pass
+    if not use_wsl_relay:
+        return False, False
+    ps = shutil.which("powershell.exe")
+    if not ps:
+        return False, False
+    script = (
+        f"$c = New-Object System.Net.Sockets.TcpClient; "
+        f"$ar = $c.BeginConnect('127.0.0.1', {int(port)}, $null, $null); "
+        f"$ok = $ar.AsyncWaitHandle.WaitOne({max(200, int(timeout * 1000))}, $false); "
+        f"if ($ok -and $c.Connected) {{ $c.EndConnect($ar); $c.Close(); exit 0 }} "
+        f"$c.Close(); exit 1"
+    )
+    try:
+        res = subprocess.run(
+            [ps, "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=max(3.0, timeout + 2.0),
+            check=False,
+        )
+        return res.returncode == 0, res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False, False
 
 
 def http_get_loopback_json(
