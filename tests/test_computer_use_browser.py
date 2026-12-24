@@ -1,0 +1,513 @@
+"""Unit and integration tests for Tier 1 Browser Control and Computer Use permissions."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import socket
+import struct
+import threading
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from conjecture_solver.computer_use.browser_launch import validate_navigation_url
+from conjecture_solver.computer_use.browser_session import BrowserSession
+from conjecture_solver.computer_use.builtin_tools import computer_use_builtin_tools
+from conjecture_solver.computer_use.cdp_client import _WS_MAGIC, CDPError
+from conjecture_solver.computer_use.mcp_server import ComputerUseDispatcher
+from conjecture_solver.computer_use.permissions import (
+    ComputerUsePermissionError,
+    append_audit_entry,
+    load_global_policy,
+    load_pending_request,
+    require_permission,
+    resolve_permission,
+    revoke_all_permissions,
+    save_global_policy,
+    set_conversation_permission,
+    validate_loopback_cdp_url,
+)
+from conjecture_solver.session_pool.codex_transport import CodexAppServerTransport
+from conjecture_solver.session_pool.types import MCPServerSpec
+from conjecture_solver.web.workspace import Workspace
+
+
+def _make_workspace(tmp_path: Path) -> tuple[Workspace, str, str]:
+    ws_root = tmp_path / "workspaces" / "personal" / "workspace"
+    ws_root.mkdir(parents=True)
+    w = Workspace(ws_root, runs_root=tmp_path)
+    p1 = w.create({"name": "Browser Chat 1"})
+    p2 = w.create({"name": "Browser Chat 2"})
+    return w, str(p1["id"]), str(p2["id"])
+
+
+class _FakeCDPServer:
+    """Minimal loopback HTTP + RFC 6455 WebSocket server emulating Chromium CDP."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self.port = int(self._sock.getsockname()[1])
+        self._sock.listen(8)
+        self._stop = threading.Event()
+        self._url = "https://example.org/"
+        self._title = "Example Research Portal"
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    @property
+    def http_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self) -> None:
+        self._stop.set()
+        with suppress(OSError):
+            self._sock.close()
+        self._thread.join(timeout=2)
+
+    def _serve(self) -> None:
+        self._sock.settimeout(0.2)
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_conn, args=(conn,), daemon=True).start()
+
+
+    def _recv_exact(self, conn: socket.socket, n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                raise EOFError
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _send_ws_text(self, conn: socket.socket, payload: dict[str, Any]) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        hdr = bytearray([0x81])
+        if len(raw) < 126:
+            hdr.append(len(raw))
+        elif len(raw) < 65536:
+            hdr.append(126)
+            hdr.extend(struct.pack("!H", len(raw)))
+        else:
+            hdr.append(127)
+            hdr.extend(struct.pack("!Q", len(raw)))
+        conn.sendall(bytes(hdr) + raw)
+
+    def _handle_conn(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(5.0)
+            req = bytearray()
+            while b"\r\n\r\n" not in req:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                req.extend(chunk)
+            lines = req.decode("latin-1").split("\r\n")
+            path = lines[0].split(" ")[1] if len(lines[0].split(" ")) > 1 else "/"
+            headers: dict[str, str] = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+            if path == "/json/version":
+                body = json.dumps(
+                    {
+                        "Browser": "Chrome/145.0.0.0",
+                        "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/browser/fake",
+                    }
+                ).encode("utf-8")
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + body
+                )
+                return
+            if headers.get("upgrade", "").lower() == "websocket":
+                key = headers["sec-websocket-key"]
+                accept = base64.b64encode(
+                    hashlib.sha1((key + _WS_MAGIC).encode("ascii")).digest()
+                ).decode("ascii")
+                conn.sendall(
+                    (
+                        "HTTP/1.1 101 Switching Protocols\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                    ).encode("ascii")
+                )
+                self._ws_loop(conn)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def _ws_loop(self, conn: socket.socket) -> None:
+        while not self._stop.is_set():
+            try:
+                b1, b2 = self._recv_exact(conn, 2)
+            except (EOFError, OSError):
+                break
+            opcode = b1 & 0x0F
+            masked = bool(b2 & 0x80)
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._recv_exact(conn, 2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._recv_exact(conn, 8))[0]
+            mask = self._recv_exact(conn, 4) if masked else b""
+            data = self._recv_exact(conn, length) if length else b""
+            if masked:
+                data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+            if opcode == 0x8:
+                break
+            if opcode != 0x1:
+                continue
+            msg = json.loads(data.decode("utf-8"))
+            self._reply(conn, msg)
+
+    def _reply(self, conn: socket.socket, msg: dict[str, Any]) -> None:
+        method = str(msg.get("method") or "")
+        params = msg.get("params") or {}
+        self.calls.append((method, params))
+        result: dict[str, Any] = {}
+        if method == "Target.getTargets":
+            result = {
+                "targetInfos": [
+                    {"targetId": "tab-1", "type": "page", "url": self._url, "title": self._title}
+                ]
+            }
+        elif method == "Target.attachToTarget":
+            result = {"sessionId": "sid-1"}
+        elif method == "Target.createTarget":
+            self._url = str(params.get("url") or "about:blank")
+            result = {"targetId": "tab-2"}
+        elif method == "Page.navigate":
+            self._url = str(params.get("url") or self._url)
+            result = {"frameId": "f1"}
+        elif method == "Accessibility.getFullAXTree":
+            result = {
+                "nodes": [
+                    {
+                        "role": {"value": "heading"},
+                        "name": {"value": "Research Dashboard"},
+                        "properties": [{"name": "level", "value": {"value": 1}}],
+                    },
+                    {
+                        "role": {"value": "button"},
+                        "name": {"value": "Run Analysis"},
+                        "backendDOMNodeId": 101,
+                        "properties": [],
+                    },
+                    {
+                        "role": {"value": "textbox"},
+                        "name": {"value": "Password"},
+                        "value": {"value": "supersecret"},
+                        "backendDOMNodeId": 102,
+                        "properties": [{"name": "protected", "value": {"value": True}}],
+                    },
+                ]
+            }
+        elif method == "DOM.resolveNode":
+            result = {"object": {"objectId": f"obj-{params.get('backendNodeId')}"}}
+        elif method == "Runtime.callFunctionOn":
+            fn = str(params.get("functionDeclaration") or "")
+            if "getBoundingClientRect" in fn:
+                result = {"result": {"value": {"x": 120, "y": 80, "w": 60, "h": 24}}}
+            elif "isPassword" in fn:
+                result = {"result": {"value": {"isPassword": True}}}
+            elif "SELECT" in fn:
+                result = {"result": {"value": {"value": "opt1", "label": "Option 1"}}}
+            else:
+                result = {"result": {"value": True}}
+        elif method == "Runtime.evaluate":
+            expr = str(params.get("expression") or "")
+            if "readyState" in expr and "location.href" in expr:
+                result = {
+                    "result": {
+                        "value": {"url": self._url, "title": self._title, "readyState": "complete"}
+                    }
+                }
+            elif "readyState" in expr:
+                result = {"result": {"value": "complete"}}
+            elif "scrollBy" in expr:
+                result = {"result": {"value": {"scrollY": 600, "scrollX": 0, "height": 2000}}}
+            elif "innerText" in expr:
+                result = {"result": {"value": "Welcome to Example Research Portal"}}
+            else:
+                result = {"result": {"value": True}}
+        elif method == "Page.getNavigationHistory":
+            result = {"currentIndex": 1, "entries": [{"id": 10}, {"id": 11}]}
+        elif method == "Page.captureScreenshot":
+            # Valid 1x1 PNG
+            png = (
+                b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+                b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+                b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+            )
+            result = {"data": base64.b64encode(png).decode("ascii")}
+        self._send_ws_text(conn, {"id": msg["id"], "result": result})
+
+
+def test_permission_lifecycle_session_always_and_revoke(tmp_path: Path) -> None:
+    w, p1, p2 = _make_workspace(tmp_path)
+
+    # Default is fail-closed 'ask'.
+    d1 = resolve_permission(w.root, p1, "browser")
+    assert d1.allowed is False
+    assert d1.scope == "ask"
+    assert load_global_policy(w.root)["browser_policy"] == "ask"
+
+    # Attempting an action records a pending request for the UI banner.
+    with pytest.raises(ComputerUsePermissionError) as exc_info:
+        require_permission(
+            w.root, p1, tier="browser", action="browser_navigate", reason="Check docs"
+        )
+    assert exc_info.value.code == "permission_required"
+    pending = load_pending_request(w.root, p1)
+    assert pending is not None and pending["status"] == "pending"
+
+    # Granting allow_session allows p1 only; p2 stays blocked.
+    set_conversation_permission(w.root, p1, "browser", "allow_session")
+    assert resolve_permission(w.root, p1, "browser").allowed is True
+    assert resolve_permission(w.root, p1, "browser").scope == "session"
+    assert resolve_permission(w.root, p2, "browser").allowed is False
+    assert load_pending_request(w.root, p1) is None
+
+    # Granting allow_always allows both, unless a chat explicitly denies.
+    set_conversation_permission(w.root, p1, "browser", "allow_always")
+    assert resolve_permission(w.root, p2, "browser").allowed is True
+    assert resolve_permission(w.root, p2, "browser").scope == "always"
+    set_conversation_permission(w.root, p2, "browser", "deny")
+    assert resolve_permission(w.root, p2, "browser").allowed is False
+
+    # Revoking from Settings immediately clears allow_always and every allow_session.
+    set_conversation_permission(w.root, p1, "browser", "allow_session")
+    summary = revoke_all_permissions(w.root, target_policy="ask")
+    assert summary["policy"]["browser_policy"] == "ask"
+    assert summary["revoked_sessions"] >= 1
+    assert resolve_permission(w.root, p1, "browser").allowed is False
+
+    # Hosted mode is unconditionally denied even under allow_always.
+    save_global_policy(w.root, {"browser_policy": "allow_always"})
+    assert resolve_permission(w.root, p1, "browser", hosted=True).allowed is False
+
+
+def test_url_and_cdp_ssrf_and_audit_redaction(tmp_path: Path) -> None:
+    w, p1, _ = _make_workspace(tmp_path)
+    assert validate_loopback_cdp_url("") == ""
+    assert validate_loopback_cdp_url("http://127.0.0.1:9222/") == "http://127.0.0.1:9222"
+    assert validate_loopback_cdp_url("http://localhost:9333") == "http://localhost:9333"
+    for bad in (
+        "http://192.168.1.10:9222",
+        "http://example.com:9222",
+        "http://user:pass@127.0.0.1:9222",
+        "http://127.0.0.1:9222?x=1",
+        "file:///etc/passwd",
+    ):
+        with pytest.raises(ValueError):
+            validate_loopback_cdp_url(bad)
+
+    assert validate_navigation_url("https://example.org/path") == "https://example.org/path"
+    assert validate_navigation_url("about:blank") == "about:blank"
+    for bad_nav in (
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "chrome://settings",
+        "edge://flags",
+        "data:text/html,<h1>x</h1>",
+    ):
+        with pytest.raises(ValueError):
+            validate_navigation_url(bad_nav)
+
+    append_audit_entry(
+        w.root,
+        p1,
+        tier="browser",
+        action="browser_type",
+        details={"url": "https://example.org", "password": "topsecret", "api_token": "abc"},
+    )
+    audit_path = w.directory(p1) / "computer_use_audit.jsonl"
+    raw = audit_path.read_text(encoding="utf-8")
+    assert "topsecret" not in raw
+    assert "abc" not in raw
+    assert "[redacted]" in raw
+
+
+def test_dom_aria_browser_session_without_screenshots(tmp_path: Path) -> None:
+    server = _FakeCDPServer()
+    session = BrowserSession(tmp_path / "state", cdp_url=server.http_url)
+    try:
+        snap = session.navigate("https://example.org/docs")
+        assert snap["url"] == "https://example.org/docs"
+        assert snap["interactive_count"] == 2
+        assert '[e1] button "Run Analysis"' in snap["tree"]
+        assert "supersecret" not in snap["tree"]
+        assert "[redacted]" in snap["tree"]
+        assert "Welcome to Example Research Portal" in snap["page_text"]
+
+        clicked = session.click(ref="e1")
+        assert clicked["ok"] is True
+        typed = session.type_text("secret-value", ref="e2", submit=True)
+        assert typed["ok"] is True
+        assert typed["password_masked"] is True
+        assert typed["submitted"] is True
+
+        pressed = session.press_key("Control+a")
+        assert pressed["ok"] is True
+        scrolled = session.scroll(direction="down", amount=400)
+        assert scrolled["position"]["scrollY"] == 600
+        tabs = session.tabs("list")
+        assert len(tabs["tabs"]) == 1
+        assert session.back()["ok"] is True
+        text_res = session.extract_text()
+        assert "Welcome" in text_res["text"]
+
+        # Optional screenshot stays contained and rejects traversal/dotfile names.
+        shot = session.screenshot(tmp_path / "shots", filename="check.png")
+        assert Path(shot["path"]).is_file()
+        with pytest.raises(ValueError):
+            session.screenshot(tmp_path / "shots", filename=".hidden.png")
+    finally:
+        session.close()
+        server.close()
+
+    # Non-loopback WebSocket URL must be refused by CDPClient.
+    from conjecture_solver.computer_use.cdp_client import CDPClient
+
+    with pytest.raises(CDPError):
+        CDPClient("ws://192.0.2.1:9222/devtools/browser/1")
+
+
+def test_dispatcher_live_revocation_and_backend_wiring(tmp_path: Path) -> None:
+    w, p1, _ = _make_workspace(tmp_path)
+    server = _FakeCDPServer()
+    try:
+        save_global_policy(w.root, {"cdp_url": server.http_url, "browser_policy": "ask"})
+        disp = ComputerUseDispatcher(workspace_root=w.root, project_id=p1)
+        # Blocked initially when policy is 'ask'.
+        with pytest.raises(ComputerUsePermissionError) as exc_info:
+            disp.call("browser_navigate", {"url": "https://example.org"})
+        assert exc_info.value.code == "permission_required"
+
+        # Session key has NO computer MCP when permission is still 'ask' (preserves KV cache).
+        proj = json.loads((w.directory(p1) / "project.json").read_text(encoding="utf-8"))
+        for backend in ("agy", "grok", "codex", "codex-glm"):
+            key, _, _ = w._session_key_for(p1, proj, {"backend": backend, "model": "m"})
+            assert all(s.name != "simjecture-computer" for s in key.mcp_servers)
+
+        # Grant session permission -> live dispatcher succeeds & all CLI backends get MCP spec.
+        w.set_computer_use_permission(p1, {"tier": "browser", "decision": "allow_session"})
+        nav = disp.call("browser_navigate", {"url": "https://example.org"})
+        assert nav["interactive_count"] == 2
+
+        for backend in ("agy", "grok", "codex", "codex-glm"):
+            key, _, _ = w._session_key_for(p1, proj, {"backend": backend, "model": "m"})
+            names = [s.name for s in key.mcp_servers]
+            assert "simjecture-computer" in names
+
+        # CodexAppServerTransport forwards mcp_servers as -c flags.
+        spec = MCPServerSpec(
+            name="simjecture-computer",
+            command="/usr/bin/python3",
+            args=("-m", "conjecture_solver.cli", "computer", "mcp"),
+            env=(("PYTHONPATH", "/tmp/src"),),
+        )
+        tr = CodexAppServerTransport("codex", cwd=tmp_path, mcp_servers=(spec,))
+        assert tr._mcp_servers == (spec,)
+
+        # Builtin API tools exist while not denied and enforce permissions live.
+        tools = computer_use_builtin_tools(p1, w)
+        assert any(t.name == "browser_navigate" for t in tools)
+        assert any(t.name == "browser_request_permission" for t in tools)
+
+        # Revoke mid-session -> very next dispatcher call fails immediately!
+        w.revoke_computer_use({"policy": "ask"})
+        with pytest.raises(ComputerUsePermissionError):
+            disp.call("browser_snapshot", {})
+        disp.close()
+    finally:
+        server.close()
+
+
+def test_hosted_disabled_and_cli_commands(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from conjecture_solver.cli import main as cli_main
+
+    w, p1, _ = _make_workspace(tmp_path)
+    w.hosted = True  # type: ignore[attr-defined]
+    assert w.settings()["computer_use"]["hosted_disabled"] is True
+    assert w.project(p1)["computer_use"]["hosted_disabled"] is True
+    assert computer_use_builtin_tools(p1, w) == []
+    with pytest.raises(ValueError):
+        w.save_computer_use_settings({"browser_policy": "allow_always"})
+    with pytest.raises(ValueError):
+        w.set_computer_use_permission(p1, {"tier": "browser", "decision": "allow_session"})
+    with pytest.raises(ValueError):
+        w.revoke_computer_use({"policy": "ask"})
+
+    # CLI permission workflow
+    assert (
+        cli_main(
+            [
+                "computer",
+                "request-permission",
+                "--workspace",
+                str(w.root),
+                "--project",
+                p1,
+                "--tier",
+                "browser",
+                "--reason",
+                "Open arXiv",
+            ]
+        )
+        == 0
+    )
+    req_out = json.loads(capsys.readouterr().out)
+    assert req_out["code"] == "permission_required"
+
+    assert (
+        cli_main(
+            [
+                "computer",
+                "grant",
+                "--workspace",
+                str(w.root),
+                "--project",
+                p1,
+                "--tier",
+                "browser",
+                "--decision",
+                "allow_session",
+            ]
+        )
+        == 0
+    )
+    grant_out = json.loads(capsys.readouterr().out)
+    assert grant_out["permission"]["allowed"] is True
+
+    assert cli_main(["computer", "revoke", "--workspace", str(w.root)]) == 0
+    rev_out = json.loads(capsys.readouterr().out)
+    assert rev_out["policy"]["browser_policy"] == "ask"
+
+
+def test_create_computer_use_mcp_server_builds_with_installed_sdk(tmp_path: Path) -> None:
+    from conjecture_solver.computer_use.mcp_server import create_computer_use_server
+
+    w, p1, _ = _make_workspace(tmp_path)
+    disp = ComputerUseDispatcher(workspace_root=w.root, project_id=p1)
+    server = create_computer_use_server(disp, tiers=("browser",))
+    assert server is not None

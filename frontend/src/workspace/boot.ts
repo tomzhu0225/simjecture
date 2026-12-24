@@ -12,6 +12,7 @@ import {
   saveConversationAgent,
 } from "./agent-picker.ts";
 import { initBenchmarksHostUi } from "./benchmarks-host.ts";
+import { initComputerUseUi } from "./computer-use.ts";
 import { initMachinesUi } from "./machines.ts";
 import {
   closeHostedProjectStream,
@@ -845,6 +846,7 @@ export function startWorkspace(): void {
   initAccountUi();
   initRouterUi();
   initSettingsUi();
+  initComputerUseUi();
   initShowcaseUi();
   initAgentPickerUi();
   initProjectsUi();

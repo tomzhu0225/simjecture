@@ -87,7 +87,17 @@ def _external_workspace_tools_reference(
         "'success_criteria':'Measure mass drift.','minutes':15,'wait':True})`.\n"
         "- Independent review: "
         f"`w.review_work({conv_id!r}, {{'claim':'Mass is conserved.',"
-        "'evidence_files':['result.json']})` (optional `reviewer_model`).\n"
+        "'evidence_files':['result.json']})` (optional `reviewer_model`).\n\n"
+        "## External Browser / Computer Use (Permission-Gated)\n"
+        "- Built-in DOM/ARIA browser control (no screenshots required) via "
+        "`simjecture-computer` MCP when allowed, or CLI:\n"
+        f"  `{sys.executable} -m conjecture_solver.cli computer request-permission "
+        f"--workspace {str(workspace.root)!r} --project {conv_id!r} "
+        "--tier browser --reason '...'`\n"
+        f"  `{sys.executable} -m conjecture_solver.cli computer browser "
+        f"--workspace {str(workspace.root)!r} --project {conv_id!r} navigate <URL>`\n"
+        "- Respect user permission: if `permission_required` is returned, pause and ask the "
+        "user to approve in Simjecture.\n"
     )
 
 

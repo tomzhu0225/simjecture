@@ -534,6 +534,19 @@ class ConversationTurnMixin(_TurnsBase):
             "simulations": ordered_jobs(simulations),
             "steering": project_steering_state(directory, project.get("active_turn")),
             "swarms": list_swarms(directory),
+            "computer_use": self._conversation_computer_use_state(directory.name),
+        }
+
+    def _conversation_computer_use_state(self, identifier: str) -> dict[str, Any]:
+        from ..computer_use.permissions import load_pending_request, resolve_permission
+
+        hosted = bool(getattr(self, "hosted", False))
+        decision = resolve_permission(self.root, identifier, "browser", hosted=hosted)
+        pending = None if hosted else load_pending_request(self.root, identifier)
+        return {
+            "hosted_disabled": hosted,
+            "browser": decision.to_dict(),
+            "pending_request": pending,
         }
 
 
@@ -661,6 +674,51 @@ class ConversationTurnMixin(_TurnsBase):
             ),
         )
 
+    def _computer_use_mcp_servers(
+        self, identifier: str, config: dict[str, Any]
+    ) -> tuple[MCPServerSpec, ...]:
+        from ..computer_use.permissions import resolve_permission
+        from ..session_pool.types import MCPServerSpec
+
+        if getattr(self, "hosted", False):
+            return ()
+        backend = str(config.get("backend") or "builtin")
+        if backend not in {"agy", "grok", "codex", "codex-glm"}:
+            return ()
+        if importlib.util.find_spec("mcp") is None:
+            return ()
+        decision = resolve_permission(self.root, identifier, "browser", hosted=False)
+        if not decision.allowed:
+            return ()
+        src_root = str(PACKAGE_SRC_ROOT)
+        raw_py_path = os.environ.get("PYTHONPATH", "").strip()
+        if raw_py_path:
+            parts = [p for p in raw_py_path.split(os.pathsep) if p]
+            if src_root not in parts:
+                parts.insert(0, src_root)
+            py_path = os.pathsep.join(parts)
+        else:
+            py_path = src_root
+        return (
+            MCPServerSpec(
+                name="simjecture-computer",
+                command=sys.executable,
+                args=(
+                    "-m",
+                    "conjecture_solver.cli",
+                    "computer",
+                    "mcp",
+                    "--workspace",
+                    str(self.root),
+                    "--project",
+                    identifier,
+                    "--tiers",
+                    "browser",
+                ),
+                env=(("PYTHONPATH", py_path),),
+            ),
+        )
+
     def _session_key_for(
         self,
         identifier: str,
@@ -694,7 +752,9 @@ class ConversationTurnMixin(_TurnsBase):
                     seen_dirs.add(p_str)
                     extra_dirs.append(p_str)
         extra_tuple = tuple(extra_dirs)
-        mcp_servers = self._knowledge_mcp_servers(identifier, config)
+        mcp_servers = self._knowledge_mcp_servers(
+            identifier, config
+        ) + self._computer_use_mcp_servers(identifier, config)
         key = SessionKey(
             workspace_root=str(self.root),
             project_id=identifier,
@@ -994,16 +1054,26 @@ class ConversationTurnMixin(_TurnsBase):
             knowledge_hash = ""
             fallback_prompt_replacement: tuple[str, str] | None = None
             try:
+                from ..computer_use.permissions import resolve_permission
                 from ..interactive_flags import acp_knowledge_mcp_enabled
 
+                cu_allowed = (
+                    not getattr(self, "hosted", False)
+                    and resolve_permission(self.root, conv_id, "browser", hosted=False).allowed
+                )
                 pool = self._session_pool
                 if (
                     pool is None
-                    and acp_knowledge_mcp_enabled()
                     and os.environ.get("SIMJECTURE_PERSISTENT_SESSIONS", "1") != "0"
                     and not getattr(self, "hosted", False)
                     and ws_spawn_is_default()
-                    and config.get("backend") == "agy"
+                    and (
+                        (acp_knowledge_mcp_enabled() and config.get("backend") == "agy")
+                        or (
+                            cu_allowed
+                            and config.get("backend") in {"agy", "grok", "codex", "codex-glm"}
+                        )
+                    )
                 ):
                     pool = self.enable_session_pool()
                 use_pool = (
@@ -1030,7 +1100,7 @@ class ConversationTurnMixin(_TurnsBase):
                     use_pool
                     and session_key is not None
                     and session_key.backend in {"agy", "grok"}
-                    and session_key.mcp_servers
+                    and any(s.name == "simjecture-knowledge" for s in session_key.mcp_servers)
                 )
                 context_path = turn / "project-context"
                 context = self.freeze_context(identifier, context_path)
@@ -1082,6 +1152,16 @@ class ConversationTurnMixin(_TurnsBase):
                     prompt += format_conversation_refs_prompt(frozen_conv_refs)
                 if swarm_mode != "off" and not getattr(self, "hosted", False):
                     prompt += "\n" + swarm_coordination_prompt(swarm_mode)
+                cu_note = (
+                    "\nExternal browser control is ALLOWED for this conversation via "
+                    "`simjecture-computer` MCP (DOM/ARIA snapshot-first: `browser_navigate`, "
+                    "`browser_snapshot`, `browser_click`, `browser_type`; no screenshots needed)."
+                    if cu_allowed
+                    else ""
+                )
+                cu_hash = context_hash(cu_note)
+                if cu_note and (not continuing or prev_hashes.get("computer_use") != cu_hash):
+                    prompt += cu_note
                 (turn / "prompt.txt").write_text(prompt)
                 ws_put(
                     turn / "request.json",
@@ -1100,6 +1180,7 @@ class ConversationTurnMixin(_TurnsBase):
                     "brief": brief_hash,
                     "studies": studies_hash,
                     "knowledge": knowledge_hash,
+                    "computer_use": cu_hash,
                 }
                 command = [
                     sys.executable,

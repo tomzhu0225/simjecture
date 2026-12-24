@@ -39,9 +39,17 @@ class ProviderWorkspaceMixin(_ProviderBase):
     """Provider settings, API endpoint config, model discovery, and agent selection."""
 
     def settings(self) -> dict[str, Any]:
+        from ..computer_use.permissions import load_global_policy
+
         config = ws_load(self.settings_path)
         api = self.api_config()
         shutil_mod = ws_shutil()
+        hosted = bool(getattr(self, "hosted", False))
+        cu_policy = (
+            {"browser_policy": "deny", "hosted_disabled": True}
+            if hosted
+            else (load_global_policy(self.root) | {"hosted_disabled": False})
+        )
         return {k: v for k, v in config.items() if k != "api_key"} | {
             "has_key": bool(api.get("api_key")),
             "api_configured": bool(api.get("base_url")),
@@ -57,6 +65,76 @@ class ProviderWorkspaceMixin(_ProviderBase):
             "data_directory": str(self.root),
             "default_agent": self.default_agent(),
             "execution": self.execution,
+            "computer_use": cu_policy,
+        }
+
+    def computer_use_status(self) -> dict[str, Any]:
+        from ..computer_use.browser_launch import browser_runtime_status
+        from ..computer_use.permissions import load_global_policy
+
+        if getattr(self, "hosted", False):
+            return {"hosted_disabled": True, "policy": {"browser_policy": "deny"}, "runtime": None}
+        policy = load_global_policy(self.root)
+        runtime = browser_runtime_status(
+            self.root / "computer-use",
+            preferred_browser=str(policy.get("preferred_browser") or "auto"),
+            cdp_url=str(policy.get("cdp_url") or ""),
+        )
+        return {"hosted_disabled": False, "policy": policy, "runtime": runtime}
+
+    def save_computer_use_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from ..computer_use.browser_launch import stop_managed_browser
+        from ..computer_use.permissions import save_global_policy
+
+        if getattr(self, "hosted", False):
+            raise ValueError("Computer Use is disabled in hosted mode")
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid Computer Use settings payload")
+        with self.lock():
+            policy = save_global_policy(self.root, payload)
+            if policy.get("browser_policy") != "allow_always":
+                stop_managed_browser(self.root / "computer-use")
+            self._evict_all_sessions()
+        return self.settings()
+
+    def set_computer_use_permission(
+        self, identifier: Any, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        from ..computer_use.browser_launch import stop_managed_browser
+        from ..computer_use.permissions import set_conversation_permission
+
+        if getattr(self, "hosted", False):
+            raise ValueError("Computer Use is disabled in hosted mode")
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid Computer Use permission payload")
+        directory = self.directory(identifier)
+        tier = str(payload.get("tier") or "browser").strip().lower()
+        decision = str(payload.get("decision") or "").strip().lower()
+        with self.lock():
+            resolved = set_conversation_permission(self.root, directory.name, tier, decision)
+            if decision == "deny":
+                stop_managed_browser(self.root / "computer-use")
+            self.evict_session(directory.name)
+            if decision == "allow_always":
+                self._evict_all_sessions()
+        return {"permission": resolved, "settings": self.settings()}
+
+    def revoke_computer_use(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        from ..computer_use.browser_launch import stop_managed_browser
+        from ..computer_use.permissions import revoke_all_permissions
+
+        if getattr(self, "hosted", False):
+            raise ValueError("Computer Use is disabled in hosted mode")
+        raw = payload if isinstance(payload, dict) else {}
+        target_policy = str(raw.get("policy") or "ask").strip().lower()
+        with self.lock():
+            summary = revoke_all_permissions(self.root, target_policy=target_policy)
+            stopped = stop_managed_browser(self.root / "computer-use")
+            self._evict_all_sessions()
+        return {
+            **summary,
+            "stopped_managed_browser": stopped,
+            "settings": self.settings(),
         }
 
     def api_config(self) -> dict[str, Any]:

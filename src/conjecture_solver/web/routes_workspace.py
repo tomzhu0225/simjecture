@@ -473,6 +473,8 @@ def handle_workspace_get(
             from ..execution import probe_execution_backend
 
             handler._json(_cached_probe_execution_backend(probe_execution_backend, "bubblewrap"))
+        elif endpoint == "computer-use-status":
+            handler._json(workspace.computer_use_status())
         elif endpoint == "continuation-preview":
             from ..research_continuation import preview
 
@@ -562,6 +564,12 @@ def _dispatch_workspace_post_org(
         return start_background_upgrade(
             on_success=getattr(srv, "_restart_handler", None),
         )
+    if endpoint == "computer-use-settings":
+        return workspace.save_computer_use_settings(payload)
+    if endpoint == "computer-use-permission":
+        return workspace.set_computer_use_permission(payload.get("project"), payload)
+    if endpoint == "computer-use-revoke":
+        return workspace.revoke_computer_use(payload)
     if endpoint == "test":
         return workspace.test_connection()
     if endpoint == "api-settings":

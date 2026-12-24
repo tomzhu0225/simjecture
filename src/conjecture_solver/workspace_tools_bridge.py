@@ -534,7 +534,9 @@ def workspace_bridge_tools(project: str, workspace: Any) -> list[Any]:
         )
         return json.dumps(result, ensure_ascii=False)
 
-    return [
+    from .computer_use.builtin_tools import computer_use_builtin_tools
+
+    tools = [
         draft_study,
         research_tools,
         execution_machines,
@@ -557,6 +559,8 @@ def workspace_bridge_tools(project: str, workspace: Any) -> list[Any]:
         knowledge_outline,
         knowledge_find_in_doc,
     ]
+    tools.extend(computer_use_builtin_tools(project, workspace))
+    return tools
 
 
 def swarm_board_tools(

@@ -51,6 +51,7 @@
     "tests/test_campaign_jobs.py": 1.14,
     "tests/test_campaign_kernel.py": 8.71,
     "tests/test_ci_rules.py": 1.17,
+    "tests/test_computer_use_browser.py": 0.5,
     "tests/test_continuation_browser.py": 6.47,
     "tests/test_continuation_chat.py": 4.71,
     "tests/test_control.py": 0.04,

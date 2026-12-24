@@ -1,3 +1,4 @@
+import { renderComputerUseSettings } from "./computer-use.ts";
 import {
   $,
   action,
@@ -391,6 +392,7 @@ export function renderSettings({ preserveApiForm = false }: { preserveApiForm?: 
     steeringSelect.value = s.steering_mode || "steer";
     steeringSelect.disabled = currentState.readonly || hostedMode;
   }
+  renderComputerUseSettings();
   renderUpdateUi();
 }
 
