@@ -9,33 +9,182 @@ import {
   workspaceHooks,
   ws,
   type UpdateCheckPayload,
+  type UpdateJobStatus,
   type WorkspaceSettingsDetail,
 } from "./state.ts";
 
 let apiFormDirty = false;
-// i18n-technical-start: fixed GitHub release URL pattern, storage key, and CLI command
+let updatePollTimer: ReturnType<typeof setTimeout> | null = null;
+let reloadPollTimer: ReturnType<typeof setTimeout> | null = null;
+// i18n-technical-start: fixed GitHub release URL pattern and storage key
 const SAFE_RELEASE_URL_RE =
   /^https:\/\/github\.com\/tomzhu0225\/simjecture\/releases\/tag\/v\d+\.\d+\.\d+$/;
 const UPDATE_DISMISS_STORAGE_KEY = "simjecture-update-dismissed";
-const DEFAULT_UPDATE_CLI_CMD = "simjecture update";
 // i18n-technical-end
 
 function safeReleaseUrl(raw: unknown): string | null {
   return typeof raw === "string" && SAFE_RELEASE_URL_RE.test(raw) ? raw : null;
 }
 
-async function copyUpgradeCommand(command: string): Promise<void> {
-  if (!command) return;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(command);
-      toast(SimjectureI18n.message("workspace.update.copiedToast"));
-      return;
-    }
-  } catch {
-    // Fall back to showing command in toast if clipboard permission is unavailable.
+function stopUpdateTimers(): void {
+  if (updatePollTimer !== null) {
+    clearTimeout(updatePollTimer);
+    updatePollTimer = null;
   }
-  toast(command);
+  if (reloadPollTimer !== null) {
+    clearTimeout(reloadPollTimer);
+    reloadPollTimer = null;
+  }
+}
+
+function waitForServerReload(previousToken: string, startedAt = Date.now()): void {
+  if (reloadPollTimer !== null) return;
+  const poll = async (): Promise<void> => {
+    reloadPollTimer = null;
+    if (Date.now() - startedAt > 45_000) return;
+    try {
+      const boot = await api<{ control_token?: string; version?: string }>("bootstrap");
+      if (boot && (!previousToken || boot.control_token !== previousToken)) {
+        window.location.reload();
+        return;
+      }
+    } catch {
+      // Server is restarting; keep polling until it comes back.
+    }
+    reloadPollTimer = setTimeout(() => void poll(), 1000);
+  };
+  reloadPollTimer = setTimeout(() => void poll(), 1200);
+}
+
+function pollUpdateJobStatus(previousToken: string): void {
+  if (updatePollTimer !== null) {
+    clearTimeout(updatePollTimer);
+    updatePollTimer = null;
+  }
+  const tick = async (): Promise<void> => {
+    updatePollTimer = null;
+    try {
+      const status = await api<UpdateJobStatus>("update-status");
+      ws().updateJob = status;
+      renderUpdateUi();
+      if (status.state === "running") {
+        updatePollTimer = setTimeout(() => void tick(), 1200);
+      } else if (status.state === "restarting") {
+        waitForServerReload(previousToken);
+      } else if (status.state === "succeeded") {
+        const ver = status.target_version || ws().updateInfo?.latest_version || "";
+        toast(SimjectureI18n.message("workspace.update.restartRequired", { version: ver }));
+      } else if (status.state === "up_to_date") {
+        void checkForWorkspaceUpdate(true);
+      } else if (status.state === "failed") {
+        const err = status.error?.trim();
+        toast(
+          err
+            ? SimjectureI18n.message("workspace.update.failed", { error: err })
+            : SimjectureI18n.message("workspace.update.failedGeneric"),
+        );
+      }
+    } catch {
+      // Connection dropped during restart; fall back to waiting for server reload.
+      waitForServerReload(previousToken);
+    }
+  };
+  updatePollTimer = setTimeout(() => void tick(), 800);
+}
+
+export async function applyWorkspaceUpdate(
+  trigger: HTMLButtonElement | null = null,
+): Promise<UpdateJobStatus | null> {
+  const currentState = ws();
+  if (isHosted() || currentState.readonly) return null;
+  stopUpdateTimers();
+  const previousToken = currentState.token || "";
+  try {
+    localStorage.removeItem(UPDATE_DISMISS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+  let started: UpdateJobStatus | null = null;
+  await action(trigger, async () => {
+    started = await api<UpdateJobStatus>("update-apply", {});
+    ws().updateJob = started;
+    renderUpdateUi();
+    if (started.state === "running") {
+      pollUpdateJobStatus(previousToken);
+    } else if (started.state === "restarting") {
+      waitForServerReload(previousToken);
+    } else if (started.state === "succeeded") {
+      const ver = started.target_version || ws().updateInfo?.latest_version || "";
+      toast(SimjectureI18n.message("workspace.update.restartRequired", { version: ver }));
+    } else if (started.state === "up_to_date") {
+      await checkForWorkspaceUpdate(true);
+    } else if (started.state === "failed") {
+      const err = started.error?.trim();
+      toast(
+        err
+          ? SimjectureI18n.message("workspace.update.failed", { error: err })
+          : SimjectureI18n.message("workspace.update.failedGeneric"),
+      );
+    }
+  });
+  return started;
+}
+
+function bindUpdateButton(
+  btn: HTMLButtonElement | null,
+  busy: boolean,
+  visible: boolean,
+  readonly: boolean,
+): void {
+  if (!btn) return;
+  btn.hidden = !visible;
+  btn.disabled = busy || readonly;
+  SimjectureI18n.bindText(btn, () =>
+    SimjectureI18n.t(busy ? "workspace.update.updating" : "workspace.update.updateNow"),
+  );
+  btn.onclick = () => {
+    void applyWorkspaceUpdate(btn);
+  };
+}
+
+function updateStatusText(
+  info: UpdateCheckPayload | null,
+  job: UpdateJobStatus | null,
+  currentVer: string,
+): () => string {
+  const target = job?.target_version || info?.latest_version || "";
+  if (job?.state === "running") {
+    return () =>
+      target
+        ? SimjectureI18n.t("workspace.update.updatingMessage", { version: target })
+        : SimjectureI18n.t("workspace.update.updating");
+  }
+  if (job?.state === "restarting") {
+    return () => SimjectureI18n.t("workspace.update.restarting");
+  }
+  if (job?.state === "succeeded") {
+    return () => SimjectureI18n.t("workspace.update.restartRequired", { version: target });
+  }
+  if (job?.state === "failed") {
+    const err = job.error?.trim();
+    return () =>
+      err
+        ? SimjectureI18n.t("workspace.update.failed", { error: err })
+        : SimjectureI18n.t("workspace.update.failedGeneric");
+  }
+  if (info?.update_available && target) {
+    return () => SimjectureI18n.t("workspace.update.availableMessage", { current: currentVer });
+  }
+  if (info?.status === "up_to_date" && target) {
+    return () => SimjectureI18n.t("workspace.update.upToDate", { version: target });
+  }
+  if (info?.status === "disabled") {
+    return () => SimjectureI18n.t("workspace.update.disabled");
+  }
+  if (info?.status === "unavailable") {
+    return () => SimjectureI18n.t("workspace.update.unavailable");
+  }
+  return () => "";
 }
 
 export function renderUpdateUi(): void {
@@ -44,16 +193,24 @@ export function renderUpdateUi(): void {
   const versionRow = $("settings-version-row");
   const noticeEl = $("update-notice");
   const updateResult = $("update-result");
+  const settingsUpdateBtn = $<HTMLButtonElement>("settings-apply-update");
   if (hostedMode) {
     if (versionRow) versionRow.hidden = true;
     if (noticeEl) noticeEl.hidden = true;
     if (updateResult) updateResult.hidden = true;
+    if (settingsUpdateBtn) settingsUpdateBtn.hidden = true;
     return;
   }
   if (versionRow) versionRow.hidden = false;
   if (updateResult) updateResult.hidden = false;
   const info = currentState.updateInfo;
+  const job = currentState.updateJob;
   const currentVer = info?.current_version || currentState.appVersion || "";
+  const latest = job?.target_version || info?.latest_version || "";
+  const busy = job?.state === "running" || job?.state === "restarting";
+  const jobActive = Boolean(job && job.state !== "idle" && job.state !== "up_to_date");
+  const canUpdate = Boolean(!currentState.readonly && (info?.update_available || jobActive));
+
   const versionCard = $("version-card");
   if (versionCard) {
     versionCard.replaceChildren(
@@ -67,60 +224,42 @@ export function renderUpdateUi(): void {
       ),
     );
   }
-  if (updateResult && info) {
-    const latest = info.latest_version || "";
-    const cmd = info.upgrade_command || info.cli_command || DEFAULT_UPDATE_CLI_CMD;
-    if (info.update_available && latest) {
-      SimjectureI18n.bindText(updateResult, () =>
-        SimjectureI18n.t("workspace.update.availableMessage", {
-          current: currentVer,
-          command: cmd,
-        }),
-      );
-    } else if (info.status === "up_to_date" && latest) {
-      SimjectureI18n.bindText(updateResult, () =>
-        SimjectureI18n.t("workspace.update.upToDate", { version: latest }),
-      );
-    } else if (info.status === "disabled") {
-      SimjectureI18n.bindText(updateResult, () =>
-        SimjectureI18n.t("workspace.update.disabled"),
-      );
-    } else if (info.status === "unavailable") {
-      SimjectureI18n.bindText(updateResult, () =>
-        SimjectureI18n.t("workspace.update.unavailable"),
-      );
-    }
+  bindUpdateButton(
+    settingsUpdateBtn,
+    busy,
+    canUpdate && job?.state !== "succeeded",
+    currentState.readonly,
+  );
+  if (updateResult && (info || jobActive)) {
+    SimjectureI18n.bindText(updateResult, updateStatusText(info, job, currentVer));
   }
   if (!noticeEl) return;
-  const latest = info?.latest_version || "";
   let dismissed = false;
   try {
-    dismissed = Boolean(latest && localStorage.getItem(UPDATE_DISMISS_STORAGE_KEY) === latest);
+    dismissed = Boolean(
+      !jobActive && latest && localStorage.getItem(UPDATE_DISMISS_STORAGE_KEY) === latest,
+    );
   } catch {
     // Ignore storage errors.
   }
-  if (!info?.update_available || !latest || dismissed) {
+  if ((!info?.update_available && !jobActive) || (!latest && !jobActive) || dismissed) {
     noticeEl.hidden = true;
     return;
   }
   const titleEl = $("update-notice-title");
   if (titleEl) {
     SimjectureI18n.bindText(titleEl, () =>
-      SimjectureI18n.t("workspace.update.availableTitle", { version: latest }),
+      busy
+        ? SimjectureI18n.t("workspace.update.updating")
+        : SimjectureI18n.t("workspace.update.availableTitle", { version: latest }),
     );
   }
-  const cmd = info.upgrade_command || info.cli_command || DEFAULT_UPDATE_CLI_CMD;
   const msgEl = $("update-notice-message");
   if (msgEl) {
-    SimjectureI18n.bindText(msgEl, () =>
-      SimjectureI18n.t("workspace.update.availableMessage", {
-        current: currentVer,
-        command: cmd,
-      }),
-    );
+    SimjectureI18n.bindText(msgEl, updateStatusText(info, job, currentVer));
   }
   const linkEl = $<HTMLAnchorElement>("update-release-link");
-  const safeUrl = safeReleaseUrl(info.release_url);
+  const safeUrl = safeReleaseUrl(info?.release_url);
   if (linkEl) {
     if (safeUrl) {
       linkEl.setAttribute("href", safeUrl);
@@ -130,17 +269,18 @@ export function renderUpdateUi(): void {
       linkEl.hidden = true;
     }
   }
-  const copyBtn = $<HTMLButtonElement>("copy-update-command");
-  if (copyBtn) {
-    copyBtn.onclick = () => {
-      void copyUpgradeCommand(cmd);
-    };
-  }
+  bindUpdateButton(
+    $<HTMLButtonElement>("apply-update"),
+    busy,
+    !currentState.readonly && job?.state !== "succeeded",
+    currentState.readonly,
+  );
   const dismissBtn = $<HTMLButtonElement>("dismiss-update-notice");
   if (dismissBtn) {
+    dismissBtn.hidden = busy;
     dismissBtn.onclick = () => {
       try {
-        localStorage.setItem(UPDATE_DISMISS_STORAGE_KEY, latest);
+        if (latest) localStorage.setItem(UPDATE_DISMISS_STORAGE_KEY, latest);
       } catch {
         // Ignore storage errors.
       }

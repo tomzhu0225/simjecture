@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,6 +44,19 @@ _DEFAULT_TIMEOUT_SECONDS = 3.0
 
 _CACHE_LOCK = threading.Lock()
 _CACHE_ENTRY: tuple[float, dict[str, Any]] | None = None
+
+_UPGRADE_LOCK = threading.Lock()
+_UPGRADE_STATE: dict[str, Any] = {
+    "state": "idle",
+    "current_version": None,
+    "target_version": None,
+    "install_method": None,
+    "started_at": None,
+    "finished_at": None,
+    "error": None,
+    "restart_required": False,
+    "restarting": False,
+}
 
 
 def parse_semver(raw: str | None) -> tuple[int, int, int] | None:
@@ -219,12 +234,23 @@ def verify_installer_checksum(script_bytes: bytes, sha256sums_text: str) -> str:
     return actual
 
 
+def _extract_error_tail(completed: subprocess.CompletedProcess[Any]) -> str:
+    raw = getattr(completed, "stderr", None) or getattr(completed, "stdout", None) or ""
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    lines = [line.strip() for line in str(raw).splitlines() if line.strip()]
+    if not lines:
+        return f"Upgrade command exited with status {completed.returncode}"
+    return re.sub(r"://[^@\s]+@", "://***@", lines[-1])[:240]
+
+
 def apply_upgrade(
     info: dict[str, Any],
     *,
     timeout: float = 30.0,
     fetcher: Callable[[str, float, int, str], bytes] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+    capture_output: bool = False,
 ) -> int:
     """Execute a verified upgrade matching the detected local installation method."""
     latest = info.get("latest_version")
@@ -234,6 +260,9 @@ def apply_upgrade(
     target = f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
     method = str(info.get("install_method") or "pip")
     root_raw = info.get("install_root")
+    run_kwargs: dict[str, Any] = {"check": False}
+    if capture_output:
+        run_kwargs.update({"capture_output": True, "text": True})
 
     if method == "workspace-installer":
         if not root_raw:
@@ -251,28 +280,218 @@ def apply_upgrade(
         sums_text = fetch_fn(sums_url, timeout, _MAX_API_BYTES, "text/plain").decode("utf-8")
         script_bytes = fetch_fn(script_url, timeout, _MAX_ASSET_BYTES, "application/octet-stream")
         verify_installer_checksum(script_bytes, sums_text)
+        env = {**os.environ, "SIMJECTURE_INSTALL_DIR": str(install_root)}
         with tempfile.TemporaryDirectory(prefix="simjecture-update-") as tmpdir:
             script_path = Path(tmpdir) / "install.sh"
             script_path.write_bytes(script_bytes)
             os.chmod(script_path, 0o700)
             completed = runner(
-                ["bash", str(script_path), "--no-start", "--install-dir", str(install_root)],
-                check=False,
+                ["bash", str(script_path), "--no-start", "--no-system-packages"],
+                env=env,
+                **run_kwargs,
             )
+        if completed.returncode != 0 and capture_output:
+            raise RuntimeError(_extract_error_tail(completed))
         return int(completed.returncode)
 
     if method == "git":
         if not root_raw:
             raise ValueError("Git checkout root directory could not be resolved")
         repo_root = Path(str(root_raw)).resolve()
-        completed = runner(["git", "-C", str(repo_root), "pull", "--ff-only"], check=False)
-        return int(completed.returncode)
+        completed = runner(["git", "-C", str(repo_root), "pull", "--ff-only"], **run_kwargs)
+        if completed.returncode != 0:
+            if capture_output:
+                raise RuntimeError(_extract_error_tail(completed))
+            return int(completed.returncode)
+        uv_bin = shutil.which("uv")
+        if uv_bin and (repo_root / "uv.lock").is_file():
+            synced = runner(
+                [uv_bin, "sync", "--project", str(repo_root), "--frozen", "--extra", "workspace"],
+                **run_kwargs,
+            )
+            if synced.returncode != 0 and capture_output:
+                raise RuntimeError(_extract_error_tail(synced))
+            return int(synced.returncode)
+        return 0
 
-    completed = runner(
-        [sys.executable, "-m", "pip", "install", "--upgrade", f"simjecture=={target}"],
-        check=False,
-    )
+    uv_bin = shutil.which("uv")
+    if importlib.util.find_spec("pip") is None and uv_bin:
+        cmd = [
+            uv_bin,
+            "pip",
+            "install",
+            "--python",
+            sys.executable,
+            "--upgrade",
+            f"simjecture=={target}",
+        ]
+    else:
+        cmd = [sys.executable, "-m", "pip", "install", "--upgrade", f"simjecture=={target}"]
+    completed = runner(cmd, **run_kwargs)
+    if completed.returncode != 0 and capture_output:
+        raise RuntimeError(_extract_error_tail(completed))
     return int(completed.returncode)
+
+
+def build_restart_argv(
+    info: dict[str, Any],
+    *,
+    host: str,
+    port: int,
+    runs_root: Path,
+    run_directory: Path | None = None,
+    scan_roots: tuple[Path, ...] = (),
+    engine: str = "native",
+) -> list[str] | None:
+    """Build a safe argv to re-exec the local Simjecture web server after an upgrade."""
+    if not isinstance(port, int) or not (1 <= port <= 65_535):
+        return None
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    method = str(info.get("install_method") or "pip")
+    root_raw = info.get("install_root")
+    if method == "workspace-installer" and root_raw:
+        install_root = Path(str(root_raw)).resolve()
+        launcher = (install_root / "start-workspace").resolve()
+        if (
+            launcher.is_relative_to(install_root)
+            and launcher.is_file()
+            and not launcher.is_symlink()
+            and os.access(launcher, os.X_OK)
+        ):
+            argv = [str(launcher), "--host", host, "--port", str(port), "--no-open"]
+            if engine and engine != "native":
+                argv.extend(["--engine", engine])
+            return argv
+    argv = [
+        sys.executable,
+        "-m",
+        "conjecture_solver.cli",
+        "web",
+        "--runs-root",
+        str(Path(runs_root).resolve()),
+        "--host",
+        host,
+        "--port",
+        str(port),
+        "--no-open",
+    ]
+    if run_directory is not None:
+        argv.extend(["--run", str(Path(run_directory).resolve())])
+    for scan_root in scan_roots:
+        argv.extend(["--scan-root", str(Path(scan_root).resolve())])
+    if engine and engine != "native":
+        argv.extend(["--engine", engine])
+    return argv
+
+
+def reset_update_job_state() -> None:
+    """Reset the in-memory background upgrade state (used in tests)."""
+    with _UPGRADE_LOCK:
+        _UPGRADE_STATE.update(
+            {
+                "state": "idle",
+                "current_version": None,
+                "target_version": None,
+                "install_method": None,
+                "started_at": None,
+                "finished_at": None,
+                "error": None,
+                "restart_required": False,
+                "restarting": False,
+            }
+        )
+
+
+def get_update_job_status() -> dict[str, Any]:
+    """Return a snapshot of the current in-process background upgrade job."""
+    with _UPGRADE_LOCK:
+        snapshot = dict(_UPGRADE_STATE)
+    if snapshot["current_version"] is None:
+        snapshot["current_version"] = __version__
+    return snapshot
+
+
+def start_background_upgrade(
+    *,
+    on_success: Callable[[dict[str, Any]], bool] | None = None,
+    checker: Callable[..., dict[str, Any]] | None = None,
+    upgrader: Callable[..., int] | None = None,
+) -> dict[str, Any]:
+    """Start a verified in-place upgrade in a background thread (single-flight)."""
+    with _UPGRADE_LOCK:
+        if _UPGRADE_STATE["state"] in {"running", "restarting"}:
+            return dict(_UPGRADE_STATE)
+        _UPGRADE_STATE.update(
+            {
+                "state": "running",
+                "current_version": __version__,
+                "target_version": None,
+                "install_method": None,
+                "started_at": time.time(),
+                "finished_at": None,
+                "error": None,
+                "restart_required": False,
+                "restarting": False,
+            }
+        )
+    check_fn = checker or check_for_update
+    upgrade_fn = upgrader or (lambda info: apply_upgrade(info, capture_output=True))
+
+    def _worker() -> None:
+        try:
+            info = check_fn(force=True)
+            if not info.get("update_available") or not info.get("latest_version"):
+                with _UPGRADE_LOCK:
+                    _UPGRADE_STATE.update(
+                        {
+                            "state": "up_to_date",
+                            "current_version": info.get("current_version") or __version__,
+                            "target_version": info.get("latest_version"),
+                            "install_method": info.get("install_method"),
+                            "finished_at": time.time(),
+                            "error": None,
+                        }
+                    )
+                return
+            with _UPGRADE_LOCK:
+                _UPGRADE_STATE.update(
+                    {
+                        "current_version": info.get("current_version") or __version__,
+                        "target_version": info.get("latest_version"),
+                        "install_method": info.get("install_method"),
+                    }
+                )
+            rc = int(upgrade_fn(info))
+            if rc != 0:
+                raise RuntimeError(f"Upgrade exited with status {rc}")
+            clear_update_cache()
+            restarting = bool(on_success(info)) if on_success is not None else False
+            with _UPGRADE_LOCK:
+                _UPGRADE_STATE.update(
+                    {
+                        "state": "restarting" if restarting else "succeeded",
+                        "finished_at": time.time(),
+                        "error": None,
+                        "restart_required": not restarting,
+                        "restarting": restarting,
+                    }
+                )
+        except Exception as exc:
+            msg = " ".join(str(exc).splitlines()).strip()[:240] or "Upgrade failed."
+            with _UPGRADE_LOCK:
+                _UPGRADE_STATE.update(
+                    {
+                        "state": "failed",
+                        "finished_at": time.time(),
+                        "error": msg,
+                        "restart_required": False,
+                        "restarting": False,
+                    }
+                )
+
+    threading.Thread(target=_worker, name="simjecture-self-update", daemon=True).start()
+    return get_update_job_status()
 
 
 def start_background_update_notice() -> None:

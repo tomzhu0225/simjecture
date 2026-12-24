@@ -88,10 +88,10 @@ def test_apply_upgrade_verifies_sha256_and_fails_closed_on_tamper(tmp_path: Path
     script_bytes = b"#!/usr/bin/env bash\necho ok\n"
     good_hash = hashlib.sha256(script_bytes).hexdigest()
     bad_hash = "0" * 64
-    calls: list[list[str]] = []
+    calls: list[tuple[list[str], dict[str, Any]]] = []
 
     def _runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        calls.append(list(argv))
+        calls.append((list(argv), dict(kwargs)))
         return subprocess.CompletedProcess(argv, 0)
 
     def _bad_fetch(url: str, timeout: float, max_bytes: int, accept: str) -> bytes:
@@ -112,9 +112,12 @@ def test_apply_upgrade_verifies_sha256_and_fails_closed_on_tamper(tmp_path: Path
     rc = update_check.apply_upgrade(info, fetcher=_good_fetch, runner=_runner)
     assert rc == 0
     assert len(calls) == 1
-    assert calls[0][0] == "bash"
-    assert "--no-start" in calls[0]
-    assert str(ws_root.resolve()) in calls[0]
+    argv, kwargs = calls[0]
+    assert argv[0] == "bash"
+    assert "--no-start" in argv
+    assert "--no-system-packages" in argv
+    assert "--install-dir" not in argv
+    assert kwargs["env"]["SIMJECTURE_INSTALL_DIR"] == str(ws_root.resolve())
 
 
 def test_cli_update_check_json_and_workspace_endpoint(
@@ -176,3 +179,135 @@ def test_workspace_http_update_check_endpoint(
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+
+def test_apply_upgrade_git_and_restart_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def _runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(
+        update_check.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None
+    )
+    rc = update_check.apply_upgrade(
+        {"latest_version": "0.9.5", "install_method": "git", "install_root": str(repo)},
+        runner=_runner,
+    )
+    assert rc == 0
+    assert calls[0] == ["git", "-C", str(repo.resolve()), "pull", "--ff-only"]
+    assert calls[1][:4] == ["/usr/bin/uv", "sync", "--project", str(repo.resolve())]
+
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    launcher = ws_root / "start-workspace"
+    launcher.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    launcher.chmod(0o755)
+    argv = update_check.build_restart_argv(
+        {"install_method": "workspace-installer", "install_root": str(ws_root)},
+        host="127.0.0.1",
+        port=8765,
+        runs_root=tmp_path / "runs",
+    )
+    assert argv == [str(launcher.resolve()), "--host", "127.0.0.1", "--port", "8765", "--no-open"]
+    assert (
+        update_check.build_restart_argv(
+            {"install_method": "pip"}, host="0.0.0.0", port=8765, runs_root=tmp_path
+        )
+        is None
+    )
+
+
+def test_workspace_http_one_click_update_apply_and_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+
+    from conjecture_solver.web.application import SimjectureWebApplication
+    from conjecture_solver.web.server import create_server
+
+    update_check.reset_update_job_state()
+    upgraded: list[dict[str, Any]] = []
+    restarted: list[dict[str, Any]] = []
+
+    monkeypatch.setattr(
+        update_check,
+        "check_for_update",
+        lambda *, force=False, **kw: {
+            "current_version": "0.9.4",
+            "latest_version": "9.9.9",
+            "update_available": True,
+            "status": "update_available",
+            "release_url": "https://github.com/tomzhu0225/simjecture/releases/tag/v9.9.9",
+            "install_method": "workspace-installer",
+            "install_root": str(tmp_path),
+            "checked_at": "2026-12-24T12:00:00Z",
+        },
+    )
+    monkeypatch.setattr(
+        update_check,
+        "apply_upgrade",
+        lambda info, **kw: (upgraded.append(dict(info)), 0)[1],
+    )
+
+    app = SimjectureWebApplication(runs_root=tmp_path, allow_mutations=True)
+    server = create_server(app, host="127.0.0.1", port=0, background_maintenance=False)
+    server._restart_handler = lambda info: (restarted.append(dict(info)), True)[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        base = f"http://127.0.0.1:{port}/api/workspace"
+        # Missing control token must be rejected (403).
+        req_unauth = urllib.request.Request(
+            f"{base}/update-apply",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req_unauth, timeout=5)
+        assert exc_info.value.code == 403
+
+        # Valid control token triggers server-side upgrade (ignoring untrusted payload).
+        req_ok = urllib.request.Request(
+            f"{base}/update-apply",
+            data=json.dumps({"latest_version": "0.0.1", "install_root": "/tmp/evil"}).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "X-Simjecture-Token": server.control_token,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req_ok, timeout=5) as resp:
+            started = json.loads(resp.read().decode("utf-8"))
+        assert started["state"] in {"running", "restarting"}
+
+        deadline = time.monotonic() + 5.0
+        status: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(f"{base}/update-status", timeout=5) as resp:
+                status = json.loads(resp.read().decode("utf-8"))
+            if status.get("state") == "restarting":
+                break
+            time.sleep(0.05)
+        assert status["state"] == "restarting"
+        assert status["target_version"] == "9.9.9"
+        assert status["restarting"] is True
+        assert len(upgraded) == 1 and upgraded[0]["latest_version"] == "9.9.9"
+        assert len(restarted) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        update_check.reset_update_job_state()

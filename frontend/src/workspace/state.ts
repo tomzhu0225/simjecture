@@ -325,6 +325,18 @@ export interface UpdateCheckPayload {
   checked_at?: string | null;
 }
 
+export interface UpdateJobStatus {
+  state: "idle" | "running" | "restarting" | "succeeded" | "failed" | "up_to_date";
+  current_version?: string | null;
+  target_version?: string | null;
+  install_method?: string | null;
+  started_at?: number | null;
+  finished_at?: number | null;
+  error?: string | null;
+  restart_required?: boolean;
+  restarting?: boolean;
+}
+
 export interface BootstrapPayload {
   version?: string;
   control_token: string;
@@ -401,6 +413,7 @@ export interface WorkspaceState {
   gradingProjects: Set<string>;
   appVersion: string;
   updateInfo: UpdateCheckPayload | null;
+  updateJob: UpdateJobStatus | null;
 }
 
 export const hosted = Boolean(
@@ -462,6 +475,7 @@ export const state: WorkspaceState = {
   gradingProjects: new Set<string>(),
   appVersion: "",
   updateInfo: null,
+  updateJob: null,
 };
 
 export interface WorkspaceMonitorInstance {

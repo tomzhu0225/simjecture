@@ -34,6 +34,8 @@ from .routes_workspace import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ..mvp_launch import ReasoningEngine
 
 STATIC_ROOT = Path(__file__).with_name("static")
@@ -261,6 +263,7 @@ class SimjectureHTTPServer(ThreadingHTTPServer):
         self.control_token = secrets.token_urlsafe(32)
         self.verbose = verbose
         self.background_maintenance = background_maintenance
+        self._restart_handler: Callable[[dict[str, Any]], bool] | None = None
         self._handoff_at: float = 0.0
         self._handoff_thread: threading.Thread | None = None
         self._machine_poll_at: float = 0.0
@@ -757,6 +760,30 @@ def serve_web(
     )
     server = create_server(application, host=host, port=port, verbose=verbose)
     actual_port = server.server_address[1]
+    restart_cmd: list[str] | None = None
+
+    def _request_restart(info: dict[str, Any]) -> bool:
+        nonlocal restart_cmd
+        from ..update_check import build_restart_argv
+
+        argv = build_restart_argv(
+            info,
+            host=host,
+            port=actual_port,
+            runs_root=Path(runs_root),
+            run_directory=Path(run_directory) if run_directory else None,
+            scan_roots=tuple(Path(r) for r in scan_roots),
+            engine=engine,
+        )
+        if not argv:
+            return False
+        restart_cmd = argv
+        threading.Timer(0.8, server.shutdown).start()
+        return True
+
+    if not read_only and actual_port > 0:
+        server._restart_handler = _request_restart
+
     url = f"http://{host}:{actual_port}/"
     print(f"Simjecture web interface: {url}", flush=True)
     print("Press Ctrl-C to stop the local interface; campaigns continue independently.", flush=True)
@@ -771,6 +798,9 @@ def serve_web(
         pass
     finally:
         server.server_close()
+    if restart_cmd is not None:
+        print("Restarting Simjecture to load the updated version…", flush=True)
+        os.execv(restart_cmd[0], restart_cmd)
 
 
 def run_web(**kwargs: Any) -> int:
