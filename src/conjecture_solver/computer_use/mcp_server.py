@@ -252,6 +252,13 @@ BROWSER_TOOL_DEFINITIONS = BROWSER_TOOL_DEFINITIONS + (
 )
 
 
+def _describe_browser_request(name: str, args: dict[str, Any]) -> str:
+    url = str(args.get("url") or "").strip()
+    if name == "browser_navigate" and url:
+        return f"Open {url}"
+    return f"Use external browser ({name.removeprefix('browser_')})"
+
+
 class ComputerUseDispatcher:
     """Permission-enforcing stateful dispatcher shared by MCP, CLI, and builtin tools."""
 
@@ -264,6 +271,7 @@ class ComputerUseDispatcher:
         allow_local_cli: bool = False,
         state_dir: Path | None = None,
         screenshot_dir: Path | None = None,
+        approval_wait_seconds: float = 0.0,
     ) -> None:
         self._workspace_root = (
             Path(workspace_root).resolve() if workspace_root is not None else None
@@ -271,6 +279,7 @@ class ComputerUseDispatcher:
         self._project_id = project_id
         self._hosted = bool(hosted)
         self._allow_local_cli = bool(allow_local_cli)
+        self._approval_wait_seconds = max(0.0, float(approval_wait_seconds))
         if state_dir is not None:
             self._state_dir = Path(state_dir).resolve()
         elif self._workspace_root is not None:
@@ -317,6 +326,7 @@ class ComputerUseDispatcher:
             action=action,
             reason=reason,
             hosted=self._hosted,
+            wait_seconds=self._approval_wait_seconds,
         )
 
     def _ensure_browser_session(self) -> BrowserSession:
@@ -392,7 +402,7 @@ class ComputerUseDispatcher:
                 "message": "Permission request sent to the user in Simjecture.",
             }
 
-        self._check_browser_permission(name)
+        self._check_browser_permission(name, reason=_describe_browser_request(name, args))
         session = self._ensure_browser_session()
         try:
             res = self._dispatch_browser(session, name, args)
@@ -548,6 +558,7 @@ def run_mcp_stdio(
         workspace_root=workspace_root,
         project_id=project_id,
         allow_local_cli=allow_local_cli,
+        approval_wait_seconds=180.0,
     )
     server = create_computer_use_server(dispatcher, tiers=tiers)
     try:

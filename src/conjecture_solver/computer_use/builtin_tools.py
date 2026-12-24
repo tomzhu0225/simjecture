@@ -23,6 +23,7 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
         workspace_root=workspace.root,
         project_id=project,
         hosted=False,
+        approval_wait_seconds=180.0,
     )
 
     def _run(name: str, args: dict[str, Any]) -> str:

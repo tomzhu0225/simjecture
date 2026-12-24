@@ -110,6 +110,7 @@ def _handle_browser(args: argparse.Namespace) -> int:
         project_id=args.project,
         allow_local_cli=bool(args.allow_local and args.workspace is None),
         state_dir=_resolve_state_dir(args.workspace),
+        approval_wait_seconds=0.0 if args.no_wait else 180.0,
     )
     sub = args.browser_action
     mapping: dict[str, tuple[str, dict[str, Any]]] = {
@@ -208,6 +209,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     p_br.add_argument("--workspace", type=Path, default=None)
     p_br.add_argument("--project", default=None)
     p_br.add_argument("--allow-local", action="store_true")
+    p_br.add_argument("--no-wait", action="store_true")
     bsub = p_br.add_subparsers(dest="browser_action", required=True)
 
     b_nav = bsub.add_parser("navigate")

@@ -410,37 +410,12 @@
           </section>
           <section id="settings-computer-use" class="settings-group" aria-labelledby="settings-computer-use-title" hidden>
             <h2 id="settings-computer-use-title" data-i18n="workspace.computerUse.sectionTitle">Computer use</h2>
-            <p class="field-help" data-i18n="workspace.computerUse.sectionHelp">Built-in DOM/ARIA browser control (no screenshots needed). Permissions are off by default and can be revoked anytime.</p>
             <div class="settings-row">
-              <label for="setting-cu-browser-policy" data-i18n="workspace.computerUse.browserPolicyLabel">External browser permission</label>
-              <select id="setting-cu-browser-policy">
-                <option value="ask" data-i18n="workspace.computerUse.policyAsk">Ask per session (default)</option>
-                <option value="allow_always" data-i18n="workspace.computerUse.policyAllowAlways">Allow always</option>
-                <option value="deny" data-i18n="workspace.computerUse.policyDeny">Block</option>
-              </select>
+              <label class="research-director-option" for="setting-cu-browser-toggle">
+                <input id="setting-cu-browser-toggle" type="checkbox" />
+                <span data-i18n="workspace.computerUse.browserToggleLabel">Allow browser control</span>
+              </label>
             </div>
-            <div class="settings-row">
-              <label for="setting-cu-browser-preferred" data-i18n="workspace.computerUse.preferredBrowserLabel">Browser</label>
-              <select id="setting-cu-browser-preferred">
-                <option value="auto" data-i18n="workspace.computerUse.browserAuto">Auto (Windows Edge / Chrome)</option>
-                <option value="edge" data-i18n="workspace.computerUse.browserEdge">Microsoft Edge</option>
-                <option value="chrome" data-i18n="workspace.computerUse.browserChrome">Google Chrome</option>
-                <option value="chromium" data-i18n="workspace.computerUse.browserChromium">Chromium</option>
-              </select>
-            </div>
-            <div class="settings-row">
-              <label for="setting-cu-cdp-url" data-i18n="workspace.computerUse.cdpUrlLabel">Existing browser CDP URL (optional)</label>
-              <div class="settings-row-value">
-                <input id="setting-cu-cdp-url" type="url" placeholder="http://127.0.0.1:9222" autocomplete="off" spellcheck="false" />
-                <button id="save-cu-cdp-url" class="secondary" type="button" data-i18n="workspace.computerUse.saveCdp">Save</button>
-              </div>
-            </div>
-            <p class="field-help" data-i18n="workspace.computerUse.cdpUrlHelp">Loopback only (e.g. http://127.0.0.1:9222). Leave empty to auto-launch Simjecture's dedicated browser window.</p>
-            <div class="settings-row">
-              <button id="check-computer-use" class="secondary" type="button" data-i18n="workspace.computerUse.checkBrowser">Check browser readiness</button>
-              <button id="revoke-computer-use" class="secondary danger-button" type="button" data-i18n="workspace.computerUse.revokeButton">Revoke all permissions &amp; close browser</button>
-            </div>
-            <p id="computer-use-status-result" class="field-help" role="status"></p>
           </section>
           <form id="settings-form" class="settings-group" aria-labelledby="settings-api-title">
             <h2 id="settings-api-title"><span data-i18n="workspace.settings.apiTitle">API connection</span> <small data-i18n="workspace.settings.optional">Optional</small></h2>
@@ -681,17 +656,6 @@
                 <div id="messages" class="messages" aria-live="polite"></div>
                 <div id="conversation-knowledge" class="knowledge-composer-context" hidden><button id="conversation-knowledge-picker" class="knowledge-context-button" type="button"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 3.5h11v9h-11z"/><path d="M5.5 3.5v9"/><path d="M8 6.5h3"/><path d="M8 9.5h3"/></svg> <span data-i18n="ui.knowledge-sources">Knowledge sources</span></button><div id="conversation-knowledge-refs" class="knowledge-reference-chips"></div></div>
                 <div id="conversation-refs-bar" class="refs-composer-bar" hidden><div id="conversation-refs-chips" class="refs-composer-chips"></div></div>
-                <div id="conversation-computer-use" class="computer-use-bar" hidden>
-                  <label class="computer-use-inline" for="conversation-cu-browser">
-                    <span data-i18n="workspace.computerUse.sessionPermissionLabel">Browser</span>
-                    <select id="conversation-cu-browser" class="computer-use-select">
-                      <option value="inherit" data-i18n="workspace.computerUse.policyAsk">Ask per session (default)</option>
-                      <option value="allow_session" data-i18n="workspace.computerUse.sessionAllow">Allow this session</option>
-                      <option value="allow_always" data-i18n="workspace.computerUse.sessionAllowAlways">Allow always</option>
-                      <option value="deny" data-i18n="workspace.computerUse.sessionDeny">Block in this chat</option>
-                    </select>
-                  </label>
-                </div>
                 <div id="computer-use-banner" class="computer-use-banner" role="region" aria-live="polite" hidden></div>
                 <div id="steering-panel" class="steering-panel" hidden>
                   <div id="steering-queue" class="steering-queue" hidden></div>

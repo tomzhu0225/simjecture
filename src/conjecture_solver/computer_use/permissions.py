@@ -370,7 +370,17 @@ def set_conversation_permission(
     record["computer_use"] = cu
     record["updated_at"] = time.time()
     _atomic_private_json(proj_path, record)
-    clear_pending_request(root, project_id)
+    pending_path = pdir / PENDING_REQUEST_FILENAME
+    if clean == "deny" and pending_path.is_file() and not pending_path.is_symlink():
+        existing = _read_json_dict(pending_path)
+        if existing.get("status") == "pending" and existing.get("tier") == tier:
+            existing["status"] = "denied"
+            existing["resolved_at"] = time.time()
+            _atomic_private_json(pending_path, existing)
+        else:
+            clear_pending_request(root, project_id)
+    else:
+        clear_pending_request(root, project_id)
     return resolve_permission(root, project_id, tier).to_dict()
 
 
@@ -382,8 +392,9 @@ def require_permission(
     action: str = "",
     reason: str = "",
     hosted: bool = False,
+    wait_seconds: float = 0.0,
 ) -> PermissionDecision:
-    """Enforce server-side permission; raises ComputerUsePermissionError when denied."""
+    """Enforce server-side permission; optionally waits live for user approval in UI."""
     decision = resolve_permission(workspace_root, project_id, tier, hosted=hosted)
     if decision.allowed:
         return decision
@@ -396,6 +407,33 @@ def require_permission(
             action=action,
             reason=reason or f"Agent requested {tier} control ({action or 'action'})",
         )
+        if wait_seconds > 0 and pending is not None:
+            req_id = pending.get("id")
+            pdir = _project_dir(Path(workspace_root), project_id)
+            deadline = time.monotonic() + min(float(wait_seconds), 600.0)
+            while time.monotonic() < deadline:
+                latest = resolve_permission(workspace_root, project_id, tier, hosted=hosted)
+                if latest.allowed:
+                    clear_pending_request(workspace_root, project_id)
+                    return latest
+                if latest.scope in {"session_denied", "global_denied", "hosted_disabled"}:
+                    decision = latest
+                    pending = None
+                    break
+                if pdir is not None:
+                    req_data = _read_json_dict(pdir / PENDING_REQUEST_FILENAME)
+                    if req_data.get("id") == req_id and req_data.get("status") == "denied":
+                        decision = PermissionDecision(
+                            tier=tier,
+                            allowed=False,
+                            scope="session_denied",
+                            global_policy=latest.global_policy,
+                            session_policy="deny",
+                            reason=f"{tier.title()} control was denied by the user.",
+                        )
+                        pending = None
+                        break
+                time.sleep(0.2)
     code = "permission_required" if decision.scope == "ask" else "permission_denied"
     raise ComputerUsePermissionError(
         decision.reason,

@@ -84,7 +84,7 @@ class ProviderWorkspaceMixin(_ProviderBase):
 
     def save_computer_use_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         from ..computer_use.browser_launch import stop_managed_browser
-        from ..computer_use.permissions import save_global_policy
+        from ..computer_use.permissions import revoke_all_permissions, save_global_policy
 
         if getattr(self, "hosted", False):
             raise ValueError("Computer Use is disabled in hosted mode")
@@ -92,9 +92,10 @@ class ProviderWorkspaceMixin(_ProviderBase):
             raise ValueError("Invalid Computer Use settings payload")
         with self.lock():
             policy = save_global_policy(self.root, payload)
-            if policy.get("browser_policy") != "allow_always":
+            if payload.get("browser_policy") in {"ask", "deny"}:
+                revoke_all_permissions(self.root, target_policy=str(policy["browser_policy"]))
                 stop_managed_browser(self.root / "computer-use")
-            self._evict_all_sessions()
+                self._evict_all_sessions()
         return self.settings()
 
     def set_computer_use_permission(
@@ -114,9 +115,6 @@ class ProviderWorkspaceMixin(_ProviderBase):
             resolved = set_conversation_permission(self.root, directory.name, tier, decision)
             if decision == "deny":
                 stop_managed_browser(self.root / "computer-use")
-            self.evict_session(directory.name)
-            if decision == "allow_always":
-                self._evict_all_sessions()
         return {"permission": resolved, "settings": self.settings()}
 
     def revoke_computer_use(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:

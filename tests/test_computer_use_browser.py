@@ -511,3 +511,51 @@ def test_create_computer_use_mcp_server_builds_with_installed_sdk(tmp_path: Path
     disp = ComputerUseDispatcher(workspace_root=w.root, project_id=p1)
     server = create_computer_use_server(disp, tiers=("browser",))
     assert server is not None
+
+
+def test_require_permission_live_blocking_approve_and_deny(tmp_path: Path) -> None:
+    w, p1, p2 = _make_workspace(tmp_path)
+    waiter = threading.Event()
+
+    def _approve_later() -> None:
+        while load_pending_request(w.root, p1) is None:
+            waiter.wait(0.05)
+        w.set_computer_use_permission(p1, {"tier": "browser", "decision": "allow_session"})
+
+    t1 = threading.Thread(target=_approve_later, daemon=True)
+    t1.start()
+    decision = require_permission(
+        w.root,
+        p1,
+        tier="browser",
+        action="browser_navigate",
+        reason="Open https://example.org",
+        wait_seconds=3.0,
+    )
+    t1.join(timeout=2.0)
+    assert decision.allowed is True
+    assert decision.scope == "session"
+    assert load_pending_request(w.root, p1) is None
+
+    # Toggling global setting off ("ask") revokes session grants immediately.
+    w.save_computer_use_settings({"browser_policy": "ask"})
+    assert resolve_permission(w.root, p1, "browser").allowed is False
+
+    def _deny_later() -> None:
+        while load_pending_request(w.root, p2) is None:
+            waiter.wait(0.05)
+        w.set_computer_use_permission(p2, {"tier": "browser", "decision": "deny"})
+
+    t2 = threading.Thread(target=_deny_later, daemon=True)
+    t2.start()
+    with pytest.raises(ComputerUsePermissionError) as exc_info:
+        require_permission(
+            w.root,
+            p2,
+            tier="browser",
+            action="browser_navigate",
+            reason="Open https://example.org",
+            wait_seconds=3.0,
+        )
+    t2.join(timeout=2.0)
+    assert exc_info.value.code == "permission_denied"

@@ -450,33 +450,7 @@
 }
 
 
-/* Computer Use permission bar and inline approval banner */
-.computer-use-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 4px 0 6px;
-}
-.computer-use-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs, 12px);
-  color: var(--ink-muted, var(--muted));
-}
-.computer-use-select {
-  font-size: var(--text-xs, 12px);
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--line, var(--border));
-  background: var(--surface, transparent);
-  color: var(--ink, inherit);
-}
-.computer-use-select[data-allowed="true"] {
-  border-color: var(--accent, #2563eb);
-  color: var(--accent, #2563eb);
-}
+/* Computer Use inline approval banner */
 .computer-use-banner {
   display: flex;
   flex-direction: column;

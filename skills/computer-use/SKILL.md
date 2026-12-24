@@ -13,11 +13,8 @@ agent).
 
 Computer Use is **fail-closed** and disabled in hosted mode:
 - Default global policy is **Ask per session**.
-- Users can grant **Allow this session** (for one conversation) or **Allow always**
-  (and can revoke all permissions anytime in **Settings → Computer use**).
-- If a tool call returns `code: "permission_required"`, pause and tell the user
-  that an approval banner is waiting in Simjecture (they can click **Allow this
-  session** or **Allow always**, then continue).
+- Call browser tools directly (`browser_navigate(...)` or `simjecture computer browser ... navigate <URL>`). When permission has not been granted yet, Simjecture automatically shows an approval banner in the chat and waits for the user to click **Allow this session** or **Allow always**, then executes immediately in the same turn.
+- Users can revoke access anytime in **Settings → Computer use**.
 
 ## DOM/ARIA-First Workflow (No Screenshots Needed)
 
@@ -39,11 +36,10 @@ Always prefer semantic DOM/ARIA snapshots over screenshots:
 
 ## CLI Fallback (One-Shot / Non-MCP Agents)
 
-If MCP tools are not yet attached in the current turn, request permission or
-invoke the CLI directly:
+If MCP tools are not yet attached in the current turn, invoke the CLI directly
+(it automatically prompts for permission and proceeds once the user clicks Allow):
 
 ```bash
-simjecture computer request-permission --workspace <ROOT> --project <ID> --tier browser --reason "..."
 simjecture computer browser --workspace <ROOT> --project <ID> navigate https://example.com
 simjecture computer browser --workspace <ROOT> --project <ID> snapshot
 simjecture computer browser --workspace <ROOT> --project <ID> click --ref e1
