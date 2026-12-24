@@ -18,6 +18,7 @@ from ..mcp_sdk import (
 from ..mcp_types import _compact_json
 from .browser_launch import browser_runtime_status, stop_managed_browser
 from .browser_session import BrowserSession
+from .desktop_session import DesktopSession, desktop_host_supported, stop_desktop_worker
 from .permissions import (
     ComputerUsePermissionError,
     append_audit_entry,
@@ -256,12 +257,189 @@ BROWSER_TOOL_DEFINITIONS = BROWSER_TOOL_DEFINITIONS + (
     },
 )
 
+DESKTOP_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "desktop_status",
+        "description": (
+            "Inspect experimental Tier 2 desktop host support, permission state, "
+            "screen geometry, and active worker status."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "desktop_request_permission",
+        "description": (
+            "Ask the user in Simjecture UI for experimental desktop control permission "
+            "(Allow this session or Allow always)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"reason": {"type": "string"}},
+            "required": ["reason"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_windows",
+        "description": "List visible Windows desktop windows (title, process, hwnd, active state).",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "desktop_focus_window",
+        "description": "Bring a visible desktop window to the foreground by title or hwnd.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title_substring": {"type": "string"},
+                "hwnd": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_ui_tree",
+        "description": (
+            "Inspect the Windows UI Automation accessibility tree of the foreground or named "
+            "window and assign semantic refs (u1, u2...) with normalized [0..1000] coords."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title_substring": {"type": "string"},
+                "hwnd": {"type": "integer"},
+                "max_elements": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_invoke",
+        "description": (
+            "Click a Windows UI Automation element returned by desktop_ui_tree (e.g. 'u1')."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                "clicks": {"type": "integer"},
+            },
+            "required": ["ref"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_screenshot",
+        "description": (
+            "Capture a DPI-aware desktop or active-window screenshot saved to conversation files. "
+            "Use normalized [0..1000] coordinates for follow-up clicks."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string"},
+                "window_only": {"type": "boolean"},
+                "include_image": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_click",
+        "description": (
+            "Click at normalized [0..1000] desktop coordinates "
+            "(top-left=(0,0), bottom-right=(1000,1000))."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                "clicks": {"type": "integer"},
+            },
+            "required": ["x", "y"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_drag",
+        "description": "Drag the mouse between two normalized [0..1000] desktop coordinates.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x1": {"type": "number"},
+                "y1": {"type": "number"},
+                "x2": {"type": "number"},
+                "y2": {"type": "number"},
+            },
+            "required": ["x1", "y1", "x2", "y2"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_scroll",
+        "description": (
+            "Scroll mouse wheel at normalized [0..1000] coordinates "
+            "(negative delta scrolls down)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "delta": {"type": "integer"},
+            },
+            "required": ["x", "y"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_type",
+        "description": "Type Unicode text into the active desktop window via Win32 SendInput.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "submit": {"type": "boolean"},
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_hotkey",
+        "description": (
+            "Send a keyboard shortcut to the active desktop window "
+            "(e.g. Ctrl+s, Alt+Tab, Enter)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"keys": {"type": "string"}},
+            "required": ["keys"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_close",
+        "description": "Shut down Simjecture's persistent Windows desktop helper process.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+)
+
 
 def _describe_browser_request(name: str, args: dict[str, Any]) -> str:
     url = str(args.get("url") or "").strip()
     if name == "browser_navigate" and url:
         return f"Open {url}"
     return f"Use external browser ({name.removeprefix('browser_')})"
+
+
+def _describe_desktop_request(name: str, args: dict[str, Any]) -> str:
+    title = str(args.get("title_substring") or "").strip()
+    if title:
+        return f"Control desktop window ({title})"
+    return f"Control desktop ({name.removeprefix('desktop_')})"
 
 
 class ComputerUseDispatcher:
@@ -293,6 +471,7 @@ class ComputerUseDispatcher:
             self._state_dir = (Path.home() / ".local/share/simjecture/computer-use").resolve()
         self._screenshot_dir = Path(screenshot_dir).resolve() if screenshot_dir else None
         self._browser: BrowserSession | None = None
+        self._desktop: DesktopSession | None = None
 
     def _effective_screenshot_dir(self) -> Path:
         if self._screenshot_dir is not None:
@@ -307,11 +486,11 @@ class ComputerUseDispatcher:
             ).resolve()
         return (self._state_dir / "screenshots").resolve()
 
-    def _check_browser_permission(self, action: str, reason: str = "") -> None:
+    def _check_tier_permission(self, tier: str, action: str, reason: str = "") -> None:
         if self._hosted:
             raise ComputerUsePermissionError(
                 "Computer Use is disabled in hosted mode.",
-                tier="browser",
+                tier=tier,
                 code="permission_denied",
                 global_policy="deny",
                 session_policy="deny",
@@ -321,18 +500,28 @@ class ComputerUseDispatcher:
         if self._workspace_root is None:
             raise ComputerUsePermissionError(
                 "Workspace root is required to verify Computer Use permissions.",
-                tier="browser",
+                tier=tier,
                 code="permission_denied",
             )
         require_permission(
             self._workspace_root,
             self._project_id,
-            tier="browser",
+            tier=tier,
             action=action,
             reason=reason,
             hosted=self._hosted,
             wait_seconds=self._approval_wait_seconds,
         )
+
+    def _ensure_desktop_session(self) -> DesktopSession:
+        policy = load_global_policy(self._workspace_root) if self._workspace_root else {}
+        if self._desktop is None:
+            self._desktop = DesktopSession(
+                self._state_dir,
+                failsafe_corner=bool(policy.get("desktop_failsafe_corner", True)),
+                allowed_windows=str(policy.get("desktop_allowed_windows") or ""),
+            )
+        return self._desktop
 
     def _ensure_browser_session(self) -> BrowserSession:
         policy = load_global_policy(self._workspace_root) if self._workspace_root else {}
@@ -348,12 +537,14 @@ class ComputerUseDispatcher:
             )
         return self._browser
 
-    def _audit(self, action: str, details: dict[str, Any], *, ok: bool = True) -> None:
+    def _audit(
+        self, action: str, details: dict[str, Any], *, tier: str = "browser", ok: bool = True
+    ) -> None:
         if self._workspace_root is not None:
             append_audit_entry(
                 self._workspace_root,
                 self._project_id,
-                tier="browser",
+                tier=tier,
                 action=action,
                 details=details,
                 ok=ok,
@@ -407,14 +598,81 @@ class ComputerUseDispatcher:
                 "message": "Permission request sent to the user in Simjecture.",
             }
 
-        self._check_browser_permission(name, reason=_describe_browser_request(name, args))
+        if name == "desktop_status":
+            supported, host_info = desktop_host_supported()
+            perm = (
+                resolve_permission(
+                    self._workspace_root, self._project_id, "desktop", hosted=self._hosted
+                ).to_dict()
+                if self._workspace_root is not None
+                else {"tier": "desktop", "allowed": self._allow_local_cli, "scope": "local_cli"}
+            )
+            pending = (
+                load_pending_request(self._workspace_root, self._project_id)
+                if self._workspace_root is not None
+                else None
+            )
+            runtime = (
+                self._desktop.status()
+                if self._desktop is not None
+                else {"supported": supported, "host_info": host_info, "running": False}
+            )
+            return {
+                "experimental": True,
+                "permission": perm,
+                "pending_request": pending,
+                "runtime": runtime,
+            }
+
+        if name == "desktop_request_permission":
+            if self._hosted or self._workspace_root is None:
+                return {
+                    "ok": False,
+                    "code": "permission_denied",
+                    "error": "Unavailable in this mode.",
+                }
+            perm = resolve_permission(self._workspace_root, self._project_id, "desktop")
+            if perm.allowed:
+                return {"ok": True, "already_allowed": True, "permission": perm.to_dict()}
+            pending = record_pending_request(
+                self._workspace_root,
+                self._project_id,
+                tier="desktop",
+                action="desktop_request_permission",
+                reason=str(args.get("reason") or "Agent requested experimental desktop control"),
+            )
+            return {
+                "ok": False,
+                "code": "permission_required",
+                "permission": perm.to_dict(),
+                "pending_request": pending,
+                "message": "Desktop permission request sent to the user in Simjecture.",
+            }
+
+        if name.startswith("desktop_"):
+            self._check_tier_permission(
+                "desktop", name, reason=_describe_desktop_request(name, args)
+            )
+            desktop = self._ensure_desktop_session()
+            try:
+                res = self._dispatch_desktop(desktop, name, args)
+            except Exception as exc:
+                self._audit(name, {"error": str(exc)[:200]}, tier="desktop", ok=False)
+                raise
+            safe_args = {k: v for k, v in args.items() if k != "text"}
+            self._audit(name, safe_args, tier="desktop", ok=True)
+            return res
+
+        self._check_tier_permission(
+            "browser", name, reason=_describe_browser_request(name, args)
+        )
         session = self._ensure_browser_session()
         try:
             res = self._dispatch_browser(session, name, args)
         except Exception as exc:
-            self._audit(name, {"error": str(exc)[:200]}, ok=False)
+            self._audit(name, {"error": str(exc)[:200]}, tier="browser", ok=False)
             raise
-        self._audit(name, {k: v for k, v in args.items() if k != "text"}, ok=True)
+        self._audit(name, {k: v for k, v in args.items() if k != "text"}, tier="browser", ok=True)
         return res
 
 
@@ -492,12 +750,79 @@ class ComputerUseDispatcher:
             return session.close(stop_browser=bool(args.get("stop_browser", False)))
         raise ValueError(f"Unknown Computer Use tool: {name}")
 
+    def _dispatch_desktop(
+        self, desktop: DesktopSession, name: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        if name == "desktop_windows":
+            return desktop.windows()
+        if name == "desktop_focus_window":
+            return desktop.focus_window(
+                title_substring=args.get("title_substring"),
+                hwnd=args.get("hwnd"),
+            )
+        if name == "desktop_ui_tree":
+            return desktop.ui_tree(
+                title_substring=args.get("title_substring"),
+                hwnd=args.get("hwnd"),
+                max_elements=int(args.get("max_elements", 120)),
+            )
+        if name == "desktop_invoke":
+            return desktop.invoke(
+                str(args.get("ref") or ""),
+                button=str(args.get("button") or "left"),
+                clicks=int(args.get("clicks", 1)),
+            )
+        if name == "desktop_screenshot":
+            return desktop.screenshot(
+                self._effective_screenshot_dir(),
+                filename=args.get("filename"),
+                window_only=bool(args.get("window_only", False)),
+                include_base64=bool(args.get("include_image", False)),
+            )
+        if name == "desktop_click":
+            return desktop.click(
+                float(args["x"]),
+                float(args["y"]),
+                button=str(args.get("button") or "left"),
+                clicks=int(args.get("clicks", 1)),
+            )
+        if name == "desktop_drag":
+            return desktop.drag(
+                float(args["x1"]),
+                float(args["y1"]),
+                float(args["x2"]),
+                float(args["y2"]),
+            )
+        if name == "desktop_scroll":
+            return desktop.scroll(
+                float(args["x"]),
+                float(args["y"]),
+                delta=int(args.get("delta", -360)),
+            )
+        if name == "desktop_type":
+            return desktop.type_text(
+                str(args.get("text") or ""),
+                submit=bool(args.get("submit", False)),
+            )
+        if name == "desktop_hotkey":
+            return desktop.hotkey(str(args.get("keys") or ""))
+        if name == "desktop_close":
+            res = desktop.close()
+            self._desktop = None
+            return res
+        raise ValueError(f"Unknown Desktop tool: {name}")
+
     def close(self, *, stop_browser: bool = False) -> None:
         if self._browser is not None:
             self._browser.close(stop_browser=stop_browser)
             self._browser = None
         elif stop_browser:
             stop_managed_browser(self._state_dir)
+        if self._desktop is not None:
+            self._desktop.close()
+            self._desktop = None
+        elif stop_browser:
+            stop_desktop_worker(self._state_dir)
 
 
 def create_computer_use_server(
@@ -507,7 +832,11 @@ def create_computer_use_server(
 ) -> Any:
     """Create an MCP stdio server exposing permission-gated Computer Use tools."""
     mcp_types, server_cls = import_mcp_sdk()
-    definitions = list(BROWSER_TOOL_DEFINITIONS) if "browser" in tiers else []
+    definitions: list[dict[str, Any]] = []
+    if "browser" in tiers:
+        definitions.extend(BROWSER_TOOL_DEFINITIONS)
+    if "desktop" in tiers:
+        definitions.extend(DESKTOP_TOOL_DEFINITIONS)
 
     async def call_handler(*args: Any, **kwargs: Any) -> Any:
         name, arguments = extract_call_tool_args(*args, **kwargs)
@@ -519,7 +848,11 @@ def create_computer_use_server(
             return sdk_result(
                 mcp_types, {"ok": False, "error": str(exc)[:2000], "tool": name}, error=True
             )
-        if name == "browser_screenshot" and isinstance(result, dict) and result.get("data"):
+        if (
+            name in {"browser_screenshot", "desktop_screenshot"}
+            and isinstance(result, dict)
+            and result.get("data")
+        ):
             meta = {k: v for k, v in result.items() if k != "data"}
             # Omit structuredContent when returning ImageContent for Codex CLI compatibility.
             return sdk_model(

@@ -43,6 +43,9 @@ export interface ExecutionSettings {
 
 export interface ComputerUsePolicy {
   browser_policy?: "ask" | "allow_always" | "deny" | string;
+  desktop_policy?: "ask" | "allow_always" | "deny" | string;
+  desktop_failsafe_corner?: boolean;
+  desktop_allowed_windows?: string;
   preferred_browser?: "auto" | "edge" | "chrome" | "chromium" | string;
   cdp_url?: string;
   browser_headless?: boolean;
@@ -54,6 +57,14 @@ export interface ComputerUsePolicy {
 export interface ConversationComputerUseState {
   hosted_disabled?: boolean;
   browser?: {
+    tier: string;
+    allowed: boolean;
+    scope: string;
+    global_policy: string;
+    session_policy: string;
+    reason?: string;
+  };
+  desktop?: {
     tier: string;
     allowed: boolean;
     scope: string;

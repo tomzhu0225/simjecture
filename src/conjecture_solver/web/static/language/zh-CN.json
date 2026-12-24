@@ -1743,6 +1743,8 @@
   "workspace.computerUse.browserToggleLabel": "允许浏览器控制",
   "workspace.computerUse.deniedToast": "已拒绝本会话的浏览器控制权限。",
   "workspace.computerUse.denyBtn": "拒绝",
+  "workspace.computerUse.desktopBannerTitle": "请求桌面控制权限",
+  "workspace.computerUse.desktopToggleLabel": "允许桌面控制（实验性）",
   "workspace.computerUse.grantedAlwaysToast": "已设为始终允许浏览器控制（可在设置中撤销）。",
   "workspace.computerUse.grantedSessionToast": "已允许本次会话使用浏览器控制。",
   "workspace.computerUse.installExtension": "连接当前浏览器（安装插件 ↗）",

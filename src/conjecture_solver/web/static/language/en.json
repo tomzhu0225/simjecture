@@ -1743,6 +1743,8 @@
   "workspace.computerUse.browserToggleLabel": "Allow browser control",
   "workspace.computerUse.deniedToast": "Browser control denied for this conversation.",
   "workspace.computerUse.denyBtn": "Deny",
+  "workspace.computerUse.desktopBannerTitle": "Desktop control permission requested",
+  "workspace.computerUse.desktopToggleLabel": "Allow desktop control (experimental)",
   "workspace.computerUse.grantedAlwaysToast": "Browser control allowed always (revocable in Settings).",
   "workspace.computerUse.grantedSessionToast": "Browser control allowed for this session.",
   "workspace.computerUse.installExtension": "Connect to this browser (install extension ↗)",

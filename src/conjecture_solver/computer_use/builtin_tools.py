@@ -14,7 +14,9 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
     if getattr(workspace, "hosted", False):
         return []
     policy = load_global_policy(workspace.root)
-    if policy.get("browser_policy") == "deny":
+    browser_enabled = policy.get("browser_policy") != "deny"
+    desktop_enabled = policy.get("desktop_policy") != "deny"
+    if not browser_enabled and not desktop_enabled:
         return []
 
     from smolagents import tool
@@ -222,21 +224,147 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
         """
         return _run("browser_close", {"stop_browser": stop_browser})
 
-    return [
-        browser_status,
-        browser_request_permission,
-        browser_navigate,
-        browser_snapshot,
-        browser_click,
-        browser_type,
-        browser_press,
-        browser_select,
-        browser_scroll,
-        browser_wait,
-        browser_tabs,
-        browser_back,
-        browser_forward,
-        browser_extract_text,
-        browser_screenshot,
-        browser_close,
-    ]
+    @tool
+    def desktop_status() -> str:
+        """Inspect experimental Tier 2 desktop support, permission state, and screen geometry."""
+        return _run("desktop_status", {})
+
+    @tool
+    def desktop_request_permission(reason: str) -> str:
+        """Request user approval in Simjecture UI for experimental desktop control.
+
+        Args:
+            reason: Concise explanation of why desktop control is needed.
+        """
+        return _run("desktop_request_permission", {"reason": reason})
+
+    @tool
+    def desktop_windows() -> str:
+        """List visible Windows desktop windows (title, process, hwnd, active state)."""
+        return _run("desktop_windows", {})
+
+    @tool
+    def desktop_focus_window(title_substring: str = "", hwnd: int | None = None) -> str:
+        """Bring a visible desktop window to the foreground by title substring or hwnd.
+
+        Args:
+            title_substring: Case-insensitive window title substring.
+            hwnd: Optional numeric window handle from desktop_windows.
+        """
+        return _run(
+            "desktop_focus_window",
+            {"title_substring": title_substring or None, "hwnd": hwnd},
+        )
+
+    @tool
+    def desktop_ui_tree(title_substring: str = "", max_elements: int = 120) -> str:
+        """Inspect Windows UI Automation tree and get semantic refs (u1, u2...) with coords.
+
+        Args:
+            title_substring: Optional window title substring (defaults to active window).
+            max_elements: Max UI elements to return (10 to 300).
+        """
+        return _run(
+            "desktop_ui_tree",
+            {"title_substring": title_substring or None, "max_elements": max_elements},
+        )
+
+    @tool
+    def desktop_invoke(ref: str, button: str = "left", clicks: int = 1) -> str:
+        """Click a UI element returned by desktop_ui_tree (e.g. u1).
+
+        Args:
+            ref: UI element ref from desktop_ui_tree.
+            button: left, right, or middle.
+            clicks: Number of clicks (1 to 3).
+        """
+        return _run("desktop_invoke", {"ref": ref, "button": button, "clicks": clicks})
+
+    @tool
+    def desktop_screenshot(filename: str = "", window_only: bool = False) -> str:
+        """Capture a DPI-aware desktop screenshot saved to files/computer-use/.
+
+        Args:
+            filename: Optional PNG filename.
+            window_only: Capture only the active foreground window.
+        """
+        return _run(
+            "desktop_screenshot",
+            {"filename": filename or None, "window_only": window_only, "include_image": False},
+        )
+
+    @tool
+    def desktop_click(x: float, y: float, button: str = "left", clicks: int = 1) -> str:
+        """Click at normalized [0..1000] desktop coordinates.
+
+        Args:
+            x: Horizontal coordinate in [0, 1000].
+            y: Vertical coordinate in [0, 1000].
+            button: left, right, or middle.
+            clicks: Number of clicks (1 to 3).
+        """
+        return _run("desktop_click", {"x": x, "y": y, "button": button, "clicks": clicks})
+
+    @tool
+    def desktop_type(text: str, submit: bool = False) -> str:
+        """Type Unicode text into the active desktop window.
+
+        Args:
+            text: Text to type (max 4000 characters).
+            submit: Press Enter after typing.
+        """
+        return _run("desktop_type", {"text": text, "submit": submit})
+
+    @tool
+    def desktop_hotkey(keys: str) -> str:
+        """Send a desktop keyboard shortcut (e.g. Ctrl+s, Alt+Tab, Enter).
+
+        Args:
+            keys: Key or shortcut combination separated by '+'.
+        """
+        return _run("desktop_hotkey", {"keys": keys})
+
+    @tool
+    def desktop_close() -> str:
+        """Shut down Simjecture's persistent Windows desktop helper process."""
+        return _run("desktop_close", {})
+
+    tools: list[Any] = []
+    if browser_enabled:
+        tools.extend(
+            [
+                browser_status,
+                browser_request_permission,
+                browser_navigate,
+                browser_snapshot,
+                browser_click,
+                browser_type,
+                browser_press,
+                browser_select,
+                browser_scroll,
+                browser_wait,
+                browser_tabs,
+                browser_back,
+                browser_forward,
+                browser_extract_text,
+                browser_screenshot,
+                browser_close,
+            ]
+        )
+    if desktop_enabled:
+        tools.extend(
+            [
+                desktop_status,
+                desktop_request_permission,
+                desktop_windows,
+                desktop_focus_window,
+                desktop_ui_tree,
+                desktop_invoke,
+                desktop_screenshot,
+                desktop_click,
+                desktop_type,
+                desktop_hotkey,
+                desktop_close,
+            ]
+        )
+    return tools

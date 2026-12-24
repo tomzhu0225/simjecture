@@ -51,3 +51,19 @@ simjecture computer browser --workspace <ROOT> --project <ID> navigate https://e
 simjecture computer browser --workspace <ROOT> --project <ID> snapshot
 simjecture computer browser --workspace <ROOT> --project <ID> click --ref e1
 ```
+
+
+## Tier 2: Experimental Desktop Control (Windows & WSL2 → Windows)
+
+When permitted (`--tier desktop`), Simjecture exposes a persistent `.NET 4.8`
+Windows desktop helper (zero extra Windows installs, Per-Monitor-V2 DPI aware):
+
+1. Prefer semantic **Windows UI Automation** first:
+   - `desktop_windows()` to list visible windows.
+   - `desktop_focus_window(title_substring=...)` to focus the target app.
+   - `desktop_ui_tree()` to get interactive UI refs (`u1`, `u2`, ...) with normalized `[0..1000]` coords.
+   - `desktop_invoke(ref="u1")` to click semantically.
+2. Fall back to `desktop_screenshot()` + normalized `[0..1000]` `desktop_click(x, y)` /
+   `desktop_drag(...)` / `desktop_type(...)` / `desktop_hotkey(...)` for custom canvases.
+3. Safety: Moving the physical mouse to the top-left corner immediately triggers
+   the kill-switch; elevated/Admin windows cannot be controlled (Windows UIPI).

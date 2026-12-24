@@ -343,6 +343,32 @@ def describe_tool(name: Any, arguments: Any) -> dict[str, str]:
             or args.get("reason")
             or ""
         )
+    elif normalized.startswith(
+        ("desktop_", "mcp_simjecture-computer_desktop_")
+    ):
+        short = normalized.rsplit("desktop_", 1)[-1]
+        label = {
+            "status": "Checking desktop status",
+            "request_permission": "Requesting desktop permission",
+            "windows": "Listing desktop windows",
+            "focus_window": "Focusing desktop window",
+            "ui_tree": "Inspecting window UI tree",
+            "invoke": "Clicking UI element",
+            "screenshot": "Capturing desktop screen",
+            "click": "Clicking on desktop",
+            "drag": "Dragging on desktop",
+            "scroll": "Scrolling on desktop",
+            "type": "Typing on desktop",
+            "hotkey": "Sending desktop hotkey",
+            "close": "Stopping desktop helper",
+        }.get(short, "Using desktop")
+        detail = (
+            args.get("titlesubstring")
+            or args.get("ref")
+            or args.get("keys")
+            or args.get("reason")
+            or ""
+        )
     elif "web" in normalized or normalized in {"fetch_page", "read_url_content"}:
         label = (
             "Reading web page"

@@ -50,7 +50,11 @@ class ProviderWorkspaceMixin(_ProviderBase):
         shutil_mod = ws_shutil()
         hosted = bool(getattr(self, "hosted", False))
         if hosted:
-            cu_policy: dict[str, Any] = {"browser_policy": "deny", "hosted_disabled": True}
+            cu_policy: dict[str, Any] = {
+                "browser_policy": "deny",
+                "desktop_policy": "deny",
+                "hosted_disabled": True,
+            }
         else:
             raw_policy = load_global_policy(self.root)
             pw_ext = detect_playwright_extension(
@@ -82,20 +86,37 @@ class ProviderWorkspaceMixin(_ProviderBase):
 
     def computer_use_status(self) -> dict[str, Any]:
         from ..computer_use.browser_launch import browser_runtime_status
+        from ..computer_use.desktop_session import desktop_host_supported
         from ..computer_use.permissions import load_global_policy
 
         if getattr(self, "hosted", False):
-            return {"hosted_disabled": True, "policy": {"browser_policy": "deny"}, "runtime": None}
+            return {
+                "hosted_disabled": True,
+                "policy": {"browser_policy": "deny", "desktop_policy": "deny"},
+                "runtime": None,
+                "desktop": {"supported": False, "host_info": "Disabled in hosted mode"},
+            }
         policy = load_global_policy(self.root)
         runtime = browser_runtime_status(
             self.root / "computer-use",
             preferred_browser=str(policy.get("preferred_browser") or "auto"),
             cdp_url=str(policy.get("cdp_url") or ""),
         )
-        return {"hosted_disabled": False, "policy": policy, "runtime": runtime}
+        dt_supported, dt_info = desktop_host_supported()
+        return {
+            "hosted_disabled": False,
+            "policy": policy,
+            "runtime": runtime,
+            "desktop": {
+                "experimental": True,
+                "supported": dt_supported,
+                "host_info": dt_info,
+            },
+        }
 
     def save_computer_use_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         from ..computer_use.browser_launch import stop_managed_browser
+        from ..computer_use.desktop_session import stop_desktop_worker
         from ..computer_use.permissions import revoke_all_permissions, save_global_policy
 
         if getattr(self, "hosted", False):
@@ -104,9 +125,24 @@ class ProviderWorkspaceMixin(_ProviderBase):
             raise ValueError("Invalid Computer Use settings payload")
         with self.lock():
             policy = save_global_policy(self.root, payload)
+            revoked = False
             if payload.get("browser_policy") in {"ask", "deny"}:
-                revoke_all_permissions(self.root, target_policy=str(policy["browser_policy"]))
+                revoke_all_permissions(
+                    self.root,
+                    target_policy=str(policy["browser_policy"]),
+                    tiers=("browser",),
+                )
                 stop_managed_browser(self.root / "computer-use")
+                revoked = True
+            if payload.get("desktop_policy") in {"ask", "deny"}:
+                revoke_all_permissions(
+                    self.root,
+                    target_policy=str(policy["desktop_policy"]),
+                    tiers=("desktop",),
+                )
+                stop_desktop_worker(self.root / "computer-use")
+                revoked = True
+            if revoked:
                 self._evict_all_sessions()
         return self.settings()
 
@@ -114,6 +150,7 @@ class ProviderWorkspaceMixin(_ProviderBase):
         self, identifier: Any, payload: dict[str, Any]
     ) -> dict[str, Any]:
         from ..computer_use.browser_launch import stop_managed_browser
+        from ..computer_use.desktop_session import stop_desktop_worker
         from ..computer_use.permissions import set_conversation_permission
 
         if getattr(self, "hosted", False):
@@ -126,11 +163,15 @@ class ProviderWorkspaceMixin(_ProviderBase):
         with self.lock():
             resolved = set_conversation_permission(self.root, directory.name, tier, decision)
             if decision == "deny":
-                stop_managed_browser(self.root / "computer-use")
+                if tier == "desktop":
+                    stop_desktop_worker(self.root / "computer-use")
+                else:
+                    stop_managed_browser(self.root / "computer-use")
         return {"permission": resolved, "settings": self.settings()}
 
     def revoke_computer_use(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         from ..computer_use.browser_launch import stop_managed_browser
+        from ..computer_use.desktop_session import stop_desktop_worker
         from ..computer_use.permissions import revoke_all_permissions
 
         if getattr(self, "hosted", False):
@@ -139,11 +180,14 @@ class ProviderWorkspaceMixin(_ProviderBase):
         target_policy = str(raw.get("policy") or "ask").strip().lower()
         with self.lock():
             summary = revoke_all_permissions(self.root, target_policy=target_policy)
-            stopped = stop_managed_browser(self.root / "computer-use")
+            state_dir = self.root / "computer-use"
+            stopped_browser = stop_managed_browser(state_dir)
+            stopped_desktop = stop_desktop_worker(state_dir)
             self._evict_all_sessions()
         return {
             **summary,
-            "stopped_managed_browser": stopped,
+            "stopped_managed_browser": stopped_browser,
+            "stopped_desktop_worker": stopped_desktop,
             "settings": self.settings(),
         }
 
