@@ -328,10 +328,37 @@
 .btw-time { margin-left: 4px; font-size: var(--text-2xs, 11px); color: var(--text-muted, var(--muted)); user-select: none; }
 
 .btw-artifacts {
-  flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
-  padding: 6px 2px; border-top: 1px solid var(--border, var(--line));
+  flex-shrink: 0; min-width: 0; border-top: 1px solid var(--border, var(--line));
 }
-.btw-artifacts-label { font-size: var(--text-2xs, 11px); font-weight: 600; color: var(--text-muted, var(--muted)); margin-right: 2px; }
+.btw-artifacts-summary {
+  display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px 4px;
+  list-style: none; border-radius: var(--radius-sm, 6px);
+  color: var(--text-muted, var(--muted)); font-size: var(--text-xs, 12px); cursor: pointer;
+}
+.btw-artifacts-summary::-webkit-details-marker { display: none; }
+.btw-artifacts-summary:hover { background: var(--surface-hover, var(--soft)); color: var(--text, var(--ink)); }
+.btw-artifacts-summary:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: -2px;
+}
+.btw-artifacts-summary .ui-icon { flex: none; }
+.btw-artifacts[open] > .btw-artifacts-summary .ui-icon { rotate: 90deg; }
+.btw-artifacts-label { flex: 0 0 auto; font-weight: 600; white-space: nowrap; }
+.btw-artifacts-count { flex: none; font-variant-numeric: tabular-nums; }
+.btw-artifacts-preview {
+  display: flex; align-items: center; gap: 4px; min-width: 0; margin-inline-start: 2px;
+  overflow: hidden; font-size: var(--text-2xs, 11px);
+}
+.btw-artifacts[open] .btw-artifacts-preview { display: none; }
+.btw-artifacts-preview .btw-artifact-name {
+  padding: 0 5px; border-radius: var(--radius-pill, 999px); background: var(--surface-soft, var(--soft));
+}
+.btw-artifacts-list {
+  display: flex; flex-wrap: wrap; align-content: flex-start; gap: 5px;
+  max-height: min(160px, 25vh); overflow-y: auto; padding: 3px 2px 6px;
+  scrollbar-width: thin;
+}
+.btw-artifact-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btw-artifacts-list .ref-svg-icon, .btw-artifacts-list .ref-promote-btn { flex: none; }
 .btw-note {
   margin: 0; padding: 6px 10px; border-radius: var(--radius-sm, 6px);
   background: var(--surface-soft, var(--soft)); color: var(--text-muted, var(--muted));

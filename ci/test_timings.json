@@ -212,6 +212,7 @@
     "tests/test_session_builtin_transport.py": 3.58,
     "tests/test_session_codex_transport.py": 0.38,
     "tests/test_session_pool_manager.py": 0.31,
+    "tests/test_side_chat_files_browser.py": 5.92,
     "tests/test_sidebar_layout_browser.py": 2.5,
     "tests/test_solver_development.py": 0.96,
     "tests/test_study.py": 0.87,
