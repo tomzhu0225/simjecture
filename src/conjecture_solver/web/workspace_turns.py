@@ -541,11 +541,13 @@ class ConversationTurnMixin(_TurnsBase):
         from ..computer_use.permissions import load_pending_request, resolve_permission
 
         hosted = bool(getattr(self, "hosted", False))
-        decision = resolve_permission(self.root, identifier, "browser", hosted=hosted)
+        browser_dec = resolve_permission(self.root, identifier, "browser", hosted=hosted)
+        desktop_dec = resolve_permission(self.root, identifier, "desktop", hosted=hosted)
         pending = None if hosted else load_pending_request(self.root, identifier)
         return {
             "hosted_disabled": hosted,
-            "browser": decision.to_dict(),
+            "browser": browser_dec.to_dict(),
+            "desktop": desktop_dec.to_dict(),
             "pending_request": pending,
         }
 
@@ -678,6 +680,7 @@ class ConversationTurnMixin(_TurnsBase):
         self, identifier: str, config: dict[str, Any]
     ) -> tuple[MCPServerSpec, ...]:
         from ..computer_use.browser_launch import detect_playwright_extension
+        from ..computer_use.desktop_session import windows_mcp_server_spec
         from ..computer_use.permissions import load_global_policy, resolve_permission
         from ..session_pool.types import MCPServerSpec
 
@@ -686,71 +689,87 @@ class ConversationTurnMixin(_TurnsBase):
         backend = str(config.get("backend") or "builtin")
         if backend not in {"agy", "grok", "codex", "codex-glm"}:
             return ()
-        decision = resolve_permission(self.root, identifier, "browser", hosted=False)
-        if not decision.allowed:
+        browser_allowed = resolve_permission(
+            self.root, identifier, "browser", hosted=False
+        ).allowed
+        desktop_allowed = resolve_permission(
+            self.root, identifier, "desktop", hosted=False
+        ).allowed
+        if not browser_allowed and not desktop_allowed:
             return ()
-        policy = load_global_policy(self.root)
-        pw_ext = (
-            {"ready": False}
-            if policy.get("cdp_url")
-            else detect_playwright_extension(
-                self.root / "computer-use",
-                preferred_browser=str(policy.get("preferred_browser") or "auto"),
+        specs: list[MCPServerSpec] = []
+        sim_tiers: list[str] = []
+        if browser_allowed:
+            policy = load_global_policy(self.root)
+            pw_ext = (
+                {"ready": False}
+                if policy.get("cdp_url")
+                else detect_playwright_extension(
+                    self.root / "computer-use",
+                    preferred_browser=str(policy.get("preferred_browser") or "auto"),
+                )
             )
-        )
-        if pw_ext.get("ready") and pw_ext.get("mcp_command") and pw_ext.get("cdp_endpoint"):
-            output_dir = str((self.directory(identifier) / "files" / "computer-use").resolve())
-            base_args = tuple(str(a) for a in (pw_ext.get("mcp_base_args") or ()))
-            return (
+            if pw_ext.get("ready") and pw_ext.get("mcp_command") and pw_ext.get("cdp_endpoint"):
+                output_dir = str((self.directory(identifier) / "files" / "computer-use").resolve())
+                base_args = tuple(str(a) for a in (pw_ext.get("mcp_base_args") or ()))
+                specs.append(
+                    MCPServerSpec(
+                        name="playwright",
+                        command=str(pw_ext["mcp_command"]),
+                        args=base_args
+                        + (
+                            "--cdp-endpoint",
+                            str(pw_ext["cdp_endpoint"]),
+                            "--background",
+                            "--session-name",
+                            "Simjecture",
+                            "--session-color",
+                            "blue",
+                            "--cdp-timeout",
+                            "60000",
+                            "--output-dir",
+                            output_dir,
+                        ),
+                    )
+                )
+            else:
+                sim_tiers.append("browser")
+        if desktop_allowed:
+            wmcp_spec = windows_mcp_server_spec()
+            if wmcp_spec is not None:
+                specs.append(wmcp_spec)
+            else:
+                sim_tiers.append("desktop")
+        if sim_tiers and importlib.util.find_spec("mcp") is not None:
+            src_root = str(PACKAGE_SRC_ROOT)
+            raw_py_path = os.environ.get("PYTHONPATH", "").strip()
+            if raw_py_path:
+                parts = [p for p in raw_py_path.split(os.pathsep) if p]
+                if src_root not in parts:
+                    parts.insert(0, src_root)
+                py_path = os.pathsep.join(parts)
+            else:
+                py_path = src_root
+            specs.append(
                 MCPServerSpec(
-                    name="playwright",
-                    command=str(pw_ext["mcp_command"]),
-                    args=base_args
-                    + (
-                        "--cdp-endpoint",
-                        str(pw_ext["cdp_endpoint"]),
-                        "--background",
-                        "--session-name",
-                        "Simjecture",
-                        "--session-color",
-                        "blue",
-                        "--cdp-timeout",
-                        "60000",
-                        "--output-dir",
-                        output_dir,
+                    name="simjecture-computer",
+                    command=sys.executable,
+                    args=(
+                        "-m",
+                        "conjecture_solver.cli",
+                        "computer",
+                        "mcp",
+                        "--workspace",
+                        str(self.root),
+                        "--project",
+                        identifier,
+                        "--tiers",
+                        ",".join(sim_tiers),
                     ),
-                ),
+                    env=(("PYTHONPATH", py_path),),
+                )
             )
-        if importlib.util.find_spec("mcp") is None:
-            return ()
-        src_root = str(PACKAGE_SRC_ROOT)
-        raw_py_path = os.environ.get("PYTHONPATH", "").strip()
-        if raw_py_path:
-            parts = [p for p in raw_py_path.split(os.pathsep) if p]
-            if src_root not in parts:
-                parts.insert(0, src_root)
-            py_path = os.pathsep.join(parts)
-        else:
-            py_path = src_root
-        return (
-            MCPServerSpec(
-                name="simjecture-computer",
-                command=sys.executable,
-                args=(
-                    "-m",
-                    "conjecture_solver.cli",
-                    "computer",
-                    "mcp",
-                    "--workspace",
-                    str(self.root),
-                    "--project",
-                    identifier,
-                    "--tiers",
-                    "browser",
-                ),
-                env=(("PYTHONPATH", py_path),),
-            ),
-        )
+        return tuple(specs)
 
     def _session_key_for(
         self,
@@ -1090,10 +1109,15 @@ class ConversationTurnMixin(_TurnsBase):
                 from ..computer_use.permissions import resolve_permission
                 from ..interactive_flags import acp_knowledge_mcp_enabled
 
-                cu_allowed = (
+                browser_allowed = (
                     not getattr(self, "hosted", False)
                     and resolve_permission(self.root, conv_id, "browser", hosted=False).allowed
                 )
+                desktop_allowed = (
+                    not getattr(self, "hosted", False)
+                    and resolve_permission(self.root, conv_id, "desktop", hosted=False).allowed
+                )
+                cu_allowed = browser_allowed or desktop_allowed
                 pool = self._session_pool
                 if (
                     pool is None
@@ -1185,36 +1209,75 @@ class ConversationTurnMixin(_TurnsBase):
                     prompt += format_conversation_refs_prompt(frozen_conv_refs)
                 if swarm_mode != "off" and not getattr(self, "hosted", False):
                     prompt += "\n" + swarm_coordination_prompt(swarm_mode)
-                cu_pw_ready = False
-                if cu_allowed:
+                cu_notes: list[str] = []
+                if browser_allowed:
                     from ..computer_use.browser_launch import detect_playwright_extension
                     from ..computer_use.permissions import load_global_policy
 
                     cu_pol = load_global_policy(self.root)
                     cu_pw_ready = bool(
-                        detect_playwright_extension(
+                        not cu_pol.get("cdp_url")
+                        and detect_playwright_extension(
                             self.root / "computer-use",
                             preferred_browser=str(cu_pol.get("preferred_browser") or "auto"),
                         ).get("ready")
                     )
-                if cu_allowed and cu_pw_ready:
-                    cu_note = (
-                        "\nExternal browser control is ALLOWED via the attached `playwright` MCP "
-                        "server (Microsoft Playwright connected directly to the user's live "
-                        "Edge/Chrome browser in the background). Call `playwright` tools "
-                        "(`browser_tabs`, `browser_snapshot`, `browser_navigate`, "
-                        "`browser_click`, `browser_type`) directly; do NOT call "
-                        "`simjecture-computer` for browser actions."
+                    if cu_pw_ready:
+                        cu_notes.append(
+                            "External browser control is ALLOWED via the attached `playwright` "
+                            "MCP server (Microsoft Playwright connected directly to the user's "
+                            "live Edge/Chrome browser in the background). Call `playwright` tools "
+                            "(`browser_tabs`, `browser_snapshot`, `browser_navigate`, "
+                            "`browser_click`, `browser_type`) directly; do NOT call "
+                            "`simjecture-computer` for browser actions."
+                        )
+                    else:
+                        cu_notes.append(
+                            "External browser control is ALLOWED via the attached "
+                            "`simjecture-computer` MCP server (DOM/ARIA snapshot-first: "
+                            "`browser_tabs`, `browser_navigate`, `browser_snapshot`, "
+                            "`browser_click`, `browser_type`; no screenshots needed)."
+                        )
+                if desktop_allowed:
+                    from ..computer_use.desktop_session import detect_windows_mcp
+
+                    if detect_windows_mcp().get("installed"):
+                        cu_notes.append(
+                            "Experimental Desktop control is ALLOWED via the attached "
+                            "`windows-mcp` MCP server (standard Windows-MCP running natively "
+                            "on the user's Windows desktop with glowing active-control border "
+                            "and automatic user mouse/keyboard takeover). Call `windows-mcp` "
+                            "tools (`Snapshot`, `Screenshot`, `Click`, `Type`, `Shortcut`, "
+                            "`App`, `Move`, `Scroll`, `WaitFor`) directly, and call "
+                            "`ControlStatus(release=true)` when finished."
+                        )
+                    else:
+                        cu_notes.append(
+                            "Experimental Desktop control is ALLOWED via `simjecture-computer` "
+                            "MCP (`desktop_snapshot`, `desktop_screenshot`, `desktop_click`, "
+                            "`desktop_type`, `desktop_hotkey`, `desktop_app`, `desktop_call`). "
+                            "First call automatically installs `windows-mcp` on the Windows host."
+                        )
+                elif not getattr(self, "hosted", False):
+                    from ..computer_use.desktop_session import desktop_host_supported
+                    from ..computer_use.permissions import resolve_permission
+
+                    dt_dec = resolve_permission(
+                        self.root, identifier, "desktop", hosted=False
                     )
-                elif cu_allowed:
-                    cu_note = (
-                        "\nExternal browser control is ALLOWED via the attached "
-                        "`simjecture-computer` MCP server (DOM/ARIA snapshot-first: "
-                        "`browser_tabs`, `browser_navigate`, `browser_snapshot`, "
-                        "`browser_click`, `browser_type`; no screenshots needed)."
-                    )
-                else:
-                    cu_note = ""
+                    if dt_dec.scope == "ask" and desktop_host_supported()[0]:
+                        cu_notes.append(
+                            "OS-level Windows Desktop control (outside the browser, powered by "
+                            "standard `windows-mcp` with glowing active-control border) is "
+                            "built-in and permission-gated. When the user asks to control "
+                            "Windows apps, screen, mouse, keyboard, or the taskbar, run `"
+                            f"{sys.executable} -m conjecture_solver.cli computer desktop "
+                            f"--workspace {str(self.root)!r} --project {identifier!r} "
+                            "snapshot|screenshot|click|type|hotkey|app|call` directly — it "
+                            "automatically prompts the user for approval in Simjecture and "
+                            "proceeds immediately once allowed."
+                        )
+                cu_note = ("\n" + "\n".join(cu_notes)) if cu_notes else ""
                 cu_hash = context_hash(cu_note)
                 if cu_note and (not continuing or prev_hashes.get("computer_use") != cu_hash):
                     prompt += cu_note

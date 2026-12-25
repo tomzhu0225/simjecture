@@ -1750,6 +1750,8 @@ export interface I18nKeyParamMap {
   readonly "workspace.computerUse.browserToggleLabel": never;
   readonly "workspace.computerUse.deniedToast": never;
   readonly "workspace.computerUse.denyBtn": never;
+  readonly "workspace.computerUse.desktopBannerTitle": never;
+  readonly "workspace.computerUse.desktopToggleLabel": never;
   readonly "workspace.computerUse.grantedAlwaysToast": never;
   readonly "workspace.computerUse.grantedSessionToast": never;
   readonly "workspace.computerUse.installExtension": never;

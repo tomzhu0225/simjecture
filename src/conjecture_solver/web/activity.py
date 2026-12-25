@@ -343,6 +343,52 @@ def describe_tool(name: Any, arguments: Any) -> dict[str, str]:
             or args.get("reason")
             or ""
         )
+    elif normalized.startswith(
+        (
+            "desktop_",
+            "mcp_simjecture-computer_desktop_",
+            "mcp_windows-mcp_",
+            "mcp_windows_mcp_",
+        )
+    ):
+        if "windows-mcp_" in normalized:
+            short = normalized.split("windows-mcp_", 1)[-1]
+        elif "windows_mcp_" in normalized:
+            short = normalized.split("windows_mcp_", 1)[-1]
+        else:
+            short = normalized.rsplit("desktop_", 1)[-1]
+        label = {
+            "status": "Checking desktop status",
+            "controlstatus": "Checking desktop control",
+            "control_status": "Checking desktop control",
+            "request_permission": "Requesting desktop permission",
+            "snapshot": "Inspecting desktop UI",
+            "screenshot": "Capturing desktop screen",
+            "click": "Clicking on desktop",
+            "move": "Moving desktop cursor",
+            "scroll": "Scrolling on desktop",
+            "type": "Typing on desktop",
+            "shortcut": "Sending desktop shortcut",
+            "hotkey": "Sending desktop shortcut",
+            "app": "Controlling Windows app",
+            "wait": "Waiting on desktop",
+            "waitfor": "Waiting for desktop state",
+            "displayinventory": "Checking displays",
+            "multiselect": "Selecting desktop items",
+            "multiedit": "Editing desktop fields",
+            "clipboard": "Accessing desktop clipboard",
+            "notification": "Sending Windows notification",
+            "call": "Running desktop action",
+            "close": "Stopping desktop session",
+        }.get(short, "Using desktop")
+        detail = (
+            args.get("name")
+            or args.get("shortcut")
+            or args.get("keys")
+            or args.get("tool")
+            or args.get("reason")
+            or ""
+        )
     elif "web" in normalized or normalized in {"fetch_page", "read_url_content"}:
         label = (
             "Reading web page"

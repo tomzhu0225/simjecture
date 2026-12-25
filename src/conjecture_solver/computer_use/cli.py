@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .browser_launch import stop_managed_browser
+from .desktop_session import stop_desktop_worker
 from .mcp_server import ComputerUseDispatcher, run_mcp_stdio
 from .permissions import (
     ComputerUsePermissionError,
@@ -99,8 +100,105 @@ def _handle_revoke(args: argparse.Namespace) -> int:
     if args.workspace is None:
         raise ValueError("--workspace is required to revoke workspace permissions")
     res = revoke_all_permissions(args.workspace, target_policy=args.policy)
-    stopped = stop_managed_browser(args.workspace.resolve() / "computer-use")
-    _emit_json({"ok": True, **res, "stopped_managed_browser": stopped})
+    state_dir = args.workspace.resolve() / "computer-use"
+    stopped_browser = stop_managed_browser(state_dir)
+    stopped_desktop = stop_desktop_worker(state_dir)
+    _emit_json(
+        {
+            "ok": True,
+            **res,
+            "stopped_managed_browser": stopped_browser,
+            "stopped_desktop_worker": stopped_desktop,
+        }
+    )
+    return 0
+
+
+def _handle_desktop(args: argparse.Namespace) -> int:
+    disp = ComputerUseDispatcher(
+        workspace_root=args.workspace,
+        project_id=args.project,
+        allow_local_cli=bool(args.allow_local and args.workspace is None),
+        state_dir=_resolve_state_dir(args.workspace),
+        approval_wait_seconds=0.0 if args.no_wait else 180.0,
+    )
+    sub = args.desktop_action
+    if sub == "status":
+        tool_name, tool_args = ("desktop_status", {})
+    elif sub == "snapshot":
+        tool_name, tool_args = (
+            "desktop_snapshot",
+            {"use_vision": bool(args.use_vision), "use_dom": bool(args.use_dom)},
+        )
+    elif sub == "screenshot":
+        tool_name, tool_args = (
+            "desktop_screenshot",
+            {"filename": args.filename, "use_annotation": bool(args.annotate)},
+        )
+    elif sub == "click":
+        loc = [args.x, args.y] if args.x is not None and args.y is not None else None
+        tool_name, tool_args = (
+            "desktop_click",
+            {
+                "loc": loc,
+                "label": args.label,
+                "button": args.button,
+                "clicks": args.clicks,
+            },
+        )
+    elif sub == "move":
+        loc = [args.x, args.y] if args.x is not None and args.y is not None else None
+        from_loc = (
+            [args.from_x, args.from_y]
+            if args.from_x is not None and args.from_y is not None
+            else None
+        )
+        tool_name, tool_args = (
+            "desktop_move",
+            {"loc": loc, "label": args.label, "drag": bool(args.drag), "from_loc": from_loc},
+        )
+    elif sub == "scroll":
+        loc = [args.x, args.y] if args.x is not None and args.y is not None else None
+        tool_name, tool_args = (
+            "desktop_scroll",
+            {
+                "loc": loc,
+                "label": args.label,
+                "direction": args.direction,
+                "wheel_times": args.wheel_times,
+            },
+        )
+    elif sub == "type":
+        tool_name, tool_args = (
+            "desktop_type",
+            {
+                "text": args.value,
+                "label": args.label,
+                "clear": bool(args.clear),
+                "press_enter": bool(args.submit),
+            },
+        )
+    elif sub == "hotkey":
+        tool_name, tool_args = ("desktop_hotkey", {"shortcut": args.keys})
+    elif sub == "app":
+        tool_name, tool_args = ("desktop_app", {"mode": args.mode, "name": args.name})
+    elif sub == "call":
+        parsed_args = json.loads(args.args_json) if args.args_json else {}
+        if not isinstance(parsed_args, dict):
+            raise ValueError("--args must be a JSON object")
+        tool_name, tool_args = ("desktop_call", {"tool": args.tool, "arguments": parsed_args})
+    elif sub == "close":
+        tool_name, tool_args = ("desktop_close", {})
+    else:
+        raise ValueError(f"Unknown desktop action: {sub}")
+    try:
+        result = disp.call(tool_name, {k: v for k, v in tool_args.items() if v is not None})
+    except ComputerUsePermissionError as exc:
+        _emit_json(exc.to_payload())
+        return 3
+    finally:
+        disp.close(stop_browser=False)
+    _emit_json(result)
     return 0
 
 
@@ -211,14 +309,14 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     p_req = sub.add_parser("request-permission", help="Request user approval in Simjecture UI")
     p_req.add_argument("--workspace", type=Path, required=True)
     p_req.add_argument("--project", required=True)
-    p_req.add_argument("--tier", default="browser", choices=["browser"])
+    p_req.add_argument("--tier", default="browser", choices=["browser", "desktop"])
     p_req.add_argument("--reason", default="")
     p_req.set_defaults(handler=_handle_request_permission)
 
     p_grant = sub.add_parser("grant", help="Grant or deny Computer Use for a conversation")
     p_grant.add_argument("--workspace", type=Path, required=True)
     p_grant.add_argument("--project", required=True)
-    p_grant.add_argument("--tier", default="browser", choices=["browser"])
+    p_grant.add_argument("--tier", default="browser", choices=["browser", "desktop"])
     p_grant.add_argument(
         "--decision", required=True, choices=["allow_session", "allow_always", "deny", "inherit"]
     )
@@ -307,6 +405,73 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     b_cl = bsub.add_parser("close")
     b_cl.add_argument("--stop-browser", action="store_true")
     b_cl.set_defaults(handler=_handle_browser)
+
+    p_dt = sub.add_parser("desktop", help="Experimental Tier 2 Windows desktop control")
+    p_dt.add_argument("--workspace", type=Path, default=None)
+    p_dt.add_argument("--project", default=None)
+    p_dt.add_argument("--allow-local", action="store_true")
+    p_dt.add_argument("--no-wait", action="store_true")
+    dsub = p_dt.add_subparsers(dest="desktop_action", required=True)
+
+    dsub.add_parser("status").set_defaults(handler=_handle_desktop)
+
+    d_snap = dsub.add_parser("snapshot")
+    d_snap.add_argument("--use-vision", action="store_true")
+    d_snap.add_argument("--use-dom", action="store_true")
+    d_snap.set_defaults(handler=_handle_desktop)
+
+    d_ss = dsub.add_parser("screenshot")
+    d_ss.add_argument("--filename", default=None)
+    d_ss.add_argument("--annotate", action="store_true")
+    d_ss.set_defaults(handler=_handle_desktop)
+
+    d_clk = dsub.add_parser("click")
+    d_clk.add_argument("--x", type=int, default=None)
+    d_clk.add_argument("--y", type=int, default=None)
+    d_clk.add_argument("--label", type=int, default=None)
+    d_clk.add_argument("--button", default="left", choices=["left", "right", "middle"])
+    d_clk.add_argument("--clicks", type=int, default=1)
+    d_clk.set_defaults(handler=_handle_desktop)
+
+    d_mv = dsub.add_parser("move")
+    d_mv.add_argument("--x", type=int, default=None)
+    d_mv.add_argument("--y", type=int, default=None)
+    d_mv.add_argument("--label", type=int, default=None)
+    d_mv.add_argument("--drag", action="store_true")
+    d_mv.add_argument("--from-x", type=int, default=None)
+    d_mv.add_argument("--from-y", type=int, default=None)
+    d_mv.set_defaults(handler=_handle_desktop)
+
+    d_scr = dsub.add_parser("scroll")
+    d_scr.add_argument("--x", type=int, default=None)
+    d_scr.add_argument("--y", type=int, default=None)
+    d_scr.add_argument("--label", type=int, default=None)
+    d_scr.add_argument("--direction", default="down", choices=["up", "down"])
+    d_scr.add_argument("--wheel-times", type=int, default=3)
+    d_scr.set_defaults(handler=_handle_desktop)
+
+    d_type = dsub.add_parser("type")
+    d_type.add_argument("value")
+    d_type.add_argument("--label", type=int, default=None)
+    d_type.add_argument("--clear", action="store_true")
+    d_type.add_argument("--submit", action="store_true")
+    d_type.set_defaults(handler=_handle_desktop)
+
+    d_hk = dsub.add_parser("hotkey")
+    d_hk.add_argument("keys")
+    d_hk.set_defaults(handler=_handle_desktop)
+
+    d_app = dsub.add_parser("app")
+    d_app.add_argument("--mode", default="launch", choices=["launch", "switch", "resize"])
+    d_app.add_argument("--name", default=None)
+    d_app.set_defaults(handler=_handle_desktop)
+
+    d_call = dsub.add_parser("call")
+    d_call.add_argument("tool")
+    d_call.add_argument("--args", dest="args_json", default="")
+    d_call.set_defaults(handler=_handle_desktop)
+
+    dsub.add_parser("close").set_defaults(handler=_handle_desktop)
 
 
 def main(argv: list[str] | None = None) -> int:

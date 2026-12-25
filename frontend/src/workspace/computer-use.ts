@@ -38,10 +38,15 @@ export function renderComputerUseSettings(): void {
     return;
   }
   section.hidden = false;
-  const toggle = $<HTMLInputElement>("setting-cu-browser-toggle");
-  if (toggle) {
-    toggle.checked = cu?.browser_policy === "allow_always";
-    toggle.disabled = currentState.readonly;
+  const browserToggle = $<HTMLInputElement>("setting-cu-browser-toggle");
+  if (browserToggle) {
+    browserToggle.checked = cu?.browser_policy === "allow_always";
+    browserToggle.disabled = currentState.readonly;
+  }
+  const desktopToggle = $<HTMLInputElement>("setting-cu-desktop-toggle");
+  if (desktopToggle) {
+    desktopToggle.checked = cu?.desktop_policy === "allow_always";
+    desktopToggle.disabled = currentState.readonly;
   }
   const extRow = $("setting-cu-extension-row");
   if (extRow) {
@@ -76,9 +81,16 @@ export function renderConversationComputerUse(project: ProjectDetail | null): vo
   if (banner.dataset.requestId === reqId && !banner.hidden) return;
   banner.dataset.requestId = reqId;
   banner.hidden = false;
+  const isDesktop = pending.tier === "desktop";
   const heading = el(
     "strong",
-    SimjectureI18n.live(() => SimjectureI18n.t("workspace.computerUse.bannerTitle")),
+    SimjectureI18n.live(() =>
+      SimjectureI18n.t(
+        isDesktop
+          ? "workspace.computerUse.desktopBannerTitle"
+          : "workspace.computerUse.bannerTitle",
+      ),
+    ),
   );
   const reasonEl = el("p", String(pending.reason || ""), "computer-use-banner-reason");
   const actions = el("div", "", "computer-use-banner-actions");
@@ -139,7 +151,6 @@ export function renderConversationComputerUse(project: ProjectDetail | null): vo
   banner.replaceChildren(heading, reasonEl, actions);
 }
 
-
 async function applyConversationDecision(
   projectId: string,
   tier: string,
@@ -194,6 +205,14 @@ export function initComputerUseUi(): void {
     browserToggle.onchange = () => {
       void saveGlobalComputerUse({
         browser_policy: browserToggle.checked ? "allow_always" : "ask",
+      });
+    };
+  }
+  const desktopToggle = $<HTMLInputElement>("setting-cu-desktop-toggle");
+  if (desktopToggle) {
+    desktopToggle.onchange = () => {
+      void saveGlobalComputerUse({
+        desktop_policy: desktopToggle.checked ? "allow_always" : "ask",
       });
     };
   }

@@ -98,8 +98,10 @@ def _external_workspace_tools_reference(
         f"--workspace {str(workspace.root)!r} --project {conv_id!r} snapshot`\n"
         f"  `{sys.executable} -m conjecture_solver.cli computer browser "
         f"--workspace {str(workspace.root)!r} --project {conv_id!r} click --ref e1`\n"
-        "- When `simjecture-computer` MCP is attached, call `browser_navigate`, "
-        "`browser_snapshot`, `browser_click`, `browser_type` directly.\n"
+        "- Experimental Tier 2 Desktop control (Windows / WSL2 -> Windows via `windows-mcp`):\n"
+        f"  `{sys.executable} -m conjecture_solver.cli computer desktop "
+        f"--workspace {str(workspace.root)!r} --project {conv_id!r} snapshot`\n"
+        "- When `playwright` or `windows-mcp` MCP is attached, call their tools directly.\n"
     )
 
 
@@ -120,7 +122,7 @@ def _lean_external_workspace_bridge(
         "- Use Markdown, LaTeX equations, language-labeled code fences, and relative image links.\n"
         "- Advanced recipes (study briefs `STUDY_BRIEF.json`, `w.catalogue()` / tool install, "
         "SSH machines, subagents, swarms (`w.swarm_control`), micro-studies, `w.review_work`, "
-        f"browser control): read `{ref_path}` on demand."
+        f"browser & desktop control): read `{ref_path}` on demand."
     )
 
 

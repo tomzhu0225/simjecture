@@ -16,7 +16,7 @@ POLICY_FILENAME = "computer-use-policy.json"
 PENDING_REQUEST_FILENAME = "computer_use_request.json"
 AUDIT_LOG_FILENAME = "computer_use_audit.jsonl"
 
-ALLOWED_TIERS = frozenset({"browser"})
+ALLOWED_TIERS = frozenset({"browser", "desktop"})
 ALLOWED_GLOBAL_POLICIES = frozenset({"ask", "allow_always", "deny"})
 ALLOWED_SESSION_POLICIES = frozenset({"inherit", "allow_session", "deny"})
 ALLOWED_PREFERRED_BROWSERS = frozenset({"auto", "edge", "chrome", "chromium"})
@@ -130,6 +130,9 @@ def _default_policy() -> dict[str, Any]:
     return {
         "schema_version": 1,
         "browser_policy": "ask",
+        "desktop_policy": "ask",
+        "desktop_failsafe_corner": True,
+        "desktop_allowed_windows": "",
         "preferred_browser": "auto",
         "cdp_url": "",
         "browser_headless": False,
@@ -145,6 +148,14 @@ def load_global_policy(workspace_root: Path | str) -> dict[str, Any]:
     bp = str(raw.get("browser_policy") or "ask").strip().lower()
     if bp in ALLOWED_GLOBAL_POLICIES:
         policy["browser_policy"] = bp
+    dp = str(raw.get("desktop_policy") or "ask").strip().lower()
+    if dp in ALLOWED_GLOBAL_POLICIES:
+        policy["desktop_policy"] = dp
+    if isinstance(raw.get("desktop_failsafe_corner"), bool):
+        policy["desktop_failsafe_corner"] = raw["desktop_failsafe_corner"]
+    raw_allowed = raw.get("desktop_allowed_windows")
+    if isinstance(raw_allowed, str):
+        policy["desktop_allowed_windows"] = raw_allowed.strip()[:500]
     pref = str(raw.get("preferred_browser") or "auto").strip().lower()
     if pref in ALLOWED_PREFERRED_BROWSERS:
         policy["preferred_browser"] = pref
@@ -170,6 +181,19 @@ def save_global_policy(
         if bp not in ALLOWED_GLOBAL_POLICIES:
             raise ValueError("Choose ask, allow_always, or deny for browser permission")
         current["browser_policy"] = bp
+    if "desktop_policy" in updates and updates["desktop_policy"] is not None:
+        dp = str(updates["desktop_policy"]).strip().lower()
+        if dp not in ALLOWED_GLOBAL_POLICIES:
+            raise ValueError("Choose ask, allow_always, or deny for desktop permission")
+        current["desktop_policy"] = dp
+    if "desktop_failsafe_corner" in updates and updates["desktop_failsafe_corner"] is not None:
+        if not isinstance(updates["desktop_failsafe_corner"], bool):
+            raise ValueError("desktop_failsafe_corner must be a boolean")
+        current["desktop_failsafe_corner"] = updates["desktop_failsafe_corner"]
+    if "desktop_allowed_windows" in updates and updates["desktop_allowed_windows"] is not None:
+        if not isinstance(updates["desktop_allowed_windows"], str):
+            raise ValueError("desktop_allowed_windows must be a comma-separated string")
+        current["desktop_allowed_windows"] = updates["desktop_allowed_windows"].strip()[:500]
     if "preferred_browser" in updates and updates["preferred_browser"] is not None:
         pref = str(updates["preferred_browser"]).strip().lower()
         if pref not in ALLOWED_PREFERRED_BROWSERS:
@@ -240,6 +264,7 @@ def resolve_permission(
     policy = load_global_policy(root)
     global_policy = str(policy.get(f"{tier}_policy") or "ask")
     session_policy = _load_session_policy(root, project_id, tier)
+    tier_label = "Desktop control" if tier == "desktop" else "Browser control"
     if session_policy == "deny":
         return PermissionDecision(
             tier=tier,
@@ -247,7 +272,7 @@ def resolve_permission(
             scope="session_denied",
             global_policy=global_policy,
             session_policy=session_policy,
-            reason="Browser control is blocked for this conversation.",
+            reason=f"{tier_label} is blocked for this conversation.",
         )
     if global_policy == "deny":
         return PermissionDecision(
@@ -256,7 +281,7 @@ def resolve_permission(
             scope="global_denied",
             global_policy=global_policy,
             session_policy=session_policy,
-            reason="Browser control is blocked in Settings.",
+            reason=f"{tier_label} is blocked in Settings.",
         )
     if session_policy == "allow_session":
         return PermissionDecision(
@@ -283,7 +308,7 @@ def resolve_permission(
         global_policy=global_policy,
         session_policy=session_policy,
         reason=(
-            "Browser control requires your permission. Choose 'Allow this session' "
+            f"{tier_label} requires your permission. Choose 'Allow this session' "
             "or 'Allow always' in Simjecture."
         ),
     )
@@ -449,12 +474,14 @@ def revoke_all_permissions(
     workspace_root: Path | str,
     *,
     target_policy: str = "ask",
+    tiers: tuple[str, ...] = ("browser", "desktop"),
 ) -> dict[str, Any]:
     """Revoke global 'allow_always' and every conversation's 'allow_session' grant."""
     if target_policy not in {"ask", "deny"}:
         raise ValueError("Revoke target policy must be ask or deny")
+    selected = tuple(t for t in tiers if t in ALLOWED_TIERS) or ("browser", "desktop")
     root = Path(workspace_root).resolve()
-    policy = save_global_policy(root, {"browser_policy": target_policy})
+    policy = save_global_policy(root, {f"{t}_policy": target_policy for t in selected})
     projects_root = root.parent / "projects"
     cleared_conversations = 0
     if projects_root.is_dir():
@@ -464,20 +491,23 @@ def revoke_all_permissions(
             record = _read_json_dict(proj_path)
             cu = record.get("computer_use")
             changed = False
-            if isinstance(cu, dict) and cu.get("browser") == "allow_session":
-                cu = dict(cu)
-                cu["browser"] = "inherit"
-                record["computer_use"] = cu
-                record["updated_at"] = time.time()
-                _atomic_private_json(proj_path, record)
-                cleared_conversations += 1
-                changed = True
+            if isinstance(cu, dict):
+                next_cu = dict(cu)
+                for tier_key in selected:
+                    if next_cu.get(tier_key) == "allow_session":
+                        next_cu[tier_key] = "inherit"
+                        changed = True
+                if changed:
+                    record["computer_use"] = next_cu
+                    record["updated_at"] = time.time()
+                    _atomic_private_json(proj_path, record)
+                    cleared_conversations += 1
             pending_file = proj_path.parent / PENDING_REQUEST_FILENAME
             if pending_file.exists() and not pending_file.is_symlink():
-                with suppress(OSError):
-                    pending_file.unlink()
-                    if not changed:
-                        cleared_conversations += 0
+                existing = _read_json_dict(pending_file)
+                if not existing or existing.get("tier") in selected:
+                    with suppress(OSError):
+                        pending_file.unlink()
     return {
         "policy": policy,
         "revoked_sessions": cleared_conversations,

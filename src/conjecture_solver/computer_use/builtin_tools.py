@@ -14,7 +14,9 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
     if getattr(workspace, "hosted", False):
         return []
     policy = load_global_policy(workspace.root)
-    if policy.get("browser_policy") == "deny":
+    browser_enabled = policy.get("browser_policy") != "deny"
+    desktop_enabled = policy.get("desktop_policy") != "deny"
+    if not browser_enabled and not desktop_enabled:
         return []
 
     from smolagents import tool
@@ -222,21 +224,152 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
         """
         return _run("browser_close", {"stop_browser": stop_browser})
 
-    return [
-        browser_status,
-        browser_request_permission,
-        browser_navigate,
-        browser_snapshot,
-        browser_click,
-        browser_type,
-        browser_press,
-        browser_select,
-        browser_scroll,
-        browser_wait,
-        browser_tabs,
-        browser_back,
-        browser_forward,
-        browser_extract_text,
-        browser_screenshot,
-        browser_close,
-    ]
+    @tool
+    def desktop_status() -> str:
+        """Inspect experimental Tier 2 Windows-MCP support, permission state, and status."""
+        return _run("desktop_status", {})
+
+    @tool
+    def desktop_request_permission(reason: str) -> str:
+        """Request user approval in Simjecture UI for experimental desktop control.
+
+        Args:
+            reason: Concise explanation of why desktop control is needed.
+        """
+        return _run("desktop_request_permission", {"reason": reason})
+
+    @tool
+    def desktop_snapshot(use_vision: bool = False, use_dom: bool = False) -> str:
+        """Inspect Windows desktop windows and UI Automation elements via windows-mcp.
+
+        Args:
+            use_vision: Include annotated screenshot in snapshot.
+            use_dom: Include browser DOM text when a browser window is focused.
+        """
+        return _run("desktop_snapshot", {"use_vision": use_vision, "use_dom": use_dom})
+
+    @tool
+    def desktop_screenshot(filename: str = "", use_annotation: bool = False) -> str:
+        """Capture a desktop screenshot via windows-mcp saved to files/computer-use/.
+
+        Args:
+            filename: Optional PNG filename.
+            use_annotation: Draw numbered UI element annotations on the screenshot.
+        """
+        return _run(
+            "desktop_screenshot",
+            {
+                "filename": filename or None,
+                "use_annotation": use_annotation,
+                "include_image": False,
+            },
+        )
+
+    @tool
+    def desktop_click(
+        x: int | None = None,
+        y: int | None = None,
+        label: int | None = None,
+        button: str = "left",
+        clicks: int = 1,
+    ) -> str:
+        """Click a desktop coordinate [x, y] or Snapshot element label via windows-mcp.
+
+        Args:
+            x: Screen pixel x coordinate (provide with y, or pass label instead).
+            y: Screen pixel y coordinate.
+            label: UI element label ID returned by desktop_snapshot.
+            button: left, right, or middle.
+            clicks: Number of clicks (1 to 3).
+        """
+        loc = [x, y] if x is not None and y is not None else None
+        return _run(
+            "desktop_click",
+            {"loc": loc, "label": label, "button": button, "clicks": clicks},
+        )
+
+    @tool
+    def desktop_type(text: str, label: int | None = None, press_enter: bool = False) -> str:
+        """Type text into the focused window or labeled element via windows-mcp.
+
+        Args:
+            text: Text to type (max 4000 characters).
+            label: Optional Snapshot element label to focus before typing.
+            press_enter: Press Enter after typing.
+        """
+        return _run(
+            "desktop_type",
+            {"text": text, "label": label, "press_enter": press_enter},
+        )
+
+    @tool
+    def desktop_hotkey(shortcut: str) -> str:
+        """Send a desktop keyboard shortcut via windows-mcp (e.g. win, ctrl+s, alt+tab).
+
+        Args:
+            shortcut: Shortcut string such as 'win' or 'ctrl+s'.
+        """
+        return _run("desktop_hotkey", {"shortcut": shortcut})
+
+    @tool
+    def desktop_app(mode: str = "launch", name: str = "") -> str:
+        """Launch or switch to a Windows application via windows-mcp App.
+
+        Args:
+            mode: launch, switch, or resize.
+            name: Application or window name.
+        """
+        return _run("desktop_app", {"mode": mode, "name": name or None})
+
+    @tool
+    def desktop_control_status(release: bool = False) -> str:
+        """Check or release active AI desktop control via windows-mcp ControlStatus.
+
+        Args:
+            release: Set true to release AI control and hide the active border overlay.
+        """
+        return _run("desktop_control_status", {"release": release})
+
+    @tool
+    def desktop_close() -> str:
+        """Close the windows-mcp desktop session and release control."""
+        return _run("desktop_close", {})
+
+    tools: list[Any] = []
+    if browser_enabled:
+        tools.extend(
+            [
+                browser_status,
+                browser_request_permission,
+                browser_navigate,
+                browser_snapshot,
+                browser_click,
+                browser_type,
+                browser_press,
+                browser_select,
+                browser_scroll,
+                browser_wait,
+                browser_tabs,
+                browser_back,
+                browser_forward,
+                browser_extract_text,
+                browser_screenshot,
+                browser_close,
+            ]
+        )
+    if desktop_enabled:
+        tools.extend(
+            [
+                desktop_status,
+                desktop_request_permission,
+                desktop_snapshot,
+                desktop_screenshot,
+                desktop_click,
+                desktop_type,
+                desktop_hotkey,
+                desktop_app,
+                desktop_control_status,
+                desktop_close,
+            ]
+        )
+    return tools

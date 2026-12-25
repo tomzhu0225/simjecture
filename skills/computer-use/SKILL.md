@@ -51,3 +51,22 @@ simjecture computer browser --workspace <ROOT> --project <ID> navigate https://e
 simjecture computer browser --workspace <ROOT> --project <ID> snapshot
 simjecture computer browser --workspace <ROOT> --project <ID> click --ref e1
 ```
+
+
+## Tier 2: Experimental Desktop Control (Windows & WSL2 → Windows)
+
+When permitted (`--tier desktop`), Simjecture attaches the standardized
+MIT-licensed **`windows-mcp`** MCP server directly on Windows (or natively
+over WSL2 → Windows stdio, auto-installed via SHA-256-verified `uv` into
+`%LOCALAPPDATA%\Simjecture` on first use):
+
+1. Prefer `Snapshot(use_vision=False)` for fast UI Automation element labels,
+   window handles, and display geometry, or `Screenshot()` for visual context.
+2. Act with `Click(loc=[x, y] | label=id)`, `Type(text=..., press_enter=...)`,
+   `Shortcut(shortcut="win" | "ctrl+s")`, `App(mode="launch"|"switch", name=...)`,
+   `Move(...)`, `Scroll(...)`, and `WaitFor(...)`.
+3. Visual control indicator & safety: `windows-mcp` automatically renders a
+   glowing blue border around active monitors, a top control banner, and a
+   cursor ring with click ripples while AI controls the desktop. Moving your
+   mouse or pressing a key immediately yields control back to you. Always call
+   `ControlStatus(release=true)` when your desktop task is done.
