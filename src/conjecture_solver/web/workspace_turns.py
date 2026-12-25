@@ -690,19 +690,23 @@ class ConversationTurnMixin(_TurnsBase):
         if not decision.allowed:
             return ()
         policy = load_global_policy(self.root)
-        pw_ext = detect_playwright_extension(
-            self.root / "computer-use",
-            preferred_browser=str(policy.get("preferred_browser") or "auto"),
+        pw_ext = (
+            {"ready": False}
+            if policy.get("cdp_url")
+            else detect_playwright_extension(
+                self.root / "computer-use",
+                preferred_browser=str(policy.get("preferred_browser") or "auto"),
+            )
         )
-        if pw_ext.get("ready") and pw_ext.get("npx_path") and pw_ext.get("cdp_endpoint"):
+        if pw_ext.get("ready") and pw_ext.get("mcp_command") and pw_ext.get("cdp_endpoint"):
             output_dir = str((self.directory(identifier) / "files" / "computer-use").resolve())
+            base_args = tuple(str(a) for a in (pw_ext.get("mcp_base_args") or ()))
             return (
                 MCPServerSpec(
                     name="playwright",
-                    command=str(pw_ext["npx_path"]),
-                    args=(
-                        "-y",
-                        "@playwright/mcp@latest",
+                    command=str(pw_ext["mcp_command"]),
+                    args=base_args
+                    + (
                         "--cdp-endpoint",
                         str(pw_ext["cdp_endpoint"]),
                         "--background",
@@ -1181,15 +1185,36 @@ class ConversationTurnMixin(_TurnsBase):
                     prompt += format_conversation_refs_prompt(frozen_conv_refs)
                 if swarm_mode != "off" and not getattr(self, "hosted", False):
                     prompt += "\n" + swarm_coordination_prompt(swarm_mode)
-                cu_note = (
-                    "\nExternal browser control is ALLOWED for this conversation via the attached "
-                    "browser MCP server (`playwright` connected to the user's live Edge/Chrome "
-                    "tabs in the background, or `simjecture-computer` fallback). Prefer DOM/ARIA "
-                    "snapshots (`browser_tabs`, `browser_snapshot`, `browser_navigate`, "
-                    "`browser_click`, `browser_type`; no screenshots needed)."
-                    if cu_allowed
-                    else ""
-                )
+                cu_pw_ready = False
+                if cu_allowed:
+                    from ..computer_use.browser_launch import detect_playwright_extension
+                    from ..computer_use.permissions import load_global_policy
+
+                    cu_pol = load_global_policy(self.root)
+                    cu_pw_ready = bool(
+                        detect_playwright_extension(
+                            self.root / "computer-use",
+                            preferred_browser=str(cu_pol.get("preferred_browser") or "auto"),
+                        ).get("ready")
+                    )
+                if cu_allowed and cu_pw_ready:
+                    cu_note = (
+                        "\nExternal browser control is ALLOWED via the attached `playwright` MCP "
+                        "server (Microsoft Playwright connected directly to the user's live "
+                        "Edge/Chrome browser in the background). Call `playwright` tools "
+                        "(`browser_tabs`, `browser_snapshot`, `browser_navigate`, "
+                        "`browser_click`, `browser_type`) directly; do NOT call "
+                        "`simjecture-computer` for browser actions."
+                    )
+                elif cu_allowed:
+                    cu_note = (
+                        "\nExternal browser control is ALLOWED via the attached "
+                        "`simjecture-computer` MCP server (DOM/ARIA snapshot-first: "
+                        "`browser_tabs`, `browser_navigate`, `browser_snapshot`, "
+                        "`browser_click`, `browser_type`; no screenshots needed)."
+                    )
+                else:
+                    cu_note = ""
                 cu_hash = context_hash(cu_note)
                 if cu_note and (not continuing or prev_hashes.get("computer_use") != cu_hash):
                     prompt += cu_note

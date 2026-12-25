@@ -693,6 +693,5 @@ def test_playwright_extension_detection_and_mcp_wiring(
         key, _, _ = w._session_key_for(p1, proj, {"backend": backend, "model": "m"})
         pw = [s for s in key.mcp_servers if s.name == "playwright"]
         assert len(pw) == 1
-        assert "@playwright/mcp@latest" in pw[0].args
         assert "--background" in pw[0].args
         assert any(a.startswith("extension://msedge/Default") for a in pw[0].args)

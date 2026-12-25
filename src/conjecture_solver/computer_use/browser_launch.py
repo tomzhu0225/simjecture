@@ -426,6 +426,29 @@ def _profile_has_playwright_extension(profile_dir: Path) -> bool:
     return False
 
 
+def _resolve_playwright_mcp_command() -> tuple[str, tuple[str, ...]] | None:
+    """Resolve fastest command to start @playwright/mcp (cached node cli.js -> ~0.2s vs npx ~7s)."""
+    direct = shutil.which("playwright-mcp")
+    if direct:
+        return direct, ()
+    node_bin = shutil.which("node")
+    if node_bin:
+        npx_cache = Path.home() / ".npm" / "_npx"
+        if npx_cache.is_dir():
+            candidates: list[tuple[float, Path]] = []
+            with suppress(OSError):
+                for cli_js in npx_cache.glob("*/node_modules/@playwright/mcp/cli.js"):
+                    if cli_js.is_file() and not cli_js.is_symlink():
+                        candidates.append((cli_js.stat().st_mtime, cli_js))
+            if candidates:
+                candidates.sort(key=lambda item: item[0], reverse=True)
+                return node_bin, (str(candidates[0][1]),)
+    npx_path = shutil.which("npx")
+    if npx_path:
+        return npx_path, ("-y", "@playwright/mcp@latest")
+    return None
+
+
 def detect_playwright_extension(
     state_dir: Path | None = None,
     *,
@@ -433,6 +456,7 @@ def detect_playwright_extension(
     detected_browsers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Detect Microsoft's official Playwright Extension in the user's real Edge/Chrome profile."""
+    resolved_cmd = _resolve_playwright_mcp_command()
     npx_path = shutil.which("npx")
     browsers = detected_browsers if detected_browsers is not None else detect_browsers()
     channel_map = {"edge": "msedge", "chrome": "chrome", "chromium": "chromium"}
@@ -470,7 +494,7 @@ def detect_playwright_extension(
             )
             return {
                 "installed": True,
-                "ready": bool(npx_path and (not via_wsl or exe_path)),
+                "ready": bool(resolved_cmd and (not via_wsl or exe_path)),
                 "extension_id": PLAYWRIGHT_EXTENSION_ID,
                 "install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
                 "browser_id": kind,
@@ -479,6 +503,8 @@ def detect_playwright_extension(
                 "profile_directory": prof,
                 "executable_path": exe_path,
                 "cdp_endpoint": cdp_endpoint,
+                "mcp_command": resolved_cmd[0] if resolved_cmd else None,
+                "mcp_base_args": list(resolved_cmd[1]) if resolved_cmd else [],
                 "npx_path": npx_path,
                 "via_wsl": via_wsl,
             }
@@ -487,6 +513,7 @@ def detect_playwright_extension(
         "ready": False,
         "extension_id": PLAYWRIGHT_EXTENSION_ID,
         "install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
+        "mcp_command": resolved_cmd[0] if resolved_cmd else None,
         "npx_path": npx_path,
     }
 
