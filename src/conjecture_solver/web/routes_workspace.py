@@ -442,9 +442,17 @@ def handle_workspace_get(
         elif endpoint == "update-check":
             from ..update_check import check_for_update
 
+            if getattr(workspace, "hosted", False):
+                raise WebApplicationError("Update check is disabled in hosted mode", status=403)
             force_raw = (query.get("force", ["0"])[0] or "").strip().lower()
             force = force_raw in {"1", "true", "yes"}
             handler._json(check_for_update(force=force))
+        elif endpoint == "update-status":
+            from ..update_check import get_update_job_status
+
+            if getattr(workspace, "hosted", False):
+                raise WebApplicationError("Updates are disabled in hosted mode", status=403)
+            handler._json(get_update_job_status())
         elif _handle_knowledge_get(
             handler, workspace, space, endpoint, query, artifact_security_headers
         ) or _dispatch_workspace_get_item(
@@ -546,6 +554,14 @@ def _dispatch_workspace_post_org(
         return workspace.collection_file(payload)
     if endpoint == "settings":
         return workspace.save_settings(payload)
+    if endpoint == "update-apply":
+        from ..update_check import start_background_upgrade
+
+        if getattr(workspace, "hosted", False):
+            raise WebApplicationError("Updates are disabled in hosted mode", status=403)
+        return start_background_upgrade(
+            on_success=getattr(srv, "_restart_handler", None),
+        )
     if endpoint == "test":
         return workspace.test_connection()
     if endpoint == "api-settings":

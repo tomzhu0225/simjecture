@@ -11,6 +11,7 @@ while (($#)); do
   case "$1" in
     --no-start) simjecture_start=0; shift ;;
     --no-system-packages) simjecture_system=0; shift ;;
+    --install-dir) simjecture_install_dir="${2:?Provide an install directory}"; shift 2 ;;
     --port) simjecture_port="${2:?Provide a port}"; shift 2 ;;
     --help)
       cat <<'HELP'
