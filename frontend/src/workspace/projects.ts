@@ -591,6 +591,15 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
   return active;
 }
 
+export function syncProjectTitleInList(project: ProjectDetail | null | undefined): boolean {
+  if (!project?.id || !project.name) return false;
+  const existing = ws().projects?.find((item) => item.id === project.id);
+  if (!existing || existing.name === project.name) return false;
+  existing.name = project.name;
+  h.renderProjects();
+  return true;
+}
+
 export async function refreshProject(
   id = ws().project?.id,
   signal?: AbortSignal,
@@ -612,6 +621,7 @@ export async function refreshProject(
     } else {
       renderProject(false, signal);
     }
+    syncProjectTitleInList(updated);
     syncHostedProjectStream(updated);
   }
   return updated;
@@ -1174,6 +1184,7 @@ export function renderProject(force = false, signal?: AbortSignal): void {
   renderAgentSwitchWarning();
   const titleEl = $("project-title");
   if (titleEl) SimjectureI18n.content(titleEl, p.name);
+  syncProjectTitleInList(p);
   h.syncSelectedStudy();
   const agentLabelEl = $("agent-label");
   if (agentLabelEl) {
@@ -1684,7 +1695,12 @@ export function submitQuickStart(
     const p = await api<{ id: string }>("projects", {
       name: projectName,
       agent,
-      ...(!isHosted() ? { swarm_mode: $<HTMLSelectElement>("home-swarm")?.value || "off" } : {}),
+      ...(!isHosted()
+        ? {
+            swarm_mode: $<HTMLSelectElement>("home-swarm")?.value || "off",
+            title_auto: true,
+          }
+        : {}),
       collection: projectsOrg()?.selected?.(),
       knowledge_sources: knowledge?.selection?.(),
     });

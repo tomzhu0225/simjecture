@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from ..process_identity import read_process_identity
 from ..research_storage import put
+from ..session_title import extract_and_strip_session_title
 from ..web.steering import consume_pending_steering, has_pending_steering
 from ..workspace_paths import _save_brief_with_inherited_fallback, public_error
 from .types import (
@@ -940,6 +941,9 @@ class WorkspaceSessionPool:
             if not is_builtin:
                 _persist_session_cursor(project_dir, request.config, transport.cursor)
         answer = result.answer
+        extracted_title: str | None = None
+        if isinstance(answer, str) and answer:
+            extracted_title, answer = extract_and_strip_session_title(answer)
         if not is_builtin:
             if result.cursor and result.cursor != transport.cursor:
                 _persist_session_cursor(project_dir, request.config, result.cursor)
@@ -965,6 +969,16 @@ class WorkspaceSessionPool:
         is_error = bool(result.is_error or result.interrupted)
         if result.interrupted and not answer:
             answer = "The agent turn was stopped."
+        if workspace is not None:
+            finalize_title = getattr(workspace, "finalize_turn_title", None)
+            if callable(finalize_title):
+                with contextlib.suppress(Exception):
+                    finalize_title(
+                        project_id,
+                        extracted_title=extracted_title,
+                        turn_dir=request.turn_dir,
+                        is_error=is_error,
+                    )
         if not (is_builtin and _has_terminal_result_event(request.events_path)):
             emit_event(
                 {

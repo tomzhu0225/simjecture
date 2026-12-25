@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from .session_title import extract_and_strip_session_title
 from .workspace_model import model_for as _default_model_for
 from .workspace_paths import emit_event, facade_attr, public_error
 from .workspace_tools_bridge import swarm_board_tools, workspace_bridge_tools
@@ -290,7 +291,8 @@ def run_agent(
 
                 for step in [] if preserve_previous else agent.memory.steps:
                     if isinstance(step, FinalAnswerStep):
-                        messages.append({"role": "assistant", "content": str(step.output)})
+                        _, clean_out = extract_and_strip_session_title(str(step.output))
+                        messages.append({"role": "assistant", "content": clean_out})
                         continue
                     messages.extend(step_messages(step))
                 save_session(

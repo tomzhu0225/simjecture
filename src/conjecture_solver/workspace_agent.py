@@ -13,6 +13,7 @@ import os
 import signal
 from pathlib import Path
 
+from .session_title import extract_and_strip_session_title
 from .workspace_external import run_external
 from .workspace_model import model_for as model_for
 from .workspace_model import read_provider
@@ -171,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
                 wall_seconds=args.wall_seconds,
                 project=args.project,
             )
+            extracted_title, answer = extract_and_strip_session_title(answer)
             after_brief = (
                 brief.read_bytes() if brief.is_file() and not brief.is_symlink() else None
             )
@@ -198,6 +200,15 @@ def main(argv: list[str] | None = None) -> int:
                 swarm_member=args.swarm_member,
                 swarm_role=args.swarm_role,
             )
+            extracted_title, answer = extract_and_strip_session_title(answer)
+        if workspace and args.project:
+            with contextlib.suppress(OSError, ValueError):
+                workspace.finalize_turn_title(
+                    args.project,
+                    extracted_title=extracted_title,
+                    turn_dir=turn_dir,
+                    is_error=False,
+                )
         clean_completion = True
         emit("result", subtype="success", result=answer)
         return 0

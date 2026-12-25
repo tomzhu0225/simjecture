@@ -40,6 +40,7 @@
     "tests/test_artifact_stream.py": 2.97,
     "tests/test_atomic_physics.py": 0.02,
     "tests/test_audit_browser.py": 0.38,
+    "tests/test_auto_session_title.py": 0.5,
     "tests/test_autonomous_kb_mcp.py": 4.88,
     "tests/test_autonomous_research.py": 1.6,
     "tests/test_autonomous_unhobbling.py": 13.43,

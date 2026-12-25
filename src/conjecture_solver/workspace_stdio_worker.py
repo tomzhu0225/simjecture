@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import urlparse
 
+from .session_title import extract_and_strip_session_title
 from .workspace_model import model_for as _default_model_for
 from .workspace_model import read_provider
 from .workspace_paths import ACTIVE_COMMANDS, STEER_INTERRUPT, facade_attr, public_error
@@ -319,7 +320,8 @@ def _finalize_turn_history(
     if not preserve_previous:
         for step in agent.memory.steps:
             if isinstance(step, FinalAnswerStep):
-                messages.append({"role": "assistant", "content": str(step.output)})
+                _, clean_out = extract_and_strip_session_title(str(step.output))
+                messages.append({"role": "assistant", "content": clean_out})
                 continue
             messages.extend(step_messages(step))
     llm.conversation_history = messages
@@ -425,6 +427,15 @@ def _execute_turn(
                 turn_emit=turn_emit,
             )
             state.in_turn = False
+            extracted_title, answer = extract_and_strip_session_title(answer)
+            if workspace is not None and project:
+                with contextlib.suppress(OSError, ValueError):
+                    workspace.finalize_turn_title(
+                        project,
+                        extracted_title=extracted_title,
+                        turn_dir=turn_dir,
+                        is_error=False,
+                    )
             clean_completion = True
             turn_emit("result", subtype="success", result=answer)
             turn_done = {

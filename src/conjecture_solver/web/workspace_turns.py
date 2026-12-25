@@ -15,6 +15,18 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..session_title import (
+    AUTO_TITLE_PROMPT_INSTRUCTION,
+    TITLE_SOURCE_AUTO_AGENT,
+    TITLE_SOURCE_AUTO_FALLBACK,
+    TITLE_SOURCE_AUTO_PROMPT,
+    TITLE_SOURCE_USER,
+    extract_and_strip_session_title,
+    fallback_title_from_prompt,
+    is_auto_title_pending,
+    sanitize_session_title,
+    should_request_auto_title,
+)
 from ..workspace_agent import contained
 from .workspace_io import (
     PACKAGE_SRC_ROOT,
@@ -242,7 +254,13 @@ class ConversationTurnMixin(_TurnsBase):
         *,
         extra_fields: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        name = text(payload, "name", 160) or "Untitled research"
+        raw_name = text(payload, "name", 160)
+        name = raw_name or "Untitled research"
+        raw_title_auto = payload.get("title_auto")
+        if raw_title_auto is not None and not isinstance(raw_title_auto, bool):
+            raise ValueError("title_auto must be a boolean")
+        title_auto = raw_title_auto if raw_title_auto is not None else (not raw_name)
+        title_source = TITLE_SOURCE_AUTO_PROMPT if title_auto else TITLE_SOURCE_USER
         collection = payload.get("collection")
         if collection is not None and not isinstance(collection, str):
             raise ValueError("Provide a project ID, or leave blank to unassign")
@@ -272,6 +290,8 @@ class ConversationTurnMixin(_TurnsBase):
             record: dict[str, Any] = dict(
                 id=identifier,
                 name=name,
+                title_auto=title_auto,
+                title_source=title_source,
                 created_at=ws_time().time(),
                 updated_at=ws_time().time(),
                 studies=[],
@@ -286,6 +306,73 @@ class ConversationTurnMixin(_TurnsBase):
             ws_put(directory / "project.json", record)
             self.write_index(directory)
         return self.project(identifier)
+
+    def apply_auto_title(self, identifier: Any, raw_title: str) -> str | None:
+        """Atomically apply an agent-generated Turn-1 title if the title is still auto-derived."""
+        title = sanitize_session_title(raw_title)
+        if not title:
+            return None
+        directory = self.directory(identifier)
+        with self.lock():
+            record = ws_load(directory / "project.json")
+            if not is_auto_title_pending(record):
+                return None
+            record["name"] = title
+            record["title_auto"] = False
+            record["title_source"] = TITLE_SOURCE_AUTO_AGENT
+            record["updated_at"] = ws_time().time()
+            ws_put(directory / "project.json", record)
+            with suppress(OSError, ValueError):
+                self.write_index(directory)
+        return title
+
+    def finalize_turn_title(
+        self,
+        identifier: Any,
+        *,
+        extracted_title: str | None = None,
+        turn_dir: Path | None = None,
+        is_error: bool = False,
+    ) -> str | None:
+        """Finalize Turn-1 automatic titling after turn completion (or stream recovery)."""
+        directory = self.directory(identifier)
+        snapshot = ws_load(directory / "project.json")
+        if not is_auto_title_pending(snapshot):
+            return None
+        candidate = sanitize_session_title(extracted_title)
+        if candidate is None and turn_dir is not None:
+            native_log = turn_dir / "cli" / "turn" / "response.json"
+            if native_log.is_file() and not native_log.is_symlink():
+                from .activity import extract_native_title
+
+                candidate = sanitize_session_title(extract_native_title(native_log))
+        if candidate:
+            return self.apply_auto_title(identifier, candidate)
+        if is_error:
+            return None
+        with self.lock():
+            record = ws_load(directory / "project.json")
+            if not is_auto_title_pending(record):
+                return None
+            name_changed = False
+            if record.get("name") in ("", "Untitled research") and turn_dir is not None:
+                req = ws_load(turn_dir / "request.json")
+                fallback = (
+                    fallback_title_from_prompt(req.get("message"))
+                    if isinstance(req, dict)
+                    else None
+                )
+                if fallback:
+                    record["name"] = fallback
+                    name_changed = True
+            record["title_auto"] = False
+            record["title_source"] = TITLE_SOURCE_AUTO_FALLBACK
+            record["updated_at"] = ws_time().time()
+            ws_put(directory / "project.json", record)
+            if name_changed:
+                with suppress(OSError, ValueError):
+                    self.write_index(directory)
+            return str(record.get("name") or "") or None
 
     def project(self, identifier: Any) -> dict[str, Any]:
         from .activity import describe_tool, native_activity
@@ -381,6 +468,13 @@ class ConversationTurnMixin(_TurnsBase):
             native, commands = native_activity(turn / "cli/turn/response.json", turn.name, live)
             simulations.extend(commands)
             preview = native.pop("preview", "") if native else ""
+            live_title = native.pop("session_title", None) if native else None
+            if live_title and is_auto_title_pending(project):
+                applied_title = self.apply_auto_title(identifier, live_title)
+                if applied_title:
+                    project["name"] = applied_title
+                    project["title_auto"] = False
+                    project["title_source"] = TITLE_SOURCE_AUTO_AGENT
             activity: dict[str, Any] = (
                 native or activity_evt or dict(state="waiting", label="Waiting for agent")
             )
@@ -439,10 +533,13 @@ class ConversationTurnMixin(_TurnsBase):
                 and not j.get("native")
                 and not j.get("swarm_id")
             ]
+            raw_content = (result or {}).get("result", "")
+            if isinstance(raw_content, str) and "simjecture-title" in raw_content.lower():
+                _, raw_content = extract_and_strip_session_title(raw_content)
             messages.append(
                 dict(
                     role="assistant",
-                    content=(result or {}).get("result", ""),
+                    content=raw_content,
                     events=events[-50:],
                     running=live,
                     status="working"
@@ -1281,6 +1378,10 @@ class ConversationTurnMixin(_TurnsBase):
                 cu_hash = context_hash(cu_note)
                 if cu_note and (not continuing or prev_hashes.get("computer_use") != cu_hash):
                     prompt += cu_note
+                if should_request_auto_title(
+                    project, continuing=continuing, report_campaign=report_campaign
+                ):
+                    prompt += "\n" + AUTO_TITLE_PROMPT_INSTRUCTION + "\n"
                 (turn / "prompt.txt").write_text(prompt)
                 ws_put(
                     turn / "request.json",

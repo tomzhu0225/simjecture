@@ -11,6 +11,8 @@ from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
 
+from ..session_title import strip_title_from_stream
+
 _CACHE_LOCK = threading.Lock()
 _EVENTS_CACHE_MAX_ENTRIES = 64
 _EVENTS_CACHE_MAX_BYTES = 16 * 1024 * 1024
@@ -472,6 +474,20 @@ class _ActivityState:
         self._preview_override = ""
         self._preview_source = "override"
         self._command_outputs: dict[str, _BoundedTextTail] = {}
+        self.extracted_title: str | None = None
+        self._title_buf = ""
+
+    def _observe_title_text(self, text: str, *, reset: bool = False) -> None:
+        if self.extracted_title is not None:
+            return
+        if reset:
+            self._title_buf = text[:512]
+        elif text and len(self._title_buf) < 512:
+            self._title_buf += text[: 512 - len(self._title_buf)]
+        if self._title_buf and ("-->" in self._title_buf or "\n" in self._title_buf):
+            title, _ = strip_title_from_stream(self._title_buf)
+            if title:
+                self.extracted_title = title
 
     @property
     def preview(self) -> str:
@@ -486,6 +502,7 @@ class _ActivityState:
         return self._block_tail.render()
 
     def _set_preview_override(self, text: str) -> None:
+        self._observe_title_text(text, reset=True)
         self._preview_override = text[-16000:]
         self._preview_source = "override"
 
@@ -493,12 +510,14 @@ class _ActivityState:
         if not text and self._preview_source == "block":
             self._preview_override = self._block_tail.render()
             self._preview_source = "override"
+        self._observe_title_text(text, reset=True)
         self._block_tail.reset(text)
         if text:
             self._preview_source = "block"
 
     def append_preview(self, text: str, *, allow_preview: bool = True) -> None:
         if self.live and allow_preview and text:
+            self._observe_title_text(text)
             self._block_tail.append(text)
             self._preview_source = "block"
 
@@ -701,6 +720,7 @@ class _ActivityState:
             text = rpc_item.get("text")
             if isinstance(text, str) and text:
                 if self.live and allow_preview:
+                    self._observe_title_text(text, reset=True)
                     self._block_tail.reset(text)
                     self._preview_source = "block"
             elif not completed:
@@ -936,6 +956,7 @@ class _ActivityState:
         elif delta.get("type") == "text_delta":
             self.activity = _responding()
             if public_message and isinstance(delta.get("text"), str):
+                self._observe_title_text(delta["text"])
                 self._block_tail.append(delta["text"])
                 self._preview_source = "block"
         self._handle_legacy_blocks(event, public_message=public_message)
@@ -1024,9 +1045,15 @@ def native_activity(
         state.handle_legacy(event)
     state.finalize_outputs()
     if state.activity is not None:
-        preview = state.preview
-        if preview:
-            state.activity["preview"] = preview
+        raw_preview = state.preview
+        if raw_preview:
+            stream_title, clean_preview = strip_title_from_stream(raw_preview)
+            if stream_title and not state.extracted_title:
+                state.extracted_title = stream_title
+            if clean_preview:
+                state.activity["preview"] = clean_preview
+        if live and state.extracted_title:
+            state.activity["session_title"] = state.extracted_title
         state.activity["recent_actions"] = list(state.actions.values())[-8:]
     if not live:
         for command in state.commands.values():
@@ -1049,3 +1076,13 @@ def native_activity(
                 while len(_NATIVE_CACHE) > _NATIVE_CACHE_MAX_ENTRIES:
                     _NATIVE_CACHE.popitem(last=False)
     return result
+
+
+def extract_native_title(path: str | Path) -> str | None:
+    """Extract a hidden session title from a turn's native response stream log, if any."""
+    activity, _ = native_activity(path, "title", True)
+    if isinstance(activity, dict):
+        title = activity.get("session_title")
+        if isinstance(title, str) and title:
+            return title
+    return None
