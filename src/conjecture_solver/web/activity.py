@@ -308,6 +308,41 @@ def describe_tool(name: Any, arguments: Any) -> dict[str, str]:
     elif normalized == "review_work":
         label = "Independent review"
         detail = args.get("claim", "")
+    elif normalized.startswith(
+        ("browser_", "mcp_simjecture-computer_browser_", "mcp_playwright_browser_")
+    ):
+        short = normalized.rsplit("browser_", 1)[-1]
+        label = {
+            "navigate": "Opening web page",
+            "navigate_back": "Navigating back",
+            "snapshot": "Reading page structure",
+            "click": "Clicking in browser",
+            "type": "Typing in browser",
+            "fill_form": "Filling browser form",
+            "press": "Pressing key in browser",
+            "press_key": "Pressing key in browser",
+            "select": "Selecting option in browser",
+            "select_option": "Selecting option in browser",
+            "scroll": "Scrolling browser",
+            "wait": "Waiting for page",
+            "wait_for": "Waiting for page",
+            "tabs": "Managing browser tabs",
+            "back": "Navigating back",
+            "forward": "Navigating forward",
+            "extract_text": "Extracting page text",
+            "screenshot": "Capturing browser view",
+            "take_screenshot": "Capturing browser view",
+            "close": "Closing browser",
+            "status": "Checking browser status",
+            "request_permission": "Requesting browser permission",
+        }.get(short, "Using browser")
+        detail = (
+            args.get("url")
+            or args.get("ref")
+            or args.get("selector")
+            or args.get("reason")
+            or ""
+        )
     elif "web" in normalized or normalized in {"fetch_page", "read_url_content"}:
         label = (
             "Reading web page"

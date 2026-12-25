@@ -1743,6 +1743,18 @@ export interface I18nKeyParamMap {
   readonly "workspace.chatPlaceholder": never;
   readonly "workspace.collectionHelp": never;
   readonly "workspace.commandHelp": never;
+  readonly "workspace.computerUse.allowAlwaysBtn": never;
+  readonly "workspace.computerUse.allowSessionBtn": never;
+  readonly "workspace.computerUse.autoContinuePrompt": never;
+  readonly "workspace.computerUse.bannerTitle": never;
+  readonly "workspace.computerUse.browserToggleLabel": never;
+  readonly "workspace.computerUse.deniedToast": never;
+  readonly "workspace.computerUse.denyBtn": never;
+  readonly "workspace.computerUse.grantedAlwaysToast": never;
+  readonly "workspace.computerUse.grantedSessionToast": never;
+  readonly "workspace.computerUse.installExtension": never;
+  readonly "workspace.computerUse.sectionTitle": never;
+  readonly "workspace.computerUse.settingSaved": never;
   readonly "workspace.continuationHelp": never;
   readonly "workspace.costBarsHelp": never;
   readonly "workspace.customToolHelp": never;

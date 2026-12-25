@@ -87,7 +87,19 @@ def _external_workspace_tools_reference(
         "'success_criteria':'Measure mass drift.','minutes':15,'wait':True})`.\n"
         "- Independent review: "
         f"`w.review_work({conv_id!r}, {{'claim':'Mass is conserved.',"
-        "'evidence_files':['result.json']})` (optional `reviewer_model`).\n"
+        "'evidence_files':['result.json']})` (optional `reviewer_model`).\n\n"
+        "## External Browser / Computer Use (Permission-Gated)\n"
+        "- Built-in DOM/ARIA browser control (no screenshots required). Call directly; if "
+        "permission is not yet granted, the command automatically prompts the user in Simjecture "
+        "and proceeds immediately once they click Allow:\n"
+        f"  `{sys.executable} -m conjecture_solver.cli computer browser "
+        f"--workspace {str(workspace.root)!r} --project {conv_id!r} navigate <URL>`\n"
+        f"  `{sys.executable} -m conjecture_solver.cli computer browser "
+        f"--workspace {str(workspace.root)!r} --project {conv_id!r} snapshot`\n"
+        f"  `{sys.executable} -m conjecture_solver.cli computer browser "
+        f"--workspace {str(workspace.root)!r} --project {conv_id!r} click --ref e1`\n"
+        "- When `simjecture-computer` MCP is attached, call `browser_navigate`, "
+        "`browser_snapshot`, `browser_click`, `browser_type` directly.\n"
     )
 
 
@@ -107,8 +119,8 @@ def _lean_external_workspace_bridge(
         f"- Share milestones during extended work with `w.progress_update({conv_id!r}, '...')`.\n"
         "- Use Markdown, LaTeX equations, language-labeled code fences, and relative image links.\n"
         "- Advanced recipes (study briefs `STUDY_BRIEF.json`, `w.catalogue()` / tool install, "
-        f"SSH machines, subagents, swarms (`w.swarm_control`), micro-studies, `w.review_work`): "
-        f"read `{ref_path}` on demand."
+        "SSH machines, subagents, swarms (`w.swarm_control`), micro-studies, `w.review_work`, "
+        f"browser control): read `{ref_path}` on demand."
     )
 
 

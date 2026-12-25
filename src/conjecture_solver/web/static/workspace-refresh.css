@@ -269,6 +269,10 @@
     align-items: stretch;
     gap: 8px;
   }
+  .settings-row.settings-row-toggle {
+    flex-direction: row;
+    align-items: center;
+  }
   .settings-row > select {
     width: 100%;
     min-width: 0;
@@ -291,8 +295,56 @@
 }
 
 /* Settings controls use the same quiet 14px scale as their labels. */
-.settings-view :is(select, input) {
+.settings-view :is(select, input:not([type="checkbox"])) {
   min-height: 38px;
   padding: 7px 10px;
   font-size: var(--text-base, 14px);
+}
+
+.settings-view input.settings-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 40px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 40px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--border-strong, #c7cddb);
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+
+.settings-view input.settings-switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
+  transition: transform 160ms ease;
+}
+
+.settings-view input.settings-switch:checked {
+  background: var(--accent, #5b5bd6);
+}
+
+.settings-view input.settings-switch:checked::before {
+  transform: translateX(18px);
+}
+
+.settings-view input.settings-switch:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent, #5b5bd6));
+  outline-offset: 2px;
+}
+
+.settings-view input.settings-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

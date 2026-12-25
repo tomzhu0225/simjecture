@@ -269,6 +269,7 @@ class WorkspaceSessionPool:
                 executable=executable,
                 extra_dirs=key.extra_dirs,
                 initial_cursor=initial_cursor,
+                mcp_servers=key.mcp_servers,
             )
         if backend == "builtin":
             try:

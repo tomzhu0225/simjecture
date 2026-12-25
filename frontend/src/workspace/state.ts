@@ -41,6 +41,36 @@ export interface ExecutionSettings {
   fallback_unavailable?: string;
 }
 
+export interface ComputerUsePolicy {
+  browser_policy?: "ask" | "allow_always" | "deny" | string;
+  preferred_browser?: "auto" | "edge" | "chrome" | "chromium" | string;
+  cdp_url?: string;
+  browser_headless?: boolean;
+  hosted_disabled?: boolean;
+  playwright_extension_installed?: boolean;
+  playwright_extension_install_url?: string;
+}
+
+export interface ConversationComputerUseState {
+  hosted_disabled?: boolean;
+  browser?: {
+    tier: string;
+    allowed: boolean;
+    scope: string;
+    global_policy: string;
+    session_policy: string;
+    reason?: string;
+  };
+  pending_request?: {
+    id?: string;
+    tier: string;
+    action?: string;
+    reason?: string;
+    requested_at?: number;
+    status?: string;
+  } | null;
+}
+
 export interface WorkspaceSettingsDetail extends WorkspaceSettings {
   base_url?: string;
   has_key?: boolean;
@@ -51,6 +81,7 @@ export interface WorkspaceSettingsDetail extends WorkspaceSettings {
   runtime_installed?: boolean;
   default_agent?: AgentConfig;
   execution?: ExecutionSettings;
+  computer_use?: ComputerUsePolicy;
 }
 
 export interface ProjectBrief {
@@ -181,6 +212,7 @@ export interface ProjectDetail extends WorkspaceProject {
   studies: StudySummary[];
   knowledge_sources?: string[] | null;
   attachments?: unknown[];
+  computer_use?: ConversationComputerUseState;
 }
 
 export interface ProjectListItem {

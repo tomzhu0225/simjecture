@@ -1,5 +1,6 @@
 import { safeParseJson } from "../shared/api.ts";
 import { icon } from "../shared/icons.ts";
+import { renderConversationComputerUse } from "./computer-use.ts";
 import {
   $,
   action,
@@ -1263,6 +1264,7 @@ export function renderProject(force = false, signal?: AbortSignal): void {
   (window as unknown as { WorkspaceFolders?: { renderConversation?: (p: ProjectDetail) => void } }).WorkspaceFolders?.renderConversation?.(p);
   (window as unknown as { WorkspaceRefs?: { render?: (p: ProjectDetail) => void } }).WorkspaceRefs?.render?.(p);
   window.WorkspaceSteering?.render(p);
+  renderConversationComputerUse(p);
   (window as unknown as { WorkspaceSwarm?: { render?: (p: ProjectDetail) => void } }).WorkspaceSwarm?.render?.(p);
   (window as unknown as { WorkspaceWriting?: { onProjectRender?: (p: ProjectDetail) => void } }).WorkspaceWriting?.onProjectRender?.(p);
   renderMessages(p, force);

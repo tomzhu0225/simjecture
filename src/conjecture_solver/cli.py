@@ -60,6 +60,7 @@ def _import_web() -> Callable[..., int]:
 _FAST_COMMANDS = frozenset(
     {
         "windows",
+        "computer",
         "cst",
         "study",
         "steer",
@@ -108,6 +109,15 @@ def build_parser(*, _command: str | None = None) -> argparse.ArgumentParser:
         configure_windows(
             subcommands.add_parser(
                 "windows", help="Run and inspect Windows application adapters"
+            )
+        )
+
+    if _want("computer"):
+        from .computer_use.cli import configure_parser as configure_computer
+
+        configure_computer(
+            subcommands.add_parser(
+                "computer", help="Permission-gated external browser and computer use"
             )
         )
 
@@ -191,7 +201,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     first = tokens[0] if tokens else None
     parser = build_parser(_command=first) if first in _FAST_COMMANDS else build_parser()
     args = parser.parse_args(argv)
-    if args.command in {"steer", "study", "attention", "deployment", "windows", "cst"}:
+    if args.command in {"steer", "study", "attention", "deployment", "windows", "computer", "cst"}:
         try:
             return int(args.handler(args))
         except ValueError as error:

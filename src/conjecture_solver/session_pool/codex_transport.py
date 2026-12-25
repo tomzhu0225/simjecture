@@ -24,6 +24,7 @@ from .types import (
     BoolCheck,
     EventSink,
     LineSink,
+    MCPServerSpec,
     PersistentFallbackError,
     SteeringConsumer,
     TurnRequest,
@@ -268,6 +269,7 @@ class CodexAppServerTransport:
         executable: str | None = None,
         extra_dirs: tuple[str, ...] = (),
         initial_cursor: str | None = None,
+        mcp_servers: tuple[MCPServerSpec, ...] = (),
     ) -> None:
         self.backend: str = backend
         self._cwd: Path = Path(cwd)
@@ -276,6 +278,7 @@ class CodexAppServerTransport:
         self._executable: str | None = executable
         self._extra_dirs: tuple[str, ...] = tuple(extra_dirs)
         self._initial_cursor: str | None = initial_cursor
+        self._mcp_servers: tuple[MCPServerSpec, ...] = tuple(mcp_servers)
         self._cursor: str | None = None
         self._model_provider: str | None = None
 
@@ -458,6 +461,24 @@ class CodexAppServerTransport:
             gen = self._close_gen
 
         cmd, model_provider = _resolve_app_server_command(self.backend, self._executable)
+        if self._mcp_servers:
+            mcp_flags: list[str] = []
+            for spec in self._mcp_servers:
+                key_name = re.sub(r"[^A-Za-z0-9_]+", "_", spec.name).strip("_") or "mcp"
+                mcp_flags += ["-c", f"mcp_servers.{key_name}.command={json.dumps(spec.command)}"]
+                if spec.args:
+                    args_json = json.dumps(list(spec.args))
+                    mcp_flags += ["-c", f"mcp_servers.{key_name}.args={args_json}"]
+                for env_k, env_v in spec.env:
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_k):
+                        mcp_flags += [
+                            "-c",
+                            f"mcp_servers.{key_name}.env.{env_k}={json.dumps(env_v)}",
+                        ]
+            if cmd and cmd[-1] == "--stdio":
+                cmd = [*cmd[:-1], *mcp_flags, "--stdio"]
+            else:
+                cmd = [*cmd, *mcp_flags]
         try:
             proc = subprocess.Popen(
                 cmd,

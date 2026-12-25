@@ -8,7 +8,9 @@ from typing import Any
 
 from .mvp_skills import MVPSkillCatalog
 
-GENERAL_STUDY_SKILLS: frozenset[str] = frozenset({"python-experiment", "scientific-markdown"})
+GENERAL_STUDY_SKILLS: frozenset[str] = frozenset(
+    {"python-experiment", "scientific-markdown", "computer-use"}
+)
 
 
 def research_skills() -> MVPSkillCatalog:

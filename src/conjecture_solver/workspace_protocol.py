@@ -135,7 +135,7 @@ def agent_type(*, native_tools=False, checkpoint=False, steering_dir=None):
             finally:
                 if calls:
                     step_any: Any = memory_step
-                    step_any.native_receipts = [
+                    receipts: list[dict[str, Any]] = [
                         {
                             "role": "assistant",
                             "content": chat_message.content,
@@ -155,6 +155,15 @@ def agent_type(*, native_tools=False, checkpoint=False, steering_dir=None):
                             for call in calls
                         ],
                     ]
+                    obs_images = getattr(memory_step, "observations_images", None)
+                    if obs_images:
+                        receipts.append(
+                            {
+                                "role": "user",
+                                "content": [{"type": "image", "image": img} for img in obs_images],
+                            }
+                        )
+                    step_any.native_receipts = receipts
 
         def provide_final_answer(self, task):
             if not checkpoint:

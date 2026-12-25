@@ -448,3 +448,26 @@
     min-width: 34px;
   }
 }
+
+
+/* Computer Use inline approval banner */
+.computer-use-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--accent, #2563eb);
+  background: var(--surface-2, var(--surface));
+}
+.computer-use-banner-reason {
+  margin: 0;
+  font-size: var(--text-sm, 13px);
+}
+.computer-use-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
