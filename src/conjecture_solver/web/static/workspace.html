@@ -410,11 +410,9 @@
           </section>
           <section id="settings-computer-use" class="settings-group" aria-labelledby="settings-computer-use-title" hidden>
             <h2 id="settings-computer-use-title" data-i18n="workspace.computerUse.sectionTitle">Computer use</h2>
-            <div class="settings-row">
-              <label class="research-director-option" for="setting-cu-browser-toggle">
-                <input id="setting-cu-browser-toggle" type="checkbox" />
-                <span data-i18n="workspace.computerUse.browserToggleLabel">Allow browser control</span>
-              </label>
+            <div class="settings-row settings-row-toggle">
+              <label for="setting-cu-browser-toggle" data-i18n="workspace.computerUse.browserToggleLabel">Allow browser control</label>
+              <input id="setting-cu-browser-toggle" class="settings-switch" type="checkbox" role="switch" />
             </div>
             <div id="setting-cu-extension-row" class="settings-row" hidden>
               <a
