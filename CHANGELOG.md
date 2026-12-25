@@ -4,8 +4,24 @@ This project follows semantic versioning. Dates use ISO 8601.
 
 ## Unreleased
 
-- Fix independent Codex reviews that rejected valid verdicts when the CLI emitted paired `tool_call` events for `exec` or `view_image` during read-only inspection.
-- Keep Side Chat's Produced files on one line by default, with a file count and two filename previews. Expand to browse the file list in its own scroll area.
+## 0.9.5 - 2026-12-25
+
+- **Built-in Computer Use — Tier 1 Browser Control (`#167`):**
+  - Standardized on Microsoft's official `@playwright/mcp` with the Playwright Extension (`--background`, blue `Simjecture` tab group) to control your already-open, logged-in Edge/Chrome tabs across WSL2 → Windows and native hosts, with a zero-Node built-in DOM/ARIA CDP fallback and animated visual cursor.
+  - Permission-gated and fail-closed across all 5 backends (`agy`, `grok`, `codex`, `codex-glm`, `builtin`): defaults to `ask`, shows an inline approval banner with live blocking wait, auto-detects the active client browser and OS default browser, exposes clean toggle switches in **Settings → Computer use**, and stays disabled in hosted mode.
+- **Built-in Computer Use — Experimental Tier 2 Windows Desktop Control (`#168`):**
+  - Standardized on MIT-licensed `windows-mcp` over native Windows and WSL2 → Windows stdio interop, with SHA-256-verified zero-admin `uv` + portable CPython 3.14 auto-bootstrap into `%LOCALAPPDATA%\Simjecture`.
+  - Uses `windows-mcp`'s built-in glowing blue active-control screen border, cursor ring, click ripples, and instant physical mouse/keyboard takeover, while excluding non-GUI `PowerShell`/`Registry` tools and disabling telemetry.
+- **One-click in-UI self-update & auto-restart (`#169`):**
+  - Clicking **Update** in the sidebar banner or Settings downloads and SHA-256-verifies the official GitHub Release `install.sh` against `SHA256SUMS`, upgrades Simjecture in place, and cleanly restarts the server (`os.execv`) with automatic browser reload.
+- **Fast automatic Turn-1 session titles (`#170`):**
+  - Instructs the initial Turn-1 response agent to emit a concise hidden title line (`<!-- simjecture-title: ... -->`) matching the user's language, updating the conversation title and sidebar live while streaming with zero extra LLM calls, zero markup leakage, and strict manual-rename protection.
+- **Electromechanical capabilities (`#164`):**
+  - Add `mujoco-mbd` (MuJoCo multibody mechanism dynamics) and `cad-fem` (parametric FreeCAD + Gmsh + Elmer multiphysics FEA) scientific capabilities, skills, and verification suites.
+- **WarpX 26.12, Polarized Optics, FLASH 4.8, and harness fixes (`#162`, `#163`, `#166`):**
+  - Upgrade WarpX to `26.12` (`picmistandard=0.35.0`, `openpmd-api=0.17.1`), fix thin-film Fresnel reflection/transmission sign & amplitude in `zemax_oracles.py`, enable WSL2/OptiX GPU support in `mitsuba-polarized`, harden FLASH 4.8 / Warp-LBM / FAC bootstraps, and fix AGY stream chunking (`#162`).
+  - Fix independent Codex reviews that rejected valid verdicts when the CLI emitted paired `tool_call` events for `exec` or `view_image` during read-only inspection (`#163`).
+  - Keep Side Chat's Produced files on one line by default, with a file count and two filename previews, expanding into a scrollable file list (`#166`).
 
 ## 0.9.4 - 2026-12-14
 
