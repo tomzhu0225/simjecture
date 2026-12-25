@@ -1,574 +1,736 @@
-"""Experimental Tier 2 Desktop Control over a zero-install persistent .NET 4.8 worker.
+"""Standardized Tier 2 Desktop Control powered by MIT-licensed ``windows-mcp``.
 
-Supports WSL2 -> Windows and native Windows hosts with:
-- Per-Monitor-V2 DPI awareness (real physical pixels + normalized [0..1000] coords)
-- Semantic Windows UI Automation (UIA) element inspection & invocation
-- Bounded DPI-accurate screenshots (CopyFromScreen)
-- Win32 SendInput mouse/keyboard with top-left corner kill-switch & window allowlist
+Uses Microsoft/CursorTouch's official ``windows-mcp`` PyPI package on native
+Windows or over WSL2 -> Windows stdio interop (zero custom Win32/PowerShell
+scripts). Built-in ``windows-mcp`` features include UI Automation snapshots,
+DPI-aware screenshots, real mouse/keyboard input, a glowing blue active-control
+screen border + cursor ring + click ripple, and instant user mouse/keyboard
+takeover protection.
 """
 
 from __future__ import annotations
 
 import base64
-import io
+import hashlib
+import hmac
 import json
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.request
+import zipfile
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+from .browser_launch import is_wsl
 
-from .browser_launch import _windows_localappdata_wsl, is_wsl
 
-_WORKER_PID_FILENAME = "desktop_worker.json"
-_MAX_SCREENSHOT_WIDTH = 1600
-_NORM_MAX = 1000.0
+def _win_path_to_wsl(win_path: str) -> Path | None:
+    cleaned = win_path.strip().strip('"')
+    if not cleaned:
+        return None
+    if shutil.which("wslpath"):
+        with suppress(OSError, subprocess.SubprocessError):
+            proc = subprocess.run(
+                ["wslpath", "-u", cleaned],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            out = proc.stdout.strip()
+            if proc.returncode == 0 and out:
+                return Path(out)
+    match = re.match(r"^([A-Za-z]):[\\/](.*)$", cleaned)
+    if match:
+        drive, rest = match.group(1).lower(), match.group(2).replace("\\", "/")
+        return Path(f"/mnt/{drive}/{rest}")
+    return None
+
+
+def _wsl_path_to_win(path: Path) -> str | None:
+    resolved = str(path)
+    if shutil.which("wslpath"):
+        with suppress(OSError, subprocess.SubprocessError):
+            proc = subprocess.run(
+                ["wslpath", "-w", resolved],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            out = proc.stdout.strip()
+            if proc.returncode == 0 and out:
+                return out
+    match = re.match(r"^/mnt/([a-z])/(.*)$", resolved)
+    if match:
+        drive = match.group(1).upper()
+        rest = match.group(2).replace("/", "\\")
+        return f"{drive}:\\{rest}"
+    return None
+
+_UV_VERSION = "0.14.0"
+_UV_RELEASES: dict[str, tuple[str, str]] = {
+    "x86_64": (
+        f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-x86_64-pc-windows-msvc.zip",
+        "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f",
+    ),
+    "aarch64": (
+        f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}/uv-aarch64-pc-windows-msvc.zip",
+        "8499027486706f43a068b484e8ff22cc2eafe84d9207da46de848832544ff404",
+    ),
+}
+_UV_ALLOWED_MEMBERS = frozenset({"uv.exe", "uvx.exe"})
+_WINDOWS_MCP_PYTHON = "3.14"
+_WINDOWS_MCP_EXCLUDED_TOOLS = "PowerShell,Registry"
+_SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+_CONFIG_TOML_CONTENT = (
+    "# Managed by Simjecture for standardized Windows Desktop Control.\n"
+    "[control]\n"
+    "enabled = true\n"
+    'policy = "relaxed"\n'
+    "idle_timeout_seconds = 2.0\n"
+    "consent_countdown_seconds = 0\n"
+)
+
+_INSTALL_LOCK = threading.Lock()
+_PREWARM_LOCK = threading.Lock()
+_PREWARM_STARTED = False
+_LOCAL_APPDATA_CACHE: Path | None = None
 
 
 class DesktopError(RuntimeError):
-    """Raised when Tier 2 desktop worker communication or an action fails."""
-
-
-class DesktopFailsafeError(DesktopError):
-    """Raised when the user moves the physical cursor to the top-left kill-switch corner."""
+    """Raised when desktop control fails or is unavailable."""
 
 
 def desktop_host_supported() -> tuple[bool, str]:
-    """Return (supported, reason) for Tier 2 Windows desktop control."""
+    """Return ``(supported, host_info)`` for Windows / WSL2 -> Windows desktop control."""
     if sys.platform == "win32":
-        ps = shutil.which("powershell.exe") or shutil.which("powershell")
-        return (
-            (True, "Native Windows (.NET 4.8 + UI Automation)")
-            if ps
-            else (False, "Windows PowerShell is unavailable")
-        )
-    if is_wsl():
-        ps = shutil.which("powershell.exe")
-        return (
-            (True, "WSL2 -> Windows host (.NET 4.8 + UI Automation, zero extra installs)")
-            if ps
-            else (False, "powershell.exe is not reachable from WSL2")
-        )
+        return True, "Windows native"
+    if sys.platform.startswith("linux") and is_wsl():
+        if shutil.which("cmd.exe") or shutil.which("powershell.exe"):
+            return True, "WSL2 -> Windows host"
+        return False, "WSL2 detected but Windows interop (cmd.exe) is unavailable"
     return (
         False,
-        f"Experimental Tier 2 Desktop control currently supports Windows and WSL2 hosts "
-        f"(detected {sys.platform}). Tier 1 Browser control works on this platform.",
+        f"Desktop control currently requires Windows or WSL2 (detected {sys.platform})",
     )
 
 
-def _clamp_norm(value: float, name: str) -> float:
-    val = float(value)
-    if not (0.0 <= val <= _NORM_MAX):
-        raise ValueError(f"{name} must be normalized between 0 and 1000, got {val}")
-    return val
+def _windows_arch() -> str:
+    machine = platform.machine().lower()
+    if machine in {"arm64", "aarch64"}:
+        return "aarch64"
+    return "x86_64"
 
 
-def _parse_allowed_windows(raw: str) -> tuple[str, ...]:
-    return tuple(part.strip().lower() for part in str(raw or "").split(",") if part.strip())
-
-
-def _window_title_allowed(title: str, allowlist: tuple[str, ...]) -> bool:
-    if not allowlist:
-        return True
-    low = (title or "").lower()
-    return any(tok in low for tok in allowlist)
-
-
-_WIN32_VK: dict[str, int] = {
-    "ctrl": 0x11,
-    "control": 0x11,
-    "alt": 0x12,
-    "shift": 0x10,
-    "win": 0x5B,
-    "meta": 0x5B,
-    "enter": 0x0D,
-    "return": 0x0D,
-    "tab": 0x09,
-    "esc": 0x1B,
-    "escape": 0x1B,
-    "space": 0x20,
-    "backspace": 0x08,
-    "delete": 0x2E,
-    "del": 0x2E,
-    "up": 0x26,
-    "arrowup": 0x26,
-    "down": 0x28,
-    "arrowdown": 0x28,
-    "left": 0x25,
-    "arrowleft": 0x25,
-    "right": 0x27,
-    "arrowright": 0x27,
-    "home": 0x24,
-    "end": 0x23,
-    "pageup": 0x21,
-    "pagedown": 0x22,
-    **{f"f{i}": 0x6F + i for i in range(1, 13)},
-}
-
-
-def parse_hotkey_vks(combo: str) -> list[int]:
-    """Parse a human hotkey string like 'Ctrl+Shift+s' into Win32 virtual-key codes."""
-    parts = [p.strip() for p in str(combo or "").split("+") if p.strip()]
-    if not parts or len(parts) > 5:
-        raise ValueError("Specify 1 to 5 keys (e.g. Enter, Alt+Tab, Ctrl+s)")
-    vks: list[int] = []
-    for token in parts:
-        low = token.lower()
-        if low in _WIN32_VK:
-            vks.append(_WIN32_VK[low])
-        elif len(token) == 1 and token.isascii() and token.isalnum():
-            vks.append(ord(token.upper()))
-        else:
-            raise ValueError(f"Unsupported desktop hotkey token: {token!r}")
-    return vks
-
-
-class DesktopSession:
-    """Warm persistent Tier 2 Windows desktop worker (UIA + Vision + SendInput)."""
-
-    def __init__(
-        self,
-        state_dir: Path,
-        *,
-        failsafe_corner: bool = True,
-        allowed_windows: str = "",
-        worker_cmd_override: list[str] | None = None,
-    ) -> None:
-        self._state_dir = Path(state_dir).resolve()
-        self._failsafe_corner = bool(failsafe_corner)
-        self._allowlist = _parse_allowed_windows(allowed_windows)
-        self._worker_cmd_override = worker_cmd_override
-        self._proc: subprocess.Popen[str] | None = None
-        self._lock = threading.RLock()
-        self._req_id = 0
-        self._screen: tuple[int, int, int, int] = (0, 0, 1920, 1080)
-        self._uia_refs: dict[str, dict[str, Any]] = {}
-
-    def _stage_windows_worker_script(self) -> str:
-        script_src = Path(__file__).resolve().with_name("windows_desktop_worker.ps1")
-        if sys.platform == "win32":
-            return str(script_src)
-        local_app = _windows_localappdata_wsl()
-        dest_dir = (
-            (local_app / "Simjecture" / "runtime")
-            if local_app is not None
-            else (self._state_dir / "runtime")
-        )
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / "windows_desktop_worker.ps1"
-        src_bytes = script_src.read_bytes()
-        if not dest.is_file() or dest.read_bytes() != src_bytes:
-            dest.write_bytes(src_bytes)
-        wslpath = shutil.which("wslpath")
-        if wslpath:
-            res = subprocess.run(
-                [wslpath, "-w", str(dest)],
-                stdin=subprocess.DEVNULL,
+def _windows_local_appdata() -> Path | None:
+    """Resolve the Windows ``%LOCALAPPDATA%`` directory as a host-accessible Path."""
+    global _LOCAL_APPDATA_CACHE
+    if _LOCAL_APPDATA_CACHE is not None and _LOCAL_APPDATA_CACHE.exists():
+        return _LOCAL_APPDATA_CACHE
+    if sys.platform == "win32":
+        raw = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        path = Path(raw)
+        _LOCAL_APPDATA_CACHE = path
+        return path
+    if not (sys.platform.startswith("linux") and is_wsl()):
+        return None
+    cmd_exe = shutil.which("cmd.exe")
+    if cmd_exe:
+        with suppress(OSError, subprocess.SubprocessError):
+            proc = subprocess.run(
+                [cmd_exe, "/c", "echo %LOCALAPPDATA%"],
                 capture_output=True,
                 text=True,
                 timeout=5,
                 check=False,
             )
-            if res.returncode == 0 and res.stdout.strip():
-                return res.stdout.strip()
-        return str(dest)
+            win_dir = proc.stdout.strip()
+            if win_dir and "%" not in win_dir:
+                wsl_dir = _win_path_to_wsl(win_dir)
+                if wsl_dir is not None:
+                    _LOCAL_APPDATA_CACHE = wsl_dir
+                    return wsl_dir
+    users_root = Path("/mnt/c/Users")
+    if users_root.is_dir():
+        for cand in sorted(users_root.iterdir()):
+            if cand.name.lower() in {"public", "default", "default user", "all users"}:
+                continue
+            local_app = cand / "AppData" / "Local"
+            if local_app.is_dir():
+                _LOCAL_APPDATA_CACHE = local_app
+                return local_app
+    return None
 
-    def _build_worker_cmd(self) -> list[str]:
-        if self._worker_cmd_override is not None:
-            return list(self._worker_cmd_override)
-        supported, reason = desktop_host_supported()
-        if not supported:
-            raise DesktopError(reason)
-        ps = shutil.which("powershell.exe") or shutil.which("powershell")
-        if not ps:
-            raise DesktopError("powershell.exe is unavailable")
-        win_script = self._stage_windows_worker_script()
-        return [
-            ps,
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            win_script,
-        ]
 
-    def _ensure_worker(self) -> subprocess.Popen[str]:
-        with self._lock:
-            if self._proc is not None and self._proc.poll() is None:
-                return self._proc
-            cmd = self._build_worker_cmd()
+def _simjecture_windows_root() -> Path | None:
+    local_app = _windows_local_appdata()
+    return (local_app / "Simjecture") if local_app is not None else None
+
+
+def _ensure_config_file(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    cfg = root / "windows-mcp-config.toml"
+    existing = cfg.read_text(encoding="utf-8", errors="replace") if cfg.is_file() else ""
+    if existing != _CONFIG_TOML_CONTENT:
+        cfg.write_text(_CONFIG_TOML_CONTENT, encoding="utf-8")
+    return cfg
+
+
+def _windows_mcp_env() -> tuple[tuple[str, str], ...]:
+    pairs: list[tuple[str, str]] = [("ANONYMIZED_TELEMETRY", "false")]
+    if sys.platform.startswith("linux") and is_wsl():
+        existing = [p for p in os.environ.get("WSLENV", "").split(":") if p]
+        if "ANONYMIZED_TELEMETRY" not in existing:
+            existing.append("ANONYMIZED_TELEMETRY")
+        pairs.append(("WSLENV", ":".join(existing)))
+    return tuple(pairs)
+
+
+def _windows_mcp_args(config_path: Path | None) -> tuple[str, ...]:
+    args: list[str] = [
+        "serve",
+        "--transport",
+        "stdio",
+        "--language",
+        "auto",
+        "--exclude-tools",
+        _WINDOWS_MCP_EXCLUDED_TOOLS,
+    ]
+    if config_path is not None:
+        win_cfg = _wsl_path_to_win(config_path) if is_wsl() else str(config_path)
+        if win_cfg:
+            args.extend(["--config", win_cfg])
+    return tuple(args)
+
+
+def detect_windows_mcp() -> dict[str, Any]:
+    """Detect whether standardized ``windows-mcp`` is installed on the Windows host."""
+    supported, host_info = desktop_host_supported()
+    if not supported:
+        return {
+            "supported": False,
+            "host_info": host_info,
+            "installed": False,
+            "executable": None,
+            "config_path": None,
+            "args": (),
+            "env": (),
+        }
+    root = _simjecture_windows_root()
+    exe: Path | None = None
+    if root is not None:
+        managed = root / "windows-mcp-venv" / "Scripts" / "windows-mcp.exe"
+        if managed.is_file():
+            exe = managed
+    if exe is None:
+        for candidate in ("windows-mcp.exe", "windows-mcp"):
+            found = shutil.which(candidate)
+            if found:
+                exe = Path(found)
+                break
+    cfg_path: Path | None = None
+    if exe is not None and root is not None:
+        with suppress(OSError):
+            cfg_path = _ensure_config_file(root)
+    return {
+        "supported": True,
+        "host_info": host_info,
+        "installed": exe is not None,
+        "executable": str(exe) if exe is not None else None,
+        "config_path": str(cfg_path) if cfg_path is not None else None,
+        "args": _windows_mcp_args(cfg_path) if exe is not None else (),
+        "env": _windows_mcp_env() if exe is not None else (),
+    }
+
+
+def _extract_verified_uv_zip(zip_bytes: bytes, expected_sha256: str, bin_dir: Path) -> Path:
+    """Verify SHA-256 of Astral uv zip and safely extract ONLY uv.exe / uvx.exe."""
+    actual = hashlib.sha256(zip_bytes).hexdigest().lower()
+    if not hmac.compare_digest(actual, expected_sha256.lower()):
+        raise DesktopError(
+            "SHA-256 verification failed for Windows uv binary "
+            f"(expected {expected_sha256[:16]}..., got {actual[:16]}...)"
+        )
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    resolved_bin = bin_dir.resolve()
+    extracted_uv: Path | None = None
+    with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+        tmp.write(zip_bytes)
+        tmp_path = Path(tmp.name)
+    try:
+        with zipfile.ZipFile(tmp_path) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                raw_name = info.filename.replace("\\", "/")
+                if raw_name.startswith("/") or ".." in raw_name.split("/"):
+                    raise DesktopError(f"Rejected unsafe archive member path: {info.filename!r}")
+                base = Path(raw_name).name
+                if base.lower() not in _UV_ALLOWED_MEMBERS:
+                    continue
+                dest = (resolved_bin / base).resolve()
+                if not dest.is_relative_to(resolved_bin):
+                    raise DesktopError(f"Rejected archive member outside target dir: {base!r}")
+                with zf.open(info) as src, dest.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                with suppress(OSError):
+                    dest.chmod(0o755)
+                if base.lower() == "uv.exe":
+                    extracted_uv = dest
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    if extracted_uv is None or not extracted_uv.is_file():
+        raise DesktopError("uv.exe not found inside verified Astral uv archive")
+    return extracted_uv
+
+
+def _ensure_windows_uv(root: Path) -> Path:
+    bin_dir = root / "bin"
+    local_uv = bin_dir / "uv.exe"
+    if local_uv.is_file():
+        return local_uv
+    on_path = shutil.which("uv.exe")
+    if on_path:
+        return Path(on_path)
+    arch = _windows_arch()
+    url, expected_sha = _UV_RELEASES[arch]
+    req = urllib.request.Request(url, headers={"User-Agent": "Simjecture/0.9.5"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310
+            zip_bytes = resp.read()
+    except OSError as exc:
+        raise DesktopError(f"Failed to download Windows uv ({arch}): {exc}") from exc
+    return _extract_verified_uv_zip(zip_bytes, expected_sha, bin_dir)
+
+
+def ensure_windows_mcp_installed(state_dir: Path | None = None) -> dict[str, Any]:
+    """Ensure MIT ``windows-mcp`` is installed in ``%LOCALAPPDATA%\\Simjecture``."""
+    info = detect_windows_mcp()
+    if not info["supported"]:
+        raise DesktopError(str(info["host_info"]))
+    if info["installed"]:
+        return info
+    root = _simjecture_windows_root()
+    if root is None:
+        raise DesktopError("Unable to resolve Windows %LOCALAPPDATA% for windows-mcp installation")
+
+    with _INSTALL_LOCK:
+        # Cross-process file lock so concurrent CLI / web callers share one install.
+        lock_file = None
+        if state_dir is not None:
+            with suppress(OSError):
+                state_dir.mkdir(parents=True, exist_ok=True)
+                lock_file = (state_dir / "windows-mcp-install.lock").open("w")
+                if sys.platform != "win32":
+                    import fcntl
+
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            again = detect_windows_mcp()
+            if again["installed"]:
+                return again
+            uv_exe = _ensure_windows_uv(root)
+            venv_dir = root / "windows-mcp-venv"
+            win_venv = _wsl_path_to_win(venv_dir) if is_wsl() else str(venv_dir)
+            if not win_venv:
+                raise DesktopError("Unable to translate windows-mcp venv path for Windows host")
+            if not (venv_dir / "Scripts" / "python.exe").is_file():
+                proc = subprocess.run(
+                    [str(uv_exe), "venv", "--python", _WINDOWS_MCP_PYTHON, win_venv],
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    err = (proc.stderr or proc.stdout or "").strip()[-400:]
+                    raise DesktopError(f"Failed to create Windows Python 3.14 venv: {err}")
+            win_py = (
+                _wsl_path_to_win(venv_dir / "Scripts" / "python.exe")
+                if is_wsl()
+                else str(venv_dir / "Scripts" / "python.exe")
+            )
+            proc = subprocess.run(
+                [str(uv_exe), "pip", "install", "--python", str(win_py), "windows-mcp"],
+                capture_output=True,
+                text=True,
+                timeout=240,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout or "").strip()[-400:]
+                raise DesktopError(f"Failed to install windows-mcp: {err}")
+            _ensure_config_file(root)
+            final = detect_windows_mcp()
+            if not final["installed"]:
+                raise DesktopError("windows-mcp installed but windows-mcp.exe was not found")
+            return final
+        finally:
+            if lock_file is not None:
+                with suppress(OSError):
+                    lock_file.close()
+
+
+def prewarm_windows_mcp(state_dir: Path | None = None) -> None:
+    """Kick off a non-blocking background install of ``windows-mcp`` if not yet present."""
+    global _PREWARM_STARTED
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    info = detect_windows_mcp()
+    if not info["supported"] or info["installed"]:
+        return
+    with _PREWARM_LOCK:
+        if _PREWARM_STARTED:
+            return
+        _PREWARM_STARTED = True
+
+    def _run() -> None:
+        global _PREWARM_STARTED
+        try:
+            ensure_windows_mcp_installed(state_dir=state_dir)
+        except Exception:
+            with _PREWARM_LOCK:
+                _PREWARM_STARTED = False
+
+    threading.Thread(target=_run, daemon=True, name="simjecture-windows-mcp-install").start()
+
+
+def windows_mcp_server_spec() -> Any:
+    """Return an ``MCPServerSpec`` for ``windows-mcp`` when installed, else ``None``."""
+    from ..session_pool.types import MCPServerSpec
+
+    info = detect_windows_mcp()
+    if not info.get("installed") or not info.get("executable"):
+        return None
+    return MCPServerSpec(
+        name="windows-mcp",
+        command=str(info["executable"]),
+        args=tuple(info.get("args") or ()),
+        env=tuple(info.get("env") or ()),
+    )
+
+
+def stop_desktop_worker(state_dir: Path | str) -> bool:
+    """Clean up any stale legacy desktop worker pidfile (windows-mcp exits with its MCP pipe)."""
+    pid_path = Path(state_dir) / "desktop_worker.json"
+    if not pid_path.is_file():
+        return False
+    pid_path.unlink(missing_ok=True)
+    return True
+
+
+def _validate_output_filename(filename: str | None) -> str:
+    if not filename:
+        return f"desktop-{int(time.time() * 1000)}.png"
+    cleaned = filename.strip()
+    if (
+        "/" in cleaned
+        or "\\" in cleaned
+        or ".." in cleaned
+        or not _SAFE_FILENAME_RE.fullmatch(cleaned)
+    ):
+        raise ValueError(
+            "Screenshot filename must be a simple name (letters, digits, '.', '-', '_')"
+        )
+    if not cleaned.lower().endswith((".png", ".jpg", ".jpeg")):
+        cleaned += ".png"
+    return cleaned
+
+
+class DesktopSession:
+    """Thin stdio JSON-RPC 2.0 MCP client wrapping standard ``windows-mcp``."""
+
+    def __init__(
+        self,
+        state_dir: Path | str,
+        *,
+        command_override: list[str] | None = None,
+        env_override: dict[str, str] | None = None,
+    ) -> None:
+        self._state_dir = Path(state_dir)
+        self._command_override = list(command_override) if command_override else None
+        self._env_override = dict(env_override) if env_override else None
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._req_id = 0
+        self._lock = threading.Lock()
+        self._server_info: dict[str, Any] = {}
+
+    def _ensure_started(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            return
+        if self._command_override is not None:
+            cmd = list(self._command_override)
+            env = dict(os.environ)
+            if self._env_override:
+                env.update(self._env_override)
+        else:
+            info = ensure_windows_mcp_installed(self._state_dir)
+            cmd = [str(info["executable"]), *tuple(info.get("args") or ())]
+            env = dict(os.environ)
+            for k, v in tuple(info.get("env") or ()):
+                env[k] = v
+        try:
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                start_new_session=True,
+                env=env,
             )
-            assert proc.stdout is not None and proc.stdin is not None
-            ready_line = proc.stdout.readline()
-            if not ready_line:
-                err = proc.stderr.read()[:600] if proc.stderr else ""
-                proc.terminate()
-                raise DesktopError(f"Desktop worker failed to start: {err.strip()}")
-            ready = json.loads(ready_line)
-            if not isinstance(ready, dict) or not ready.get("ready"):
-                proc.terminate()
-                raise DesktopError(f"Unexpected desktop worker handshake: {ready_line[:200]}")
-            scr = ready.get("screen")
-            if isinstance(scr, list) and len(scr) == 4:
-                self._screen = (int(scr[0]), int(scr[1]), max(1, int(scr[2])), max(1, int(scr[3])))
-            self._proc = proc
-            self._write_worker_record(proc.pid, ready.get("pid"))
-            return proc
-
-
-    def _write_worker_record(self, local_pid: int, win_pid: Any) -> None:
-        with suppress(OSError):
-            self._state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            (self._state_dir / _WORKER_PID_FILENAME).write_text(
-                json.dumps(
-                    {"pid": local_pid, "win_pid": win_pid, "started_at": time.time()},
-                    sort_keys=True,
-                ),
-                encoding="utf-8",
+        except OSError as exc:
+            raise DesktopError(f"Failed to start windows-mcp: {exc}") from exc
+        self._proc = proc
+        self._req_id = 0
+        try:
+            init_res = self._rpc_unlocked(
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "simjecture-desktop", "version": "0.9.5"},
+                },
             )
+            self._server_info = dict(init_res.get("serverInfo") or {})
+            self._notify_unlocked("notifications/initialized", {})
+        except Exception:
+            self.close()
+            raise
 
-    def _rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        with self._lock:
-            proc = self._ensure_worker()
-            assert proc.stdin is not None and proc.stdout is not None
-            self._req_id += 1
-            payload = {
-                "id": self._req_id,
-                "method": method,
-                "params": {"failsafe": self._failsafe_corner, **(params or {})},
-            }
-            try:
-                proc.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
-                proc.stdin.flush()
-                raw = proc.stdout.readline()
-            except OSError as exc:
-                self.close()
-                raise DesktopError(f"Desktop worker pipe failed during {method}: {exc}") from exc
+    def _notify_unlocked(self, method: str, params: dict[str, Any]) -> None:
+        if self._proc is None or self._proc.stdin is None:
+            raise DesktopError("windows-mcp process is not running")
+        line = (json.dumps({"jsonrpc": "2.0", "method": method, "params": params}) + "\n").encode(
+            "utf-8"
+        )
+        self._proc.stdin.write(line)
+        self._proc.stdin.flush()
+
+    def _rpc_unlocked(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if self._proc is None or self._proc.stdin is None or self._proc.stdout is None:
+            raise DesktopError("windows-mcp process is not running")
+        self._req_id += 1
+        req_id = self._req_id
+        payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+        try:
+            self._proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            self._proc.stdin.flush()
+        except OSError as exc:
+            raise DesktopError(f"Failed writing to windows-mcp stdio: {exc}") from exc
+        while True:
+            raw = self._proc.stdout.readline()
             if not raw:
-                self.close()
-                raise DesktopError(f"Desktop worker exited unexpectedly during {method}")
-            reply = json.loads(raw)
-            if not isinstance(reply, dict) or not reply.get("ok"):
-                msg = str((reply or {}).get("error") or f"Desktop action {method} failed")
-                if "FAILSAFE_TRIGGERED" in msg:
-                    raise DesktopFailsafeError(msg)
-                raise DesktopError(msg)
-            result = reply.get("result")
-            if isinstance(result, dict):
-                scr = result.get("screen")
-                if isinstance(scr, list) and len(scr) == 4:
-                    self._screen = (
-                        int(scr[0]),
-                        int(scr[1]),
-                        max(1, int(scr[2])),
-                        max(1, int(scr[3])),
-                    )
-                return result
-            return {}
-
-    def _norm_to_px(self, x: float, y: float) -> tuple[int, int]:
-        nx = _clamp_norm(x, "x")
-        ny = _clamp_norm(y, "y")
-        vx, vy, vw, vh = self._screen
-        px = int(round(vx + (nx / _NORM_MAX) * vw))
-        py = int(round(vy + (ny / _NORM_MAX) * vh))
-        return px, py
-
-    def _check_foreground_allowlist(self) -> None:
-        if not self._allowlist:
-            return
-        wins = self._rpc("windows").get("windows") or []
-        active = next((w for w in wins if isinstance(w, dict) and w.get("active")), None)
-        title = str(active.get("title") or "") if isinstance(active, dict) else ""
-        if not _window_title_allowed(title, self._allowlist):
-            raise DesktopError(
-                f"Active window {title!r} is outside desktop_allowed_windows allowlist. "
-                "Focus an allowed window first or update Settings."
-            )
-
-    def status(self) -> dict[str, Any]:
-        supported, reason = desktop_host_supported()
-        info: dict[str, Any] = {
-            "supported": supported or self._worker_cmd_override is not None,
-            "host_info": reason,
-            "running": bool(self._proc is not None and self._proc.poll() is None),
-            "failsafe_corner": self._failsafe_corner,
-            "allowed_windows": list(self._allowlist),
-        }
-        if info["running"]:
-            ping = self._rpc("ping")
-            info["screen"] = {
-                "left": self._screen[0],
-                "top": self._screen[1],
-                "width": self._screen[2],
-                "height": self._screen[3],
-            }
-            info["cursor"] = ping.get("cursor")
-        return info
-
-    def windows(self) -> dict[str, Any]:
-        res = self._rpc("windows")
-        raw = res.get("windows") or []
-        items = [w for w in raw if isinstance(w, dict)]
-        if self._allowlist:
-            for w in items:
-                w["allowed"] = _window_title_allowed(str(w.get("title") or ""), self._allowlist)
-        return {
-            "screen": {
-                "left": self._screen[0],
-                "top": self._screen[1],
-                "width": self._screen[2],
-                "height": self._screen[3],
-            },
-            "windows": items,
-        }
-
-    def focus_window(
-        self, *, title_substring: str | None = None, hwnd: int | None = None
-    ) -> dict[str, Any]:
-        wins = self.windows()["windows"]
-        chosen = None
-        if hwnd is not None:
-            chosen = next((w for w in wins if int(w.get("hwnd") or 0) == int(hwnd)), None)
-        elif title_substring:
-            needle = title_substring.strip().lower()
-            chosen = next(
-                (w for w in wins if needle in str(w.get("title") or "").lower()), None
-            )
-        else:
-            raise ValueError("Specify title_substring or hwnd to focus a window")
-        if chosen is None:
-            raise ValueError("No matching visible window found")
-        title = str(chosen.get("title") or "")
-        if not _window_title_allowed(title, self._allowlist):
-            raise DesktopError(f"Window {title!r} is not permitted by desktop_allowed_windows")
-        res = self._rpc("focus_window", {"hwnd": int(chosen["hwnd"])})
-        return {"ok": bool(res.get("ok")), "window": chosen}
+                err = ""
+                if self._proc.stderr is not None:
+                    with suppress(OSError):
+                        err = self._proc.stderr.read().decode("utf-8", errors="replace").strip()
+                raise DesktopError(
+                    f"windows-mcp exited unexpectedly{(': ' + err[-300:]) if err else ''}"
+                )
+            try:
+                msg = json.loads(raw.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if not isinstance(msg, dict) or msg.get("id") != req_id:
+                continue
+            if "error" in msg and msg["error"]:
+                err_obj = msg["error"]
+                detail = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                raise DesktopError(str(detail or "windows-mcp RPC error"))
+            result = msg.get("result")
+            return result if isinstance(result, dict) else {"value": result}
 
 
-    def ui_tree(
+    def call_tool(
         self,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
         *,
-        title_substring: str | None = None,
-        hwnd: int | None = None,
-        max_elements: int = 120,
+        output_dir: Path | None = None,
+        filename: str | None = None,
+        include_base64: bool = False,
     ) -> dict[str, Any]:
-        """Inspect Windows UI Automation tree and assign semantic refs (u1, u2...)."""
-        cap = max(10, min(int(max_elements), 300))
-        target_hwnd = int(hwnd) if hwnd is not None else 0
-        if title_substring and not target_hwnd:
-            wins = self.windows()["windows"]
-            needle = title_substring.strip().lower()
-            match = next((w for w in wins if needle in str(w.get("title") or "").lower()), None)
-            if match is None:
-                raise ValueError(f"No window matching {title_substring!r}")
-            target_hwnd = int(match["hwnd"])
-        res = self._rpc("ui_tree", {"hwnd": target_hwnd, "max_elements": cap})
-        raw_elements = res.get("elements") or []
-        self._uia_refs.clear()
-        elements: list[dict[str, Any]] = []
-        lines: list[str] = []
-        for idx, item in enumerate(raw_elements, start=1):
+        """Invoke a standard ``windows-mcp`` tool over stdio and return structured JSON."""
+        clean_name = str(tool_name or "").strip()
+        if not clean_name or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", clean_name):
+            raise ValueError(f"Invalid windows-mcp tool name: {tool_name!r}")
+        if clean_name.lower() in {"powershell", "registry"}:
+            raise ValueError(f"Tool {clean_name!r} is disabled in Simjecture Desktop Control")
+        clean_args = {k: v for k, v in (arguments or {}).items() if v is not None}
+        with self._lock:
+            self._ensure_started()
+            raw = self._rpc_unlocked("tools/call", {"name": clean_name, "arguments": clean_args})
+        texts: list[str] = []
+        image_data: str | None = None
+        mime_type: str | None = None
+        for item in raw.get("content") or []:
             if not isinstance(item, dict):
                 continue
-            ref = f"u{idx}"
-            entry = {
-                "ref": ref,
-                "control_type": str(item.get("control_type") or ""),
-                "name": str(item.get("name") or ""),
-                "automation_id": str(item.get("automation_id") or ""),
-                "enabled": bool(item.get("enabled", True)),
-                "x": float(item.get("x", 0.0)),
-                "y": float(item.get("y", 0.0)),
-            }
-            self._uia_refs[ref] = entry
-            elements.append(entry)
-            label = f' "{entry["name"]}"' if entry["name"] else ""
-            aid = f" id={entry['automation_id']!r}" if entry["automation_id"] else ""
-            lines.append(
-                f"[{ref}] {entry['control_type']}{label}{aid} @({entry['x']},{entry['y']})"
-            )
+            if item.get("type") == "text" and isinstance(item.get("text"), str):
+                texts.append(item["text"])
+            elif item.get("type") == "image" and isinstance(item.get("data"), str):
+                image_data = item["data"]
+                mime_type = str(item.get("mimeType") or "image/png")
+        is_error = bool(raw.get("isError"))
+        combined_text = "\n".join(texts).strip()
+        if is_error:
+            raise DesktopError(combined_text or f"windows-mcp tool {clean_name} failed")
+        out: dict[str, Any] = {"ok": True, "tool": clean_name}
+        if combined_text:
+            out["text"] = combined_text
+        if raw.get("structuredContent") is not None:
+            out["structured"] = raw["structuredContent"]
+        if image_data is not None:
+            if output_dir is not None:
+                safe_name = _validate_output_filename(filename)
+                out_dir = Path(output_dir).resolve()
+                out_dir.mkdir(parents=True, exist_ok=True)
+                dest = (out_dir / safe_name).resolve()
+                if not dest.is_relative_to(out_dir):
+                    raise ValueError("Screenshot path escapes output directory")
+                dest.write_bytes(base64.b64decode(image_data))
+                out["path"] = str(dest)
+                out["bytes"] = dest.stat().st_size
+            out["mime_type"] = mime_type or "image/png"
+            if include_base64:
+                out["data"] = image_data
+        return out
+
+    def status(self) -> dict[str, Any]:
+        info = detect_windows_mcp()
+        running = self._proc is not None and self._proc.poll() is None
         return {
-            "screen": {
-                "width": self._screen[2],
-                "height": self._screen[3],
-            },
-            "coordinate_space": "normalized_0_1000",
-            "element_count": len(elements),
-            "tree": "\n".join(lines),
-            "elements": elements,
+            "provider": "windows-mcp",
+            "supported": bool(info.get("supported")),
+            "host_info": info.get("host_info"),
+            "installed": bool(info.get("installed")),
+            "executable": info.get("executable"),
+            "running": running,
+            "server_info": dict(self._server_info),
         }
 
-    def invoke(self, ref: str, *, button: str = "left", clicks: int = 1) -> dict[str, Any]:
-        """Click a Windows UI Automation element returned by desktop_ui_tree (e.g. 'u1')."""
-        entry = self._uia_refs.get(str(ref or "").strip())
-        if entry is None:
-            raise ValueError(f"Unknown UI element ref {ref!r}. Call desktop_ui_tree first.")
-        result = self.click(entry["x"], entry["y"], button=button, clicks=clicks)
-        return {**result, "ref": entry["ref"], "name": entry["name"]}
+    def snapshot(self, *, use_vision: bool = False, use_dom: bool = False) -> dict[str, Any]:
+        return self.call_tool("Snapshot", {"use_vision": use_vision, "use_dom": use_dom})
 
     def screenshot(
         self,
         output_dir: Path,
         *,
         filename: str | None = None,
-        window_only: bool = False,
+        use_annotation: bool = False,
         include_base64: bool = False,
     ) -> dict[str, Any]:
-        out_root = Path(output_dir).resolve()
-        out_root.mkdir(parents=True, exist_ok=True)
-        safe_name = Path(filename).name if filename else f"desktop-{int(time.time() * 1000)}.png"
-        if not safe_name.lower().endswith(".png"):
-            safe_name += ".png"
-        if safe_name.startswith(".") or "/" in safe_name or "\\" in safe_name:
-            raise ValueError("Invalid screenshot filename")
-        dest = (out_root / safe_name).resolve()
-        if not dest.is_relative_to(out_root):
-            raise ValueError("Screenshot path escapes output directory")
-        params: dict[str, Any] = {}
-        if window_only:
-            wins = self.windows()["windows"]
-            active = next((w for w in wins if w.get("active")), None)
-            if active:
-                params["rect"] = {
-                    "left": active["left"],
-                    "top": active["top"],
-                    "width": active["width"],
-                    "height": active["height"],
-                }
-        res = self._rpc("screenshot", params)
-        raw = base64.b64decode(str(res.get("data") or ""))
-        with Image.open(io.BytesIO(raw)) as img:
-            orig_w, orig_h = img.size
-            if orig_w > _MAX_SCREENSHOT_WIDTH:
-                ratio = _MAX_SCREENSHOT_WIDTH / float(orig_w)
-                resized = img.resize(
-                    (_MAX_SCREENSHOT_WIDTH, max(1, int(round(orig_h * ratio)))),
-                    Image.Resampling.LANCZOS,
-                )
-                buf = io.BytesIO()
-                resized.save(buf, format="PNG", optimize=True)
-                raw = buf.getvalue()
-                out_w, out_h = resized.size
-            else:
-                out_w, out_h = orig_w, orig_h
-        dest.write_bytes(raw)
-        payload: dict[str, Any] = {
-            "ok": True,
-            "path": str(dest),
-            "bytes": len(raw),
-            "mime_type": "image/png",
-            "image_width": out_w,
-            "image_height": out_h,
-            "physical_screen": {"width": self._screen[2], "height": self._screen[3]},
-            "coordinate_space": "normalized_0_1000",
-        }
-        if include_base64:
-            payload["data"] = base64.b64encode(raw).decode("ascii")
-        return payload
+        _validate_output_filename(filename)
+        return self.call_tool(
+            "Screenshot",
+            {"use_annotation": use_annotation},
+            output_dir=output_dir,
+            filename=filename,
+            include_base64=include_base64,
+        )
 
     def click(
-        self, x: float, y: float, *, button: str = "left", clicks: int = 1
+        self,
+        *,
+        loc: list[int] | None = None,
+        label: int | None = None,
+        button: str = "left",
+        clicks: int = 1,
     ) -> dict[str, Any]:
-        btn = str(button or "left").strip().lower()
-        if btn not in {"left", "right", "middle"}:
-            raise ValueError("button must be left, right, or middle")
-        self._check_foreground_allowlist()
-        px, py = self._norm_to_px(x, y)
-        res = self._rpc("click", {"px": px, "py": py, "button": btn, "clicks": int(clicks)})
-        return {"ok": bool(res.get("ok")), "x": float(x), "y": float(y), "px": px, "py": py}
+        if loc is None and label is None:
+            raise ValueError("Provide either loc=[x, y] or label=<element id>")
+        return self.call_tool(
+            "Click",
+            {"loc": loc, "label": label, "button": button, "clicks": int(clicks)},
+        )
 
-    def drag(self, x1: float, y1: float, x2: float, y2: float) -> dict[str, Any]:
-        self._check_foreground_allowlist()
-        px1, py1 = self._norm_to_px(x1, y1)
-        px2, py2 = self._norm_to_px(x2, y2)
-        res = self._rpc("drag", {"px1": px1, "py1": py1, "px2": px2, "py2": py2})
-        return {"ok": bool(res.get("ok"))}
+    def move(
+        self,
+        *,
+        loc: list[int] | None = None,
+        label: int | None = None,
+        drag: bool = False,
+        from_loc: list[int] | None = None,
+    ) -> dict[str, Any]:
+        return self.call_tool(
+            "Move",
+            {"loc": loc, "label": label, "drag": drag, "from_loc": from_loc},
+        )
 
-    def scroll(self, x: float, y: float, *, delta: int = -360) -> dict[str, Any]:
-        self._check_foreground_allowlist()
-        px, py = self._norm_to_px(x, y)
-        clamped = max(-2400, min(int(delta), 2400))
-        res = self._rpc("scroll", {"px": px, "py": py, "delta": clamped})
-        return {"ok": bool(res.get("ok")), "delta": clamped}
+    def scroll(
+        self,
+        *,
+        loc: list[int] | None = None,
+        label: int | None = None,
+        direction: str = "down",
+        wheel_times: int = 3,
+    ) -> dict[str, Any]:
+        return self.call_tool(
+            "Scroll",
+            {
+                "loc": loc,
+                "label": label,
+                "type": "vertical",
+                "direction": direction,
+                "wheel_times": int(wheel_times),
+            },
+        )
 
-    def type_text(self, text: str, *, submit: bool = False) -> dict[str, Any]:
-        self._check_foreground_allowlist()
-        value = str(text or "")
-        if len(value) > 4000:
-            raise ValueError("Desktop typing is bounded to 4000 characters per call")
-        res = self._rpc("type", {"text": value})
-        if submit:
-            self.hotkey("Enter")
-        return {
-            "ok": bool(res.get("ok")),
-            "typed_chars": len(value),
-            "submitted": bool(submit),
-        }
+    def type_text(
+        self,
+        text: str,
+        *,
+        loc: list[int] | None = None,
+        label: int | None = None,
+        clear: bool = False,
+        press_enter: bool = False,
+    ) -> dict[str, Any]:
+        if not isinstance(text, str) or len(text) > 4000:
+            raise ValueError("text must be a string up to 4000 characters")
+        return self.call_tool(
+            "Type",
+            {
+                "text": text,
+                "loc": loc,
+                "label": label,
+                "clear": clear,
+                "press_enter": press_enter,
+            },
+        )
 
-    def hotkey(self, keys: str) -> dict[str, Any]:
-        self._check_foreground_allowlist()
-        vks = parse_hotkey_vks(keys)
-        res = self._rpc("hotkey", {"vks": vks})
-        return {"ok": bool(res.get("ok")), "keys": keys}
+    def hotkey(self, shortcut: str) -> dict[str, Any]:
+        cleaned = str(shortcut or "").strip()
+        if not cleaned or len(cleaned) > 120:
+            raise ValueError("Provide a non-empty keyboard shortcut such as 'win' or 'ctrl+s'")
+        return self.call_tool("Shortcut", {"shortcut": cleaned})
+
+    def app(self, *, mode: str = "launch", name: str | None = None) -> dict[str, Any]:
+        return self.call_tool("App", {"mode": mode, "name": name})
+
+    def control_status(self, *, release: bool = False) -> dict[str, Any]:
+        return self.call_tool("ControlStatus", {"release": release})
 
     def close(self) -> dict[str, Any]:
         with self._lock:
             proc = self._proc
             self._proc = None
-            self._uia_refs.clear()
-        if proc is not None and proc.poll() is None:
-            with suppress(OSError):
-                if proc.stdin:
-                    proc.stdin.write('{"id":0,"method":"shutdown","params":{}}\n')
-                    proc.stdin.flush()
-                    proc.stdin.close()
-            with suppress(OSError, subprocess.TimeoutExpired):
-                proc.wait(timeout=2)
-            if proc.poll() is None:
+        if proc is not None:
+            if proc.stdin is not None:
                 with suppress(OSError):
-                    proc.terminate()
-                with suppress(OSError, subprocess.TimeoutExpired):
-                    proc.wait(timeout=2)
+                    proc.stdin.close()
+            with suppress(OSError, subprocess.SubprocessError):
+                proc.wait(timeout=4)
             if proc.poll() is None:
                 with suppress(OSError):
                     proc.kill()
-        with suppress(OSError):
-            (self._state_dir / _WORKER_PID_FILENAME).unlink(missing_ok=True)
-        return {"ok": True}
-
-
-def stop_desktop_worker(state_dir: Path) -> bool:
-    """Terminate any recorded persistent desktop worker for this workspace."""
-    path = Path(state_dir).resolve() / _WORKER_PID_FILENAME
-    stopped = False
-    try:
-        if path.is_file() and not path.is_symlink():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            pid = data.get("pid") if isinstance(data, dict) else None
-            if isinstance(pid, int) and pid > 1 and pid != os.getpid():
-                with suppress(OSError):
-                    os.kill(pid, 15)
-                    stopped = True
-    except (OSError, ValueError):
-        pass
-    with suppress(OSError):
-        path.unlink(missing_ok=True)
-    return stopped
+                with suppress(OSError, subprocess.SubprocessError):
+                    proc.wait(timeout=2)
+        return {"closed": True}

@@ -680,6 +680,7 @@ class ConversationTurnMixin(_TurnsBase):
         self, identifier: str, config: dict[str, Any]
     ) -> tuple[MCPServerSpec, ...]:
         from ..computer_use.browser_launch import detect_playwright_extension
+        from ..computer_use.desktop_session import windows_mcp_server_spec
         from ..computer_use.permissions import load_global_policy, resolve_permission
         from ..session_pool.types import MCPServerSpec
 
@@ -734,7 +735,11 @@ class ConversationTurnMixin(_TurnsBase):
             else:
                 sim_tiers.append("browser")
         if desktop_allowed:
-            sim_tiers.append("desktop")
+            wmcp_spec = windows_mcp_server_spec()
+            if wmcp_spec is not None:
+                specs.append(wmcp_spec)
+            else:
+                sim_tiers.append("desktop")
         if sim_tiers and importlib.util.find_spec("mcp") is not None:
             src_root = str(PACKAGE_SRC_ROOT)
             raw_py_path = os.environ.get("PYTHONPATH", "").strip()
@@ -1234,12 +1239,25 @@ class ConversationTurnMixin(_TurnsBase):
                             "`browser_click`, `browser_type`; no screenshots needed)."
                         )
                 if desktop_allowed:
-                    cu_notes.append(
-                        "Experimental Desktop control is ALLOWED for this conversation via "
-                        "`simjecture-computer` MCP (prefer `desktop_windows` + `desktop_ui_tree` "
-                        "+ `desktop_invoke`; normalized [0..1000] coords for `desktop_click` / "
-                        "`desktop_screenshot`; top-left corner is the user kill-switch)."
-                    )
+                    from ..computer_use.desktop_session import detect_windows_mcp
+
+                    if detect_windows_mcp().get("installed"):
+                        cu_notes.append(
+                            "Experimental Desktop control is ALLOWED via the attached "
+                            "`windows-mcp` MCP server (standard Windows-MCP running natively "
+                            "on the user's Windows desktop with glowing active-control border "
+                            "and automatic user mouse/keyboard takeover). Call `windows-mcp` "
+                            "tools (`Snapshot`, `Screenshot`, `Click`, `Type`, `Shortcut`, "
+                            "`App`, `Move`, `Scroll`, `WaitFor`) directly, and call "
+                            "`ControlStatus(release=true)` when finished."
+                        )
+                    else:
+                        cu_notes.append(
+                            "Experimental Desktop control is ALLOWED via `simjecture-computer` "
+                            "MCP (`desktop_snapshot`, `desktop_screenshot`, `desktop_click`, "
+                            "`desktop_type`, `desktop_hotkey`, `desktop_app`, `desktop_call`). "
+                            "First call automatically installs `windows-mcp` on the Windows host."
+                        )
                 elif not getattr(self, "hosted", False):
                     from ..computer_use.desktop_session import desktop_host_supported
                     from ..computer_use.permissions import resolve_permission
@@ -1249,15 +1267,15 @@ class ConversationTurnMixin(_TurnsBase):
                     )
                     if dt_dec.scope == "ask" and desktop_host_supported()[0]:
                         cu_notes.append(
-                            "OS-level Windows Desktop control (outside the browser: Windows UI "
-                            "Automation, taskbar, screen, mouse, keyboard) is built-in and "
-                            "permission-gated. When the user asks to control Windows apps or the "
-                            "taskbar, run `"
+                            "OS-level Windows Desktop control (outside the browser, powered by "
+                            "standard `windows-mcp` with glowing active-control border) is "
+                            "built-in and permission-gated. When the user asks to control "
+                            "Windows apps, screen, mouse, keyboard, or the taskbar, run `"
                             f"{sys.executable} -m conjecture_solver.cli computer desktop "
                             f"--workspace {str(self.root)!r} --project {identifier!r} "
-                            "windows|ui-tree --title Taskbar|invoke <ref>|screenshot|click <x> <y>"
-                            "|hotkey Win` directly — it automatically prompts the user for "
-                            "approval in Simjecture and proceeds immediately once allowed."
+                            "snapshot|screenshot|click|type|hotkey|app|call` directly — it "
+                            "automatically prompts the user for approval in Simjecture and "
+                            "proceeds immediately once allowed."
                         )
                 cu_note = ("\n" + "\n".join(cu_notes)) if cu_notes else ""
                 cu_hash = context_hash(cu_note)

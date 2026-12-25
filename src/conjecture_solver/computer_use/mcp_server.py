@@ -18,7 +18,7 @@ from ..mcp_sdk import (
 from ..mcp_types import _compact_json
 from .browser_launch import browser_runtime_status, stop_managed_browser
 from .browser_session import BrowserSession
-from .desktop_session import DesktopSession, desktop_host_supported, stop_desktop_worker
+from .desktop_session import DesktopSession, detect_windows_mcp, stop_desktop_worker
 from .permissions import (
     ComputerUsePermissionError,
     append_audit_entry,
@@ -261,16 +261,14 @@ DESKTOP_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "name": "desktop_status",
         "description": (
-            "Inspect experimental Tier 2 desktop host support, permission state, "
-            "screen geometry, and active worker status."
+            "Inspect experimental Tier 2 Windows-MCP support, permission state, and status."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
         "name": "desktop_request_permission",
         "description": (
-            "Ask the user in Simjecture UI for experimental desktop control permission "
-            "(Allow this session or Allow always)."
+            "Ask the user in Simjecture UI for experimental desktop control permission."
         ),
         "inputSchema": {
             "type": "object",
@@ -280,65 +278,30 @@ DESKTOP_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "name": "desktop_windows",
-        "description": "List visible Windows desktop windows (title, process, hwnd, active state).",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "desktop_focus_window",
-        "description": "Bring a visible desktop window to the foreground by title or hwnd.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "title_substring": {"type": "string"},
-                "hwnd": {"type": "integer"},
-            },
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "desktop_ui_tree",
+        "name": "desktop_snapshot",
         "description": (
-            "Inspect the Windows UI Automation accessibility tree of the foreground or named "
-            "window and assign semantic refs (u1, u2...) with normalized [0..1000] coords."
+            "Capture Windows desktop state, open windows, and UI Automation element labels "
+            "via standard windows-mcp Snapshot."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "title_substring": {"type": "string"},
-                "hwnd": {"type": "integer"},
-                "max_elements": {"type": "integer"},
+                "use_vision": {"type": "boolean"},
+                "use_dom": {"type": "boolean"},
             },
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "desktop_invoke",
-        "description": (
-            "Click a Windows UI Automation element returned by desktop_ui_tree (e.g. 'u1')."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "ref": {"type": "string"},
-                "button": {"type": "string", "enum": ["left", "right", "middle"]},
-                "clicks": {"type": "integer"},
-            },
-            "required": ["ref"],
             "additionalProperties": False,
         },
     },
     {
         "name": "desktop_screenshot",
         "description": (
-            "Capture a DPI-aware desktop or active-window screenshot saved to conversation files. "
-            "Use normalized [0..1000] coordinates for follow-up clicks."
+            "Capture a desktop screenshot via windows-mcp and save it to conversation files."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "filename": {"type": "string"},
-                "window_only": {"type": "boolean"},
+                "use_annotation": {"type": "boolean"},
                 "include_image": {"type": "boolean"},
             },
             "additionalProperties": False,
@@ -347,61 +310,58 @@ DESKTOP_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "name": "desktop_click",
         "description": (
-            "Click at normalized [0..1000] desktop coordinates "
-            "(top-left=(0,0), bottom-right=(1000,1000))."
+            "Click at screen pixel loc=[x, y] or Snapshot element label via windows-mcp Click."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "x": {"type": "number"},
-                "y": {"type": "number"},
+                "loc": {"type": "array", "items": {"type": "integer"}},
+                "label": {"type": "integer"},
                 "button": {"type": "string", "enum": ["left", "right", "middle"]},
                 "clicks": {"type": "integer"},
             },
-            "required": ["x", "y"],
             "additionalProperties": False,
         },
     },
     {
-        "name": "desktop_drag",
-        "description": "Drag the mouse between two normalized [0..1000] desktop coordinates.",
+        "name": "desktop_move",
+        "description": "Move or drag the cursor via windows-mcp Move.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "x1": {"type": "number"},
-                "y1": {"type": "number"},
-                "x2": {"type": "number"},
-                "y2": {"type": "number"},
+                "loc": {"type": "array", "items": {"type": "integer"}},
+                "label": {"type": "integer"},
+                "drag": {"type": "boolean"},
+                "from_loc": {"type": "array", "items": {"type": "integer"}},
             },
-            "required": ["x1", "y1", "x2", "y2"],
             "additionalProperties": False,
         },
     },
     {
         "name": "desktop_scroll",
-        "description": (
-            "Scroll mouse wheel at normalized [0..1000] coordinates "
-            "(negative delta scrolls down)."
-        ),
+        "description": "Scroll vertically via windows-mcp Scroll.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "x": {"type": "number"},
-                "y": {"type": "number"},
-                "delta": {"type": "integer"},
+                "loc": {"type": "array", "items": {"type": "integer"}},
+                "label": {"type": "integer"},
+                "direction": {"type": "string", "enum": ["up", "down"]},
+                "wheel_times": {"type": "integer"},
             },
-            "required": ["x", "y"],
             "additionalProperties": False,
         },
     },
     {
         "name": "desktop_type",
-        "description": "Type Unicode text into the active desktop window via Win32 SendInput.",
+        "description": "Type text into the focused window or element via windows-mcp Type.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
-                "submit": {"type": "boolean"},
+                "loc": {"type": "array", "items": {"type": "integer"}},
+                "label": {"type": "integer"},
+                "clear": {"type": "boolean"},
+                "press_enter": {"type": "boolean"},
             },
             "required": ["text"],
             "additionalProperties": False,
@@ -410,19 +370,52 @@ DESKTOP_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "name": "desktop_hotkey",
         "description": (
-            "Send a keyboard shortcut to the active desktop window "
-            "(e.g. Ctrl+s, Alt+Tab, Enter)."
+            "Send a keyboard shortcut (e.g. 'win', 'ctrl+s', 'alt+tab') via windows-mcp."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"keys": {"type": "string"}},
-            "required": ["keys"],
+            "properties": {"shortcut": {"type": "string"}},
+            "required": ["shortcut"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_app",
+        "description": "Launch, switch to, or resize a Windows application via windows-mcp App.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["launch", "switch", "resize"]},
+                "name": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_control_status",
+        "description": "Query or release active AI desktop control via windows-mcp ControlStatus.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"release": {"type": "boolean"}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "desktop_call",
+        "description": "Call any allowed windows-mcp tool directly by name and JSON arguments.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tool": {"type": "string"},
+                "arguments": {"type": "object"},
+            },
+            "required": ["tool"],
             "additionalProperties": False,
         },
     },
     {
         "name": "desktop_close",
-        "description": "Shut down Simjecture's persistent Windows desktop helper process.",
+        "description": "Close the windows-mcp desktop session and release control.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
 )
@@ -436,9 +429,9 @@ def _describe_browser_request(name: str, args: dict[str, Any]) -> str:
 
 
 def _describe_desktop_request(name: str, args: dict[str, Any]) -> str:
-    title = str(args.get("title_substring") or "").strip()
-    if title:
-        return f"Control desktop window ({title})"
+    detail = str(args.get("name") or args.get("tool") or "").strip()
+    if detail:
+        return f"Control desktop ({detail})"
     return f"Control desktop ({name.removeprefix('desktop_')})"
 
 
@@ -514,13 +507,8 @@ class ComputerUseDispatcher:
         )
 
     def _ensure_desktop_session(self) -> DesktopSession:
-        policy = load_global_policy(self._workspace_root) if self._workspace_root else {}
         if self._desktop is None:
-            self._desktop = DesktopSession(
-                self._state_dir,
-                failsafe_corner=bool(policy.get("desktop_failsafe_corner", True)),
-                allowed_windows=str(policy.get("desktop_allowed_windows") or ""),
-            )
+            self._desktop = DesktopSession(self._state_dir)
         return self._desktop
 
     def _ensure_browser_session(self) -> BrowserSession:
@@ -599,7 +587,7 @@ class ComputerUseDispatcher:
             }
 
         if name == "desktop_status":
-            supported, host_info = desktop_host_supported()
+            wmcp = detect_windows_mcp()
             perm = (
                 resolve_permission(
                     self._workspace_root, self._project_id, "desktop", hosted=self._hosted
@@ -615,7 +603,13 @@ class ComputerUseDispatcher:
             runtime = (
                 self._desktop.status()
                 if self._desktop is not None
-                else {"supported": supported, "host_info": host_info, "running": False}
+                else {
+                    "provider": "windows-mcp",
+                    "supported": bool(wmcp.get("supported")),
+                    "installed": bool(wmcp.get("installed")),
+                    "host_info": wmcp.get("host_info"),
+                    "running": False,
+                }
             )
             return {
                 "experimental": True,
@@ -753,59 +747,65 @@ class ComputerUseDispatcher:
     def _dispatch_desktop(
         self, desktop: DesktopSession, name: str, args: dict[str, Any]
     ) -> dict[str, Any]:
-        if name == "desktop_windows":
-            return desktop.windows()
-        if name == "desktop_focus_window":
-            return desktop.focus_window(
-                title_substring=args.get("title_substring"),
-                hwnd=args.get("hwnd"),
-            )
-        if name == "desktop_ui_tree":
-            return desktop.ui_tree(
-                title_substring=args.get("title_substring"),
-                hwnd=args.get("hwnd"),
-                max_elements=int(args.get("max_elements", 120)),
-            )
-        if name == "desktop_invoke":
-            return desktop.invoke(
-                str(args.get("ref") or ""),
-                button=str(args.get("button") or "left"),
-                clicks=int(args.get("clicks", 1)),
+        if name == "desktop_snapshot":
+            return desktop.snapshot(
+                use_vision=bool(args.get("use_vision", False)),
+                use_dom=bool(args.get("use_dom", False)),
             )
         if name == "desktop_screenshot":
             return desktop.screenshot(
                 self._effective_screenshot_dir(),
                 filename=args.get("filename"),
-                window_only=bool(args.get("window_only", False)),
+                use_annotation=bool(args.get("use_annotation", False)),
                 include_base64=bool(args.get("include_image", False)),
             )
         if name == "desktop_click":
             return desktop.click(
-                float(args["x"]),
-                float(args["y"]),
+                loc=args.get("loc"),
+                label=args.get("label"),
                 button=str(args.get("button") or "left"),
                 clicks=int(args.get("clicks", 1)),
             )
-        if name == "desktop_drag":
-            return desktop.drag(
-                float(args["x1"]),
-                float(args["y1"]),
-                float(args["x2"]),
-                float(args["y2"]),
+        if name == "desktop_move":
+            return desktop.move(
+                loc=args.get("loc"),
+                label=args.get("label"),
+                drag=bool(args.get("drag", False)),
+                from_loc=args.get("from_loc"),
             )
         if name == "desktop_scroll":
             return desktop.scroll(
-                float(args["x"]),
-                float(args["y"]),
-                delta=int(args.get("delta", -360)),
+                loc=args.get("loc"),
+                label=args.get("label"),
+                direction=str(args.get("direction") or "down"),
+                wheel_times=int(args.get("wheel_times", 3)),
             )
         if name == "desktop_type":
             return desktop.type_text(
                 str(args.get("text") or ""),
-                submit=bool(args.get("submit", False)),
+                loc=args.get("loc"),
+                label=args.get("label"),
+                clear=bool(args.get("clear", False)),
+                press_enter=bool(args.get("press_enter", False)),
             )
         if name == "desktop_hotkey":
-            return desktop.hotkey(str(args.get("keys") or ""))
+            shortcut = str(args.get("shortcut") or args.get("keys") or "")
+            return desktop.hotkey(shortcut)
+        if name == "desktop_app":
+            return desktop.app(
+                mode=str(args.get("mode") or "launch"),
+                name=args.get("name"),
+            )
+        if name == "desktop_control_status":
+            return desktop.control_status(release=bool(args.get("release", False)))
+        if name == "desktop_call":
+            raw_tool = str(args.get("tool") or "")
+            raw_args = args.get("arguments")
+            return desktop.call_tool(
+                raw_tool,
+                raw_args if isinstance(raw_args, dict) else {},
+                output_dir=self._effective_screenshot_dir(),
+            )
         if name == "desktop_close":
             res = desktop.close()
             self._desktop = None

@@ -125,54 +125,68 @@ def _handle_desktop(args: argparse.Namespace) -> int:
     sub = args.desktop_action
     if sub == "status":
         tool_name, tool_args = ("desktop_status", {})
-    elif sub == "windows":
-        tool_name, tool_args = ("desktop_windows", {})
-    elif sub == "focus":
+    elif sub == "snapshot":
         tool_name, tool_args = (
-            "desktop_focus_window",
-            {"title_substring": args.title, "hwnd": args.hwnd},
-        )
-    elif sub == "ui-tree":
-        tool_name, tool_args = (
-            "desktop_ui_tree",
-            {
-                "title_substring": args.title,
-                "hwnd": args.hwnd,
-                "max_elements": args.max_elements,
-            },
-        )
-    elif sub == "invoke":
-        tool_name, tool_args = (
-            "desktop_invoke",
-            {"ref": args.ref, "button": args.button, "clicks": args.clicks},
+            "desktop_snapshot",
+            {"use_vision": bool(args.use_vision), "use_dom": bool(args.use_dom)},
         )
     elif sub == "screenshot":
         tool_name, tool_args = (
             "desktop_screenshot",
-            {"filename": args.filename, "window_only": bool(args.window_only)},
+            {"filename": args.filename, "use_annotation": bool(args.annotate)},
         )
     elif sub == "click":
+        loc = [args.x, args.y] if args.x is not None and args.y is not None else None
         tool_name, tool_args = (
             "desktop_click",
-            {"x": args.x, "y": args.y, "button": args.button, "clicks": args.clicks},
+            {
+                "loc": loc,
+                "label": args.label,
+                "button": args.button,
+                "clicks": args.clicks,
+            },
         )
-    elif sub == "drag":
+    elif sub == "move":
+        loc = [args.x, args.y] if args.x is not None and args.y is not None else None
+        from_loc = (
+            [args.from_x, args.from_y]
+            if args.from_x is not None and args.from_y is not None
+            else None
+        )
         tool_name, tool_args = (
-            "desktop_drag",
-            {"x1": args.x1, "y1": args.y1, "x2": args.x2, "y2": args.y2},
+            "desktop_move",
+            {"loc": loc, "label": args.label, "drag": bool(args.drag), "from_loc": from_loc},
         )
     elif sub == "scroll":
+        loc = [args.x, args.y] if args.x is not None and args.y is not None else None
         tool_name, tool_args = (
             "desktop_scroll",
-            {"x": args.x, "y": args.y, "delta": args.delta},
+            {
+                "loc": loc,
+                "label": args.label,
+                "direction": args.direction,
+                "wheel_times": args.wheel_times,
+            },
         )
     elif sub == "type":
         tool_name, tool_args = (
             "desktop_type",
-            {"text": args.value, "submit": bool(args.submit)},
+            {
+                "text": args.value,
+                "label": args.label,
+                "clear": bool(args.clear),
+                "press_enter": bool(args.submit),
+            },
         )
     elif sub == "hotkey":
-        tool_name, tool_args = ("desktop_hotkey", {"keys": args.keys})
+        tool_name, tool_args = ("desktop_hotkey", {"shortcut": args.keys})
+    elif sub == "app":
+        tool_name, tool_args = ("desktop_app", {"mode": args.mode, "name": args.name})
+    elif sub == "call":
+        parsed_args = json.loads(args.args_json) if args.args_json else {}
+        if not isinstance(parsed_args, dict):
+            raise ValueError("--args must be a JSON object")
+        tool_name, tool_args = ("desktop_call", {"tool": args.tool, "arguments": parsed_args})
     elif sub == "close":
         tool_name, tool_args = ("desktop_close", {})
     else:
@@ -400,58 +414,62 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     dsub = p_dt.add_subparsers(dest="desktop_action", required=True)
 
     dsub.add_parser("status").set_defaults(handler=_handle_desktop)
-    dsub.add_parser("windows").set_defaults(handler=_handle_desktop)
 
-    d_focus = dsub.add_parser("focus")
-    d_focus.add_argument("--title", default=None)
-    d_focus.add_argument("--hwnd", type=int, default=None)
-    d_focus.set_defaults(handler=_handle_desktop)
-
-    d_ui = dsub.add_parser("ui-tree")
-    d_ui.add_argument("--title", default=None)
-    d_ui.add_argument("--hwnd", type=int, default=None)
-    d_ui.add_argument("--max-elements", type=int, default=120)
-    d_ui.set_defaults(handler=_handle_desktop)
-
-    d_inv = dsub.add_parser("invoke")
-    d_inv.add_argument("ref")
-    d_inv.add_argument("--button", default="left", choices=["left", "right", "middle"])
-    d_inv.add_argument("--clicks", type=int, default=1)
-    d_inv.set_defaults(handler=_handle_desktop)
+    d_snap = dsub.add_parser("snapshot")
+    d_snap.add_argument("--use-vision", action="store_true")
+    d_snap.add_argument("--use-dom", action="store_true")
+    d_snap.set_defaults(handler=_handle_desktop)
 
     d_ss = dsub.add_parser("screenshot")
     d_ss.add_argument("--filename", default=None)
-    d_ss.add_argument("--window-only", action="store_true")
+    d_ss.add_argument("--annotate", action="store_true")
     d_ss.set_defaults(handler=_handle_desktop)
 
     d_clk = dsub.add_parser("click")
-    d_clk.add_argument("x", type=float)
-    d_clk.add_argument("y", type=float)
+    d_clk.add_argument("--x", type=int, default=None)
+    d_clk.add_argument("--y", type=int, default=None)
+    d_clk.add_argument("--label", type=int, default=None)
     d_clk.add_argument("--button", default="left", choices=["left", "right", "middle"])
     d_clk.add_argument("--clicks", type=int, default=1)
     d_clk.set_defaults(handler=_handle_desktop)
 
-    d_drag = dsub.add_parser("drag")
-    d_drag.add_argument("x1", type=float)
-    d_drag.add_argument("y1", type=float)
-    d_drag.add_argument("x2", type=float)
-    d_drag.add_argument("y2", type=float)
-    d_drag.set_defaults(handler=_handle_desktop)
+    d_mv = dsub.add_parser("move")
+    d_mv.add_argument("--x", type=int, default=None)
+    d_mv.add_argument("--y", type=int, default=None)
+    d_mv.add_argument("--label", type=int, default=None)
+    d_mv.add_argument("--drag", action="store_true")
+    d_mv.add_argument("--from-x", type=int, default=None)
+    d_mv.add_argument("--from-y", type=int, default=None)
+    d_mv.set_defaults(handler=_handle_desktop)
 
     d_scr = dsub.add_parser("scroll")
-    d_scr.add_argument("x", type=float)
-    d_scr.add_argument("y", type=float)
-    d_scr.add_argument("--delta", type=int, default=-360)
+    d_scr.add_argument("--x", type=int, default=None)
+    d_scr.add_argument("--y", type=int, default=None)
+    d_scr.add_argument("--label", type=int, default=None)
+    d_scr.add_argument("--direction", default="down", choices=["up", "down"])
+    d_scr.add_argument("--wheel-times", type=int, default=3)
     d_scr.set_defaults(handler=_handle_desktop)
 
     d_type = dsub.add_parser("type")
     d_type.add_argument("value")
+    d_type.add_argument("--label", type=int, default=None)
+    d_type.add_argument("--clear", action="store_true")
     d_type.add_argument("--submit", action="store_true")
     d_type.set_defaults(handler=_handle_desktop)
 
     d_hk = dsub.add_parser("hotkey")
     d_hk.add_argument("keys")
     d_hk.set_defaults(handler=_handle_desktop)
+
+    d_app = dsub.add_parser("app")
+    d_app.add_argument("--mode", default="launch", choices=["launch", "switch", "resize"])
+    d_app.add_argument("--name", default=None)
+    d_app.set_defaults(handler=_handle_desktop)
+
+    d_call = dsub.add_parser("call")
+    d_call.add_argument("tool")
+    d_call.add_argument("--args", dest="args_json", default="")
+    d_call.set_defaults(handler=_handle_desktop)
 
     dsub.add_parser("close").set_defaults(handler=_handle_desktop)
 

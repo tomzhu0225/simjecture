@@ -86,7 +86,7 @@ class ProviderWorkspaceMixin(_ProviderBase):
 
     def computer_use_status(self) -> dict[str, Any]:
         from ..computer_use.browser_launch import browser_runtime_status
-        from ..computer_use.desktop_session import desktop_host_supported
+        from ..computer_use.desktop_session import detect_windows_mcp
         from ..computer_use.permissions import load_global_policy
 
         if getattr(self, "hosted", False):
@@ -102,21 +102,23 @@ class ProviderWorkspaceMixin(_ProviderBase):
             preferred_browser=str(policy.get("preferred_browser") or "auto"),
             cdp_url=str(policy.get("cdp_url") or ""),
         )
-        dt_supported, dt_info = desktop_host_supported()
+        wmcp = detect_windows_mcp()
         return {
             "hosted_disabled": False,
             "policy": policy,
             "runtime": runtime,
             "desktop": {
                 "experimental": True,
-                "supported": dt_supported,
-                "host_info": dt_info,
+                "provider": "windows-mcp",
+                "supported": bool(wmcp.get("supported")),
+                "installed": bool(wmcp.get("installed")),
+                "host_info": wmcp.get("host_info"),
             },
         }
 
     def save_computer_use_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         from ..computer_use.browser_launch import stop_managed_browser
-        from ..computer_use.desktop_session import stop_desktop_worker
+        from ..computer_use.desktop_session import prewarm_windows_mcp, stop_desktop_worker
         from ..computer_use.permissions import revoke_all_permissions, save_global_policy
 
         if getattr(self, "hosted", False):
@@ -144,13 +146,15 @@ class ProviderWorkspaceMixin(_ProviderBase):
                 revoked = True
             if revoked:
                 self._evict_all_sessions()
+        if payload.get("desktop_policy") == "allow_always":
+            prewarm_windows_mcp(self.root / "computer-use")
         return self.settings()
 
     def set_computer_use_permission(
         self, identifier: Any, payload: dict[str, Any]
     ) -> dict[str, Any]:
         from ..computer_use.browser_launch import stop_managed_browser
-        from ..computer_use.desktop_session import stop_desktop_worker
+        from ..computer_use.desktop_session import prewarm_windows_mcp, stop_desktop_worker
         from ..computer_use.permissions import set_conversation_permission
 
         if getattr(self, "hosted", False):
@@ -167,6 +171,8 @@ class ProviderWorkspaceMixin(_ProviderBase):
                     stop_desktop_worker(self.root / "computer-use")
                 else:
                     stop_managed_browser(self.root / "computer-use")
+        if tier == "desktop" and decision in {"allow_session", "allow_always"}:
+            prewarm_windows_mcp(self.root / "computer-use")
         return {"permission": resolved, "settings": self.settings()}
 
     def revoke_computer_use(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:

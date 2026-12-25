@@ -98,10 +98,10 @@ def _external_workspace_tools_reference(
         f"--workspace {str(workspace.root)!r} --project {conv_id!r} snapshot`\n"
         f"  `{sys.executable} -m conjecture_solver.cli computer browser "
         f"--workspace {str(workspace.root)!r} --project {conv_id!r} click --ref e1`\n"
-        "- Experimental Tier 2 Desktop control (Windows / WSL2 -> Windows, UIA + Vision):\n"
+        "- Experimental Tier 2 Desktop control (Windows / WSL2 -> Windows via `windows-mcp`):\n"
         f"  `{sys.executable} -m conjecture_solver.cli computer desktop "
-        f"--workspace {str(workspace.root)!r} --project {conv_id!r} windows`\n"
-        "- When `simjecture-computer` MCP is attached, call `browser_*` / `desktop_*` directly.\n"
+        f"--workspace {str(workspace.root)!r} --project {conv_id!r} snapshot`\n"
+        "- When `playwright` or `windows-mcp` MCP is attached, call their tools directly.\n"
     )
 
 
