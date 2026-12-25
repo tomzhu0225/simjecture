@@ -21,6 +21,7 @@ import {
   initProjectsUi,
   reloadProjects,
   syncHostedProjectStream,
+  syncProjectTitleInList,
 } from "./projects.ts";
 import { initRouterUi, projectLink, view } from "./router.ts";
 import { checkForWorkspaceUpdate, initSettingsUi } from "./settings.ts";
@@ -587,6 +588,7 @@ export function initPoller(): SmartPoller {
             ws().lastProjectFetchAt = Date.now();
             lastProjectPollAt = ws().lastProjectFetchAt!;
             h.renderProject(false, signal);
+            syncProjectTitleInList(project);
             const convSelection = getConversationAgentSelection();
             if (
               !hostedMode &&

@@ -572,4 +572,77 @@ describe("initial-screen file attachments and standalone conversation creation",
       globalThis.history = origHistory;
     }
   });
+
+  it("sends title_auto on local quick-start and syncs updated project title into sidebar immediately", async () => {
+    const firstInput = new StubElement("textarea");
+    const chatInput = new StubElement("textarea");
+    const titleEl = new StubElement("h1");
+    const dom = new Map([
+      ["first-request", firstInput],
+      ["chat-input", chatInput],
+      ["project-title", titleEl],
+    ]);
+    const apiCalls = [];
+    let renderProjectsCalls = 0;
+    let pending = Promise.resolve();
+    const state = {
+      readonly: false,
+      projectRequest: 0,
+      projectFetchSeq: 0,
+      project: { id: "p-auto", name: "Analyze why WarpX diverges at t=10ns", messages: [], files: [], studies: [] },
+      projects: [{ id: "p-auto", name: "Analyze why WarpX diverges at t=10ns" }],
+    };
+
+    testBridge.configure({
+      state,
+      hosted: false,
+      $: (id) => dom.get(id) ?? null,
+      action: (_btn, fn) => {
+        pending = Promise.resolve().then(fn);
+        return pending;
+      },
+      api: async (path, payload) => {
+        apiCalls.push([path, payload]);
+        if (path === "projects") return { id: "p-new" };
+        if (path.startsWith("project?id=")) {
+          return {
+            id: "p-auto",
+            name: "WarpX Divergence at 10 ns",
+            messages: [],
+            files: [],
+            studies: [],
+            running: true,
+          };
+        }
+        return {};
+      },
+      hooks: {
+        saveConversationAgent: async () => ({ backend: "agy", model: "gemini-4-neon-medium" }),
+        reloadProjects: async () => {},
+        mode: () => {},
+        openProject: async () => true,
+        send: async () => {},
+        renderProject: () => {},
+        renderProjects: () => {
+          renderProjectsCalls += 1;
+        },
+      },
+    });
+
+    firstInput.value = "Analyze why WarpX diverges at t=10ns";
+    testBridge.submitQuickStart({ preventDefault() {}, submitter: {} });
+    await pending;
+    const createCall = apiCalls.find(([path]) => path === "projects");
+    assert.ok(createCall);
+    assert.equal(createCall[1].title_auto, true);
+
+    // Polling refreshProject updates state.projects name and re-renders sidebar once.
+    await testBridge.refreshProject("p-auto");
+    assert.equal(state.projects[0].name, "WarpX Divergence at 10 ns");
+    assert.equal(renderProjectsCalls, 1);
+
+    // Repeating with unchanged title does not trigger redundant sidebar re-renders.
+    await testBridge.refreshProject("p-auto");
+    assert.equal(renderProjectsCalls, 1);
+  });
 });

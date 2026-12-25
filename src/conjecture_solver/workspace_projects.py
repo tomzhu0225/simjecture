@@ -243,6 +243,8 @@ class ProjectCollections(ProjectFoldersMixin, _ProjectCollectionsBase):
             path = self.directory(conversation) / "project.json"
             record = read(path)
             record["name"] = name
+            record["title_auto"] = False
+            record["title_source"] = "user"
             record["updated_at"] = time.time()
             put(path, record)
         return self.project(conversation)
