@@ -399,6 +399,54 @@ class BrowserSession:
         self._refs.clear()
         return self.snapshot(max_elements=120, include_text=True, max_text_chars=3000)
 
+    def _show_agent_cursor(self, x: float, y: float, *, click: bool = False) -> None:
+        """Render a lightweight floating agent cursor + click ripple inside the page."""
+        js = f"""(() => {{
+            const id = '__simjecture_agent_cursor';
+            let cur = document.getElementById(id);
+            if (!cur) {{
+                cur = document.createElement('div');
+                cur.id = id;
+                cur.style.cssText = (
+                    'position:fixed;left:0;top:0;width:20px;height:20px;'
+                    + 'pointer-events:none;z-index:2147483647;'
+                    + 'transition:transform 160ms cubic-bezier(.2,.8,.2,1);'
+                    + 'filter:drop-shadow(0 2px 4px rgba(0,0,0,.35));'
+                );
+                const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                svg.setAttribute('viewBox', '0 0 24 24');
+                svg.setAttribute('width', '20');
+                svg.setAttribute('height', '20');
+                const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                p.setAttribute('d', 'M3 2l7 19 2.6-7.4L20 11z');
+                p.setAttribute('fill', '#2563eb');
+                p.setAttribute('stroke', '#ffffff');
+                p.setAttribute('stroke-width', '1.8');
+                svg.appendChild(p);
+                cur.appendChild(svg);
+                (document.documentElement || document.body).appendChild(cur);
+            }}
+            cur.style.transform = 'translate(' + {round(x, 1)} + 'px,' + {round(y, 1)} + 'px)';
+            if ({'true' if click else 'false'}) {{
+                const ring = document.createElement('div');
+                ring.style.cssText = (
+                    'position:fixed;pointer-events:none;z-index:2147483646;'
+                    + 'left:' + ({round(x, 1)} - 14) + 'px;top:' + ({round(y, 1)} - 14) + 'px;'
+                    + 'width:28px;height:28px;border-radius:999px;'
+                    + 'border:2.5px solid #2563eb;background:rgba(37,99,235,0.18);'
+                    + 'transition:transform 260ms ease-out,opacity 260ms ease-out;'
+                );
+                (document.documentElement || document.body).appendChild(ring);
+                requestAnimationFrame(() => {{
+                    ring.style.transform = 'scale(1.8)';
+                    ring.style.opacity = '0';
+                }});
+                setTimeout(() => ring.remove(), 300);
+            }}
+        }})()"""
+        with suppress(CDPError):
+            self._eval(js)
+
     def click(
         self,
         *,
@@ -417,6 +465,7 @@ class BrowserSession:
         )
         if isinstance(box, dict) and float(box.get("w") or 0) > 0 and float(box.get("h") or 0) > 0:
             x, y = float(box["x"]), float(box["y"])
+            self._show_agent_cursor(x, y, click=True)
             self._page_call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
             self._page_call(
                 "Input.dispatchMouseEvent",
@@ -446,6 +495,7 @@ class BrowserSession:
             obj_id,
             """function(doClear) {
                 this.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+                const r = this.getBoundingClientRect();
                 this.focus();
                 const isPwd = (
                     this.tagName === 'INPUT'
@@ -461,12 +511,15 @@ class BrowserSession:
                         this.textContent = '';
                     }
                 }
-                return {isPassword: isPwd};
+                return {isPassword: isPwd, x: r.left + r.width / 2, y: r.top + r.height / 2};
             }""",
             [bool(clear)],
         )
-        if isinstance(info, dict) and info.get("isPassword"):
-            is_password = True
+        if isinstance(info, dict):
+            if info.get("isPassword"):
+                is_password = True
+            if info.get("x") and info.get("y"):
+                self._show_agent_cursor(float(info["x"]), float(info["y"]), click=False)
         if text:
             self._page_call("Input.insertText", {"text": str(text)})
             self._call_on_object(
@@ -476,6 +529,12 @@ class BrowserSession:
             )
         if submit:
             self.press_key("Enter")
+            with suppress(CDPError):
+                self._call_on_object(
+                    obj_id,
+                    "function() { if (this.form && typeof this.form.requestSubmit === 'function') "
+                    "{ this.form.requestSubmit(); } return true; }",
+                )
         return {
             "ok": True,
             "target": meta.get("ref") or selector,

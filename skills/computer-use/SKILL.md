@@ -19,13 +19,14 @@ Computer Use is **fail-closed** and disabled in hosted mode:
 ## DOM/ARIA-First Workflow (No Screenshots Needed)
 
 Always prefer semantic DOM/ARIA snapshots over screenshots:
-1. When the user refers to an already-open tab or logged-in site, call
-   `browser_tabs(action="list")` first to see open tabs, and
-   `browser_tabs(action="switch", query="...")` to switch to the right tab.
-   Simjecture automatically attaches to the user's live Edge/Chrome browser when
-   remote debugging is enabled (`edge://inspect/#remote-debugging` or
-   `chrome://inspect/#remote-debugging`), and otherwise launches the same browser
-   Simjecture is running in.
+1. When Microsoft's official **Playwright Extension** is installed in Edge/Chrome
+   (`https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm`),
+   Simjecture automatically attaches Microsoft's `@playwright/mcp` (`playwright` MCP)
+   directly to your existing logged-in Edge/Chrome tabs in the background (grouped in
+   a blue "Simjecture" tab group). Call `browser_tabs(action="list")` first to see
+   open tabs and `browser_tabs(action="switch", ...)` to jump to the right tab.
+   If the extension is not installed yet, Simjecture falls back to its built-in
+   DOM/ARIA browser engine (matching the browser Simjecture is open in).
 2. Call `browser_navigate(url=...)` — opens the URL and returns an ARIA tree
    with interactive element refs (`e1`, `e2`, ...).
 3. Inspect the returned `tree` and `elements` list (`[e1] link "Docs"`,

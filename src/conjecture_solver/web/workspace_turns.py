@@ -677,7 +677,8 @@ class ConversationTurnMixin(_TurnsBase):
     def _computer_use_mcp_servers(
         self, identifier: str, config: dict[str, Any]
     ) -> tuple[MCPServerSpec, ...]:
-        from ..computer_use.permissions import resolve_permission
+        from ..computer_use.browser_launch import detect_playwright_extension
+        from ..computer_use.permissions import load_global_policy, resolve_permission
         from ..session_pool.types import MCPServerSpec
 
         if getattr(self, "hosted", False):
@@ -685,10 +686,38 @@ class ConversationTurnMixin(_TurnsBase):
         backend = str(config.get("backend") or "builtin")
         if backend not in {"agy", "grok", "codex", "codex-glm"}:
             return ()
-        if importlib.util.find_spec("mcp") is None:
-            return ()
         decision = resolve_permission(self.root, identifier, "browser", hosted=False)
         if not decision.allowed:
+            return ()
+        policy = load_global_policy(self.root)
+        pw_ext = detect_playwright_extension(
+            self.root / "computer-use",
+            preferred_browser=str(policy.get("preferred_browser") or "auto"),
+        )
+        if pw_ext.get("ready") and pw_ext.get("npx_path") and pw_ext.get("cdp_endpoint"):
+            output_dir = str((self.directory(identifier) / "files" / "computer-use").resolve())
+            return (
+                MCPServerSpec(
+                    name="playwright",
+                    command=str(pw_ext["npx_path"]),
+                    args=(
+                        "-y",
+                        "@playwright/mcp@latest",
+                        "--cdp-endpoint",
+                        str(pw_ext["cdp_endpoint"]),
+                        "--background",
+                        "--session-name",
+                        "Simjecture",
+                        "--session-color",
+                        "blue",
+                        "--cdp-timeout",
+                        "60000",
+                        "--output-dir",
+                        output_dir,
+                    ),
+                ),
+            )
+        if importlib.util.find_spec("mcp") is None:
             return ()
         src_root = str(PACKAGE_SRC_ROOT)
         raw_py_path = os.environ.get("PYTHONPATH", "").strip()
@@ -1153,9 +1182,11 @@ class ConversationTurnMixin(_TurnsBase):
                 if swarm_mode != "off" and not getattr(self, "hosted", False):
                     prompt += "\n" + swarm_coordination_prompt(swarm_mode)
                 cu_note = (
-                    "\nExternal browser control is ALLOWED for this conversation via "
-                    "`simjecture-computer` MCP (DOM/ARIA snapshot-first: `browser_navigate`, "
-                    "`browser_snapshot`, `browser_click`, `browser_type`; no screenshots needed)."
+                    "\nExternal browser control is ALLOWED for this conversation via the attached "
+                    "browser MCP server (`playwright` connected to the user's live Edge/Chrome "
+                    "tabs in the background, or `simjecture-computer` fallback). Prefer DOM/ARIA "
+                    "snapshots (`browser_tabs`, `browser_snapshot`, `browser_navigate`, "
+                    "`browser_click`, `browser_type`; no screenshots needed)."
                     if cu_allowed
                     else ""
                 )

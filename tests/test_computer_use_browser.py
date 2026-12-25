@@ -650,3 +650,49 @@ def test_active_client_and_default_browser_selection_and_live_dap(
         )
     finally:
         server.close()
+
+
+
+def test_playwright_extension_detection_and_mcp_wiring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from conjecture_solver.computer_use import browser_launch
+
+    w, p1, _ = _make_workspace(tmp_path)
+    edge_ud = tmp_path / "EdgeUserData"
+    ext_dir = edge_ud / "Default" / "Extensions" / browser_launch.PLAYWRIGHT_EXTENSION_ID
+    ext_dir.mkdir(parents=True)
+    detected_browsers = [
+        {
+            "id": "edge",
+            "name": "Microsoft Edge (Windows)",
+            "path": "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+            "via_wsl": True,
+        }
+    ]
+    monkeypatch.setattr(
+        browser_launch,
+        "_user_data_dirs_for_browsers",
+        lambda pref="auto", sd=None: [("edge", "Microsoft Edge (Windows)", edge_ud, True)],
+    )
+    monkeypatch.setattr(browser_launch, "detect_browsers", lambda: detected_browsers)
+    monkeypatch.setattr(
+        browser_launch.shutil, "which", lambda name: "/usr/bin/npx" if name == "npx" else None
+    )
+
+    ext = browser_launch.detect_playwright_extension(w.root / "computer-use")
+    assert ext["installed"] is True
+    assert ext["ready"] is True
+    assert ext["channel"] == "msedge"
+    assert ext["cdp_endpoint"].startswith("extension://msedge/Default?executablePath=")
+
+    # Once permission is granted, all CLI backends attach Microsoft's @playwright/mcp.
+    w.set_computer_use_permission(p1, {"tier": "browser", "decision": "allow_session"})
+    proj = json.loads((w.directory(p1) / "project.json").read_text(encoding="utf-8"))
+    for backend in ("agy", "grok", "codex", "codex-glm"):
+        key, _, _ = w._session_key_for(p1, proj, {"backend": backend, "model": "m"})
+        pw = [s for s in key.mcp_servers if s.name == "playwright"]
+        assert len(pw) == 1
+        assert "@playwright/mcp@latest" in pw[0].args
+        assert "--background" in pw[0].args
+        assert any(a.startswith("extension://msedge/Default") for a in pw[0].args)

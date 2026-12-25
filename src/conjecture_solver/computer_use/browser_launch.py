@@ -12,12 +12,16 @@ import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .cdp_client import CDPError, http_get_loopback_json, probe_loopback_port
 
 _MANAGED_STATE_FILENAME = "managed_browser.json"
 _CLIENT_BROWSER_FILENAME = "client_browser.json"
+PLAYWRIGHT_EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"
+PLAYWRIGHT_EXTENSION_INSTALL_URL = (
+    f"https://chromewebstore.google.com/detail/playwright-extension/{PLAYWRIGHT_EXTENSION_ID}"
+)
 _ALLOWED_NAV_SCHEMES = frozenset({"http", "https"})
 _DEFAULT_BROWSER_CACHE: tuple[float, str | None] | None = None
 _DEFAULT_BROWSER_TTL_SECONDS = 300.0
@@ -352,10 +356,10 @@ def _parse_devtools_active_port(path: Path) -> tuple[int, str] | None:
     return port, ws_path
 
 
-def _live_profile_dap_candidates(
+def _user_data_dirs_for_browsers(
     preferred: str = "auto", state_dir: Path | None = None
 ) -> list[tuple[str, str, Path, bool]]:
-    """Return candidate (browser_id, label, DevToolsActivePort_path, via_wsl) in priority order."""
+    """Return candidate (browser_id, label, user_data_dir, via_wsl) in priority order."""
     order = _browser_priority_order(preferred, state_dir)
     out: list[tuple[str, str, Path, bool]] = []
     if is_wsl():
@@ -363,27 +367,11 @@ def _live_profile_dap_candidates(
         if local_app is not None:
             win_map = {
                 "edge": (
-                    (
-                        "Microsoft Edge (live profile)",
-                        local_app / "Microsoft/Edge/User Data/DevToolsActivePort",
-                    ),
-                    (
-                        "Microsoft Edge Beta (live profile)",
-                        local_app / "Microsoft/Edge Beta/User Data/DevToolsActivePort",
-                    ),
+                    ("Microsoft Edge (Windows)", local_app / "Microsoft/Edge/User Data"),
+                    ("Microsoft Edge Beta (Windows)", local_app / "Microsoft/Edge Beta/User Data"),
                 ),
-                "chrome": (
-                    (
-                        "Google Chrome (live profile)",
-                        local_app / "Google/Chrome/User Data/DevToolsActivePort",
-                    ),
-                ),
-                "chromium": (
-                    (
-                        "Chromium (live profile)",
-                        local_app / "Chromium/User Data/DevToolsActivePort",
-                    ),
-                ),
+                "chrome": (("Google Chrome (Windows)", local_app / "Google/Chrome/User Data"),),
+                "chromium": (("Chromium (Windows)", local_app / "Chromium/User Data"),),
             }
             for kind in order:
                 for label, p in win_map.get(kind, ()):
@@ -391,24 +379,9 @@ def _live_profile_dap_candidates(
     elif sys.platform == "win32":
         local_app = Path(os.environ.get("LOCALAPPDATA") or "")
         win_map = {
-            "edge": (
-                (
-                    "Microsoft Edge (live profile)",
-                    local_app / "Microsoft/Edge/User Data/DevToolsActivePort",
-                ),
-            ),
-            "chrome": (
-                (
-                    "Google Chrome (live profile)",
-                    local_app / "Google/Chrome/User Data/DevToolsActivePort",
-                ),
-            ),
-            "chromium": (
-                (
-                    "Chromium (live profile)",
-                    local_app / "Chromium/User Data/DevToolsActivePort",
-                ),
-            ),
+            "edge": (("Microsoft Edge", local_app / "Microsoft/Edge/User Data"),),
+            "chrome": (("Google Chrome", local_app / "Google/Chrome/User Data"),),
+            "chromium": (("Chromium", local_app / "Chromium/User Data"),),
         }
         for kind in order:
             for label, p in win_map.get(kind, ()):
@@ -416,15 +389,9 @@ def _live_profile_dap_candidates(
     elif sys.platform == "darwin":
         app_sup = Path.home() / "Library/Application Support"
         mac_map = {
-            "edge": (
-                ("Microsoft Edge (live profile)", app_sup / "Microsoft Edge/DevToolsActivePort"),
-            ),
-            "chrome": (
-                ("Google Chrome (live profile)", app_sup / "Google/Chrome/DevToolsActivePort"),
-            ),
-            "chromium": (
-                ("Chromium (live profile)", app_sup / "Chromium/DevToolsActivePort"),
-            ),
+            "edge": (("Microsoft Edge", app_sup / "Microsoft Edge"),),
+            "chrome": (("Google Chrome", app_sup / "Google/Chrome"),),
+            "chromium": (("Chromium", app_sup / "Chromium"),),
         }
         for kind in order:
             for label, p in mac_map.get(kind, ()):
@@ -432,16 +399,108 @@ def _live_profile_dap_candidates(
     if sys.platform == "linux":
         cfg = Path.home() / ".config"
         lin_map = {
-            "edge": (("Microsoft Edge (live profile)", cfg / "microsoft-edge/DevToolsActivePort"),),
-            "chrome": (
-                ("Google Chrome (live profile)", cfg / "google-chrome/DevToolsActivePort"),
-            ),
-            "chromium": (("Chromium (live profile)", cfg / "chromium/DevToolsActivePort"),),
+            "edge": (("Microsoft Edge (Linux)", cfg / "microsoft-edge"),),
+            "chrome": (("Google Chrome (Linux)", cfg / "google-chrome"),),
+            "chromium": (("Chromium (Linux)", cfg / "chromium"),),
         }
         for kind in order:
             for label, p in lin_map.get(kind, ()):
                 out.append((kind, label, p, False))
     return out
+
+
+def _profile_has_playwright_extension(profile_dir: Path) -> bool:
+    if (profile_dir / "Extensions" / PLAYWRIGHT_EXTENSION_ID).is_dir():
+        return True
+    for fname in ("Preferences", "Secure Preferences"):
+        prefs_path = profile_dir / fname
+        if prefs_path.is_symlink() or not prefs_path.is_file():
+            continue
+        with suppress(OSError, ValueError):
+            data = json.loads(prefs_path.read_text(encoding="utf-8", errors="ignore"))
+            rec = ((data.get("extensions") or {}).get("settings") or {}).get(
+                PLAYWRIGHT_EXTENSION_ID
+            )
+            if isinstance(rec, dict) and rec:
+                return True
+    return False
+
+
+def detect_playwright_extension(
+    state_dir: Path | None = None,
+    *,
+    preferred_browser: str = "auto",
+    detected_browsers: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Detect Microsoft's official Playwright Extension in the user's real Edge/Chrome profile."""
+    npx_path = shutil.which("npx")
+    browsers = detected_browsers if detected_browsers is not None else detect_browsers()
+    channel_map = {"edge": "msedge", "chrome": "chrome", "chromium": "chromium"}
+    for kind, label, user_data_dir, via_wsl in _user_data_dirs_for_browsers(
+        preferred_browser, state_dir
+    ):
+        if not user_data_dir.is_dir():
+            continue
+        profile_names = ["Default"]
+        with suppress(OSError):
+            extras = sorted(
+                p.name
+                for p in user_data_dir.iterdir()
+                if p.is_dir() and p.name.startswith("Profile ")
+            )
+            profile_names.extend(extras)
+        for prof in profile_names:
+            if not _profile_has_playwright_extension(user_data_dir / prof):
+                continue
+            channel = channel_map.get(kind, "chromium")
+            exe_match = next(
+                (
+                    b
+                    for b in browsers
+                    if b["id"] == kind and bool(b.get("via_wsl")) == via_wsl
+                ),
+                None,
+            ) or next((b for b in browsers if b["id"] == kind), None)
+            exe_path = str(exe_match["path"]) if exe_match else ""
+            base_url = f"extension://{channel}/{quote(prof, safe='')}"
+            cdp_endpoint = (
+                f"{base_url}?executablePath={quote(exe_path, safe='')}"
+                if (via_wsl and exe_path)
+                else base_url
+            )
+            return {
+                "installed": True,
+                "ready": bool(npx_path and (not via_wsl or exe_path)),
+                "extension_id": PLAYWRIGHT_EXTENSION_ID,
+                "install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
+                "browser_id": kind,
+                "browser_name": label,
+                "channel": channel,
+                "profile_directory": prof,
+                "executable_path": exe_path,
+                "cdp_endpoint": cdp_endpoint,
+                "npx_path": npx_path,
+                "via_wsl": via_wsl,
+            }
+    return {
+        "installed": False,
+        "ready": False,
+        "extension_id": PLAYWRIGHT_EXTENSION_ID,
+        "install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
+        "npx_path": npx_path,
+    }
+
+
+def _live_profile_dap_candidates(
+    preferred: str = "auto", state_dir: Path | None = None
+) -> list[tuple[str, str, Path, bool]]:
+    """Return candidate (browser_id, label, DevToolsActivePort_path, via_wsl) in priority order."""
+    return [
+        (kind, f"{label} (live profile)", user_data_dir / "DevToolsActivePort", via_wsl)
+        for kind, label, user_data_dir, via_wsl in _user_data_dirs_for_browsers(
+            preferred, state_dir
+        )
+    ]
 
 
 def discover_live_profile_cdp(
@@ -576,11 +635,8 @@ def browser_runtime_status(
                 "via_wsl": via_wsl,
                 "profile_dir": managed.get("profile_dir", ""),
             }
-    target_kind = (selected or {}).get("id") or client_browser or default_browser or "edge"
-    setup_url = (
-        "edge://inspect/#remote-debugging"
-        if target_kind == "edge"
-        else "chrome://inspect/#remote-debugging"
+    pw_ext = detect_playwright_extension(
+        state_dir, preferred_browser=preferred_browser, detected_browsers=browsers
     )
     return {
         "platform": "wsl" if is_wsl() else sys.platform,
@@ -588,10 +644,11 @@ def browser_runtime_status(
         "default_browser": default_browser,
         "detected_browsers": browsers,
         "selected_browser": selected,
-        "live_profile_available": live_profile is not None,
-        "live_profile_setup_url": setup_url,
+        "playwright_extension": pw_ext,
+        "live_profile_available": bool(pw_ext.get("ready") or live_profile is not None),
+        "live_profile_setup_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
         "active": active_info,
-        "ready": bool(active_info or selected or cdp_url),
+        "ready": bool(pw_ext.get("ready") or active_info or selected or cdp_url),
     }
 
 
