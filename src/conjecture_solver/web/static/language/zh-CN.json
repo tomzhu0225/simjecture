@@ -1745,6 +1745,7 @@
   "workspace.computerUse.denyBtn": "拒绝",
   "workspace.computerUse.grantedAlwaysToast": "已设为始终允许浏览器控制（可在设置中撤销）。",
   "workspace.computerUse.grantedSessionToast": "已允许本次会话使用浏览器控制。",
+  "workspace.computerUse.installExtension": "连接当前浏览器（安装插件 ↗）",
   "workspace.computerUse.sectionTitle": "计算机操作",
   "workspace.computerUse.settingSaved": "计算机操作设置已保存。",
   "workspace.continuationHelp": "在对话中讨论下一步，再由智能体起草研究简报。",

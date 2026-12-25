@@ -1745,6 +1745,7 @@
   "workspace.computerUse.denyBtn": "Deny",
   "workspace.computerUse.grantedAlwaysToast": "Browser control allowed always (revocable in Settings).",
   "workspace.computerUse.grantedSessionToast": "Browser control allowed for this session.",
+  "workspace.computerUse.installExtension": "Connect to this browser (install extension ↗)",
   "workspace.computerUse.sectionTitle": "Computer use",
   "workspace.computerUse.settingSaved": "Computer-use settings saved.",
   "workspace.continuationHelp": "Talk through the next step in chat; your agent then drafts its brief.",

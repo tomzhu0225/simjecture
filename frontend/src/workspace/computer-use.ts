@@ -22,6 +22,11 @@ interface ComputerUsePermissionResponse {
   settings: WorkspaceSettingsDetail;
 }
 
+// i18n-technical-start: fixed official Microsoft Playwright Extension store URL
+const PLAYWRIGHT_EXTENSION_URL =
+  "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm";
+// i18n-technical-end
+
 export function renderComputerUseSettings(): void {
   const currentState = ws();
   const hostedMode = isHosted();
@@ -37,6 +42,13 @@ export function renderComputerUseSettings(): void {
   if (toggle) {
     toggle.checked = cu?.browser_policy === "allow_always";
     toggle.disabled = currentState.readonly;
+  }
+  const extRow = $("setting-cu-extension-row");
+  if (extRow) {
+    extRow.hidden =
+      currentState.readonly ||
+      cu?.browser_policy !== "allow_always" ||
+      cu?.playwright_extension_installed !== false;
   }
 }
 
@@ -109,6 +121,21 @@ export function renderConversationComputerUse(project: ProjectDetail | null): vo
     void applyConversationDecision(project.id, pending.tier || "browser", "deny", denyBtn);
 
   actions.append(allowSessionBtn, allowAlwaysBtn, denyBtn);
+  const cuSettings = currentState.settings.computer_use;
+  if (
+    (pending.tier || "browser") === "browser" &&
+    cuSettings?.playwright_extension_installed === false
+  ) {
+    const extLink = el(
+      "a",
+      SimjectureI18n.live(() => SimjectureI18n.t("workspace.computerUse.installExtension")),
+      "quiet",
+    ) as HTMLAnchorElement;
+    extLink.href = PLAYWRIGHT_EXTENSION_URL;
+    extLink.target = "_blank";
+    extLink.rel = "noopener noreferrer";
+    actions.append(extLink);
+  }
   banner.replaceChildren(heading, reasonEl, actions);
 }
 

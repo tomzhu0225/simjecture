@@ -1752,6 +1752,7 @@ export interface I18nKeyParamMap {
   readonly "workspace.computerUse.denyBtn": never;
   readonly "workspace.computerUse.grantedAlwaysToast": never;
   readonly "workspace.computerUse.grantedSessionToast": never;
+  readonly "workspace.computerUse.installExtension": never;
   readonly "workspace.computerUse.sectionTitle": never;
   readonly "workspace.computerUse.settingSaved": never;
   readonly "workspace.continuationHelp": never;

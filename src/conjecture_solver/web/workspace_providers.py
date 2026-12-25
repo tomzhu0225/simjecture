@@ -39,17 +39,29 @@ class ProviderWorkspaceMixin(_ProviderBase):
     """Provider settings, API endpoint config, model discovery, and agent selection."""
 
     def settings(self) -> dict[str, Any]:
+        from ..computer_use.browser_launch import (
+            PLAYWRIGHT_EXTENSION_INSTALL_URL,
+            detect_playwright_extension,
+        )
         from ..computer_use.permissions import load_global_policy
 
         config = ws_load(self.settings_path)
         api = self.api_config()
         shutil_mod = ws_shutil()
         hosted = bool(getattr(self, "hosted", False))
-        cu_policy = (
-            {"browser_policy": "deny", "hosted_disabled": True}
-            if hosted
-            else (load_global_policy(self.root) | {"hosted_disabled": False})
-        )
+        if hosted:
+            cu_policy: dict[str, Any] = {"browser_policy": "deny", "hosted_disabled": True}
+        else:
+            raw_policy = load_global_policy(self.root)
+            pw_ext = detect_playwright_extension(
+                self.root / "computer-use",
+                preferred_browser=str(raw_policy.get("preferred_browser") or "auto"),
+            )
+            cu_policy = raw_policy | {
+                "hosted_disabled": False,
+                "playwright_extension_installed": bool(pw_ext.get("installed")),
+                "playwright_extension_install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
+            }
         return {k: v for k, v in config.items() if k != "api_key"} | {
             "has_key": bool(api.get("api_key")),
             "api_configured": bool(api.get("base_url")),

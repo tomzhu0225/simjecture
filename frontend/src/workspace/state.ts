@@ -47,6 +47,8 @@ export interface ComputerUsePolicy {
   cdp_url?: string;
   browser_headless?: boolean;
   hosted_disabled?: boolean;
+  playwright_extension_installed?: boolean;
+  playwright_extension_install_url?: string;
 }
 
 export interface ConversationComputerUseState {
