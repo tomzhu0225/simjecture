@@ -15,6 +15,7 @@ import { initBenchmarksHostUi } from "./benchmarks-host.ts";
 import { initComputerUseUi, renderConversationComputerUse } from "./computer-use.ts";
 import { initMachinesUi } from "./machines.ts";
 import {
+  attachmentsReady,
   closeHostedProjectStream,
   forgetChatDraft,
   formatLiveElapsed,
@@ -60,6 +61,7 @@ function buildExtensionContext(): Record<string, unknown> {
     readonly: () => isProjectReadonly(),
     project: () => ws().project,
     renderConversationComputerUse,
+    composerReady: (id: string) => !ws().loadingProjectId && attachmentsReady(id),
     projects: () => ws().projects,
     setProject: (p: ProjectDetail | null) => {
       ws().project = p;

@@ -1,3 +1,4 @@
+import { captureMessage } from "../shared/composer-message.ts";
 import { safeParseJson } from "../shared/api.ts";
 import { icon } from "../shared/icons.ts";
 import { renderConversationComputerUse } from "./computer-use.ts";
@@ -1432,23 +1433,8 @@ export async function send(): Promise<void> {
   const project = activeProject?.id;
   if (!project || !activeProject || isProjectReadonly(activeProject) || currentState.loadingProjectId) return;
   if (!attachmentsReady(project)) return;
-  const knowledge = (globalThis as unknown as {
-    WorkspaceKnowledge?: {
-      references?: (id: string) => unknown[];
-      clear?: (id: string, items: unknown[]) => void;
-    };
-  }).WorkspaceKnowledge;
-  const refsApi = (globalThis as unknown as {
-    WorkspaceRefs?: {
-      references?: (id: string) => Array<{ kind?: string }>;
-      clear?: (id: string, items: unknown[]) => void;
-    };
-  }).WorkspaceRefs;
-  const references = [...(knowledge?.references?.(project) || [])];
-  const convRefs = [...(refsApi?.references?.(project) || [])];
-  const hasBtwRef = convRefs.some((r) => r.kind === "btw");
-  const message =
-    draft.trim() || (hasBtwRef ? SimjectureI18n.t("workspace.btw.emptySendFallback") : "");
+  const captured = captureMessage(project, draft);
+  const { message } = captured.payload;
   if (!message) return;
 
   // i18n-technical-start: optimistic user/assistant placeholder render and rollback on send failure
@@ -1484,13 +1470,9 @@ export async function send(): Promise<void> {
     // Navigation and new typing may happen while either request is pending.
     await h.saveConversationAgent("conversation", { onlyIfChanged: true });
     cancelScheduledPrewarm();
-    const payload: Record<string, unknown> = { project, message };
-    if (references.length) payload.knowledge_refs = references;
-    if (convRefs.length) payload.conversation_refs = convRefs;
-    await api("message", payload);
+    await api("message", captured.payload);
     accepted = true;
-    if (references.length) knowledge?.clear?.(project, references);
-    if (convRefs.length) refsApi?.clear?.(project, convRefs);
+    captured.clear();
     if (hostedStreamErrorProjectId === project) {
       hostedStreamErrorProjectId = null;
       hostedStreamRetryAfter = 0;
@@ -1546,7 +1528,7 @@ const MAX_UPLOAD_BYTES = 64 * 1024 ** 2;
 let pendingHomeFiles: File[] = [];
 const uploading = new Map<string, number>();
 
-function attachmentsReady(id?: string): boolean {
+export function attachmentsReady(id?: string): boolean {
   if (!id) return true;
   if (uploading.has(id)) {
     toast(SimjectureI18n.message("workspace.files.uploadPending"), true);

@@ -58,6 +58,7 @@ __all__ = [
     "freeze_conversation_refs",
     "list_ref_candidates",
     "promote_referenced_artifact",
+    "resolve_conversation_refs",
 ]
 
 
@@ -427,8 +428,26 @@ def freeze_conversation_refs(
     project_id: str,
     turn_dir: Path,
     raw_refs: list[dict[str, Any]] | None,
+    *,
+    append: bool = False,
 ) -> list[dict[str, Any]]:
     """Freeze verified snapshots of ``@`` references into ``turn_dir/conversation_refs.json``."""
+    if not raw_refs:
+        return []
+    path = turn_dir / "conversation_refs.json"
+    prior = _read_json(path).get("refs", []) if append else []
+    frozen = resolve_conversation_refs(workspace, raw_refs)
+    if len(prior) + len(frozen) > MAX_REFS_PER_TURN:
+        raise ValueError("Too many references for the current turn. Queue a follow-up instead.")
+    put(path, {"schema_version": 1, "refs": prior + frozen})
+    _record_backlinks(workspace, project_id, turn_dir.name, frozen)
+    return frozen
+
+
+def resolve_conversation_refs(
+    workspace: Any, raw_refs: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    """Resolve selections without recording backlinks for unsent or cancelled messages."""
     if not raw_refs:
         return []
     if not isinstance(raw_refs, list) or len(raw_refs) > MAX_REFS_PER_TURN:
@@ -476,8 +495,6 @@ def freeze_conversation_refs(
             _populate_version_ref(workspace, entry, item, src_id, src_title)
         entry["snapshot_sha256"] = _canonical_sha256(entry)
         frozen.append(entry)
-    put(turn_dir / "conversation_refs.json", {"schema_version": 1, "refs": frozen})
-    _record_backlinks(workspace, project_id, turn_dir.name, frozen)
     return frozen
 
 

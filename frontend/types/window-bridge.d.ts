@@ -91,6 +91,7 @@ export interface WorkspaceComposerApi {
 }
 
 export interface WorkspaceExtensionContext {
+  composerReady?: (id: string) => boolean;
   hosted?: boolean;
   readonly: () => boolean;
   project: () => WorkspaceProject | null;

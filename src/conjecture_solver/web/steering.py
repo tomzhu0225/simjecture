@@ -16,6 +16,7 @@ import re
 import signal
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,27 @@ STEERING_MODES = frozenset({"steer", "interrupt", "queue"})
 MAX_STEER_CHARS = 8000
 MAX_TURN_STEERS = 64
 MAX_QUEUED_STEERS = 32
+PrepareReferences = Callable[[Path | None, dict[str, Any]], str]
+
+
+def reference_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    """Only copy bounded selections. Context is always resolved by the workspace."""
+    refs: dict[str, Any] = {}
+    for key in ("conversation_refs", "knowledge_refs"):
+        items = payload.get(key, [])
+        if not isinstance(items, list) or len(items) > 8 or not all(
+            isinstance(item, dict) for item in items
+        ):
+            raise ValueError("Choose at most eight references of each kind")
+        if items:
+            if len(json.dumps(items, ensure_ascii=False)) > 65536:
+                raise ValueError("Reference selection is too large")
+            refs[key] = items
+    return refs
+
+
+def _public_record(item: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in item.items() if key != "_context"}
 
 
 def _load_json(path: Path, default: Any = None) -> Any:
@@ -170,7 +192,11 @@ def _queue_path(project_dir: Path) -> Path:
 def list_turn_steering(turn_dir: Path) -> list[dict[str, Any]]:
     data = _load_json(_steering_path(turn_dir), {"items": []})
     items = data.get("items") if isinstance(data, dict) else []
-    return list(items) if isinstance(items, list) else []
+    return (
+        [_public_record(item) for item in items if isinstance(item, dict)]
+        if isinstance(items, list)
+        else []
+    )
 
 
 def list_queued_steering(project_dir: Path) -> list[dict[str, Any]]:
@@ -202,18 +228,23 @@ def submit_steering(
     *,
     mode: str = "steer",
     request_key: str | None = None,
+    references: dict[str, Any] | None = None,
+    prepare_references: PrepareReferences | None = None,
 ) -> dict[str, Any]:
     """Record a steering directive for an active turn or append to the project queue."""
     cleaned = _validate_message(message)
     validated_mode = _validate_mode(mode)
     validated_key = _validate_key(request_key)
+    refs = reference_fields(references or {})
+    if refs and prepare_references is None:
+        raise ValueError("Cannot resolve the selected references")
     if validated_mode == "queue":
         with _lock_file(project_dir):
             data = _load_json(_queue_path(project_dir), {"items": []})
             items = data.get("items", []) if isinstance(data, dict) else []
             for existing in items:
                 if validated_key and existing.get("request_key") == validated_key:
-                    if existing.get("message") != cleaned:
+                    if existing.get("message") != cleaned or reference_fields(existing) != refs:
                         raise ValueError(
                             "This steering request ID was already used for a different message."
                         )
@@ -221,7 +252,10 @@ def submit_steering(
             active_queued = [item for item in items if item.get("status") == "queued"]
             if len(active_queued) >= MAX_QUEUED_STEERS:
                 raise ValueError(f"At most {MAX_QUEUED_STEERS} queued follow-ups are supported")
+            if refs and prepare_references:
+                prepare_references(None, refs)
             record = {
+                **refs,
                 "id": "steer_" + uuid.uuid4().hex[:16],
                 "turn": turn_name,
                 "mode": "queue",
@@ -254,14 +288,15 @@ def submit_steering(
         items = data.get("items", []) if isinstance(data, dict) else []
         for existing in items:
             if validated_key and existing.get("request_key") == validated_key:
-                if existing.get("message") != cleaned:
+                if existing.get("message") != cleaned or reference_fields(existing) != refs:
                     raise ValueError(
                         "This steering request ID was already used for a different message."
                     )
-                return existing
+                return _public_record(existing)
         if len(items) >= MAX_TURN_STEERS:
             raise ValueError(f"At most {MAX_TURN_STEERS} direct steers are supported per turn")
         record = {
+            **refs,
             "id": "steer_" + uuid.uuid4().hex[:16],
             "turn": turn_name,
             "mode": validated_mode,
@@ -272,6 +307,8 @@ def submit_steering(
             "applied_at": None,
             "request_key": validated_key,
         }
+        if refs and prepare_references:
+            record["_context"] = prepare_references(turn_dir, refs)
         items.append(record)
         put(_steering_path(turn_dir), {"items": items})
         _emit_turn_event(
@@ -284,7 +321,7 @@ def submit_steering(
         )
     if validated_mode == "interrupt":
         _signal_interrupt(turn_dir)
-    return record
+    return _public_record(record)
 
 
 def submit_worker_steering(
@@ -393,6 +430,7 @@ def promote_steering(
     turn_name: str,
     *,
     mode: str = "steer",
+    prepare_references: PrepareReferences | None = None,
 ) -> dict[str, Any]:
     """Promote a queued follow-up immediately into active mid-turn steering."""
     validated_mode = "interrupt" if mode == "interrupt" else "steer"
@@ -408,12 +446,20 @@ def promote_steering(
             if item.get("id") == steer_id and item.get("status") == "queued":
                 item["status"] = "promoted"
                 message = item.get("message")
+                refs = reference_fields(item)
                 put(_queue_path(project_dir), {"items": items})
                 break
     if not message:
         raise ValueError("Queued follow-up not found")
     try:
-        return submit_steering(project_dir, turn_name, message, mode=validated_mode)
+        return submit_steering(
+            project_dir,
+            turn_name,
+            message,
+            mode=validated_mode,
+            references=refs,
+            prepare_references=prepare_references,
+        )
     except Exception:
         with _lock_file(project_dir):
             data = _load_json(_queue_path(project_dir), {"items": []})
@@ -426,13 +472,13 @@ def promote_steering(
         raise
 
 
-def pop_next_queued(project_dir: Path) -> dict[str, Any] | None:
-    """Atomically dequeue the oldest queued follow-up for automatic dispatch."""
+def pop_next_queued(project_dir: Path, *, steer_id: str | None = None) -> dict[str, Any] | None:
+    """Claim the selected follow-up, or the oldest when dispatching automatically."""
     with _lock_file(project_dir):
         data = _load_json(_queue_path(project_dir), {"items": []})
         items = data.get("items", []) if isinstance(data, dict) else []
         for item in items:
-            if item.get("status") == "queued":
+            if item.get("status") == "queued" and (steer_id is None or item.get("id") == steer_id):
                 item["status"] = "dispatched"
                 item["delivered_at"] = time.time()
                 put(_queue_path(project_dir), {"items": items})
@@ -471,6 +517,8 @@ def format_steering_injection(records: list[dict[str, Any]]) -> str:
         "to this instruction):"
     )
     body = "\n\n".join(
-        str(item.get("message", "")).strip() for item in records if item.get("message")
+        str(item["message"]).strip() + str(item.get("_context") or "")
+        for item in records
+        if item.get("message")
     )
     return f"{header}\n\n{body}"
