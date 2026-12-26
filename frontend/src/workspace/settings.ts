@@ -16,7 +16,6 @@ import {
 
 let apiFormDirty = false;
 let updatePollTimer: ReturnType<typeof setTimeout> | null = null;
-let reloadPollTimer: ReturnType<typeof setTimeout> | null = null;
 // i18n-technical-start: fixed GitHub release URL pattern and storage key
 const SAFE_RELEASE_URL_RE =
   /^https:\/\/github\.com\/tomzhu0225\/simjecture\/releases\/tag\/v\d+\.\d+\.\d+$/;
@@ -27,68 +26,63 @@ function safeReleaseUrl(raw: unknown): string | null {
   return typeof raw === "string" && SAFE_RELEASE_URL_RE.test(raw) ? raw : null;
 }
 
-function stopUpdateTimers(): void {
-  if (updatePollTimer !== null) {
-    clearTimeout(updatePollTimer);
-    updatePollTimer = null;
-  }
-  if (reloadPollTimer !== null) {
-    clearTimeout(reloadPollTimer);
-    reloadPollTimer = null;
-  }
+function updateBusy(): boolean {
+  const state = ws().updateJob?.state;
+  return state === "running" || state === "restarting";
 }
 
-function waitForServerReload(previousToken: string, startedAt = Date.now()): void {
-  if (reloadPollTimer !== null) return;
-  const poll = async (): Promise<void> => {
-    reloadPollTimer = null;
-    if (Date.now() - startedAt > 45_000) return;
-    try {
-      const boot = await api<{ control_token?: string; version?: string }>("bootstrap");
-      if (boot && (!previousToken || boot.control_token !== previousToken)) {
-        window.location.reload();
-        return;
-      }
-    } catch {
-      // Server is restarting; keep polling until it comes back.
-    }
-    reloadPollTimer = setTimeout(() => void poll(), 1000);
-  };
-  reloadPollTimer = setTimeout(() => void poll(), 1200);
+function reportTerminalStatus(status: UpdateJobStatus): void {
+  if (status.state === "succeeded") {
+    const version = status.target_version || ws().updateInfo?.latest_version || "";
+    toast(SimjectureI18n.message("workspace.update.restartRequired", { version }));
+  } else if (status.state === "up_to_date") {
+    void checkForWorkspaceUpdate(true);
+  } else if (status.state === "failed") {
+    const error = status.error?.trim();
+    toast(error
+      ? SimjectureI18n.message("workspace.update.failed", { error })
+      : SimjectureI18n.message("workspace.update.failedGeneric"), true);
+  }
 }
 
 function pollUpdateJobStatus(previousToken: string): void {
-  if (updatePollTimer !== null) {
-    clearTimeout(updatePollTimer);
-    updatePollTimer = null;
-  }
+  if (updatePollTimer !== null) clearTimeout(updatePollTimer);
+  // Only a gap in contact (or an unconfirmed restart) has a deadline.
+  // A healthy install can take longer than that.
+  let lostSince: number | null = null;
   const tick = async (): Promise<void> => {
     updatePollTimer = null;
     try {
       const status = await api<UpdateJobStatus>("update-status");
-      ws().updateJob = status;
-      renderUpdateUi();
+      if (status.state !== "idle") {
+        ws().updateJob = status;
+        renderUpdateUi();
+        if (!updateBusy()) {
+          reportTerminalStatus(status);
+          return;
+        }
+      }
       if (status.state === "running") {
-        updatePollTimer = setTimeout(() => void tick(), 1200);
-      } else if (status.state === "restarting") {
-        waitForServerReload(previousToken);
-      } else if (status.state === "succeeded") {
-        const ver = status.target_version || ws().updateInfo?.latest_version || "";
-        toast(SimjectureI18n.message("workspace.update.restartRequired", { version: ver }));
-      } else if (status.state === "up_to_date") {
-        void checkForWorkspaceUpdate(true);
-      } else if (status.state === "failed") {
-        const err = status.error?.trim();
-        toast(
-          err
-            ? SimjectureI18n.message("workspace.update.failed", { error: err })
-            : SimjectureI18n.message("workspace.update.failedGeneric"),
-        );
+        lostSince = null;
+      } else {
+        // A replacement server can already be idle by the next poll.
+        lostSince ??= Date.now();
+        const boot = await api<{ control_token?: string }>("bootstrap");
+        if (boot.control_token && boot.control_token !== previousToken) {
+          window.location.reload();
+          return;
+        }
       }
     } catch {
-      // Connection dropped during restart; fall back to waiting for server reload.
-      waitForServerReload(previousToken);
+      // A lost status response can also occur during an ordinary installation.
+      lostSince ??= Date.now();
     }
+    if (lostSince !== null && Date.now() - lostSince >= 45_000) {
+      ws().updateJob = { ...ws().updateJob, state: "unconfirmed" };
+      renderUpdateUi();
+      return;
+    }
+    updatePollTimer = setTimeout(() => void tick(), 1200);
   };
   updatePollTimer = setTimeout(() => void tick(), 800);
 }
@@ -97,37 +91,30 @@ export async function applyWorkspaceUpdate(
   trigger: HTMLButtonElement | null = null,
 ): Promise<UpdateJobStatus | null> {
   const currentState = ws();
-  if (isHosted() || currentState.readonly) return null;
-  stopUpdateTimers();
+  if (isHosted() || currentState.readonly || updateBusy()) return null;
   const previousToken = currentState.token || "";
-  try {
-    localStorage.removeItem(UPDATE_DISMISS_STORAGE_KEY);
-  } catch {
-    // Ignore storage errors.
-  }
+  const previousJob = currentState.updateJob;
   let started: UpdateJobStatus | null = null;
   await action(trigger, async () => {
-    started = await api<UpdateJobStatus>("update-apply", {});
-    ws().updateJob = started;
-    renderUpdateUi();
-    if (started.state === "running") {
-      pollUpdateJobStatus(previousToken);
-    } else if (started.state === "restarting") {
-      waitForServerReload(previousToken);
-    } else if (started.state === "succeeded") {
-      const ver = started.target_version || ws().updateInfo?.latest_version || "";
-      toast(SimjectureI18n.message("workspace.update.restartRequired", { version: ver }));
-    } else if (started.state === "up_to_date") {
-      await checkForWorkspaceUpdate(true);
-    } else if (started.state === "failed") {
-      const err = started.error?.trim();
-      toast(
-        err
-          ? SimjectureI18n.message("workspace.update.failed", { error: err })
-          : SimjectureI18n.message("workspace.update.failedGeneric"),
-      );
+    try {
+      localStorage.removeItem(UPDATE_DISMISS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors.
     }
-  });
+    currentState.updateJob = { state: "running" };
+    renderUpdateUi();
+    try {
+      started = await api<UpdateJobStatus>("update-apply", {});
+    } catch (error) {
+      currentState.updateJob = previousJob;
+      renderUpdateUi();
+      throw error;
+    }
+    currentState.updateJob = started;
+    renderUpdateUi();
+    if (updateBusy()) pollUpdateJobStatus(previousToken);
+    else reportTerminalStatus(started);
+  }, updateBusy);
   return started;
 }
 
@@ -154,6 +141,9 @@ function updateStatusText(
   currentVer: string,
 ): () => string {
   const target = job?.target_version || info?.latest_version || "";
+  if (job?.state === "unconfirmed") {
+    return () => SimjectureI18n.t("workspace.update.unconfirmed");
+  }
   if (job?.state === "running") {
     return () =>
       target
@@ -208,9 +198,10 @@ export function renderUpdateUi(): void {
   const job = currentState.updateJob;
   const currentVer = info?.current_version || currentState.appVersion || "";
   const latest = job?.target_version || info?.latest_version || "";
-  const busy = job?.state === "running" || job?.state === "restarting";
+  const busy = updateBusy();
   const jobActive = Boolean(job && job.state !== "idle" && job.state !== "up_to_date");
-  const canUpdate = Boolean(!currentState.readonly && (info?.update_available || jobActive));
+  const canUpdate = Boolean(!currentState.readonly && (info?.update_available || jobActive)
+    && job?.state !== "succeeded" && job?.state !== "unconfirmed");
 
   const versionCard = $("version-card");
   if (versionCard) {
@@ -228,7 +219,7 @@ export function renderUpdateUi(): void {
   bindUpdateButton(
     settingsUpdateBtn,
     busy,
-    canUpdate && job?.state !== "succeeded",
+    canUpdate,
     currentState.readonly,
   );
   if (updateResult && (info || jobActive)) {
@@ -273,7 +264,7 @@ export function renderUpdateUi(): void {
   bindUpdateButton(
     $<HTMLButtonElement>("apply-update"),
     busy,
-    !currentState.readonly && job?.state !== "succeeded",
+    canUpdate,
     currentState.readonly,
   );
   const dismissBtn = $<HTMLButtonElement>("dismiss-update-notice");
@@ -296,6 +287,11 @@ export async function checkForWorkspaceUpdate(force = false): Promise<UpdateChec
   try {
     const endpoint = force ? "update-check?force=1" : "update-check";
     const result = await api<UpdateCheckPayload>(endpoint);
+    if (force && ws().updateJob?.state === "unconfirmed") {
+      const status = await api<UpdateJobStatus>("update-status");
+      ws().updateJob = status;
+      if (updateBusy()) pollUpdateJobStatus(ws().token || "");
+    }
     ws().updateInfo = result;
     renderUpdateUi();
     return result;

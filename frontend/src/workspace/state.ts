@@ -373,7 +373,7 @@ export interface UpdateCheckPayload {
 }
 
 export interface UpdateJobStatus {
-  state: "idle" | "running" | "restarting" | "succeeded" | "failed" | "up_to_date";
+  state: "idle" | "running" | "restarting" | "succeeded" | "failed" | "up_to_date" | "unconfirmed";
   current_version?: string | null;
   target_version?: string | null;
   install_method?: string | null;

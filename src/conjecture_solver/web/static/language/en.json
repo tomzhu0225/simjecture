@@ -2206,6 +2206,7 @@
   "workspace.update.restartRequired": "Updated to v{version}. Restart Simjecture to finish.",
   "workspace.update.restarting": "Update installed. Restarting Simjecture…",
   "workspace.update.unavailable": "Could not reach GitHub Releases to check for updates.",
+  "workspace.update.unconfirmed": "Could not confirm the update. Reload this page to check the installed version.",
   "workspace.update.upToDate": "Up to date (v{version}).",
   "workspace.update.updateNow": "Update",
   "workspace.update.updating": "Updating…",

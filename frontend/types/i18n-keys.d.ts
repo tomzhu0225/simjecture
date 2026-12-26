@@ -2213,6 +2213,7 @@ export interface I18nKeyParamMap {
   readonly "workspace.update.restartRequired": "version";
   readonly "workspace.update.restarting": never;
   readonly "workspace.update.unavailable": never;
+  readonly "workspace.update.unconfirmed": never;
   readonly "workspace.update.upToDate": "version";
   readonly "workspace.update.updateNow": never;
   readonly "workspace.update.updating": never;

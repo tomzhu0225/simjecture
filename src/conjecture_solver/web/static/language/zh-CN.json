@@ -2206,6 +2206,7 @@
   "workspace.update.restartRequired": "已更新至 v{version}，重启 Simjecture 即可生效。",
   "workspace.update.restarting": "更新已安装，正在重启 Simjecture……",
   "workspace.update.unavailable": "无法连接 GitHub Releases 检查更新。",
+  "workspace.update.unconfirmed": "无法确认更新状态。请重新加载页面，查看已安装的版本。",
   "workspace.update.upToDate": "已是最新版本（v{version}）。",
   "workspace.update.updateNow": "立即更新",
   "workspace.update.updating": "正在更新……",
