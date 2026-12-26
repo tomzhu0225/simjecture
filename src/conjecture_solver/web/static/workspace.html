@@ -412,8 +412,11 @@
             <h2 id="settings-computer-use-title" data-i18n="workspace.computerUse.sectionTitle">Computer use</h2>
             <p id="setting-cu-help" class="field-help" data-i18n="workspace.computerUse.settingsHelp">These switches apply to all conversations in this workspace. Turning one off revokes access and restores approval per conversation.</p>
             <div class="settings-row settings-row-toggle">
-              <label for="setting-cu-browser-toggle" data-i18n="workspace.computerUse.browserToggleLabel">Always allow browser control</label>
-              <input id="setting-cu-browser-toggle" class="settings-switch" type="checkbox" role="switch" aria-describedby="setting-cu-help" />
+              <div>
+                <label for="setting-cu-browser-toggle" data-i18n="workspace.computerUse.browserToggleLabel">Always allow browser control</label>
+                <p id="setting-cu-browser-info" class="field-help" hidden></p>
+              </div>
+              <input id="setting-cu-browser-toggle" class="settings-switch" type="checkbox" role="switch" aria-describedby="setting-cu-help setting-cu-browser-info" />
             </div>
             <div id="setting-cu-extension-row" class="settings-row" hidden>
               <a

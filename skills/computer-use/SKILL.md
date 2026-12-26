@@ -23,7 +23,8 @@ and restores approval per conversation.
 
 ## Browser control
 
-Start with `browser_tabs(action="list")` to identify the right tab. Avoid
+When Playwright is available, use it from the first action. Start with
+`browser_tabs(action="list")` to identify the right tab. Avoid
 navigating away from a user's work. Use a new tab for unrelated pages.
 Prefer `browser_snapshot()` for DOM and accessibility information. Use a
 screenshot when the content is visual, such as a plot or canvas.
@@ -31,7 +32,7 @@ screenshot when the content is visual, such as a plot or canvas.
 Use the tools and argument names advertised by the connected server. Each
 provider has its own tab identifiers and element references.
 
-| Action | Microsoft Playwright MCP | Built-in API or `simjecture-computer` MCP |
+| Action | Playwright (MCP or API) | Built-in CDP controller |
 | --- | --- | --- |
 | Select a tab | `browser_tabs(action="select", index=1)` | `browser_tabs(action="switch", tab_id="…")` |
 | Open a URL | `browser_navigate(url=…)` | `browser_navigate(url=…)` |
@@ -44,14 +45,19 @@ Use the references in the latest snapshot. Refresh after navigation, tab changes
 or page updates. Set `submit=True` when typing to press Enter once.
 
 With the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
-and the `playwright` MCP server, users can connect existing Edge or Chrome tabs.
-The built-in controller can attach to a local debugging endpoint or launch a
-separate browser profile. Check the tab list before assuming a site is signed in.
+the user picks an existing signed-in Edge or Chrome tab before clicking
+**Allow** in the extension. An empty selection opens a blank tab. If the
+expected tab is missing, ask the user to add it to the Simjecture tab group.
+If Playwright cannot connect, explain the problem and stop. Do not open a
+separate browser profile or use desktop control to work around it.
 
 ## CLI fallback
 
-When no browser tools are attached, use the workspace path and conversation ID
-provided by Simjecture. Replace the example reference with one from the snapshot.
+When Playwright is absent and no browser tools are attached, use the workspace
+path and conversation ID provided by Simjecture. The built-in CDP controller
+can attach to a local debugging endpoint or launch a separate browser profile.
+Check the tab list before assuming a site is signed in. Replace the example
+reference with one from the snapshot.
 
 ```bash
 simjecture computer browser --workspace "$ROOT" --project "$ID" navigate https://example.com

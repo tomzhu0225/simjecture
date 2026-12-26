@@ -39,6 +39,8 @@ def test_settings_switches_persist_independently(computer_site, page_expect, tmp
     desktop = page.locator("#setting-cu-desktop-toggle")
     expect(browser).not_to_be_checked()
     expect(desktop).not_to_be_checked()
+    expect(page.locator("#setting-cu-install-extension")).to_be_visible()
+    expect(page.locator("#setting-cu-browser-info")).to_contain_text("separate browser profile")
     expect(browser).to_have_css("appearance", "none")
     maybe_screenshot(
         page,
@@ -58,7 +60,7 @@ def test_settings_switches_persist_independently(computer_site, page_expect, tmp
     with page.expect_response("**/api/workspace/computer-use-settings") as saved:
         browser.uncheck()
     assert saved.value.ok
-    expect(page.locator("#setting-cu-install-extension")).to_be_hidden()
+    expect(page.locator("#setting-cu-install-extension")).to_be_visible()
     expect(desktop).to_be_checked()
     policy = load_global_policy(workspace.root)
     assert policy["browser_policy"] == "ask" and policy["desktop_policy"] == "allow_always"
@@ -84,6 +86,39 @@ def test_failed_revocation_restores_saved_value_and_explains_unavailable_desktop
     page.locator("#language-select").select_option("zh-CN")
     expect(page.locator("#setting-cu-desktop-info")).to_contain_text("互操作")
     expect(page.get_by_role("switch", name="始终允许控制浏览器")).to_be_checked()
+
+
+def test_signed_in_tab_instructions_in_settings_and_approval(
+    computer_site, page_expect, monkeypatch, tmp_path
+):
+    workspace, origin = computer_site
+    extension = {"installed": True, "ready": True, "browser_name": "Microsoft Edge"}
+    monkeypatch.setattr(browser_launch, "detect_playwright_extension", lambda *a, **kw: extension)
+    project = workspace.create({"name": "Signed-in tab"})["id"]
+    record_pending_request(
+        workspace.root, project, tier="browser", action="browser_tabs", reason="List tabs"
+    )
+    page, expect = page_expect
+    page.goto(origin + "/workspace#settings")
+    info = page.locator("#setting-cu-browser-info")
+    expect(info).to_contain_text("Microsoft Edge")
+    expect(info).to_contain_text("Playwright")
+    expect(page.locator("#setting-cu-install-extension")).to_be_hidden()
+    page.locator("#language-select").select_option("zh-CN")
+    expect(info).to_contain_text("先选择已有标签页")
+    page.locator("#language-select").select_option("en")
+    page.goto(f"{origin}/workspace#project={project}&view=interactive")
+    banner = page.locator("#computer-use-banner")
+    expect(banner).to_contain_text("Select an existing tab")
+    expect(banner).to_contain_text("signed-in accounts")
+    maybe_screenshot(page, tmp_path / "playwright-approval.png", clip=banner.bounding_box())
+    extension["ready"] = False
+    page.reload()
+    expect(banner).to_contain_text("Node.js")
+    save_global_policy(workspace.root, {"cdp_url": "http://127.0.0.1:9222"})
+    page.reload()
+    expect(banner).to_contain_text("signed-in tabs")
+    expect(banner).not_to_contain_text("Playwright")
 
 
 def test_live_approval_resumes_only_the_waiter_and_can_be_revoked(

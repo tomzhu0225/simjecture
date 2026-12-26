@@ -52,6 +52,8 @@ export interface ComputerUsePolicy {
   browser_headless?: boolean;
   hosted_disabled?: boolean;
   playwright_extension_installed?: boolean;
+  playwright_extension_ready?: boolean;
+  playwright_browser_name?: string | null;
   playwright_extension_install_url?: string;
 }
 

@@ -158,6 +158,7 @@ class BrowserSession:
             self._state_dir,
             preferred_browser=self._preferred_browser,
             cdp_url=self._cdp_url,
+            headless=self._headless,
         )
         info["connected"] = bool(self._client is not None and self._client.is_open)
         info["active_tab_id"] = self._target_id

@@ -68,12 +68,31 @@ and read-only sessions cannot grant access.
 
 ![Workspace switches for browser and experimental desktop control](../_static/guides/computer-use-settings.png)
 
-**Browser.** The built-in controller can open a separate browser profile.
-To work with signed-in Edge or Chrome tabs, use **Connect tabs with Playwright**
-and the Playwright extension with a compatible CLI agent. Ask the agent to list
-the connected tabs before acting on one.
+### Use an existing signed-in browser tab
 
-**Desktop (experimental).** Windows or WSL2 with Windows interop is required.
+1. In **Settings → Computer use**, check the browser name under **Always allow
+   browser control**. You can leave this switch off. If you see **Connect tabs
+   with Playwright**, install the Playwright Extension in the Edge or Chrome
+   profile where you are signed in. Refresh the workspace. Playwright also needs
+   Node.js and the Simjecture workspace dependencies.
+2. Ask the agent to “List my Playwright tabs and tell me the title of the tab I
+   select.” Choose **Allow for this chat** when Simjecture asks.
+3. In the extension's connection prompt, **select the existing tab before
+   clicking Allow**. An empty selection opens a blank tab in that profile.
+   Review the extension's warning first. Access can include other tabs and
+   signed-in accounts.
+
+![Playwright approval for an existing Edge tab](../_static/guides/computer-use-playwright.png)
+
+The first approved call uses Playwright. If the connection fails, check that
+the extension is enabled in the indicated profile. Check whether the action
+already happened before retrying. Without an installed extension, the built-in
+controller can open a separate profile. A configured debugging endpoint or
+headless browser setting takes precedence over automatic extension detection.
+
+### Control the Windows desktop (experimental)
+
+Windows or WSL2 with Windows interop is required.
 Approval can install `windows-mcp` on the Windows host and lets the agent see the
 screen, click and type. Close private windows first. Move the mouse or press a
 key to take back control. [See the desktop prompt on a narrow screen](../_static/guides/computer-use-desktop-narrow.png).

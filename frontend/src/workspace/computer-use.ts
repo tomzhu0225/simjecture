@@ -49,6 +49,21 @@ const PLAYWRIGHT_EXTENSION_URL =
   "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm";
 // i18n-technical-end
 
+function playwrightInfo(): string {
+  const policy = ws().settings.computer_use;
+  if (!policy || policy.cdp_url || policy.browser_headless) return "";
+  if (policy.playwright_extension_installed === false) {
+    return SimjectureI18n.t("workspace.computerUse.playwrightSetup");
+  }
+  if (!policy.playwright_extension_installed) return "";
+  if (!policy.playwright_extension_ready || !policy.playwright_browser_name) {
+    return SimjectureI18n.t("workspace.computerUse.playwrightUnavailable");
+  }
+  return SimjectureI18n.t("workspace.computerUse.playwrightInfo", {
+    browser: policy.playwright_browser_name,
+  });
+}
+
 export function renderComputerUseSettings(): void {
   const currentState = ws();
   const hostedMode = isHosted();
@@ -64,6 +79,11 @@ export function renderComputerUseSettings(): void {
   if (browserToggle) {
     browserToggle.checked = cu?.browser_policy === "allow_always";
     browserToggle.disabled = currentState.readonly;
+  }
+  const browserInfo = $("setting-cu-browser-info");
+  if (browserInfo) {
+    browserInfo.hidden = !playwrightInfo();
+    SimjectureI18n.bindText(browserInfo, playwrightInfo);
   }
   const desktopToggle = $<HTMLInputElement>("setting-cu-desktop-toggle");
   const unsupported = cu?.desktop_supported === false;
@@ -86,8 +106,7 @@ export function renderComputerUseSettings(): void {
   if (extRow) {
     extRow.hidden =
       currentState.readonly ||
-      Boolean(cu?.cdp_url) ||
-      cu?.browser_policy !== "allow_always" ||
+      Boolean(cu?.cdp_url || cu?.browser_headless) ||
       cu?.playwright_extension_installed !== false;
   }
 }
@@ -167,9 +186,9 @@ export function renderConversationComputerUse(project: ProjectDetail | null): vo
   const info = el(
     "p",
     SimjectureI18n.live(() =>
-      SimjectureI18n.t(
-        isDesktop ? "workspace.computerUse.desktopInfo" : "workspace.computerUse.browserInfo",
-      ),
+      isDesktop
+        ? SimjectureI18n.t("workspace.computerUse.desktopInfo")
+        : playwrightInfo() || SimjectureI18n.t("workspace.computerUse.browserInfo"),
     ),
     "computer-use-banner-info",
   );
@@ -188,7 +207,12 @@ export function renderConversationComputerUse(project: ProjectDetail | null): vo
     actions.append(button);
   }
   const policy = ws().settings.computer_use;
-  if (!isDesktop && !policy?.cdp_url && policy?.playwright_extension_installed === false) {
+  if (
+    !isDesktop &&
+    !policy?.cdp_url &&
+    !policy?.browser_headless &&
+    policy?.playwright_extension_installed === false
+  ) {
     const extLink = el(
       "a",
       SimjectureI18n.live(() => SimjectureI18n.t("workspace.computerUse.installExtension")),

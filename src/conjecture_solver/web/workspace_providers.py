@@ -83,6 +83,8 @@ class ProviderWorkspaceMixin(_ProviderBase):
                 "hosted_disabled": False,
                 "desktop_supported": desktop_host_supported()[0],
                 "playwright_extension_installed": bool(pw_ext.get("installed")),
+                "playwright_extension_ready": bool(pw_ext.get("ready")),
+                "playwright_browser_name": pw_ext.get("browser_name"),
                 "playwright_extension_install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
             }
         return {k: v for k, v in config.items() if k != "api_key"} | {
@@ -120,6 +122,7 @@ class ProviderWorkspaceMixin(_ProviderBase):
             self.root / "computer-use",
             preferred_browser=str(policy.get("preferred_browser") or "auto"),
             cdp_url=str(policy.get("cdp_url") or ""),
+            headless=bool(policy.get("browser_headless")),
         )
         wmcp = detect_windows_mcp()
         return {

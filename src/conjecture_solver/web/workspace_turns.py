@@ -57,6 +57,13 @@ else:
 _PROCESS_IDENTITY_FIELDS = frozenset({"pid", "starttime", "argv", "launched_at", "run_directory"})
 
 
+def _mcp_python_env() -> tuple[tuple[str, str], ...]:
+    parts = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+    if str(PACKAGE_SRC_ROOT) not in parts:
+        parts.insert(0, str(PACKAGE_SRC_ROOT))
+    return (("PYTHONPATH", os.pathsep.join(parts)),)
+
+
 def _has_result_event(events_path: Path) -> bool:
     if not events_path.is_file() or events_path.is_symlink():
         return False
@@ -744,15 +751,6 @@ class ConversationTurnMixin(_TurnsBase):
         space = getattr(knowledge, "space", None)
         if not runs_root or not space:
             return ()
-        src_root = str(PACKAGE_SRC_ROOT)
-        raw_py_path = os.environ.get("PYTHONPATH", "").strip()
-        if raw_py_path:
-            parts = [p for p in raw_py_path.split(os.pathsep) if p]
-            if src_root not in parts:
-                parts.insert(0, src_root)
-            py_path = os.pathsep.join(parts)
-        else:
-            py_path = src_root
         return (
             MCPServerSpec(
                 name="simjecture-knowledge",
@@ -769,87 +767,64 @@ class ConversationTurnMixin(_TurnsBase):
                     identifier,
                     "mcp",
                 ),
-                env=(("PYTHONPATH", py_path),),
+                env=_mcp_python_env(),
             ),
         )
 
     def _computer_use_mcp_servers(
         self, identifier: str, config: dict[str, Any]
     ) -> tuple[MCPServerSpec, ...]:
-        from ..computer_use.browser_launch import detect_playwright_extension
+        from ..computer_use.browser_launch import workspace_playwright_extension
         from ..computer_use.desktop_session import windows_mcp_server_spec
         from ..computer_use.permissions import load_global_policy, resolve_permission
+        from ..computer_use.playwright_mcp import playwright_command
         from ..path_safety import resolve_contained_path
         from ..session_pool.types import MCPServerSpec
 
         if getattr(self, "hosted", False):
             return ()
         backend = str(config.get("backend") or "builtin")
-        if backend not in {"agy", "grok", "codex", "codex-glm"}:
+        if backend not in {"agy", "grok", "codex", "codex-glm", "builtin"}:
             return ()
-        browser_allowed = resolve_permission(
-            self.root, identifier, "browser", hosted=False
-        ).allowed
-        desktop_allowed = resolve_permission(
-            self.root, identifier, "desktop", hosted=False
-        ).allowed
-        if not browser_allowed and not desktop_allowed:
-            return ()
+        browser = resolve_permission(self.root, identifier, "browser")
+        desktop_allowed = resolve_permission(self.root, identifier, "desktop").allowed
         specs: list[MCPServerSpec] = []
         sim_tiers: list[str] = []
-        if browser_allowed:
-            policy = load_global_policy(self.root)
-            pw_ext = (
-                {"ready": False}
-                if policy.get("cdp_url")
-                else detect_playwright_extension(
-                    self.root / "computer-use",
-                    preferred_browser=str(policy.get("preferred_browser") or "auto"),
-                )
+        if browser.allowed or browser.scope == "ask":
+            extension = workspace_playwright_extension(
+                self.root / "computer-use", load_global_policy(self.root)
             )
-            if pw_ext.get("ready") and pw_ext.get("mcp_command") and pw_ext.get("cdp_endpoint"):
-                output_dir = str(
-                    resolve_contained_path(self.directory(identifier), "files/computer-use")
+            if extension.get("ready"):
+                # Discovery must work before the first approval. Never give an
+                # unapproved agent a direct connection to the user's profile.
+                output_dir = resolve_contained_path(
+                    self.directory(identifier), "files/computer-use"
                 )
-                base_args = tuple(str(a) for a in (pw_ext.get("mcp_base_args") or ()))
                 specs.append(
                     MCPServerSpec(
                         name="playwright",
-                        command=str(pw_ext["mcp_command"]),
-                        args=base_args
-                        + (
-                            "--cdp-endpoint",
-                            str(pw_ext["cdp_endpoint"]),
-                            "--background",
-                            "--session-name",
-                            "Simjecture",
-                            "--session-color",
-                            "blue",
-                            "--cdp-timeout",
-                            "60000",
-                            "--output-dir",
-                            output_dir,
+                        command=sys.executable,
+                        args=(
+                            "-m",
+                            "conjecture_solver.computer_use.playwright_mcp",
+                            str(self.root),
+                            identifier,
+                            *playwright_command(extension, output_dir),
                         ),
+                        env=_mcp_python_env(),
                     )
                 )
-            else:
+            elif browser.allowed and not extension and backend != "builtin":
                 sim_tiers.append("browser")
-        if desktop_allowed:
+        # The built-in worker calls Playwright in-process. Keeping the same
+        # descriptor on its session key lets revocation close the connection.
+        if desktop_allowed and backend != "builtin":
             wmcp_spec = windows_mcp_server_spec()
             if wmcp_spec is not None:
                 specs.append(wmcp_spec)
             else:
                 sim_tiers.append("desktop")
         if sim_tiers and importlib.util.find_spec("mcp") is not None:
-            src_root = str(PACKAGE_SRC_ROOT)
-            raw_py_path = os.environ.get("PYTHONPATH", "").strip()
-            if raw_py_path:
-                parts = [p for p in raw_py_path.split(os.pathsep) if p]
-                if src_root not in parts:
-                    parts.insert(0, src_root)
-                py_path = os.pathsep.join(parts)
-            else:
-                py_path = src_root
             specs.append(
                 MCPServerSpec(
                     name="simjecture-computer",
@@ -866,7 +841,7 @@ class ConversationTurnMixin(_TurnsBase):
                         "--tiers",
                         ",".join(sim_tiers),
                     ),
-                    env=(("PYTHONPATH", py_path),),
+                    env=_mcp_python_env(),
                 )
             )
         return tuple(specs)
@@ -1209,10 +1184,10 @@ class ConversationTurnMixin(_TurnsBase):
                 from ..computer_use.permissions import resolve_permission
                 from ..interactive_flags import acp_knowledge_mcp_enabled
 
-                browser_allowed = (
-                    not getattr(self, "hosted", False)
-                    and resolve_permission(self.root, conv_id, "browser", hosted=False).allowed
+                browser_permission = resolve_permission(
+                    self.root, conv_id, "browser", hosted=getattr(self, "hosted", False)
                 )
+                browser_allowed = browser_permission.allowed
                 desktop_allowed = (
                     not getattr(self, "hosted", False)
                     and resolve_permission(self.root, conv_id, "desktop", hosted=False).allowed
@@ -1227,8 +1202,8 @@ class ConversationTurnMixin(_TurnsBase):
                     and (
                         (acp_knowledge_mcp_enabled() and config.get("backend") == "agy")
                         or (
-                            cu_allowed
-                            and config.get("backend") in {"agy", "grok", "codex", "codex-glm"}
+                            config.get("backend") in {"agy", "grok", "codex", "codex-glm"}
+                            and (cu_allowed or self._computer_use_mcp_servers(conv_id, config))
                         )
                     )
                 ):
@@ -1314,15 +1289,29 @@ class ConversationTurnMixin(_TurnsBase):
                 cu_notes: list[str] = []
                 attached = {s.name for s in session_key.mcp_servers} if session_key else set()
                 builtin = config.get("backend") == "builtin"
-                if browser_allowed:
-                    if "playwright" in attached:
-                        cu_notes.append(
-                            "Use the attached `playwright` MCP for the user's browser. "
-                            "List tabs with browser_tabs(action='list'), select with "
-                            "browser_tabs(action='select', index=...), and use the target "
-                            "from browser_snapshot for browser_click or browser_type."
-                        )
-                    elif builtin or "simjecture-computer" in attached:
+                builtin_playwright = False
+                if builtin and not session_key and (
+                    browser_allowed or browser_permission.scope == "ask"
+                ):
+                    from ..computer_use.browser_launch import workspace_playwright_extension
+                    from ..computer_use.permissions import load_global_policy
+
+                    extension = workspace_playwright_extension(
+                        self.root / "computer-use", load_global_policy(self.root)
+                    )
+                    builtin_playwright = bool(extension.get("ready"))
+                if "playwright" in attached or builtin_playwright:
+                    cu_notes.append(
+                        "Use the attached `playwright` browser tools, starting with "
+                        "browser_tabs(action='list'). Simjecture asks for permission on the "
+                        "first call and the user chooses which signed-in tabs to share in the "
+                        "Playwright Extension. Use browser_tabs(action='select', index=...) "
+                        "and the target from browser_snapshot for browser_click or browser_type. "
+                        "If the connection fails, tell the user and stop. Never switch to "
+                        "another profile, browser CLI or desktop to work around it."
+                    )
+                elif browser_allowed:
+                    if builtin or "simjecture-computer" in attached:
                         cu_notes.append(
                             "Use browser_tabs(action='list'), browser_snapshot and "
                             "browser_click(ref=...) or browser_type(ref=...) for browser control."
@@ -1364,8 +1353,8 @@ class ConversationTurnMixin(_TurnsBase):
                         )
                 if cu_notes:
                     cu_notes.append(
-                        "Respect denied or revoked access. If a tool is missing, consult "
-                        "the computer-use skill for the permission-gated fallback."
+                        "Respect denied or revoked access. Consult the computer-use skill "
+                        "for the tools available in this session."
                     )
                 cu_note = ("\n" + "\n".join(cu_notes)) if cu_notes else ""
                 cu_hash = context_hash(cu_note)

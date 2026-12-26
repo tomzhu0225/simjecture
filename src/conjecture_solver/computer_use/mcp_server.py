@@ -17,7 +17,11 @@ from ..mcp_sdk import (
 )
 from ..mcp_types import _compact_json
 from ..path_safety import resolve_contained_path
-from .browser_launch import browser_runtime_status, stop_managed_browser
+from .browser_launch import (
+    browser_runtime_status,
+    stop_managed_browser,
+    workspace_playwright_extension,
+)
 from .browser_session import BrowserSession
 from .desktop_session import DesktopSession, detect_windows_mcp, stop_desktop_worker
 from .permissions import (
@@ -513,6 +517,20 @@ class ComputerUseDispatcher:
 
     def _ensure_browser_session(self) -> BrowserSession:
         policy = load_global_policy(self._workspace_root) if self._workspace_root else {}
+        if self._workspace_root is not None:
+            extension = workspace_playwright_extension(self._state_dir, policy)
+            if extension:
+                if not extension.get("ready"):
+                    raise ValueError(
+                        "Playwright Extension detected. Check Node.js and the browser "
+                        "installation before connecting to your signed-in profile."
+                    )
+                raise ValueError(
+                    "This workspace uses the Playwright Extension. Use the attached playwright "
+                    "MCP browser_tabs(action='list') tool and select the existing tab in the "
+                    "extension. If unavailable, report the connection problem and stop. "
+                    "No separate browser was opened."
+                )
         pref = str(policy.get("preferred_browser") or "auto")
         cdp_url = str(policy.get("cdp_url") or "")
         headless = bool(policy.get("browser_headless", False))
@@ -559,6 +577,7 @@ class ComputerUseDispatcher:
                 self._state_dir,
                 preferred_browser=str(policy.get("preferred_browser") or "auto"),
                 cdp_url=str(policy.get("cdp_url") or ""),
+                headless=bool(policy.get("browser_headless")),
             )
             return {"permission": perm, "pending_request": pending, "runtime": runtime}
 

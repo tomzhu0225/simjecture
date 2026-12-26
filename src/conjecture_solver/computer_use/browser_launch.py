@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -493,7 +494,11 @@ def detect_playwright_extension(
             )
             return {
                 "installed": True,
-                "ready": bool(resolved_cmd and (not via_wsl or exe_path)),
+                "ready": bool(
+                    resolved_cmd
+                    and (not via_wsl or exe_path)
+                    and importlib.util.find_spec("mcp") is not None
+                ),
                 "extension_id": PLAYWRIGHT_EXTENSION_ID,
                 "install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
                 "browser_id": kind,
@@ -515,6 +520,18 @@ def detect_playwright_extension(
         "mcp_command": resolved_cmd[0] if resolved_cmd else None,
         "npx_path": npx_path,
     }
+
+
+def workspace_playwright_extension(
+    state_dir: Path, policy: dict[str, Any]
+) -> dict[str, Any]:
+    """Prefer an installed extension unless a different connection was requested."""
+    if policy.get("cdp_url") or policy.get("browser_headless"):
+        return {}
+    extension = detect_playwright_extension(
+        state_dir, preferred_browser=str(policy.get("preferred_browser") or "auto")
+    )
+    return extension if extension.get("installed") else {}
 
 
 def _live_profile_dap_candidates(
@@ -648,6 +665,7 @@ def browser_runtime_status(
     *,
     preferred_browser: str = "auto",
     cdp_url: str = "",
+    headless: bool = False,
 ) -> dict[str, Any]:
     """Non-mutating status check of detected browsers and any active session."""
     browsers = detect_browsers()
@@ -655,10 +673,17 @@ def browser_runtime_status(
     client_browser = str(client_info.get("browser") or "") or None
     default_browser = detect_default_browser()
     selected = select_browser(preferred_browser, browsers, state_dir=state_dir)
-    live_profile = None if cdp_url else discover_live_profile_cdp(
-        state_dir, preferred_browser=preferred_browser
+    pw_ext = detect_playwright_extension(
+        state_dir, preferred_browser=preferred_browser, detected_browsers=browsers
     )
-    managed = _read_managed_state(state_dir)
+    use_playwright = bool(pw_ext.get("installed") and not cdp_url and not headless)
+    live_profile = (
+        None
+        if cdp_url or use_playwright
+        else discover_live_profile_cdp(state_dir, preferred_browser=preferred_browser)
+    )
+    # A managed window from an earlier turn is unrelated to the extension.
+    managed = {} if use_playwright else _read_managed_state(state_dir)
     active_info: dict[str, Any] | None = None
     via_wsl = bool(managed.get("via_wsl")) if managed else is_wsl()
     if cdp_url:
@@ -688,22 +713,24 @@ def browser_runtime_status(
                 "via_wsl": via_wsl,
                 "profile_dir": managed.get("profile_dir", ""),
             }
-    pw_ext = detect_playwright_extension(
-        state_dir, preferred_browser=preferred_browser, detected_browsers=browsers
-    )
+    ready = bool(active_info) if cdp_url else bool(active_info or selected)
+    if use_playwright:
+        ready = bool(pw_ext.get("ready"))
+        selected = next(
+            (b for b in browsers if b.get("path") == pw_ext.get("executable_path")), None
+        )
     return {
         "platform": "wsl" if is_wsl() else sys.platform,
         "client_browser": client_browser,
         "default_browser": default_browser,
         "detected_browsers": browsers,
         "selected_browser": selected,
+        "provider": "playwright" if use_playwright else "cdp",
         "playwright_extension": pw_ext,
         "live_profile_available": bool(pw_ext.get("ready") or live_profile is not None),
         "live_profile_setup_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
         "active": active_info,
-        "ready": (
-            bool(active_info) if cdp_url else bool(pw_ext.get("ready") or active_info or selected)
-        ),
+        "ready": ready,
     }
 
 

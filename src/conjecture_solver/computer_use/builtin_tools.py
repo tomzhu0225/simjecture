@@ -5,8 +5,55 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..path_safety import resolve_contained_path
+from .browser_launch import workspace_playwright_extension
 from .mcp_server import ComputerUseDispatcher
-from .permissions import ComputerUsePermissionError, load_global_policy
+from .permissions import ComputerUsePermissionError, load_global_policy, resolve_permission
+
+
+def _playwright_tools(project: str, workspace: Any, extension: dict[str, Any]) -> list[Any]:
+    from smolagents import Tool
+
+    from .playwright_mcp import PlaywrightSession, playwright_command
+
+    output_dir = resolve_contained_path(workspace.directory(project), "files/computer-use")
+    command = playwright_command(extension, output_dir)
+    # The API worker rebuilds its tools on every turn. Keep the extension
+    # connection on the per-conversation worker, never in a global registry.
+    session = getattr(workspace, "_playwright_session", None)
+    if session is not None and (session.project != project or session.command != command):
+        session.close()
+        session = None
+    if session is None:
+        session = PlaywrightSession(workspace.root, project, command)
+        workspace._playwright_session = session
+
+    class PlaywrightTool(Tool):
+        """Expose Playwright's native argument names to synchronous API agents."""
+
+        skip_forward_signature_validation = True
+        output_type = "string"
+
+        def __init__(self, definition: dict[str, Any]) -> None:
+            super().__init__()
+            self.name = definition["name"]
+            self.description = definition["description"]
+            schema = definition["inputSchema"]
+            self.inputs = {
+                key: {
+                    **prop,
+                    "description": key,
+                    "nullable": key not in schema["required"],
+                }
+                for key, prop in schema["properties"].items()
+            }
+
+        def forward(self, **kwargs: Any) -> str:
+            params = {k: v for k, v in kwargs.items() if v is not None}
+            result = session.call(self.name, params)
+            return "\n".join(item.text for item in result.content if item.type == "text")
+
+    return [PlaywrightTool(definition) for definition in session.tools(basic=True)]
 
 
 def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
@@ -16,7 +63,8 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
     from .desktop_session import desktop_host_supported
 
     policy = load_global_policy(workspace.root)
-    browser_enabled = policy.get("browser_policy") != "deny"
+    browser_permission = resolve_permission(workspace.root, project, "browser")
+    browser_enabled = browser_permission.allowed or browser_permission.scope == "ask"
     desktop_enabled = policy.get("desktop_policy") != "deny" and desktop_host_supported()[0]
     if not browser_enabled and not desktop_enabled:
         return []
@@ -355,7 +403,15 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
         return _run("desktop_close", {})
 
     tools: list[Any] = []
-    if browser_enabled:
+    extension = (
+        workspace_playwright_extension(workspace.root / "computer-use", policy)
+        if browser_enabled
+        else {}
+    )
+    if extension.get("ready"):
+        tools.extend([browser_status, browser_request_permission])
+        tools.extend(_playwright_tools(project, workspace, extension))
+    elif browser_enabled:
         tools.extend(
             [
                 browser_status,

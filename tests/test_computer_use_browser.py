@@ -602,6 +602,7 @@ def test_active_client_and_default_browser_selection_and_live_dap(
     try:
         dap_file = tmp_path / "DevToolsActivePort"
         dap_file.write_text(f"{server.port}\n/devtools/browser/live-1\n", encoding="utf-8")
+        monkeypatch.setattr(browser_launch, "_user_data_dirs_for_browsers", lambda *args: [])
         monkeypatch.setattr(
             browser_launch,
             "_live_profile_dap_candidates",
@@ -689,15 +690,215 @@ def test_playwright_extension_detection_and_mcp_wiring(
     assert ext["channel"] == "msedge"
     assert ext["cdp_endpoint"].startswith("extension://msedge/Default?executablePath=")
 
-    # Once permission is granted, all CLI backends attach Microsoft's @playwright/mcp.
-    w.set_computer_use_permission(p1, {"tier": "browser", "decision": "allow_session"})
     proj = json.loads((w.directory(p1) / "project.json").read_text(encoding="utf-8"))
-    for backend in ("agy", "grok", "codex", "codex-glm"):
+    keys = {}
+    for backend in ("agy", "grok", "codex", "codex-glm", "builtin"):
         key, _, _ = w._session_key_for(p1, proj, {"backend": backend, "model": "m"})
+        keys[backend] = key
         pw = [s for s in key.mcp_servers if s.name == "playwright"]
         assert len(pw) == 1
+        assert pw[0].args[:2] == ("-m", "conjecture_solver.computer_use.playwright_mcp")
         assert "--background" in pw[0].args
         assert any(a.startswith("extension://msedge/Default") for a in pw[0].args)
+        assert not any(s.name == "simjecture-computer" for s in key.mcp_servers)
+    assert load_pending_request(w.root, p1) is None
+    previous = _FakeCDPServer()
+    try:
+        ws = f"ws://127.0.0.1:{previous.port}/devtools/browser/fake"
+        browser_launch._write_managed_state(
+            w.root / "computer-use",
+            {"port": previous.port, "endpoint_id": hashlib.sha256(ws.encode()).hexdigest()},
+        )
+        status = w.computer_use_status()["runtime"]
+        assert status["provider"] == "playwright" and status["ready"]
+        assert status["active"] is None and status["selected_browser"]["id"] == "edge"
+    finally:
+        previous.close()
+        (w.root / "computer-use" / "managed_browser.json").unlink(missing_ok=True)
+    w.set_computer_use_permission(p1, {"tier": "browser", "decision": "allow_session"})
+    for backend, initial in keys.items():
+        key, _, _ = w._session_key_for(p1, proj, {"backend": backend, "model": "m"})
+        assert key == initial  # Approval must not discard the user's chosen tab.
+
+    # A CLI fallback must never silently move the task to a signed-out profile.
+    cli = ComputerUseDispatcher(workspace_root=w.root, project_id=p1, one_shot=True)
+    with pytest.raises(ValueError, match="playwright MCP"):
+        cli.call("browser_tabs", {"action": "list"})
+    monkeypatch.setattr(browser_launch, "_resolve_playwright_mcp_command", lambda: None)
+    with pytest.raises(ValueError, match="Node.js"):
+        cli.call("browser_navigate", {"url": "https://example.org"})
+    assert not w._computer_use_mcp_servers(p1, {"backend": "codex"})
+    assert not w.computer_use_status()["runtime"]["ready"]
+    assert not (w.root / "computer-use" / "managed_browser.json").exists()
+    save_global_policy(w.root, {"cdp_url": "http://127.0.0.1:9222"})
+    (server,) = w._computer_use_mcp_servers(p1, {"backend": "codex"})
+    assert server.name == "simjecture-computer" and server.args[-1] == "browser"
+
+
+@pytest.fixture
+def offline_playwright(tmp_path, monkeypatch):
+    import sys
+
+    from conjecture_solver.computer_use import browser_launch
+    from tests.conftest import make_web_app
+
+    app = make_web_app(tmp_path / "user")
+    project = app.workspace.create({"name": "Connect an existing tab"})["id"]
+    # Stand in for the Node process with a real stdio server and offline CDP fixture.
+    # Both servers have independent policies. Only the upstream fixture starts approved.
+    upstream, upstream_id, _ = _make_workspace(tmp_path / "offline")
+    cdp = _FakeCDPServer()
+    save_global_policy(upstream.root, {"browser_policy": "allow_always", "cdp_url": cdp.http_url})
+    profile = tmp_path / "Edge"
+    extensions = profile / "Default" / "Extensions"
+    (extensions / browser_launch.PLAYWRIGHT_EXTENSION_ID).mkdir(parents=True)
+    monkeypatch.setattr(
+        browser_launch,
+        "_user_data_dirs_for_browsers",
+        lambda *a: [("edge", "Microsoft Edge", profile, False)],
+    )
+    monkeypatch.setattr(browser_launch, "detect_browsers", lambda: [])
+    script = (
+        "import sys; from pathlib import Path; "
+        "from conjecture_solver.computer_use.mcp_server import run_mcp_stdio; "
+        "assert sys.argv[sys.argv.index('--cdp-endpoint')+1]=='extension://msedge/Default'; "
+        f"run_mcp_stdio(workspace_root=Path({str(upstream.root)!r}),project_id={upstream_id!r})"
+    )
+    monkeypatch.setattr(
+        browser_launch, "_resolve_playwright_mcp_command", lambda: (sys.executable, ("-c", script))
+    )
+    try:
+        yield app, project, cdp
+    finally:
+        cdp.close()
+        app.close()
+
+
+def test_playwright_waits_for_first_approval_and_rechecks_access(
+    tmp_path, offline_playwright, page_expect
+):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    from conjecture_solver.computer_use.permissions import AUDIT_LOG_FILENAME
+    from tests.conftest import serve_http
+
+    app, project, cdp = offline_playwright
+    workspace = app.workspace
+    config = {"backend": "codex"}
+    (spec,) = workspace._computer_use_mcp_servers(project, config)
+    params = StdioServerParameters(
+        command=spec.command, args=list(spec.args), cwd=tmp_path, env=dict(spec.env)
+    )
+
+    async def exchange():
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            assert "browser_tabs" in {t.name for t in (await client.list_tools()).tools}
+            assert load_pending_request(workspace.root, project) is None
+            unknown = await client.call_tool("desktop_snapshot", {})
+            assert unknown.is_error
+            assert load_pending_request(workspace.root, project) is None
+            result = await client.call_tool("browser_tabs", {"action": "list"})
+            assert not result.is_error and "Example Research Portal" in result.content[0].text
+            assert load_pending_request(workspace.root, project) is None
+            assert (spec,) == workspace._computer_use_mcp_servers(project, config)
+            result = await client.call_tool("browser_snapshot", {})
+            assert "Run Analysis" in result.content[0].text
+            audit = workspace.directory(project) / AUDIT_LOG_FILENAME
+            assert json.loads(audit.read_text().splitlines()[-1])["details"] == {
+                "provider": "playwright"
+            }
+            calls = len(cdp.calls)
+            workspace.set_computer_use_permission(project, {"tier": "browser", "decision": "deny"})
+            assert not workspace._computer_use_mcp_servers(project, config)
+            denied = await client.call_tool("browser_tabs", {"action": "list"})
+            assert denied.is_error and "permission_denied" in denied.content[0].text
+            assert len(cdp.calls) == calls and load_pending_request(workspace.root, project) is None
+
+    page, expect = page_expect
+    page.add_init_script("globalThis.__SIMJECTURE_TEST_POLL_MS__ = 100;")
+    with serve_http(app) as origin, ThreadPoolExecutor(max_workers=1) as pool:
+        page.goto(f"{origin}/workspace#project={project}&view=interactive")
+        future = pool.submit(asyncio.run, asyncio.wait_for(exchange(), timeout=14))
+        banner = page.locator("#computer-use-banner")
+        try:
+            expect(banner).to_contain_text("Microsoft Edge", timeout=8000)
+            request = load_pending_request(workspace.root, project)
+            assert request and request["waiting"] and request["action"] == "browser_tabs"
+            assert not cdp.calls and not future.done()
+            with page.expect_response("**/api/workspace/computer-use-permission") as saved:
+                banner.get_by_role("button", name="Allow for this chat").click()
+            assert saved.value.ok
+            assert saved.value.request.post_data_json["request_id"] == request["id"]
+            future.result(timeout=6)
+        finally:
+            if not future.done():
+                workspace.revoke_computer_use({"policy": "deny"})
+
+
+def test_builtin_playwright_uses_native_tools_and_keeps_the_tab(offline_playwright):
+    app, project, cdp = offline_playwright
+    workspace = app.workspace
+
+    def browser_tools():
+        return {t.name: t for t in computer_use_builtin_tools(project, workspace)}
+
+    tools = browser_tools()
+    session = workspace._playwright_session
+    try:
+        assert "target" in tools["browser_click"].inputs and "index" in tools["browser_tabs"].inputs
+        assert not cdp.calls and load_pending_request(workspace.root, project) is None
+        workspace.set_computer_use_permission(project, {"tier": "browser", "decision": "deny"})
+        assert "permission_denied" in tools["browser_tabs"](action="list")
+        assert not cdp.calls
+        workspace.set_computer_use_permission(
+            project, {"tier": "browser", "decision": "allow_session"}
+        )
+        assert "Example Research Portal" in tools["browser_tabs"](action="list")
+        next_turn = browser_tools()
+        assert workspace._playwright_session is session
+        assert "Run Analysis" in next_turn["browser_snapshot"]()
+        calls = len(cdp.calls)
+        assert "file://" in next_turn["browser_navigate"](url="file:///private")
+        assert len(cdp.calls) == calls
+        workspace.revoke_computer_use({"policy": "deny"})
+        assert "permission_denied" in next_turn["browser_snapshot"]()
+        assert not any(n.startswith("browser_") for n in browser_tools())
+        assert len(cdp.calls) == calls
+    finally:
+        session.close()
+
+
+def test_missing_playwright_reports_failure_without_switching_profiles(tmp_path):
+    from conjecture_solver.computer_use.playwright_mcp import PlaywrightSession
+
+    workspace, project, _ = _make_workspace(tmp_path)
+    command = (
+        str(tmp_path / "missing-npx"),
+        "-y",
+        "@playwright/mcp@latest",
+        "--cdp-endpoint",
+        "extension://msedge/Default",
+        "--output-dir",
+        str(workspace.directory(project) / "files" / "computer-use"),
+    )
+    session = PlaywrightSession(workspace.root, project, command)
+    try:
+        assert "browser_tabs" in {t["name"] for t in session.tools()}
+        assert session._client is None
+        assert load_pending_request(workspace.root, project) is None
+        workspace.set_computer_use_permission(
+            project, {"tier": "browser", "decision": "allow_session"}
+        )
+        result = session.call("browser_tabs", {"action": "list"})
+        assert result.is_error and "Playwright could not connect" in result.content[0].text
+        assert not (workspace.root / "computer-use" / "managed_browser.json").exists()
+    finally:
+        session.close()
 
 
 def test_one_shot_cli_refs_are_scoped_to_conversation_and_document(tmp_path, capsys):

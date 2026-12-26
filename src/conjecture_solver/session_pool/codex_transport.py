@@ -466,6 +466,9 @@ class CodexAppServerTransport:
             for spec in self._mcp_servers:
                 key_name = re.sub(r"[^A-Za-z0-9_]+", "_", spec.name).strip("_") or "mcp"
                 mcp_flags += ["-c", f"mcp_servers.{key_name}.command={json.dumps(spec.command)}"]
+                if spec.name == "playwright":
+                    # Allow time for the workspace prompt (180s), then the extension (60s).
+                    mcp_flags += ["-c", f"mcp_servers.{key_name}.tool_timeout_sec=300"]
                 if spec.args:
                     args_json = json.dumps(list(spec.args))
                     mcp_flags += ["-c", f"mcp_servers.{key_name}.args={args_json}"]
