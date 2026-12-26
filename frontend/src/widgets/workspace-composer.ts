@@ -157,25 +157,45 @@ export function createWorkspaceComposer(): WorkspaceComposerApi {
 
     function fit(): void {
       if (!form.getBoundingClientRect().width) return;
-      if (!input.value) expanded = false;
       if (!cachedLineHeight) refreshMetrics();
-      const attach = form.querySelector<HTMLElement>(".composer-attach");
-      const available =
-        form.clientWidth -
-        cachedPadX -
-        toolbar!.getBoundingClientRect().width -
-        cachedGap -
-        (attach ? attach.getBoundingClientRect().width + cachedGap : 0);
-      input.style.width = `${Math.max(40, available)}px`;
-      input.style.height = "0px";
       const line = cachedLineHeight || 24;
-      const multiline =
-        Boolean(input.value) && (input.scrollHeight > line + 3 || input.value.includes("\n"));
-      input.style.width = "";
+      if (!input.value) {
+        expanded = false;
+        form.classList.remove("is-multiline", "is-expanded", "has-editor-expand");
+        input.style.height = `${line}px`;
+        input.style.overflowY = "hidden";
+        expand.hidden = true;
+        syncExpandButton();
+        return;
+      }
+      const hasNewline = input.value.includes("\n");
+      if (
+        !expanded &&
+        !hasNewline &&
+        !form.classList.contains("is-multiline") &&
+        input.style.height === `${line}px` &&
+        input.scrollHeight <= line + 3
+      ) {
+        return;
+      }
+      let multiline = expanded || hasNewline;
+      if (!multiline) {
+        const attach = form.querySelector<HTMLElement>(".composer-attach");
+        const available =
+          form.clientWidth -
+          cachedPadX -
+          toolbar!.getBoundingClientRect().width -
+          cachedGap -
+          (attach ? attach.getBoundingClientRect().width + cachedGap : 0);
+        input.style.width = `${Math.max(40, available)}px`;
+        input.style.height = "0px";
+        multiline = input.scrollHeight > line + 3;
+        input.style.width = "";
+      }
       form.classList.toggle("is-multiline", multiline || expanded);
       form.classList.toggle("is-expanded", expanded);
       input.style.height = "0px";
-      const contentHeight = input.value ? input.scrollHeight : line;
+      const contentHeight = input.scrollHeight;
       const limit = expanded
         ? Math.min(window.innerHeight * 0.56, 560)
         : Math.min(window.innerHeight * 0.3, 220);
