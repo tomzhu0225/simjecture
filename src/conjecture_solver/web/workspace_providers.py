@@ -38,18 +38,27 @@ else:
 
 def _has_computer_access(key: SessionKey, tiers: set[str]) -> bool:
     """Direct MCP connections live until their session is closed."""
+    from ..computer_use.permissions import has_browser_client
+
+    # Built-in CDP tools run inside the worker without an MCP descriptor.
+    gated_browser = key.backend == "builtin" and "browser" in tiers
     for server in key.mcp_servers:
         if server.name == "playwright" and "browser" in tiers:
-            return True
+            if server.args[:2] != ("-m", "conjecture_solver.computer_use.playwright_mcp"):
+                return True
+            gated_browser = True
         if server.name == "windows-mcp" and "desktop" in tiers:
             return True
         if server.name == "simjecture-computer":
             args = server.args
             if "--tiers" not in args or args[-1] == "--tiers":
                 return True
-            if tiers.intersection(args[args.index("--tiers") + 1].split(",")):
+            affected = tiers.intersection(args[args.index("--tiers") + 1].split(","))
+            if affected == {"browser"} and args[:2] == ("-m", "conjecture_solver.cli"):
+                gated_browser = True
+            elif affected:
                 return True
-    return False
+    return gated_browser and has_browser_client(Path(key.workspace_root), key.project_id)
 
 
 class ProviderWorkspaceMixin(_ProviderBase):
@@ -84,7 +93,9 @@ class ProviderWorkspaceMixin(_ProviderBase):
                 "desktop_supported": desktop_host_supported()[0],
                 "playwright_extension_installed": bool(pw_ext.get("installed")),
                 "playwright_extension_ready": bool(pw_ext.get("ready")),
+                "playwright_extension_disabled": bool(pw_ext.get("disabled")),
                 "playwright_browser_name": pw_ext.get("browser_name"),
+                "playwright_profile_directory": pw_ext.get("profile_directory"),
                 "playwright_extension_install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
             }
         return {k: v for k, v in config.items() if k != "api_key"} | {
@@ -141,13 +152,27 @@ class ProviderWorkspaceMixin(_ProviderBase):
     def save_computer_use_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         from ..computer_use.browser_launch import stop_managed_browser
         from ..computer_use.desktop_session import prewarm_windows_mcp, stop_desktop_worker
-        from ..computer_use.permissions import revoke_all_permissions, save_global_policy
+        from ..computer_use.permissions import (
+            reset_desktop_restrictions,
+            revoke_all_permissions,
+            save_global_policy,
+        )
 
         if getattr(self, "hosted", False):
             raise ValueError("Computer Use is disabled in hosted mode")
         if not isinstance(payload, dict):
             raise ValueError("Invalid Computer Use settings payload")
         with self.lock():
+            if "reset_desktop_restrictions" in payload:
+                if len(payload) != 1 or payload["reset_desktop_restrictions"] is not True:
+                    raise ValueError("Reset desktop restrictions separately from other changes.")
+                reset_desktop_restrictions(self.root)
+                stop_desktop_worker(self.root / "computer-use")
+                if self._session_pool is not None:
+                    self._session_pool.evict_matching(
+                        self.root, lambda key: _has_computer_access(key, {"desktop"})
+                    )
+                return self.settings()
             policy = save_global_policy(self.root, payload)
             revoked = set()
             for tier, stop in (("browser", stop_managed_browser), ("desktop", stop_desktop_worker)):
@@ -185,7 +210,14 @@ class ProviderWorkspaceMixin(_ProviderBase):
                 self.root, directory.name, tier, decision, request_id=payload.get("request_id")
             )
             if previous.allowed and not resolved["allowed"]:
-                self.evict_session(directory.name)
+                if tier == "browser" and self._session_pool is not None:
+                    self._session_pool.evict_matching(
+                        self.root,
+                        lambda key: key.project_id == directory.name
+                        and _has_computer_access(key, {tier}),
+                    )
+                else:
+                    self.evict_session(directory.name)
                 if tier == "desktop":
                     stop_desktop_worker(self.root / "computer-use")
                 else:
@@ -431,7 +463,7 @@ class ProviderWorkspaceMixin(_ProviderBase):
                     if current.get("model"):
                         return current
                 record.update(agent=agent, updated_at=ws_time().time())
-                if swarm_mode is not None:
+                if swarm_mode is not None and not update_all:
                     record["swarm_mode"] = swarm_mode
                 ws_put(path, record)
                 if update_all:
@@ -439,14 +471,8 @@ class ProviderWorkspaceMixin(_ProviderBase):
                         if other == path or other.is_symlink() or other.parent.is_symlink():
                             continue
                         project = ws_load(other)
-                        changed = False
                         if project.get("agent") != agent:
                             project["agent"] = agent
-                            changed = True
-                        if swarm_mode is not None and project.get("swarm_mode") != swarm_mode:
-                            project["swarm_mode"] = swarm_mode
-                            changed = True
-                        if changed:
                             ws_put(other, project)
             if model:
                 ws_private_json(self.preferences_path, agent)

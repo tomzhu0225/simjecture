@@ -3,6 +3,7 @@ import type {
   WorkspaceExtensionContext,
   WorkspaceSteeringApi,
 } from "../../types/window-bridge.d.ts";
+import { captureMessage } from "../shared/composer-message.ts";
 import { $, el } from "../shared/dom.ts";
 import { icon } from "../shared/icons.ts";
 import { createRequestKey } from "../shared/uuid.ts";
@@ -107,25 +108,27 @@ export function createWorkspaceSteering(): WorkspaceSteeringApi {
     if (!ctx) return;
     const p = ctx.project();
     const input = $<HTMLTextAreaElement>("chat-input");
-    if (!p || !input) return;
+    if (!p || !input || ctx.composerReady?.(p.id) === false) return;
     const draft = input.value;
-    const message = draft.trim();
-    if (!message) return;
+    const captured = captureMessage(p.id, draft);
+    if (!captured.payload.message) return;
     const mode = modeOverride || currentMode();
-    const fingerprint = `${p.id}\u0000${mode}\u0000${message}`;
+    const fingerprint = JSON.stringify([mode, captured.payload]);
     if (!pendingKey || pendingFingerprint !== fingerprint) {
       pendingKey = createRequestKey();
       pendingFingerprint = fingerprint;
     }
     const key = pendingKey;
     const result = await ctx.api<{ mode?: string }>("steer", {
-      project: p.id,
-      message,
+      ...captured.payload,
       mode,
       request_key: key,
     });
-    pendingKey = null;
-    pendingFingerprint = "";
+    captured.clear();
+    if (pendingKey === key) {
+      pendingKey = null;
+      pendingFingerprint = "";
+    }
     if (ctx.project()?.id === p.id && input.value === draft) {
       input.value = "";
       globalThis.WorkspaceComposer?.update("chat-input");

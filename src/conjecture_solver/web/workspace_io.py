@@ -450,7 +450,7 @@ if TYPE_CHECKING:
         @staticmethod
         def context_prompt(manifest: dict[str, Any] | None, location: str) -> str: ...
         def dispatch_queued_steering(
-            self, identifier: Any, *, excluding_pid: int | None = None
+            self, identifier: Any, *, excluding_pid: int | None = None, steer_id: str | None = None
         ) -> dict[str, Any] | None: ...
         def _is_project_running(
             self, directory: Path, *, excluding_pid: int | None = None

@@ -188,6 +188,7 @@ def test_apply_upgrade_git_and_restart_argv(
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    (repo / "pyproject.toml").write_text('[project]\nname="simjecture"\nversion="0.9.5"\n')
     calls: list[list[str]] = []
 
     def _runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -215,8 +216,25 @@ def test_apply_upgrade_git_and_restart_argv(
         host="127.0.0.1",
         port=8765,
         runs_root=tmp_path / "runs",
+        run_directory=tmp_path / "first",
+        scan_roots=(tmp_path / "extra", tmp_path / "more"),
+        verbose=True,
     )
-    assert argv == [str(launcher.resolve()), "--host", "127.0.0.1", "--port", "8765", "--no-open"]
+    assert argv == [
+        str(launcher.resolve()), "--runs-root", str(tmp_path / "runs"),
+        "--host", "127.0.0.1", "--port", "8765", "--no-open",
+        str(tmp_path / "first"),
+        "--scan-root", str(tmp_path / "extra"), "--scan-root", str(tmp_path / "more"),
+        "--verbose",
+    ]
+    # start-workspace supplies its default before passing through the remaining arguments.
+    parsed = cli.build_parser(_command="web").parse_args(
+        ["web", "--runs-root", str(ws_root / "artifacts"), *argv[1:]]
+    )
+    assert parsed.runs_root == str(tmp_path / "runs")
+    assert parsed.run_directory == str(tmp_path / "first")
+    assert parsed.scan_root == [str(tmp_path / "extra"), str(tmp_path / "more")]
+    assert parsed.verbose and parsed.no_open
     assert (
         update_check.build_restart_argv(
             {"install_method": "pip"}, host="0.0.0.0", port=8765, runs_root=tmp_path
@@ -310,4 +328,44 @@ def test_workspace_http_one_click_update_apply_and_status(
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+        update_check.reset_update_job_state()
+
+
+def test_git_update_does_not_claim_success_on_an_older_branch(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="simjecture"\nversion="0.9.5"\n')
+    commands = []
+
+    def unchanged(argv, **kwargs):
+        commands.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    with pytest.raises(RuntimeError, match="current Git branch"):
+        update_check.apply_upgrade(
+            {"latest_version": "0.9.6", "install_method": "git", "install_root": str(tmp_path)},
+            runner=unchanged,
+        )
+    assert commands == [["git", "-C", str(tmp_path), "pull", "--ff-only"]]
+
+
+@pytest.mark.parametrize("reason", ["unavailable", "disabled"])
+def test_failed_fresh_check_does_not_report_up_to_date(reason):
+    import threading
+
+    update_check.reset_update_job_state()
+    try:
+        calls = []
+        update_check.start_background_upgrade(
+            checker=lambda **kw: {"status": reason, "update_available": False},
+            upgrader=lambda info: calls.append(info) or 0,
+            on_success=lambda info: calls.append(info) or True,
+        )
+        wait = threading.Event()
+        for _ in range(100):
+            status = update_check.get_update_job_status()
+            if status["state"] != "running":
+                break
+            wait.wait(0.01)
+        assert status["state"] == "failed"
+        assert status["error"] and not calls
+    finally:
         update_check.reset_update_job_state()

@@ -164,6 +164,23 @@
   grid-row: 3;
 }
 
+#chat-upload-errors:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  max-height: 25vh;
+  overflow-y: auto;
+  color: var(--danger-fill, #a73a2b);
+  font-size: var(--text-sm, 14px);
+}
+
+#chat-upload-errors .composer-attachment-chip {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
 .composer-attachment-chip {
   display: inline-flex;
   align-items: center;
@@ -451,13 +468,13 @@
 
 
 /* Computer Use inline approval banner */
-#computer-use-access {
+#computer-use-access, #btw-computer-use-access {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 14px;
   margin: 0 0 6px;
 }
-#computer-use-access > button {
+#computer-use-access > button, #btw-computer-use-access > button {
   font-size: var(--text-sm);
   color: var(--text-soft);
   white-space: normal;

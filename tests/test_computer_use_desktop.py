@@ -25,20 +25,21 @@ from conjecture_solver.computer_use.mcp_server import (
     create_computer_use_server,
 )
 from conjecture_solver.computer_use.permissions import (
+    POLICY_FILENAME,
     ComputerUsePermissionError,
+    load_global_policy,
     load_pending_request,
     require_permission,
     resolve_permission,
     save_global_policy,
+    set_conversation_permission,
 )
 from conjecture_solver.web.activity import describe_tool
 from conjecture_solver.web.workspace import Workspace
 
-_PNG_1X1 = base64.b64encode(
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
-    b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
-).decode("ascii")
+_PNG_1X1 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+)
 
 _SNAPSHOT_TEXT = (
     'Focused: Taskbar [0] Button Start\nUI Tree:\nwindow "Report"\n'
@@ -187,6 +188,11 @@ def test_desktop_session_windows_mcp_stdio_client(tmp_path: Path) -> None:
         shot = sess.screenshot(tmp_path / "shots", filename="desktop.png")
         assert Path(shot["path"]).is_file()
         assert shot["bytes"] > 0
+        jpeg = sess.screenshot(tmp_path / "shots", filename="result.JPG", include_base64=True)
+        image = Path(jpeg["path"]).read_bytes()
+        assert jpeg["mime_type"] == "image/jpeg"
+        assert image.startswith(b"\xff\xd8") and image == base64.b64decode(jpeg["data"])
+        assert jpeg["bytes"] == len(image)
         with pytest.raises(ValueError):
             sess.screenshot(tmp_path / "shots", filename=".secret.png")
         with pytest.raises(ValueError):
@@ -208,6 +214,53 @@ def test_desktop_session_windows_mcp_stdio_client(tmp_path: Path) -> None:
             sess.call_tool("Screenshot", {"save_path": "other.png"})
     finally:
         sess.close()
+
+
+@pytest.mark.parametrize("data", [None, "not-base64", "YmFk"])
+def test_desktop_capture_failure_never_saves_partial_files(tmp_path, data, monkeypatch):
+    session = DesktopSession(tmp_path / "state")
+    content = [{"type": "text", "text": "Error capturing screenshot: No display"}]
+    if data:
+        content.append({"type": "image", "data": data, "mimeType": "image/png"})
+    monkeypatch.setattr(session, "_ensure_started", lambda: None)
+    monkeypatch.setattr(
+        session, "_rpc_unlocked", lambda *_: {"content": content, "isError": False}
+    )
+    with pytest.raises(DesktopError, match="screenshot"):
+        session.screenshot(tmp_path / "shots", filename="failed.png")
+    with pytest.raises(DesktopError, match="screenshot"):
+        session.snapshot(use_vision=True, output_dir=tmp_path / "shots")
+    assert not (tmp_path / "shots").exists()
+
+
+def test_unsupported_desktop_limits_cannot_grant_or_persist(tmp_path):
+    ws, pid = _make_workspace(tmp_path)
+    path = ws.root / POLICY_FILENAME
+    legacy = {
+        "browser_policy": "deny",
+        "desktop_policy": "ask",
+        "desktop_failsafe_corner": True,
+        "desktop_allowed_windows": "",
+    }
+    path.write_text(json.dumps(legacy))
+    policy = load_global_policy(ws.root)
+    assert policy["desktop_policy"] == "ask" and not policy.get("desktop_requires_review")
+    assert "desktop_allowed_windows" not in policy and "desktop_failsafe_corner" not in policy
+    for settings in (
+        {"desktop_failsafe_corner": False},
+        {"desktop_failsafe_corner": True},
+        {"desktop_allowed_windows": "Report"},
+    ):
+        with pytest.raises(ValueError, match="does not support"):
+            ws.save_computer_use_settings(dict(settings, desktop_policy="allow_always"))
+        assert json.loads(path.read_text()) == legacy
+    path.write_text(json.dumps(legacy | {"desktop_failsafe_corner": False}))
+    assert not resolve_permission(ws.root, pid, "desktop").allowed
+    with pytest.raises(ValueError, match="Review"):
+        set_conversation_permission(ws.root, pid, "desktop", "allow_session")
+    with pytest.raises(ValueError, match="Review"):
+        save_global_policy(ws.root, {"desktop_policy": "allow_always"})
+    assert ws._computer_use_mcp_servers(pid, {"backend": "codex"}) == ()
 
 
 def test_desktop_permissions_and_windows_mcp_wiring_across_backends(

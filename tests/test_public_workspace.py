@@ -205,7 +205,13 @@ def test_queue_cancellation_refunds_and_limits_are_separate(app):
         json={"project": p["id"], "question": "Equal moments imply equal growth rates at k=0.5."},
     )
     assert brief.status_code == 200
-    launch = client.post("/api/workspace/launch", json={"project": p["id"]})
+    reviewed = {"project": p["id"], "expected_brief": brief.json()}
+    stale = dict(reviewed, expected_brief=dict(brief.json(), question="A different hypothesis"))
+    for action in ("brief", "launch"):
+        rejected = client.post(f"/api/workspace/{action}", json=stale)
+        assert rejected.status_code == 400 and "brief changed" in rejected.text
+    assert store.claim() is None
+    launch = client.post("/api/workspace/launch", json=reviewed)
     assert launch.status_code == 200
     # Repeat launch returns the same campaign and consumes no second reservation.
     assert client.post("/api/workspace/launch", json={"project": p["id"]}).json() == launch.json()

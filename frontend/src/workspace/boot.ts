@@ -12,10 +12,12 @@ import {
   saveConversationAgent,
 } from "./agent-picker.ts";
 import { initBenchmarksHostUi } from "./benchmarks-host.ts";
-import { initComputerUseUi } from "./computer-use.ts";
+import { initComputerUseUi, renderConversationComputerUse } from "./computer-use.ts";
 import { initMachinesUi } from "./machines.ts";
 import {
+  attachmentsReady,
   closeHostedProjectStream,
+  forgetChatDraft,
   formatLiveElapsed,
   formatLiveIdleSince,
   initProjectsUi,
@@ -58,6 +60,8 @@ function buildExtensionContext(): Record<string, unknown> {
     state: ws(),
     readonly: () => isProjectReadonly(),
     project: () => ws().project,
+    renderConversationComputerUse,
+    composerReady: (id: string) => !ws().loadingProjectId && attachmentsReady(id),
     projects: () => ws().projects,
     setProject: (p: ProjectDetail | null) => {
       ws().project = p;
@@ -742,6 +746,7 @@ function initDeleteDialog(): void {
           project: id,
           confirm: id,
         });
+        forgetChatDraft(id);
         const currentState = ws();
         if (currentState.project?.id === id) {
           closeHostedProjectStream({ resetCooldown: true });

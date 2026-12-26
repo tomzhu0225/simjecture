@@ -292,7 +292,8 @@ def run_agent(
                 for step in [] if preserve_previous else agent.memory.steps:
                     if isinstance(step, FinalAnswerStep):
                         _, clean_out = extract_and_strip_session_title(str(step.output))
-                        messages.append({"role": "assistant", "content": clean_out})
+                        if clean_out.strip():
+                            messages.append({"role": "assistant", "content": clean_out})
                         continue
                     messages.extend(step_messages(step))
                 save_session(

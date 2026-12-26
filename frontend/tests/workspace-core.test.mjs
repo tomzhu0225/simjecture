@@ -460,18 +460,19 @@ describe("initial-screen file attachments and standalone conversation creation",
       },
     });
 
-    // Reject oversized file (>64 MiB), keep valid file, deduplicate by name.
+    // Reject oversized files and keep both measurements under unique names.
     const added = testBridge.stageHomeFiles([
       { name: "huge.bin", size: 65 * 1024 ** 2 },
-      { name: "shot.csv", size: 120 },
-      { name: "shot.csv", size: 140 },
+      new File(["first"], "shot.csv"),
+      new File(["second"], "shot.csv"),
     ]);
     assert.equal(added.length, 2);
-    assert.equal(testBridge.getHomePendingFiles().length, 1);
-    assert.equal(testBridge.getHomePendingFiles()[0].size, 140);
+    const files = testBridge.getHomePendingFiles();
+    assert.deepEqual(files.map((f) => f.name), ["shot.csv", "shot-2.csv"]);
+    assert.deepEqual(await Promise.all(files.map((f) => f.text())), ["first", "second"]);
     assert.equal(dom.get("first-request").required, false);
     assert.equal(dom.get("home-attachments").hidden, false);
-    assert.equal(dom.get("home-attachments").children.length, 1);
+    assert.equal(dom.get("home-attachments").children.length, 2);
     assert.equal(toasts[0][1], true);
 
     // Text + file start: creates project -> uploads file -> reloads -> opens -> sends.
@@ -480,11 +481,12 @@ describe("initial-screen file attachments and standalone conversation creation",
     await pending;
     assert.deepEqual(
       calls.map(([k]) => k),
-      ["projects", "upload", "reloadProjects", "openProject", "send"],
+      ["projects", "upload", "upload", "reloadProjects", "openProject", "send"],
     );
     assert.equal(calls[1][1].name, "shot.csv");
     assert.equal(calls[1][1].data, "Y3N2");
-    assert.equal(calls[1][1].project, calls[0][1] ? calls[3][1] : null);
+    assert.equal(calls[1][1].project, calls[4][1]);
+    assert.equal(calls[2][1].name, "shot-2.csv");
     assert.equal(testBridge.getHomePendingFiles().length, 0);
     assert.equal(dom.get("first-request").required, true);
 

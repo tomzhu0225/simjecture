@@ -22,6 +22,7 @@ export interface WritingStore {
   snapshotsByRoot: Map<string, SnapshotBucket>;
   compileByPath: Map<string, CompileEntry>;
   draftByPath: Map<string, DraftRecord>;
+  inactiveDrafts: Map<string, Map<string, DraftRecord>>;
   saveChainByPath: Map<string, Promise<boolean>>;
   latexdiffModeByPath: Map<string, string>;
   latexdiffByKey: Map<string, LatexdiffEntry>;
@@ -39,6 +40,7 @@ export function createWritingStore(): WritingStore {
     snapshotsByRoot: new Map(),
     compileByPath: new Map(),
     draftByPath: new Map(),
+    inactiveDrafts: new Map(),
     saveChainByPath: new Map(),
     latexdiffModeByPath: new Map(),
     latexdiffByKey: new Map(),
@@ -82,11 +84,22 @@ export function resetIfProjectChanged(
   const pid = projectOverride?.id || store.ctx?.project()?.id || null;
   if (pid === store.activeProjectId) return pid;
   abortAllRequests(store, { keepStatus: true });
+  // Keep only edited documents when leaving a chat. In-flight saves still
+  // own this map, including the base revision for the next queued write.
+  const previous = store.activeProjectId;
+  if (previous) {
+    for (const [key, draft] of store.draftByPath) {
+      if (draft.text === draft.savedText && !store.saveChainByPath.has(sKey(previous, key))) {
+        store.draftByPath.delete(key);
+      }
+    }
+    if (store.draftByPath.size) store.inactiveDrafts.set(previous, store.draftByPath);
+  }
+  store.draftByPath = (pid && store.inactiveDrafts.get(pid)) || new Map();
+  if (pid) store.inactiveDrafts.delete(pid);
   store.activeProjectId = pid;
   store.snapshotsByRoot.clear();
   store.compileByPath.clear();
-  store.draftByPath.clear();
-  store.saveChainByPath.clear();
   store.latexdiffModeByPath.clear();
   store.latexdiffByKey.clear();
   return pid;

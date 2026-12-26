@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+import tempfile
 import uuid
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -29,6 +30,44 @@ else:
 
 _BackendLiteral = Literal["codex-glm", "codex", "grok", "agy", "builtin"]
 _EffortLiteral = Literal["low", "medium", "high", "xhigh", "max", "ultra"]
+
+
+def _check_reviewed_brief(project: dict[str, Any], payload: dict[str, Any]) -> None:
+    if "expected_brief" in payload and payload["expected_brief"] != project.get("brief"):
+        from .errors import WebApplicationError
+
+        raise WebApplicationError(
+            "This study brief changed. Reopen it and review the latest settings before continuing.",
+            status=409,
+        )
+
+
+def _stage_study_inputs(directory: Path, cleanup: ExitStack) -> Path:
+    """Validate and copy the inputs before allocating a study or freezing credentials."""
+    source_root = directory / "files"
+    if source_root.is_symlink():
+        raise ValueError("Workspace root cannot be a symlink")
+    staged = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=directory)))
+    sizes: dict[Path, int] = {}
+    total = 0
+    for source in source_root.rglob("*"):
+        if source.is_symlink() or not source.is_file():
+            continue
+        if not source.resolve().is_relative_to(source_root):
+            continue
+        sizes[source] = source.stat().st_size
+        total += sizes[source]
+        if total > 512 * 1024**2:
+            raise ValueError("Project inputs exceed 512 MB; select a smaller input set")
+    for source, size in sizes.items():
+        if source.is_symlink() or not source.resolve().is_relative_to(source_root):
+            raise ValueError("Project inputs changed while preparing the study")
+        target = staged / source.relative_to(source_root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        ws_shutil().copyfile(source, target, follow_symlinks=False)
+        if target.is_symlink() or target.stat().st_size != size:
+            raise ValueError("Project inputs changed while preparing the study")
+    return staged
 
 
 def _resolve_brief_launched_for_record(project: dict[str, Any]) -> str | None:
@@ -490,6 +529,16 @@ class StudyWorkspaceMixin(_StudyBase):
             study = next((s for s in saved["studies"] if s["campaign"] == campaign), None)
             if study is None:
                 raise ValueError("This study does not belong to this conversation")
+            if study.get("report_turn"):
+                current = next(
+                    s for s in self.project(identifier)["studies"] if s["campaign"] == campaign
+                )
+                if current.get("failed_report_turn") != study["report_turn"]:
+                    return {"message": "Report already handed to the agent"}
+                # An explicit retry has a new persisted identity. Repeated clicks
+                # or recovery after a restart still dispatch it only once.
+                study.pop("report_turn")
+                study["report_attempt"] = uuid.uuid4().hex
             study["explain_on_finish"] = True
             ws_put(path, saved)
         return {"message": "Report queued for explanation when the interactive agent is free"}
@@ -571,6 +620,7 @@ class StudyWorkspaceMixin(_StudyBase):
                                 "message": msg,
                                 "preparation": prep,
                                 "report_campaign": study["campaign"],
+                                "report_attempt": study.get("report_attempt"),
                             },
                         )
                         with self.lock():
@@ -583,11 +633,14 @@ class StudyWorkspaceMixin(_StudyBase):
                             turn = next(
                                 t.name
                                 for t in turns
-                                if ws_load(t / "request.json").get("report_campaign")
+                                if (req := ws_load(t / "request.json")).get("report_campaign")
                                 == study["campaign"]
+                                and req.get("report_attempt") == study.get("report_attempt")
                             )
                             for item in saved["studies"]:
-                                if item["campaign"] == study["campaign"]:
+                                if item["campaign"] == study["campaign"] and item.get(
+                                    "report_attempt"
+                                ) == study.get("report_attempt"):
                                     item["report_turn"] = turn
                             ws_put(path, saved)
                     except (ValueError, OSError, StopIteration):
@@ -607,6 +660,9 @@ class StudyWorkspaceMixin(_StudyBase):
         brief["completion_policy"] = payload.get("completion_policy", "answer")
         brief["capability_directory"] = text(payload, "capability_directory", 4096)
         requested_machines = payload.get("machine_ids")
+        director = payload.get("director_enabled")
+        if director is not None and type(director) is not bool:
+            raise ValueError("Research director setting must be a boolean")
         requested_development = payload.get("allow_solver_development")
         if requested_development is not None and type(requested_development) is not bool:
             raise ValueError("Solver development permission must be a boolean")
@@ -641,6 +697,11 @@ class StudyWorkspaceMixin(_StudyBase):
         with self.lock():
             path = self.directory(identifier) / "project.json"
             project = ws_load(path)
+            _check_reviewed_brief(project, payload)
+            if director is not None:
+                brief["director_enabled"] = director
+            elif "director_enabled" in (project.get("brief") or {}):
+                brief["director_enabled"] = project["brief"]["director_enabled"]
             inherited_development = (project.get("brief") or {}).get(
                 "allow_solver_development",
                 (project.get("continuation_draft") or {}).get("allow_solver_development"),
@@ -730,7 +791,7 @@ class StudyWorkspaceMixin(_StudyBase):
         from ..study_launch import NativeStudyRequest, materialize_native
 
         directory = self.directory(identifier)
-        with self.lock():
+        with self.lock(), ExitStack() as cleanup:
             project = ws_load(directory / "project.json")
             if not isinstance(project, dict):
                 raise ValueError("Corrupt project metadata")
@@ -750,6 +811,7 @@ class StudyWorkspaceMixin(_StudyBase):
             for study in project["studies"]:
                 if study.get("request_key") == request_key:
                     return study
+            _check_reviewed_brief(project, payload)
             if brief_launched:
                 raise ValueError("This proposal has already launched. Prepare another study first.")
             judge_backend = (
@@ -817,6 +879,7 @@ class StudyWorkspaceMixin(_StudyBase):
                             "The selected tools do not include the declared instrument. "
                             "Update the brief's tool selection before launching."
                         )
+            staged_inputs = _stage_study_inputs(directory, cleanup)
             # Human-readable study folders; receipt IDs remain internal to the evidence service.
             number = len(project["studies"]) + 1
             slug = (
@@ -907,7 +970,9 @@ class StudyWorkspaceMixin(_StudyBase):
                     judge_reasoning_effort=cast(
                         _EffortLiteral | None, payload.get("judge_reasoning_effort") or None
                     ),
-                    director_enabled=payload.get("director_enabled", True),
+                    director_enabled=payload.get(
+                        "director_enabled", brief.get("director_enabled", True)
+                    ),
                     swarm_enabled=swarm_enabled,
                     max_swarm_workers=max_swarm_workers,
                     allow_solver_development=payload.get(
@@ -941,20 +1006,7 @@ class StudyWorkspaceMixin(_StudyBase):
                 continuation = project["continuation_draft"]
                 attach(ResearchService(root), continuation["parent"], continuation["files"])
             inputs = root / "research" / "project_inputs"
-            inputs.mkdir()
-            total = 0
-            for source in (directory / "files").rglob("*"):
-                if source.is_symlink():
-                    continue
-                if source.is_file():
-                    if not source.resolve().is_relative_to(directory / "files"):
-                        continue
-                    total += source.stat().st_size
-                    if total > 512 * 1024**2:
-                        raise ValueError("Project inputs exceed 512 MB; select a smaller input set")
-                    target = inputs / source.relative_to(directory / "files")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    ws_shutil().copyfile(source, target)
+            staged_inputs.rename(inputs)
             ws_put(root / "project-brief.json", brief)
             campaign = start_managed_campaign(plan)
             campaign.close()

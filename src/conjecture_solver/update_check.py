@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -303,6 +304,16 @@ def apply_upgrade(
             if capture_output:
                 raise RuntimeError(_extract_error_tail(completed))
             return int(completed.returncode)
+        # Fast-forwarding the current branch may succeed without reaching
+        # the release advertised by GitHub, particularly on a feature branch.
+        with (repo_root / "pyproject.toml").open("rb") as stream:
+            project = tomllib.load(stream).get("project", {})
+        revision = parse_semver(project.get("version"))
+        if project.get("name") != "simjecture" or revision is None or revision < parsed:
+            raise RuntimeError(
+                f"The current Git branch does not contain Simjecture v{target}. "
+                "Check its upstream branch before updating."
+            )
         uv_bin = shutil.which("uv")
         if uv_bin and (repo_root / "uv.lock").is_file():
             synced = runner(
@@ -342,6 +353,7 @@ def build_restart_argv(
     run_directory: Path | None = None,
     scan_roots: tuple[Path, ...] = (),
     engine: str = "native",
+    verbose: bool = False,
 ) -> list[str] | None:
     """Build a safe argv to re-exec the local Simjecture web server after an upgrade."""
     if not isinstance(port, int) or not (1 <= port <= 65_535):
@@ -350,24 +362,19 @@ def build_restart_argv(
         return None
     method = str(info.get("install_method") or "pip")
     root_raw = info.get("install_root")
+    command = [sys.executable, "-m", "conjecture_solver.cli", "web"]
     if method == "workspace-installer" and root_raw:
         install_root = Path(str(root_raw)).resolve()
-        launcher = (install_root / "start-workspace").resolve()
+        launcher = install_root / "start-workspace"
         if (
             launcher.is_relative_to(install_root)
             and launcher.is_file()
             and not launcher.is_symlink()
             and os.access(launcher, os.X_OK)
         ):
-            argv = [str(launcher), "--host", host, "--port", str(port), "--no-open"]
-            if engine and engine != "native":
-                argv.extend(["--engine", engine])
-            return argv
+            command = [str(launcher)]
     argv = [
-        sys.executable,
-        "-m",
-        "conjecture_solver.cli",
-        "web",
+        *command,
         "--runs-root",
         str(Path(runs_root).resolve()),
         "--host",
@@ -377,11 +384,15 @@ def build_restart_argv(
         "--no-open",
     ]
     if run_directory is not None:
-        argv.extend(["--run", str(Path(run_directory).resolve())])
+        # The web CLI accepts this as a positional argument. argparse treats
+        # "--run" as an abbreviation for "--runs-root" and changes workspaces.
+        argv.append(str(Path(run_directory).resolve()))
     for scan_root in scan_roots:
         argv.extend(["--scan-root", str(Path(scan_root).resolve())])
     if engine and engine != "native":
         argv.extend(["--engine", engine])
+    if verbose:
+        argv.append("--verbose")
     return argv
 
 
@@ -441,7 +452,13 @@ def start_background_upgrade(
     def _worker() -> None:
         try:
             info = check_fn(force=True)
-            if not info.get("update_available") or not info.get("latest_version"):
+            if info.get("status") == "disabled":
+                raise RuntimeError("Update checks are disabled on this machine.")
+            if info.get("status") == "unavailable" or not parse_semver(info.get("latest_version")):
+                raise RuntimeError("Could not verify the latest Simjecture release. Try again.")
+            if not info.get("update_available"):
+                if info.get("status") != "up_to_date":
+                    raise RuntimeError("Could not determine the update status. Try again.")
                 with _UPGRADE_LOCK:
                     _UPGRADE_STATE.update(
                         {

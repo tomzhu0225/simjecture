@@ -542,6 +542,8 @@ export function renderViewer(
     : rawRootLabel;
   const rootReadOnly = Boolean(
     isStudyRoot ||
+      data.truncated ||
+      data.kind === "binary" ||
       att?.mode === "ro" ||
       data.mode === "ro" ||
       data.root_mode === "ro" ||
@@ -586,9 +588,11 @@ export function renderViewer(
     isRootReadOnly: () => rootReadOnly,
     isRootGit: () => rootIsGit,
     getBaseSha256: () => activeFile.sha256 || data.sha256 || data.content_sha256 || null,
-    setBaseSha256: (sha: string | null) => {
+    setBaseSha256: (sha: string | null, savedContent?: string) => {
       activeFile.sha256 = sha || null;
       data.sha256 = sha || null;
+      // A mode change can redraw from this cache before the next file fetch.
+      if (savedContent !== undefined) data.content = savedContent;
     },
     isDirty: () => Boolean(activeFile.dirty),
     setDirty: (val: boolean) => {
@@ -598,7 +602,7 @@ export function renderViewer(
     setLiveTextGetter: (fn) => {
       liveTextGetter = fn;
     },
-    getLiveText: () => (liveTextGetter ? liveTextGetter() : data.content),
+    getLiveText: () => liveTextGetter?.(),
     setStatusText: (val: unknown) => {
       SimjectureI18n.content(statusRight, val || "");
     },

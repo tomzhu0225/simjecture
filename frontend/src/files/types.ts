@@ -209,7 +209,7 @@ export interface FilesExtHelpers {
   isRootReadOnly: () => boolean;
   isRootGit: () => boolean;
   getBaseSha256: () => string | null;
-  setBaseSha256: (sha: string | null) => void;
+  setBaseSha256: (sha: string | null, savedContent?: string) => void;
   isDirty: () => boolean;
   setDirty: (val: boolean) => void;
   setLiveTextGetter: (fn: (() => string) | null) => void;

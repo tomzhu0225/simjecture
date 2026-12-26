@@ -564,6 +564,14 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 reasoning_effort=reasoning_effort,
             )
             return self.project(p["id"], owner, project=p, account=organization.account)
+        if name in {"brief", "launch"}:
+            # Reload the reviewed brief inside the same transaction as the
+            # update or quota reservation. Wake the worker only after commit.
+            with self.store.connect(write=True):
+                result = self._post_project_action(name, values, owner, organization=organization)
+            if name == "launch":
+                self._notify_dispatcher()
+            return result
         return self._post_project_action(
             name, values, owner, organization=organization, project_row=conv
         )
@@ -583,6 +591,7 @@ class WorkspaceDispatchMixin(_DispatchBase):
             "prepare": {"project", "approach"},
             "brief": {
                 "project",
+                "expected_brief",
                 "question",
                 "success_criteria",
                 "constraints",
@@ -596,6 +605,7 @@ class WorkspaceDispatchMixin(_DispatchBase):
             },
             "launch": {
                 "project",
+                "expected_brief",
                 "request_key",
                 "capability_directory",
                 "execution_backend",
@@ -638,6 +648,8 @@ class WorkspaceDispatchMixin(_DispatchBase):
             self._notify_dispatcher()
             return {"id": j["id"], "message": "Your agent is queued"}
         if name == "brief":
+            if "expected_brief" in values and values["expected_brief"] != p["brief"]:
+                raise ValueError("Study brief changed. Reopen it to review the latest settings.")
             return self.brief(p, values)
         if name == "prepare":
             approach = values.get("approach")
@@ -692,6 +704,8 @@ class WorkspaceDispatchMixin(_DispatchBase):
                 raise self._forbid("Reviewer settings are fixed in hosted workspaces.")
             if not p["brief"]:
                 raise ValueError("Prepare a study brief first")
+            if "expected_brief" in values and values["expected_brief"] != p["brief"]:
+                raise ValueError("Study brief changed. Reopen it to review the latest settings.")
             # Idempotent launch: repeat clicks return this already launched draft.
             if p["brief_launched"]:
                 prior = [j for j in p["jobs"] if j["mode"] == "research"]
@@ -707,7 +721,6 @@ class WorkspaceDispatchMixin(_DispatchBase):
             )
             with self.store.connect(write=True) as db:
                 db.execute("UPDATE projects SET brief_launched=1 WHERE id=?", (p["id"],))
-            self._notify_dispatcher()
             return {"campaign": j["id"]}
         if name == "explain-study":
             j = self.require_job(values.get("campaign"), owner)

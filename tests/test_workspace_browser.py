@@ -63,6 +63,8 @@ def test_browser_bulk_model_update_is_opt_in(tmp_path, provider, make_context):
             page.locator("#custom-model").fill("fixture-new")
             with page.expect_response(lambda response: "/api/workspace/agent" in response.url):
                 apply.click()
+            # The confirmation can overlap the picker at smaller viewports.
+            expect(page.locator("#toast")).to_have_css("pointer-events", "none")
             page.get_by_role("button", name="Second chat", exact=True).click()
             page.locator("#conversation-agent-picker").click()
             expect(apply).to_be_enabled()

@@ -80,21 +80,16 @@ export function buildDirectEditor(
   actions: DirectEditorActions,
 ): HTMLTextAreaElement {
   resetIfProjectChanged(store);
+  const drafts = store.draftByPath;
   const root = normRoot(helpers?.getRoot?.());
   const key = rKey(root, data.path);
   const diskText = data.content || "";
   const diskSha = data.sha256 || data.content_sha256 || helpers?.getBaseSha256?.() || null;
 
-  let initialDraft = store.draftByPath.get(key);
-  if (!initialDraft || initialDraft.savedText !== diskText) {
-    if (!initialDraft || initialDraft.text === initialDraft.savedText) {
-      initialDraft = { text: diskText, savedText: diskText, baseSha256: diskSha };
-      store.draftByPath.set(key, initialDraft);
-    } else {
-      initialDraft.savedText = diskText;
-    }
-  } else if (!initialDraft.baseSha256 && diskSha) {
-    initialDraft.baseSha256 = diskSha;
+  let initialDraft = drafts.get(key);
+  if (!initialDraft || initialDraft.text === initialDraft.savedText || initialDraft.text === diskText) {
+    initialDraft = { text: diskText, savedText: diskText, baseSha256: diskSha };
+    drafts.set(key, initialDraft);
   }
 
   const ta = el(
@@ -120,7 +115,7 @@ export function buildDirectEditor(
   helpers.setDirty(ta.value !== initialDraft.savedText);
 
   ta.addEventListener("input", () => {
-    const current: DraftRecord | undefined = store.draftByPath.get(key);
+    const current: DraftRecord | undefined = drafts.get(key);
     if (current) {
       current.text = ta.value;
       helpers.setDirty(ta.value !== current.savedText);
@@ -130,7 +125,7 @@ export function buildDirectEditor(
         savedText: diskText,
         baseSha256: helpers?.getBaseSha256?.() ?? diskSha,
       };
-      store.draftByPath.set(key, recreated);
+      drafts.set(key, recreated);
       helpers.setDirty(ta.value !== recreated.savedText);
     }
     scheduleStatus();
@@ -138,6 +133,7 @@ export function buildDirectEditor(
   ta.addEventListener("keyup", scheduleStatus);
   ta.addEventListener("click", scheduleStatus);
   ta.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (drafts !== store.draftByPath) return;
     if (e.isComposing || e.keyCode === 229) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();

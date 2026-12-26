@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from ..fs_atomic import atomic_write_json
+from ..fs_atomic import atomic_write_json, read_json_safe
 from .cdp_client import CDPError, http_get_loopback_json, probe_loopback_port
 
 _MANAGED_STATE_FILENAME = "managed_browser.json"
@@ -37,6 +37,10 @@ _WINDOWS_CHROME_CANDIDATES = (
 _WINDOWS_EDGE_CANDIDATES = (
     "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
     "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe",
+)
+_WINDOWS_EDGE_BETA_CANDIDATES = (
+    "/mnt/c/Program Files (x86)/Microsoft/Edge Beta/Application/msedge.exe",
+    "/mnt/c/Program Files/Microsoft/Edge Beta/Application/msedge.exe",
 )
 _MACOS_CANDIDATES = (
     ("chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
@@ -226,7 +230,9 @@ def detect_browsers() -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
 
-    def _add(kind: str, path: str, *, via_wsl: bool = False, label: str = "") -> None:
+    def _add(
+        kind: str, path: str, *, via_wsl: bool = False, label: str = "", channel: str = ""
+    ) -> None:
         if path in seen_paths:
             return
         seen_paths.add(path)
@@ -236,28 +242,41 @@ def detect_browsers() -> list[dict[str, Any]]:
                 "name": label or kind.title(),
                 "path": path,
                 "via_wsl": via_wsl,
+                **({"channel": channel} if channel else {}),
             }
         )
 
     if is_wsl():
-        win_chrome = list(_WINDOWS_CHROME_CANDIDATES)
-        win_edge = list(_WINDOWS_EDGE_CANDIDATES)
-        for p in win_chrome:
-            if Path(p).is_file():
-                _add("chrome", p, via_wsl=True, label="Google Chrome (Windows)")
-        for p in win_edge:
-            if Path(p).is_file():
-                _add("edge", p, via_wsl=True, label="Microsoft Edge (Windows)")
-        if not found:
-            local_app = _windows_localappdata_wsl()
+        local_app = _windows_localappdata_wsl()
+        for kind, label, channel, system, relative in (
+            (
+                "chrome",
+                "Google Chrome",
+                "chrome",
+                _WINDOWS_CHROME_CANDIDATES,
+                "Google/Chrome/Application/chrome.exe",
+            ),
+            (
+                "edge",
+                "Microsoft Edge",
+                "msedge",
+                _WINDOWS_EDGE_CANDIDATES,
+                "Microsoft/Edge/Application/msedge.exe",
+            ),
+            (
+                "edge",
+                "Microsoft Edge Beta",
+                "msedge-beta",
+                _WINDOWS_EDGE_BETA_CANDIDATES,
+                "Microsoft/Edge Beta/Application/msedge.exe",
+            ),
+        ):
+            paths = [Path(p) for p in system]
             if local_app is not None:
-                for kind, label, rel in (
-                    ("chrome", "Google Chrome (Windows)", "Google/Chrome/Application/chrome.exe"),
-                    ("edge", "Microsoft Edge (Windows)", "Microsoft/Edge/Application/msedge.exe"),
-                ):
-                    cand = local_app / rel
-                    if cand.is_file():
-                        _add(kind, str(cand), via_wsl=True, label=label)
+                paths.append(local_app / relative)
+            for path in paths:
+                if path.is_file():
+                    _add(kind, str(path), via_wsl=True, label=f"{label} (Windows)", channel=channel)
     elif sys.platform == "win32":
         local_app = Path(os.environ.get("LOCALAPPDATA") or "")
         pf = Path(os.environ.get("PROGRAMFILES") or r"C:\Program Files")
@@ -409,21 +428,37 @@ def _user_data_dirs_for_browsers(
     return out
 
 
-def _profile_has_playwright_extension(profile_dir: Path) -> bool:
-    if (profile_dir / "Extensions" / PLAYWRIGHT_EXTENSION_ID).is_dir():
-        return True
+def _profile_extension_state(profile_dir: Path) -> str | None:
+    if profile_dir.is_symlink() or not profile_dir.is_dir():
+        return None
+    installed = (profile_dir / "Extensions" / PLAYWRIGHT_EXTENSION_ID).is_dir()
     for fname in ("Preferences", "Secure Preferences"):
-        prefs_path = profile_dir / fname
-        if prefs_path.is_symlink() or not prefs_path.is_file():
-            continue
-        with suppress(OSError, ValueError, AttributeError):
-            data = json.loads(prefs_path.read_text(encoding="utf-8", errors="ignore"))
+        data = read_json_safe(profile_dir / fname, default={}, max_bytes=32 * 1024**2)
+        with suppress(AttributeError):
             rec = ((data.get("extensions") or {}).get("settings") or {}).get(
                 PLAYWRIGHT_EXTENSION_ID
             )
             if isinstance(rec, dict) and rec:
-                return True
-    return False
+                installed = True
+                if rec.get("state") in (0, "0") or rec.get("disable_reasons"):
+                    return "disabled"
+    return "enabled" if installed else None
+
+
+def _profile_names(user_data_dir: Path) -> list[str]:
+    names = ["Default"]
+    with suppress(OSError):
+        names.extend(
+            sorted(p.name for p in user_data_dir.iterdir() if p.name.startswith("Profile "))
+        )
+    state = read_json_safe(user_data_dir / "Local State", default={}, max_bytes=8 * 1024**2)
+    profile = state.get("profile") if isinstance(state, dict) else None
+    recent = profile.get("last_used") if isinstance(profile, dict) else None
+    # Use preferences to order discovered directories, never as a path.
+    if recent in names:
+        names.remove(recent)
+        names.insert(0, recent)
+    return names
 
 
 def _resolve_playwright_mcp_command() -> tuple[str, tuple[str, ...]] | None:
@@ -460,31 +495,29 @@ def detect_playwright_extension(
     npx_path = shutil.which("npx")
     browsers = detected_browsers if detected_browsers is not None else detect_browsers()
     channel_map = {"edge": "msedge", "chrome": "chrome", "chromium": "chromium"}
+    unavailable: dict[str, Any] | None = None
     for kind, label, user_data_dir, via_wsl in _user_data_dirs_for_browsers(
         preferred_browser, state_dir
     ):
         if not user_data_dir.is_dir():
             continue
-        profile_names = ["Default"]
-        with suppress(OSError):
-            extras = sorted(
-                p.name
-                for p in user_data_dir.iterdir()
-                if p.is_dir() and p.name.startswith("Profile ")
-            )
-            profile_names.extend(extras)
-        for prof in profile_names:
-            if not _profile_has_playwright_extension(user_data_dir / prof):
+        channel = channel_map.get(kind, "chromium")
+        if kind == "edge" and user_data_dir.parent.name == "Edge Beta":
+            channel = "msedge-beta"
+        for prof in _profile_names(user_data_dir):
+            state = _profile_extension_state(user_data_dir / prof)
+            if not state:
                 continue
-            channel = channel_map.get(kind, "chromium")
             exe_match = next(
                 (
                     b
                     for b in browsers
-                    if b["id"] == kind and bool(b.get("via_wsl")) == via_wsl
+                    if b["id"] == kind
+                    and bool(b.get("via_wsl")) == via_wsl
+                    and b.get("channel", channel_map.get(kind)) == channel
                 ),
                 None,
-            ) or next((b for b in browsers if b["id"] == kind), None)
+            )
             exe_path = str(exe_match["path"]) if exe_match else ""
             base_url = f"extension://{channel}/{quote(prof, safe='')}"
             cdp_endpoint = (
@@ -492,10 +525,12 @@ def detect_playwright_extension(
                 if (via_wsl and exe_path)
                 else base_url
             )
-            return {
+            candidate = {
                 "installed": True,
+                "disabled": state == "disabled",
                 "ready": bool(
                     resolved_cmd
+                    and state == "enabled"
                     and (not via_wsl or exe_path)
                     and importlib.util.find_spec("mcp") is not None
                 ),
@@ -512,6 +547,12 @@ def detect_playwright_extension(
                 "npx_path": npx_path,
                 "via_wsl": via_wsl,
             }
+            if candidate["ready"]:
+                return candidate
+            if unavailable is None or (unavailable["disabled"] and not candidate["disabled"]):
+                unavailable = candidate
+    if unavailable is not None:
+        return unavailable
     return {
         "installed": False,
         "ready": False,
@@ -532,6 +573,25 @@ def workspace_playwright_extension(
         state_dir, preferred_browser=str(policy.get("preferred_browser") or "auto")
     )
     return extension if extension.get("installed") else {}
+
+
+def playwright_connection_help(extension: dict[str, Any]) -> str:
+    """Explain how to recover without opening a different profile."""
+    if extension.get("disabled"):
+        return (
+            "The Playwright Extension is disabled. Enable it in the intended signed-in "
+            "browser profile and refresh Simjecture."
+        )
+    if not extension.get("ready"):
+        return (
+            "Playwright Extension detected. Check Node.js, the matching browser installation "
+            "and the Simjecture workspace dependencies before connecting."
+        )
+    return (
+        "Signed-in tabs require the playwright MCP tools. If they are missing from this turn, "
+        "restart Simjecture with SIMJECTURE_PERSISTENT_SESSIONS=1 for external agents, "
+        "or select the built-in API agent. No separate browser was opened."
+    )
 
 
 def _live_profile_dap_candidates(

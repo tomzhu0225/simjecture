@@ -202,21 +202,30 @@ class Workspace(
 
 
     def select_agent(self, identifier: Any, payload: dict[str, Any]) -> dict[str, Any]:
-        previous: Any = None
-        if identifier is not None and self._session_pool is not None:
-            with suppress(ValueError, OSError):
-                previous = load(self.directory(identifier) / "project.json").get("agent")
         agent = super().select_agent(identifier, payload)
-        if identifier is not None:
-            if payload.get("update_all_models"):
-                self._evict_all_sessions()
-            elif previous != agent:
-                self.evict_session(identifier)
+        if identifier is not None and self._session_pool is not None:
+            self._session_pool.evict_matching(
+                self.root,
+                lambda key: (payload.get("update_all_models") or key.project_id == identifier)
+                and (key.backend, key.model, key.reasoning_effort)
+                != (agent["backend"], agent["model"], agent.get("reasoning_effort") or ""),
+                finish_active=True,
+            )
         return agent
 
+    def _retire_api_sessions(self, old: dict[str, Any]) -> None:
+        if self._session_pool is None:
+            return
+        current = self.api_config()
+        if any(old.get(k) != current.get(k) for k in ("base_url", "api_key")):
+            self._session_pool.evict_matching(
+                self.root, lambda key: key.backend == "builtin", finish_active=True
+            )
+
     def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        old = self.api_config()
         result = super().save_settings(payload)
-        self._evict_all_sessions()
+        self._retire_api_sessions(old)
         return result
 
     def save_api(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -240,7 +249,7 @@ class Workspace(
             if not key and old.get("base_url") == base_url:
                 key = old.get("api_key", "")
             private_json(self.api_path, dict(backend="builtin", base_url=base_url, api_key=key))
-        self._evict_all_sessions()
+        self._retire_api_sessions(old)
         return self.settings()
 
 

@@ -15,14 +15,76 @@ from conjecture_solver.web.application import SimjectureWebApplication
 from conjecture_solver.web.server import create_server
 from conjecture_solver.web.steering import (
     consume_pending_steering,
+    format_steering_injection,
     has_pending_steering,
     list_queued_steering,
+    list_turn_steering,
     submit_steering,
 )
 from conjecture_solver.web.workspace import Workspace
 from conjecture_solver.workspace_protocol import agent_type
 from tests._runtime_guards import local_httpx_client
 from tests.test_workspace import wait_for
+
+
+def test_queue_retry_is_idempotent_across_completion_and_dispatch(tmp_path, monkeypatch):
+    ws = Workspace(tmp_path / ".workspace", runs_root=tmp_path)
+    pid = ws.create({"name": "Retry", "agent": {"backend": "builtin", "model": "fixture"}})["id"]
+    directory = ws.directory(pid)
+    live = ["0001"]
+    delivered = []
+    monkeypatch.setattr(ws, "_active_live_turn", lambda _path: live[0] if live else None)
+
+    def send(_project, payload, **_kwargs):
+        delivered.append(payload["message"])
+        return {"project": pid}
+
+    monkeypatch.setattr(ws, "send", send)
+    payload = {"mode": "queue", "message": "One task", "request_key": "lost-response"}
+    first = ws.steer(pid, payload)
+    assert ws.steer(pid, payload) == first and len(list_queued_steering(directory)) == 1
+    live.clear()
+    assert ws.steer(pid, payload)["status"] == "dispatched"
+    assert ws.dispatch_queued_steering(pid) is None
+    assert ws.steer(pid, payload)["status"] == "dispatched"
+    with pytest.raises(ValueError, match="different message"):
+        ws.steer(pid, dict(payload, knowledge_refs=[{"id": "different-selection"}]))
+    assert delivered == ["One task"]
+
+
+def test_promoted_references_are_verified_without_overwriting_first_message(tmp_path, monkeypatch):
+    from conjecture_solver.conversation_refs import freeze_conversation_refs
+
+    ws = Workspace(tmp_path / ".workspace", runs_root=tmp_path)
+    folder = tmp_path / "sources"
+    folder.mkdir()
+    (folder / "calibration.md").write_text("# Calibration\nMeasured sensitivity is 4.2.\n")
+    source = ws.knowledge.add({"path": str(folder)})
+    ws.knowledge._thread.join(8)
+    passage = ws.knowledge.search("sensitivity")["results"][0]
+    pid = ws.create({"name": "Active", "knowledge_sources": [source["id"]]})["id"]
+    first = ws.create({"name": "Original source"})["id"]
+    second = ws.create({"name": "Additional source"})["id"]
+    turn = ws.directory(pid) / "turns/0001"
+    turn.mkdir()
+    monkeypatch.setattr(ws, "_active_live_turn", lambda _path: turn.name)
+    freeze_conversation_refs(ws, pid, turn, [{"source_project_id": first}])
+    payload = {
+        "mode": "queue",
+        "message": "Compare sources",
+        "conversation_refs": [{"source_project_id": second}],
+        "knowledge_refs": [{k: passage[k] for k in ("id", "revision", "chunk")}],
+    }
+    queued = ws.steer(pid, payload)["steering"]
+    assert not ws.project(second).get("referenced_by")
+    result = ws.promote_steer(pid, {"id": queued["id"]})
+    assert "_context" not in result["steering"]
+    assert "_context" not in list_turn_steering(turn)[0]
+    rendered = format_steering_injection(consume_pending_steering(turn))
+    assert "Measured sensitivity is 4.2" in rendered and "Additional source" in rendered
+    stored = json.loads((turn / "conversation_refs.json").read_text())
+    assert [r["source_project_id"] for r in stored["refs"]] == [first, second]
+    assert next((turn / "knowledge-context").glob("*.json")).is_file()
 
 
 def _write_fake_codex(binary: Path) -> None:

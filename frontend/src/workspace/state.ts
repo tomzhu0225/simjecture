@@ -45,15 +45,16 @@ export interface ComputerUsePolicy {
   browser_policy?: "ask" | "allow_always" | "deny" | string;
   desktop_policy?: "ask" | "allow_always" | "deny" | string;
   desktop_supported?: boolean;
-  desktop_failsafe_corner?: boolean;
-  desktop_allowed_windows?: string;
+  desktop_requires_review?: boolean;
   preferred_browser?: "auto" | "edge" | "chrome" | "chromium" | string;
   cdp_url?: string;
   browser_headless?: boolean;
   hosted_disabled?: boolean;
   playwright_extension_installed?: boolean;
   playwright_extension_ready?: boolean;
+  playwright_extension_disabled?: boolean;
   playwright_browser_name?: string | null;
+  playwright_profile_directory?: string | null;
   playwright_extension_install_url?: string;
 }
 
@@ -106,6 +107,7 @@ export interface ProjectBrief {
   hours?: number;
   completion_policy?: string;
   allow_solver_development?: boolean;
+  director_enabled?: boolean;
   capability_directory?: string;
   machine_ids?: string[];
   swarm_enabled?: boolean;
@@ -373,7 +375,7 @@ export interface UpdateCheckPayload {
 }
 
 export interface UpdateJobStatus {
-  state: "idle" | "running" | "restarting" | "succeeded" | "failed" | "up_to_date";
+  state: "idle" | "running" | "restarting" | "succeeded" | "failed" | "up_to_date" | "unconfirmed";
   current_version?: string | null;
   target_version?: string | null;
   install_method?: string | null;
@@ -437,6 +439,8 @@ export interface WorkspaceState {
   readonly: boolean;
   hosting: HostingDetail | null;
   briefDirty: boolean;
+  briefBase: ProjectBrief | null;
+  briefDraft: ProjectBrief | null;
   messageRevision: string;
   preparedBriefSignature: string;
   briefSummarySignature: string;
@@ -499,6 +503,8 @@ export const state: WorkspaceState = {
   readonly: false,
   hosting: null,
   briefDirty: false,
+  briefBase: null,
+  briefDraft: null,
   messageRevision: "",
   preparedBriefSignature: "",
   briefSummarySignature: "",

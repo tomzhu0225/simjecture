@@ -6,9 +6,10 @@ import json
 import os
 import re
 import stat
+import tempfile
 import time
 import uuid
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -132,8 +133,6 @@ def _default_policy() -> dict[str, Any]:
         "schema_version": 1,
         "browser_policy": "ask",
         "desktop_policy": "ask",
-        "desktop_failsafe_corner": True,
-        "desktop_allowed_windows": "",
         "preferred_browser": "auto",
         "cdp_url": "",
         "browser_headless": False,
@@ -152,11 +151,15 @@ def load_global_policy(workspace_root: Path | str) -> dict[str, Any]:
     dp = str(raw.get("desktop_policy") or "ask").strip().lower()
     if dp in ALLOWED_GLOBAL_POLICIES:
         policy["desktop_policy"] = dp
-    if isinstance(raw.get("desktop_failsafe_corner"), bool):
-        policy["desktop_failsafe_corner"] = raw["desktop_failsafe_corner"]
-    raw_allowed = raw.get("desktop_allowed_windows")
-    if isinstance(raw_allowed, str):
-        policy["desktop_allowed_windows"] = raw_allowed.strip()[:500]
+    # Older versions serialized true and an empty list on every settings save.
+    # A custom restriction must never turn into unconstrained desktop access.
+    if (
+        raw.get("desktop_requires_review")
+        or raw.get("desktop_failsafe_corner") is False
+        or str(raw.get("desktop_allowed_windows") or "").strip()
+    ):
+        policy["desktop_requires_review"] = True
+        policy["desktop_policy"] = "deny"
     pref = str(raw.get("preferred_browser") or "auto").strip().lower()
     if pref in ALLOWED_PREFERRED_BROWSERS:
         policy["preferred_browser"] = pref
@@ -177,6 +180,11 @@ def save_global_policy(
     """Validate and atomically persist global Computer Use settings."""
     root = Path(workspace_root).resolve()
     current = load_global_policy(root)
+    if {"desktop_failsafe_corner", "desktop_allowed_windows"}.intersection(updates):
+        raise ValueError(
+            "Windows-MCP does not support a corner stop or a window allowlist. "
+            "Desktop approval applies to the entire desktop."
+        )
     if "browser_policy" in updates and updates["browser_policy"] is not None:
         bp = str(updates["browser_policy"]).strip().lower()
         if bp not in ALLOWED_GLOBAL_POLICIES:
@@ -186,15 +194,11 @@ def save_global_policy(
         dp = str(updates["desktop_policy"]).strip().lower()
         if dp not in ALLOWED_GLOBAL_POLICIES:
             raise ValueError("Choose ask, allow_always, or deny for desktop permission")
-        current["desktop_policy"] = dp
-    if "desktop_failsafe_corner" in updates and updates["desktop_failsafe_corner"] is not None:
-        if not isinstance(updates["desktop_failsafe_corner"], bool):
-            raise ValueError("desktop_failsafe_corner must be a boolean")
-        current["desktop_failsafe_corner"] = updates["desktop_failsafe_corner"]
-    if "desktop_allowed_windows" in updates and updates["desktop_allowed_windows"] is not None:
-        if not isinstance(updates["desktop_allowed_windows"], str):
-            raise ValueError("desktop_allowed_windows must be a comma-separated string")
-        current["desktop_allowed_windows"] = updates["desktop_allowed_windows"].strip()[:500]
+        if current.get("desktop_requires_review"):
+            if dp == "allow_always":
+                raise ValueError("Review unsupported desktop settings before granting access.")
+        else:
+            current["desktop_policy"] = dp
     if "preferred_browser" in updates and updates["preferred_browser"] is not None:
         pref = str(updates["preferred_browser"]).strip().lower()
         if pref not in ALLOWED_PREFERRED_BROWSERS:
@@ -219,6 +223,53 @@ def _project_dir(workspace_root: Path, project_id: str) -> Path | None:
     if projects_root.is_symlink() or candidate.is_symlink() or not candidate.is_dir():
         return None
     return candidate
+
+
+def mark_browser_use(root: Path, project_id: str) -> ExitStack:
+    """Hold a private marker for the lifetime of a browser client, across processes.
+
+    Tool discovery does not open a tab. Callers recheck permission after
+    registering, so revocation either sees the client or prevents its first call.
+    """
+    directory = _project_dir(root, project_id)
+    if directory is None:
+        raise ValueError("Unknown conversation")
+    with ExitStack() as stack:
+        marker = stack.enter_context(
+            tempfile.NamedTemporaryFile(dir=directory, prefix=".browser-client-")
+        )
+        if os.name == "posix":
+            import fcntl
+
+            # The kernel releases this lock even on a worker crash. Windows
+            # uses the temporary file's native delete-on-close semantics.
+            fcntl.flock(marker, fcntl.LOCK_SH)
+        return stack.pop_all()
+
+
+def has_browser_client(root: Path, project_id: str) -> bool:
+    directory = _project_dir(root, project_id)
+    if directory is None:
+        return True
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not entry.name.startswith(".browser-client-"):
+                    continue
+                if os.name != "posix" or not entry.is_file(follow_symlinks=False):
+                    return True
+                import fcntl
+
+                # Only an abandoned marker can be locked exclusively. Never
+                # unlink it here since another process may still be starting.
+                with suppress(FileNotFoundError):
+                    fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(fd, "rb") as marker:
+                        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        # If we cannot establish that the client is idle, evict it.
+        return True
 
 
 def _load_session_policy(workspace_root: Path, project_id: str | None, tier: str) -> str:
@@ -425,6 +476,12 @@ def set_conversation_permission(
     if pdir is None:
         raise ValueError(f"Unknown conversation: {project_id}")
     with ReentrantFileLock(pdir / ".computer-use.lock", wait_seconds=5):
+        if (
+            tier == "desktop"
+            and clean in {"allow_session", "allow_always"}
+            and load_global_policy(root).get("desktop_requires_review")
+        ):
+            raise ValueError("Review unsupported desktop settings before granting access.")
         if request_id is not None:
             pending = _pending_for(pdir, tier)
             if (
@@ -552,6 +609,17 @@ def revoke_all_permissions(
         "policy": policy,
         "revoked_sessions": cleared_conversations,
     }
+
+
+def reset_desktop_restrictions(root: Path) -> None:
+    """After explicit review, discard legacy restrictions and require fresh consent."""
+    if not load_global_policy(root).get("desktop_requires_review"):
+        raise ValueError("There are no unsupported desktop settings to clear.")
+    # Keep new calls blocked until every legacy grant has been removed.
+    policy = revoke_all_permissions(root, target_policy="deny", tiers=("desktop",))["policy"]
+    policy.pop("desktop_requires_review", None)
+    policy["desktop_policy"] = "ask"
+    _atomic_private_json(root / POLICY_FILENAME, policy)
 
 
 def append_audit_entry(

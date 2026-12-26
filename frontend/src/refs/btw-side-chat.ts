@@ -8,6 +8,7 @@ import type {
   BtwCreateResponse,
   BtwFileEntry,
   BtwHighlightTarget,
+  BtwLaunchOptions,
   BtwMessage,
   BtwSummary,
   PromoteRefOptions,
@@ -46,6 +47,8 @@ interface BtwSkeleton {
   artifactCount: HTMLSpanElement;
   artifactPreview: HTMLSpanElement;
   artifactList: HTMLDivElement;
+  access: HTMLDivElement;
+  banner: HTMLDivElement;
   composer: HTMLFormElement;
   input: HTMLTextAreaElement;
   sendBtn: HTMLButtonElement;
@@ -70,7 +73,7 @@ export interface BtwSideChatController {
   syncSideChats(project: RefsProjectRecord | null | undefined): void;
   openSideChatById(sideChatId: string, target?: BtwHighlightTarget | null): Promise<void>;
   launchBtw(promptText?: string, opts?: { campaign?: string | null }): Promise<void>;
-  tryHandleSlashText(rawText: string, opts?: { campaign?: string | null }): boolean;
+  tryHandleSlashText(rawText: string, opts?: BtwLaunchOptions): boolean;
   tryHandleSlashCommand(): boolean;
   onInspectorTabChange(tabName: string): void;
   onVisibilityChange(): void;
@@ -95,6 +98,7 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
     pendingHighlight: null,
   };
   const closingIds = new Set<string>();
+  const drafts = new Map<string, string>();
   let skeleton: BtwSkeleton | null = null;
   let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -225,6 +229,10 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
       return null;
     }
     if (sideChatId !== btwState.activeId) return null;
+    if (btwState.detail?.id !== sideChatId) {
+      btwState.detail = null;
+      renderSideChatPanel();
+    }
     if (btwState.fetchController) btwState.fetchController.abort();
     const controller = new AbortController();
     btwState.fetchController = controller;
@@ -290,7 +298,7 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
 
   async function launchBtw(
     promptText = "",
-    opts: { campaign?: string | null } = {},
+    opts: BtwLaunchOptions = {},
   ): Promise<void> {
     const ctx = deps.getCtx();
     const parent = ctx?.project?.();
@@ -313,6 +321,7 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
       };
       const sid = created.project_id || created.id || res.project_id || null;
       if (!sid) return;
+      opts.onCreated?.();
       btwState.parentId = parent.id;
       btwState.list = [created, ...btwState.list.filter((s) => (s.project_id || s.id) !== sid)];
       btwState.activeId = sid;
@@ -327,6 +336,7 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
       ctx.notify(err instanceof Error ? err.message : String(err), true);
     } finally {
       btwState.busy = false;
+      renderSideChatPanel();
     }
   }
 
@@ -347,6 +357,7 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
         side_chat_id: sideChatId,
       });
       if (ctx.project()?.id !== parent.id) return;
+      drafts.delete(sideChatId);
       btwState.list = Array.isArray(res.side_chats)
         ? res.side_chats
         : btwState.list.filter((s) => (s.project_id || s.id) !== sideChatId);
@@ -592,6 +603,13 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
     );
     artifacts.append(artifactSummary, artifactList);
 
+    const access = el("div");
+    access.id = "btw-computer-use-access";
+    const banner = el("div", undefined, "computer-use-banner");
+    banner.id = "btw-computer-use-banner";
+    banner.setAttribute("role", "region");
+    banner.setAttribute("aria-live", "polite");
+    banner.hidden = access.hidden = true;
     const composer = el("form", undefined, "btw-composer");
     const input = el("textarea");
     input.id = "btw-input";
@@ -601,36 +619,41 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
       input.style.height = "auto";
       input.style.height = `${Math.min(110, Math.max(22, input.scrollHeight))}px`;
     };
-    input.addEventListener("input", resize);
+    input.addEventListener("input", () => {
+      const id = btwState.lastRenderedActiveId;
+      if (id && input.value) drafts.set(id, input.value);
+      else if (id) drafts.delete(id);
+      resize();
+    });
 
     const submitFollowUp = async () => {
       const ctx = deps.getCtx();
       const text = input.value.trim();
       if (!ctx || !text || isDisabled() || btwState.busy) return;
       if (!btwState.activeId) {
-        input.value = "";
-        resize();
         await launchBtw(text);
         return;
       }
-      if (btwState.detail?.running) return;
+      if (btwState.detail?.id !== btwState.activeId || btwState.detail.running) return;
       const targetId = btwState.activeId;
       btwState.busy = true;
       sendBtn.disabled = true;
       btwState.sendNote = "";
+      drafts.delete(targetId);
       input.value = "";
       resize();
       try {
         await ctx.api("message", { project: targetId, message: text });
       } catch (err) {
-        if (!input.value) {
+        if (!drafts.has(targetId)) drafts.set(targetId, text);
+        if (btwState.activeId === targetId && !input.value) {
           input.value = text;
           resize();
         }
         ctx.notify(err instanceof Error ? err.message : String(err), true);
       } finally {
         btwState.busy = false;
-        sendBtn.disabled = Boolean(isDisabled() || btwState.detail?.running);
+        renderSideChatPanel();
       }
       if (btwState.activeId === targetId) {
         await loadSideChatDetail(targetId);
@@ -676,7 +699,7 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
 
     composer.append(input, sendBtn, stopBtn);
 
-    host.replaceChildren(strip, subbar, forkPreview, stream, artifacts, composer);
+    host.replaceChildren(strip, subbar, forkPreview, stream, artifacts, access, banner, composer);
     return {
       strip,
       tabsEl,
@@ -690,6 +713,8 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
       artifactCount,
       artifactPreview,
       artifactList,
+      access,
+      banner,
       composer,
       input,
       sendBtn,
@@ -900,7 +925,11 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
       host.replaceChildren();
       return;
     }
-    const detail = btwState.detail;
+    const current = () =>
+      deps.getCtx()?.project()?.id === btwState.parentId && btwState.detail?.id === btwState.activeId
+        ? btwState.detail
+        : null;
+    const detail = current();
     const activeSummary =
       btwState.list.find((s) => (s.project_id || s.id) === btwState.activeId) || null;
     const activeChanged = btwState.lastRenderedActiveId !== btwState.activeId;
@@ -910,6 +939,12 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
       skeleton = mountSkeleton(host);
     }
     const sk = skeleton;
+    deps.getCtx()?.renderConversationComputerUse?.(detail, {
+      access: sk.access,
+      banner: sk.banner,
+      current,
+      refresh: (id) => loadSideChatDetail(id),
+    });
     patchTabStrip(sk, detail, activeChanged);
     patchForkAndArtifacts(sk, detail, activeSummary);
 
@@ -919,6 +954,8 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
     const messages = Array.isArray(detail?.messages) ? detail.messages : [];
 
     if (activeChanged) {
+      sk.input.value = drafts.get(btwState.activeId || "") || "";
+      sk.resize();
       stream.replaceChildren();
       sk.msgSigs.clear();
       sk.lastNote = "";
@@ -1012,7 +1049,8 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
     sk.stopBtn.hidden = !showStop;
     sk.stopBtn.disabled = false;
     sk.sendBtn.hidden = showStop;
-    sk.sendBtn.disabled = Boolean(isDisabled() || detail?.running || btwState.busy);
+    sk.input.disabled = Boolean(isDisabled() || !detail);
+    sk.sendBtn.disabled = Boolean(sk.input.disabled || detail?.running || btwState.busy);
     if (nearEnd) stream.scrollTop = stream.scrollHeight;
   }
 
@@ -1067,7 +1105,7 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
 
   function tryHandleSlashText(
     rawText: string,
-    opts: { campaign?: string | null } = {},
+    opts: BtwLaunchOptions = {},
   ): boolean {
     if (isDisabled()) return false;
     const raw = String(rawText || "").trim();
@@ -1082,10 +1120,14 @@ export function createBtwSideChatController(deps: BtwSideChatDeps): BtwSideChatC
     if (isDisabled()) return false;
     const input = $<HTMLTextAreaElement>("chat-input");
     if (!input) return false;
-    if (!tryHandleSlashText(input.value)) return false;
-    input.value = "";
-    globalThis.WorkspaceComposer?.update?.("chat-input");
-    return true;
+    const draft = input.value;
+    return tryHandleSlashText(draft, {
+      onCreated: () => {
+        if (input.value !== draft) return;
+        input.value = "";
+        globalThis.WorkspaceComposer?.update?.("chat-input");
+      },
+    });
   }
 
   function onInspectorTabChange(tabName: string): void {

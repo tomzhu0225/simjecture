@@ -29,6 +29,7 @@ from .permissions import (
     append_audit_entry,
     load_global_policy,
     load_pending_request,
+    mark_browser_use,
     require_permission,
     resolve_permission,
 )
@@ -470,6 +471,7 @@ class ComputerUseDispatcher:
             self._state_dir = (Path.home() / ".local/share/simjecture/computer-use").resolve()
         self._screenshot_dir = Path(screenshot_dir) if screenshot_dir else None
         self._browser: BrowserSession | None = None
+        self._browser_use: Any = None
         self._desktop: DesktopSession | None = None
 
     def _effective_screenshot_dir(self) -> Path:
@@ -520,17 +522,9 @@ class ComputerUseDispatcher:
         if self._workspace_root is not None:
             extension = workspace_playwright_extension(self._state_dir, policy)
             if extension:
-                if not extension.get("ready"):
-                    raise ValueError(
-                        "Playwright Extension detected. Check Node.js and the browser "
-                        "installation before connecting to your signed-in profile."
-                    )
-                raise ValueError(
-                    "This workspace uses the Playwright Extension. Use the attached playwright "
-                    "MCP browser_tabs(action='list') tool and select the existing tab in the "
-                    "extension. If unavailable, report the connection problem and stop. "
-                    "No separate browser was opened."
-                )
+                from .browser_launch import playwright_connection_help
+
+                raise ValueError(playwright_connection_help(extension))
         pref = str(policy.get("preferred_browser") or "auto")
         cdp_url = str(policy.get("cdp_url") or "")
         headless = bool(policy.get("browser_headless", False))
@@ -651,19 +645,29 @@ class ComputerUseDispatcher:
                 self._audit(name, {"error": type(exc).__name__}, tier="desktop", ok=False)
                 raise
             safe_args = {k: v for k, v in args.items() if k != "text"}
-            self._audit(name, safe_args, tier="desktop", ok=True)
+            self._audit(name, safe_args, tier="desktop", ok=res.get("ok") is not False)
             return res
 
         self._check_tier_permission(
             "browser", name, reason=_describe_browser_request(name, args)
         )
-        session = self._ensure_browser_session()
         try:
+            session = self._ensure_browser_session()
+            if self._workspace_root and self._project_id and self._browser_use is None:
+                self._browser_use = mark_browser_use(self._workspace_root, self._project_id)
+                require_permission(
+                    self._workspace_root, self._project_id, tier="browser", action=name
+                )
             res = self._dispatch_browser(session, name, args)
         except Exception as exc:
+            if isinstance(exc, ComputerUsePermissionError):
+                self._release_browser_use()
             self._audit(name, {"error": type(exc).__name__}, tier="browser", ok=False)
             raise
-        self._audit(name, {k: v for k, v in args.items() if k != "text"}, tier="browser", ok=True)
+        if name == "browser_close":
+            self._release_browser_use()
+        safe_args = {k: v for k, v in args.items() if k != "text"}
+        self._audit(name, safe_args, tier="browser", ok=res.get("ok") is not False)
         return res
 
 
@@ -814,12 +818,18 @@ class ComputerUseDispatcher:
             return res
         raise ValueError(f"Unknown Desktop tool: {name}")
 
+    def _release_browser_use(self) -> None:
+        if self._browser_use is not None:
+            self._browser_use.close()
+            self._browser_use = None
+
     def close(self, *, stop_browser: bool = False) -> None:
         if self._browser is not None:
             self._browser.close(stop_browser=stop_browser)
             self._browser = None
         elif stop_browser:
             stop_managed_browser(self._state_dir)
+        self._release_browser_use()
         if self._desktop is not None:
             self._desktop.close()
             self._desktop = None
@@ -856,6 +866,8 @@ def create_computer_use_server(
             return sdk_result(
                 mcp_types, {"ok": False, "error": str(exc)[:2000], "tool": name}, error=True
             )
+        if result.get("ok") is False:
+            return sdk_result(mcp_types, result, error=True)
         if (
             name in {"browser_screenshot", "desktop_screenshot", "desktop_snapshot"}
             and isinstance(result, dict)

@@ -11,7 +11,7 @@ from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
 
-from ..session_title import strip_title_from_stream
+from ..session_title import MAX_RAW_TAG_CHARS, strip_title_from_stream
 
 _CACHE_LOCK = threading.Lock()
 _EVENTS_CACHE_MAX_ENTRIES = 64
@@ -463,6 +463,11 @@ def _merge_descriptor(
     return descriptor
 
 
+_PREVIEW_LIMIT = 16_000
+# Retain enough of the prefix to recognize a marker straddling the cutoff.
+_PREVIEW_BUFFER = _PREVIEW_LIMIT + MAX_RAW_TAG_CHARS
+
+
 class _ActivityState:
     def __init__(self, turn: str, live: bool) -> None:
         self.turn = turn
@@ -470,7 +475,7 @@ class _ActivityState:
         self.activity: dict[str, Any] | None = None
         self.commands: dict[str, dict[str, Any]] = {}
         self.actions: dict[str, dict[str, Any]] = {}
-        self._block_tail = _BoundedTextTail(16000)
+        self._block_tail = _BoundedTextTail(_PREVIEW_BUFFER)
         self._preview_override = ""
         self._preview_source = "override"
         self._command_outputs: dict[str, _BoundedTextTail] = {}
@@ -503,7 +508,7 @@ class _ActivityState:
 
     def _set_preview_override(self, text: str) -> None:
         self._observe_title_text(text, reset=True)
-        self._preview_override = text[-16000:]
+        self._preview_override = text[-_PREVIEW_BUFFER:]
         self._preview_source = "override"
 
     def _reset_block(self, text: str = "") -> None:
@@ -1051,7 +1056,7 @@ def native_activity(
             if stream_title and not state.extracted_title:
                 state.extracted_title = stream_title
             if clean_preview:
-                state.activity["preview"] = clean_preview
+                state.activity["preview"] = clean_preview[-_PREVIEW_LIMIT:]
         if live and state.extracted_title:
             state.activity["session_title"] = state.extracted_title
         state.activity["recent_actions"] = list(state.actions.values())[-8:]

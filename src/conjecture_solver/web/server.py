@@ -774,6 +774,7 @@ def serve_web(
             run_directory=Path(run_directory) if run_directory else None,
             scan_roots=tuple(Path(r) for r in scan_roots),
             engine=engine,
+            verbose=verbose,
         )
         if not argv:
             return False

@@ -219,6 +219,74 @@ def test_native_activity_strips_preview_and_extracts_title_across_backends(
     assert extract_native_title(codex_log) == "Codex Grid Check"
 
 
+def test_long_preview_keeps_its_visible_tail_without_marker_fragments(tmp_path):
+    marker = "<!-- simjecture-title: Cold plasma oscillations -->\n"
+    for size in (15940, 15980, 15990, 16000, 16005, 16500):
+        body = "x" * size
+        for kind, events in (
+            (
+                "delta",
+                [
+                    {"method": "item/agentMessage/delta", "params": {"delta": part}}
+                    for part in (marker[:19], marker[19:] + body)
+                ],
+            ),
+            (
+                "complete",
+                [
+                    {
+                        "type": "item.completed",
+                        "item": {"type": "agent_message", "text": marker + body},
+                    }
+                ],
+            ),
+        ):
+            log = _write_jsonl(tmp_path / f"{kind}-{size}.jsonl", events)
+            activity, _ = native_activity(log, "t1", True)
+            assert activity["session_title"] == "Cold plasma oscillations"
+            assert activity["preview"] == body[-16000:]
+
+
+def test_incomplete_final_title_is_removed_only_outside_example_code():
+    broken = "<!-- simjecture-title: Plasma oscillations"
+    assert extract_and_strip_session_title(broken) == (None, "")
+    assert extract_and_strip_session_title("Result\n" + broken) == (None, "Result")
+    for content in ("Example\n```html\n" + broken, "Keep <!-- unrelated", "Example " + broken):
+        assert extract_and_strip_session_title(content) == (None, content)
+
+
+@pytest.mark.parametrize("suffix", [" -->", "", " -->\n  "])
+def test_title_only_turn_records_visible_failure(tmp_path, monkeypatch, suffix):
+    from tests.test_session_pool_manager import FakeTransport
+    from tests.test_workspace import wait_for
+
+    _ensure_fake_cli(tmp_path, monkeypatch, "agy")
+    ws = Workspace(tmp_path / ".workspace", runs_root=tmp_path)
+    monkeypatch.setattr(ws, "inventory_context", lambda: "Python")
+    raw = "<!-- simjecture-title: Plasma oscillations" + suffix
+
+    def factory(key, _config, _cursor):
+        return FakeTransport(key, turn_fn=lambda *a, **kw: TurnResult(answer=raw))
+
+    pool = WorkspaceSessionPool(reaper_interval_seconds=0, transport_factory=factory)
+    ws.enable_session_pool(pool)
+    try:
+        pid = ws.create({"agent": {"backend": "agy", "model": "fixture"}})["id"]
+        ws.send(pid, {"message": "Calculate the plasma frequency"})
+        folder = ws.directory(pid)
+        transcript = folder / "CONVERSATION.md"
+        wait_for(lambda: transcript.is_file() and "no visible answer" in transcript.read_text(), 4)
+        project = ws.project(pid)
+        answer = project["messages"][-1]
+        assert is_auto_title_pending(project)
+        assert answer["status"] == "error" and "no visible answer" in answer["content"]
+        assert "simjecture-title" not in transcript.read_text()
+        events = next((folder / "turns").glob("*/events.jsonl"))
+        assert json.loads(events.read_text().splitlines()[-1])["is_error"] is True
+    finally:
+        ws.close_session_pool()
+
+
 def test_workspace_prompt_injection_kv_cache_and_manual_rename_protection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

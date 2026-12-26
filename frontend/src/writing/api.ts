@@ -9,6 +9,7 @@ import {
   type WritingStore,
 } from "./state.ts";
 import {
+  type DraftRecord,
   getWorkspaceFilesRuntime,
   getWorkspacePluginsRuntime,
   isEditableExt,
@@ -143,6 +144,8 @@ export interface SaveFileOptions {
 
 async function performSaveFile(
   store: WritingStore,
+  pid: string,
+  drafts: Map<string, DraftRecord>,
   root: string,
   path: string,
   content: string,
@@ -150,11 +153,10 @@ async function performSaveFile(
   opts: SaveFileOptions = {},
 ): Promise<boolean> {
   const ctx = store.ctx;
-  const pid = resetIfProjectChanged(store);
+  const stillActive = () => drafts === store.draftByPath && ctx?.project()?.id === pid;
   const cleanRoot = normRoot(root);
   if (
     !ctx ||
-    !pid ||
     !path ||
     ctx.readonly?.() ||
     isStudyRootId(cleanRoot) ||
@@ -163,7 +165,7 @@ async function performSaveFile(
     return false;
   }
   const key = rKey(cleanRoot, path);
-  const existingDraft = store.draftByPath.get(key);
+  const existingDraft = drafts.get(key);
   const baseSha = opts.omitBaseSha
     ? null
     : opts.overrideBaseSha || existingDraft?.baseSha256 || helpers?.getBaseSha256?.() || null;
@@ -178,24 +180,24 @@ async function performSaveFile(
 
   try {
     const data = await ctx.api<WritingSaveResponse>("writing/file", payload);
-    if (pid !== store.activeProjectId) return false;
     const savedContent = typeof data.content === "string" ? data.content : content;
     const nextSha = data.sha256 || data.current_sha256 || null;
-    const liveNow = helpers?.getLiveText?.();
+    const currentDraft = drafts.get(key);
+    const liveNow = currentDraft?.text ?? helpers?.getLiveText?.();
     const stillMatchesSaved = liveNow === undefined || liveNow === content;
-    const currentDraft = store.draftByPath.get(key);
     if (currentDraft) {
       currentDraft.savedText = savedContent;
       currentDraft.baseSha256 = nextSha;
       currentDraft.text = stillMatchesSaved ? savedContent : liveNow;
     } else {
-      store.draftByPath.set(key, {
+      drafts.set(key, {
         text: stillMatchesSaved ? savedContent : liveNow,
         savedText: savedContent,
         baseSha256: nextSha,
       });
     }
-    helpers?.setBaseSha256?.(nextSha);
+    helpers?.setBaseSha256?.(nextSha, savedContent);
+    if (!stillActive()) return true;
     helpers?.setDirty?.(!stillMatchesSaved);
     invalidateLatexdiffForFile(store, cleanRoot, path);
     if (!opts.silent) ctx.notify(msg("workspace.writing.saved", { path }));
@@ -203,11 +205,12 @@ async function performSaveFile(
     return true;
   } catch (err) {
     const apiErr = err as ApiErrorLike;
+    if (!stillActive()) return false;
     if (apiErr?.status === 409 || apiErr?.data?.error === "conflict") {
       const choice = await openConflictDialog(path);
-      if (pid !== store.activeProjectId) return false;
+      if (!stillActive()) return false;
       if (choice === "reload") {
-        store.draftByPath.delete(key);
+        drafts.delete(key);
         helpers?.setDirty?.(false);
         helpers?.reload?.();
         ctx.notify(msg("workspace.writing.reloadedFromDisk", { path }));
@@ -215,7 +218,7 @@ async function performSaveFile(
       }
       if (choice === "overwrite") {
         const curSha = apiErr.data?.current_sha256;
-        return performSaveFile(store, cleanRoot, path, content, helpers, {
+        return performSaveFile(store, pid, drafts, cleanRoot, path, content, helpers, {
           silent: opts.silent,
           overrideBaseSha: curSha || null,
           omitBaseSha: !curSha,
@@ -236,21 +239,25 @@ export function saveFile(
   helpers: WritingExtHelpers | null | undefined,
   opts: SaveFileOptions = {},
 ): Promise<boolean> {
-  const key = rKey(normRoot(root), path);
+  // Bind the write to the document that queued it, even if another chat
+  // becomes active before the previous save finishes.
+  const pid = resetIfProjectChanged(store);
+  if (!pid) return Promise.resolve(false);
+  const drafts = store.draftByPath;
+  const fileKey = rKey(normRoot(root), path);
+  const key = sKey(pid, fileKey);
+  const write = () => performSaveFile(store, pid, drafts, root, path, content, helpers, opts);
   const existingChain = store.saveChainByPath.get(key);
-  const run = existingChain
-    ? existingChain
-        .catch(() => false)
-        .then(() => {
-          const latestText = helpers?.getLiveText?.();
-          const textToSave = latestText !== undefined ? latestText : content;
-          return performSaveFile(store, root, path, textToSave, helpers, opts);
-        })
-    : performSaveFile(store, root, path, content, helpers, opts);
+  const run = existingChain ? existingChain.then((ok) => ok && write()) : write();
   store.saveChainByPath.set(key, run);
   void run.finally(() => {
     if (store.saveChainByPath.get(key) === run) {
       store.saveChainByPath.delete(key);
+      if (store.inactiveDrafts.get(pid) === drafts) {
+        const draft = drafts.get(fileKey);
+        if (draft && draft.text === draft.savedText) drafts.delete(fileKey);
+        if (!drafts.size) store.inactiveDrafts.delete(pid);
+      }
     }
   });
   return run;
@@ -288,9 +295,11 @@ export async function flushAllDirtyDraftsInRoot(
   helpers: WritingExtHelpers | null | undefined,
 ): Promise<boolean> {
   const cleanRoot = normRoot(root);
+  const drafts = store.draftByPath;
   if (!(await flushDirtyDraft(store, cleanRoot, activePath, helpers))) return false;
   const prefix = `${cleanRoot}::`;
-  for (const [key, draft] of [...store.draftByPath.entries()]) {
+  for (const [key, draft] of drafts) {
+    if (drafts !== store.draftByPath) return false;
     if (!key.startsWith(prefix)) continue;
     const relPath = key.slice(prefix.length);
     if (relPath === activePath || !isEditableExt(relPath)) continue;
@@ -300,7 +309,7 @@ export async function flushAllDirtyDraftsInRoot(
       }
     }
   }
-  return true;
+  return drafts === store.draftByPath;
 }
 
 function isSameActiveFile(

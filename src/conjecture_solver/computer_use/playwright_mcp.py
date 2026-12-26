@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import sys
 import threading
 import weakref
@@ -23,14 +24,33 @@ from ..mcp_sdk import (
     run_stdio,
     sdk_result,
 )
-from .browser_launch import validate_navigation_url
-from .permissions import ComputerUsePermissionError, append_audit_entry, require_permission
+from .browser_launch import _resolve_playwright_mcp_command, validate_navigation_url
+from .permissions import (
+    ComputerUsePermissionError,
+    append_audit_entry,
+    mark_browser_use,
+    require_permission,
+)
+
+_NPX_ARGS = ("-y", "@playwright/mcp@latest")
+
+
+def _cached_launcher(args: tuple[str, ...]) -> bool:
+    return len(args) == 1 and Path(args[0]).parts[-4:] == (
+        "node_modules", "@playwright", "mcp", "cli.js"
+    )
 
 
 def playwright_command(extension: dict[str, Any], output: Path) -> tuple[str, ...]:
+    # Keep the same session identity as npm populates its cache. The profile,
+    # endpoint and output path remain part of the key on every turn.
+    executable = str(extension["mcp_command"])
+    args = tuple(extension["mcp_base_args"])
+    if extension.get("npx_path") and _cached_launcher(args):
+        executable, args = str(extension["npx_path"]), _NPX_ARGS
     return (
-        str(extension["mcp_command"]),
-        *extension["mcp_base_args"],
+        executable,
+        *args,
         "--cdp-endpoint",
         str(extension["cdp_endpoint"]),
         "--background",
@@ -43,6 +63,15 @@ def playwright_command(extension: dict[str, Any], output: Path) -> tuple[str, ..
         "--output-dir",
         str(output),
     )
+
+
+def _launch_command(command: tuple[str, ...]) -> tuple[str, ...]:
+    """Use the local Node entry point when a newly opened session can do so."""
+    if command[1:3] == _NPX_ARGS and command[0] == shutil.which("npx"):
+        cached = _resolve_playwright_mcp_command()
+        if cached and _cached_launcher(cached[1]):
+            return (cached[0], *cached[1], *command[3:])
+    return command
 
 
 def _basic_tools() -> list[dict[str, Any]]:
@@ -149,10 +178,12 @@ class PlaywrightSession:
         self.root = root
         self.project = project
         self.command = command
+        self._launch = _launch_command(command)
         self._stack = ExitStack()
         weakref.finalize(self, self._stack.close)
         self._lock = threading.Lock()
         self._client: Any = None
+        self._using_browser = False
         self._portal: Any = None
         self._tools: list[dict[str, Any]] = []
 
@@ -166,7 +197,7 @@ class PlaywrightSession:
         with ExitStack() as stack:
             portal = stack.enter_context(start_blocking_portal())
             client = stack.enter_context(
-                portal.wrap_async_context_manager(_playwright(self.command))
+                portal.wrap_async_context_manager(_playwright(self._launch))
             )
             self._stack.enter_context(stack.pop_all())
             self._portal, self._client = portal, client
@@ -174,7 +205,7 @@ class PlaywrightSession:
     def tools(self, *, basic: bool = False) -> list[dict[str, Any]]:
         if self._tools:
             return self._tools
-        if basic or self.command[1:2] == ("-y",):
+        if basic or self._launch[1:2] == ("-y",):
             # A cold npx invocation can download software. Defer it until approval.
             self._tools = _basic_tools()
         else:
@@ -222,12 +253,16 @@ class PlaywrightSession:
             try:
                 if self._client is None:
                     self._connect()
-                    # Permission may have changed while npx installed Playwright.
+                if not self._using_browser:
+                    self._stack.enter_context(mark_browser_use(self.root, self.project))
+                    self._using_browser = True
+                    # Permission may have changed during installation or discovery.
                     require_permission(self.root, self.project, tier="browser", action=name)
                 result = self._portal.call(self._client.call_tool, name, arguments)
                 ok = not result.is_error
                 return result
             except ComputerUsePermissionError as exc:
+                self.close()
                 return sdk_result(types, exc.to_payload(), error=True)
             except Exception:
                 self.close()
@@ -251,6 +286,7 @@ class PlaywrightSession:
                 )
 
     def close(self) -> None:
+        self._using_browser = False
         self._client = self._portal = None
         with suppress(Exception):
             self._stack.close()

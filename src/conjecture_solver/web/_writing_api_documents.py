@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import uuid
 from contextlib import nullcontext
 from pathlib import Path
@@ -217,8 +218,15 @@ def save_writing_file(workspace: Any, payload: dict[str, Any]) -> dict[str, Any]
         resolved.parent.mkdir(parents=True, exist_ok=True)
         # Keep the temp basename short so ~240-byte filenames never hit NAME_MAX (255).
         tmp = resolved.with_name(f".write.{uuid.uuid4().hex}.tmp")
+        # Create with restricted permissions before writing any private content.
+        # Preserve normal mode bits across replacement, never set-id bits.
+        mode = resolved.stat().st_mode & 0o777 if existed else None
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if existed else 0o666)
         try:
-            tmp.write_bytes(raw)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                if mode is not None and os.name == "posix":
+                    os.fchmod(stream.fileno(), mode)
             tmp.replace(resolved)
         finally:
             tmp.unlink(missing_ok=True)

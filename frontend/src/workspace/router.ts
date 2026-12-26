@@ -1,5 +1,6 @@
 import type { WaTabElement, WaTabGroupElement } from "../../types/webawesome.d.ts";
 import { scrollIntoViewSafe } from "../shared/motion.ts";
+import { setProjectLoadingState } from "./projects.ts";
 import { renderSidebarShowcases } from "./showcase.ts";
 import { $, h, isAbortError, isHosted, toast, workspaceHooks, ws } from "./state.ts";
 
@@ -203,6 +204,7 @@ export function view(rawName: string): void {
     name = "home";
   }
   if (name !== "project") {
+    if (currentState.loadingProjectId) setProjectLoadingState(false);
     currentState.loadingProjectId = null;
     ++currentState.projectRequest;
     currentState.studyLiveActive = false;
@@ -365,7 +367,7 @@ export async function followRoute({ reveal = true }: { reveal?: boolean } = {}):
       await knowledge?.openRoute?.(params);
     } else if (id) {
       const startModeSeq = userModeSeq;
-      if (currentState.project?.id !== id) {
+      if (currentState.project?.id !== id || currentState.loadingProjectId) {
         if (!(await h.openProject(id))) return;
       } else {
         h.view("project");

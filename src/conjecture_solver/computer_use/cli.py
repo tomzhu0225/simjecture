@@ -196,7 +196,7 @@ def _run_action(
     finally:
         disp.close(stop_browser=False)
     _emit_json(result)
-    return 0
+    return 1 if result.get("ok") is False else 0
 
 
 def _handle_browser(args: argparse.Namespace) -> int:

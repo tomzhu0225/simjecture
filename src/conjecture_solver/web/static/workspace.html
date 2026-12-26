@@ -432,6 +432,7 @@
               <div>
                 <label for="setting-cu-desktop-toggle" data-i18n="workspace.computerUse.desktopToggleLabel">Always allow desktop control (experimental)</label>
                 <p id="setting-cu-desktop-info" class="field-help"></p>
+                <button id="setting-cu-desktop-reset" type="button" class="secondary" hidden data-i18n="workspace.computerUse.desktopClear">Clear old settings and ask per chat</button>
               </div>
               <input id="setting-cu-desktop-toggle" class="settings-switch" type="checkbox" role="switch" aria-describedby="setting-cu-help setting-cu-desktop-info" />
             </div>
@@ -675,6 +676,7 @@
                 <div id="messages" class="messages" aria-live="polite"></div>
                 <div id="conversation-knowledge" class="knowledge-composer-context" hidden><button id="conversation-knowledge-picker" class="knowledge-context-button" type="button"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path d="M2.5 3.5h11v9h-11z"/><path d="M5.5 3.5v9"/><path d="M8 6.5h3"/><path d="M8 9.5h3"/></svg> <span data-i18n="ui.knowledge-sources">Knowledge sources</span></button><div id="conversation-knowledge-refs" class="knowledge-reference-chips"></div></div>
                 <div id="conversation-refs-bar" class="refs-composer-bar" hidden><div id="conversation-refs-chips" class="refs-composer-chips"></div></div>
+                <div id="chat-upload-errors" class="composer-attachments" role="alert" hidden></div>
                 <div id="computer-use-access" hidden></div>
                 <div id="computer-use-banner" class="computer-use-banner" role="region" aria-live="polite" hidden></div>
                 <div id="steering-panel" class="steering-panel" hidden>

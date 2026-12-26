@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -12,11 +13,14 @@ import sys
 import uuid
 from contextlib import suppress
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..path_safety import resolve_contained_path
 from ..session_title import (
     AUTO_TITLE_PROMPT_INSTRUCTION,
+    EMPTY_AGENT_REPLY,
     TITLE_SOURCE_AUTO_AGENT,
     TITLE_SOURCE_AUTO_FALLBACK,
     TITLE_SOURCE_AUTO_PROMPT,
@@ -55,6 +59,13 @@ else:
 
 
 _PROCESS_IDENTITY_FIELDS = frozenset({"pid", "starttime", "argv", "launched_at", "run_directory"})
+
+
+def _retired_project(root: Path, identifier: str) -> Path:
+    # Child chats, open tabs and queued writes can outlive a conversation.
+    # Reserve its URL without retaining the original title or file contents.
+    digest = hashlib.sha256(identifier.encode()).hexdigest()
+    return resolve_contained_path(root, f"retired-projects/{digest}")
 
 
 def _mcp_python_env() -> tuple[tuple[str, str], ...]:
@@ -234,6 +245,7 @@ class ConversationTurnMixin(_TurnsBase):
                         if ws_alive(record):
                             raise ValueError("Stop active autonomous studies before deleting")
             self.evict_session(identifier)
+            ws_private_json(_retired_project(self.root, identifier), {})
             ws_shutil().rmtree(directory)
             self.knowledge.forget_conversation(identifier)
             # Frozen per-turn/study/subagent/swarm connections belong to this conversation only.
@@ -288,7 +300,9 @@ class ConversationTurnMixin(_TurnsBase):
             base = f"{date.today().isoformat()}-{folder_name(name)}"
             identifier = base
             count = 2
-            while (self.projects_root / identifier).exists():
+            while (self.projects_root / identifier).exists() or _retired_project(
+                self.root, identifier
+            ).exists():
                 identifier = f"{base}-{count}"
                 count += 1
             directory = self.projects_root / identifier
@@ -342,6 +356,8 @@ class ConversationTurnMixin(_TurnsBase):
         is_error: bool = False,
     ) -> str | None:
         """Finalize Turn-1 automatic titling after turn completion (or stream recovery)."""
+        if is_error:
+            return None
         directory = self.directory(identifier)
         snapshot = ws_load(directory / "project.json")
         if not is_auto_title_pending(snapshot):
@@ -355,8 +371,6 @@ class ConversationTurnMixin(_TurnsBase):
                 candidate = sanitize_session_title(extract_native_title(native_log))
         if candidate:
             return self.apply_auto_title(identifier, candidate)
-        if is_error:
-            return None
         with self.lock():
             record = ws_load(directory / "project.json")
             if not is_auto_title_pending(record):
@@ -476,7 +490,7 @@ class ConversationTurnMixin(_TurnsBase):
             simulations.extend(commands)
             preview = native.pop("preview", "") if native else ""
             live_title = native.pop("session_title", None) if native else None
-            if live_title and is_auto_title_pending(project):
+            if live_title and preview.strip() and is_auto_title_pending(project):
                 applied_title = self.apply_auto_title(identifier, live_title)
                 if applied_title:
                     project["name"] = applied_title
@@ -543,6 +557,10 @@ class ConversationTurnMixin(_TurnsBase):
             raw_content = (result or {}).get("result", "")
             if isinstance(raw_content, str) and "simjecture-title" in raw_content.lower():
                 _, raw_content = extract_and_strip_session_title(raw_content)
+            # Older logs may have persisted a title-only turn as a success.
+            if result and isinstance(raw_content, str) and not raw_content.strip():
+                raw_content = EMPTY_AGENT_REPLY
+                result.update(result=raw_content, subtype="error", is_error=True)
             messages.append(
                 dict(
                     role="assistant",
@@ -552,7 +570,7 @@ class ConversationTurnMixin(_TurnsBase):
                     status="working"
                     if live
                     else "error"
-                    if result and result.get("is_error")
+                    if result and (result.get("is_error") or result.get("subtype") == "error")
                     else "complete"
                     if result
                     else "interrupted",
@@ -579,6 +597,19 @@ class ConversationTurnMixin(_TurnsBase):
                     links=links,
                 )
             )
+        # Keep the receipt on disk to avoid an automatic retry loop. Only a
+        # completed answer should be linked as an explanation in the UI.
+        replies = {m["turn"]: m for m in messages if m.get("role") == "assistant"}
+        for study in studies_list:
+            receipt = study.get("report_turn")
+            if not isinstance(receipt, str) or receipt not in replies:
+                continue
+            reply = replies[receipt]
+            if reply.get("running"):
+                study.pop("report_turn")
+            elif reply["status"] != "complete" or not str(reply["content"] or "").strip():
+                study["failed_report_turn"] = study.pop("report_turn")
+                study["explain_on_finish"] = False
         from ..btw_chat import list_btw_side_chats, read_forked_history_preview
         from ..linked_folders import (
             conversation_attachments,
@@ -778,7 +809,6 @@ class ConversationTurnMixin(_TurnsBase):
         from ..computer_use.desktop_session import windows_mcp_server_spec
         from ..computer_use.permissions import load_global_policy, resolve_permission
         from ..computer_use.playwright_mcp import playwright_command
-        from ..path_safety import resolve_contained_path
         from ..session_pool.types import MCPServerSpec
 
         if getattr(self, "hosted", False):
@@ -925,6 +955,48 @@ class ConversationTurnMixin(_TurnsBase):
         )
 
 
+    def _checked_knowledge_refs(
+        self, identifier: str, payload: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        references = payload.get("knowledge_refs", [])
+        if not isinstance(references, list) or len(references) > 8:
+            raise ValueError("Choose at most eight knowledge passages")
+        for item in references:
+            if not isinstance(item, dict) or "id" not in item:
+                raise ValueError("Invalid knowledge reference")
+            self.knowledge.read(
+                item["id"],
+                revision=item.get("revision"),
+                chunk=item.get("chunk", 0),
+                conversation=identifier,
+            )
+        return references
+
+    def _prepare_steer_refs(
+        self, identifier: str, turn: Path | None, refs: dict[str, Any]
+    ) -> str:
+        from ..conversation_refs import (
+            format_conversation_refs_prompt,
+            freeze_conversation_refs,
+            resolve_conversation_refs,
+        )
+
+        passages = self._checked_knowledge_refs(identifier, refs)
+        conversations = refs.get("conversation_refs", [])
+        if turn is None:
+            # Check while the draft is still in the composer. A queued message
+            # is verified again and frozen by send() when it actually starts.
+            resolve_conversation_refs(self, conversations)
+            return ""
+        frozen = freeze_conversation_refs(self, identifier, turn, conversations, append=True)
+        context = format_conversation_refs_prompt(frozen)
+        if passages:
+            selected = self.knowledge.context(identifier, passages, turn / "knowledge-context")
+            context += "\nUSER-SELECTED REFERENCE PASSAGES (context only):\n" + json.dumps(
+                selected, ensure_ascii=False
+            )
+        return context
+
     def send(
         self,
         identifier: Any,
@@ -955,6 +1027,7 @@ class ConversationTurnMixin(_TurnsBase):
                     if (
                         isinstance(prev_req, dict)
                         and prev_req.get("report_campaign") == report_campaign
+                        and prev_req.get("report_attempt") == payload.get("report_attempt")
                     ):
                         return {
                             "message": "Report already handed to the agent",
@@ -974,18 +1047,7 @@ class ConversationTurnMixin(_TurnsBase):
             else:
                 project = self.project(identifier)
                 agent = project["agent"]
-            references = payload.get("knowledge_refs", [])
-            if not isinstance(references, list) or len(references) > 8:
-                raise ValueError("Choose at most eight knowledge passages")
-            for item in references:
-                if not isinstance(item, dict) or "id" not in item:
-                    raise ValueError("Invalid knowledge reference")
-                self.knowledge.read(
-                    item["id"],
-                    revision=item.get("revision"),
-                    chunk=item.get("chunk", 0),
-                    conversation=identifier,
-                )
+            references = self._checked_knowledge_refs(conv_id, payload)
             from ..conversation_refs import (
                 format_conversation_refs_prompt,
                 freeze_conversation_refs,
@@ -1289,8 +1351,8 @@ class ConversationTurnMixin(_TurnsBase):
                 cu_notes: list[str] = []
                 attached = {s.name for s in session_key.mcp_servers} if session_key else set()
                 builtin = config.get("backend") == "builtin"
-                builtin_playwright = False
-                if builtin and not session_key and (
+                extension: dict[str, Any] = {}
+                if "playwright" not in attached and (
                     browser_allowed or browser_permission.scope == "ask"
                 ):
                     from ..computer_use.browser_launch import workspace_playwright_extension
@@ -1299,8 +1361,7 @@ class ConversationTurnMixin(_TurnsBase):
                     extension = workspace_playwright_extension(
                         self.root / "computer-use", load_global_policy(self.root)
                     )
-                    builtin_playwright = bool(extension.get("ready"))
-                if "playwright" in attached or builtin_playwright:
+                if "playwright" in attached or (builtin and extension.get("ready")):
                     cu_notes.append(
                         "Use the attached `playwright` browser tools, starting with "
                         "browser_tabs(action='list'). Simjecture asks for permission on the "
@@ -1309,6 +1370,14 @@ class ConversationTurnMixin(_TurnsBase):
                         "and the target from browser_snapshot for browser_click or browser_type. "
                         "If the connection fails, tell the user and stop. Never switch to "
                         "another profile, browser CLI or desktop to work around it."
+                    )
+                elif extension:
+                    from ..computer_use.browser_launch import playwright_connection_help
+
+                    cu_notes.append(
+                        "Signed-in browser control is unavailable on this turn. "
+                        + playwright_connection_help(extension)
+                        + " For browser tasks, report this and stop. Do not switch profiles."
                     )
                 elif browser_allowed:
                     if builtin or "simjecture-computer" in attached:
@@ -1373,6 +1442,11 @@ class ConversationTurnMixin(_TurnsBase):
                         swarm_mode=swarm_mode,
                         created_at=ws_time().time(),
                         report_campaign=report_campaign,
+                        **(
+                            {"report_attempt": payload["report_attempt"]}
+                            if report_campaign and payload.get("report_attempt")
+                            else {}
+                        ),
                         knowledge_refs=references,
                         conversation_refs=compact_refs,
                     ),
@@ -1413,6 +1487,16 @@ class ConversationTurnMixin(_TurnsBase):
                                 directory,
                                 config,
                                 context_hashes={"bridge": prev_bridge_hash},
+                            )
+                    if not builtin and "playwright" in attached:
+                        # A persistent transport failed after the prompt was prepared.
+                        from ..computer_use.browser_launch import playwright_connection_help
+
+                        with (turn / "prompt.txt").open("a", encoding="utf-8") as stream:
+                            stream.write(
+                                "\nThis fallback turn has no attached browser tools. "
+                                + playwright_connection_help({"ready": True})
+                                + " For browser tasks, report this and stop.\n"
                             )
                     if fallback_prompt_replacement is not None:
                         old_ctx, new_ctx = fallback_prompt_replacement
@@ -1710,24 +1794,36 @@ class ConversationTurnMixin(_TurnsBase):
         return None
 
     def steer(self, identifier: Any, payload: dict[str, Any]) -> dict[str, Any]:
-        from .steering import submit_steering
+        from .steering import list_queued_steering, reference_fields, submit_steering
 
         with self.lock():
             directory = self.directory(identifier)
             active = self._active_live_turn(directory)
             default_mode = ws_load(self.settings_path).get("steering_mode", "steer")
-            mode = payload.get("mode") or default_mode
-            if not active:
-                # Turn finished before steering arrived: smoothly start a new turn.
-                started = self.send(identifier, {"message": payload.get("message", "")})
+            mode = str(payload.get("mode") or default_mode).strip().lower()
+            refs = reference_fields(payload)
+            if not active and mode in {"steer", "interrupt"}:
+                started = self.send(identifier, {"message": payload.get("message", ""), **refs})
                 return started | {"mode": "new_turn", "status": "dispatched"}
+            # Register the request key even after the previous turn has ended.
+            # A lost acknowledgement must not bypass the durable queue history.
             record = submit_steering(
                 directory,
-                active,
+                active or "",
                 payload.get("message") or "",
                 mode=mode,
                 request_key=payload.get("request_key"),
+                references=refs,
+                prepare_references=partial(self._prepare_steer_refs, identifier),
             )
+            if not active and record["status"] == "queued":
+                queue = list_queued_steering(directory)
+                if queue and queue[0]["id"] == record["id"]:
+                    started = self.dispatch_queued_steering(identifier, steer_id=record["id"])
+                    if started is not None:
+                        return started | {"mode": "new_turn", "status": "dispatched"}
+            if record["status"] == "dispatched":
+                return {"project": identifier, "mode": "new_turn", "status": "dispatched"}
         return {"project": identifier, "steering": record, "mode": record["mode"]}
 
     def save_steering_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1757,20 +1853,32 @@ class ConversationTurnMixin(_TurnsBase):
         with self.lock():
             directory = self.directory(identifier)
             active = self._active_live_turn(directory)
+            steer_id = payload.get("id")
+            if not isinstance(steer_id, str) or not steer_id:
+                raise ValueError("Specify a steering item ID")
             if not active:
-                return self.dispatch_queued_steering(identifier) or {"message": "No active turn"}
+                started = self.dispatch_queued_steering(identifier, steer_id=steer_id)
+                if started is None:
+                    raise ValueError("Queued follow-up not found or already dispatched")
+                return started | {"mode": "new_turn", "status": "dispatched"}
             record = promote_steering(
                 directory,
-                payload.get("id") or "",
+                steer_id,
                 active,
                 mode=payload.get("mode", "steer"),
+                prepare_references=partial(self._prepare_steer_refs, identifier),
             )
         return {"project": identifier, "steering": record, "mode": record["mode"]}
 
     def dispatch_queued_steering(
-        self, identifier: Any, *, excluding_pid: int | None = None
+        self, identifier: Any, *, excluding_pid: int | None = None, steer_id: str | None = None
     ) -> dict[str, Any] | None:
-        from .steering import list_queued_steering, pop_next_queued, requeue_steering
+        from .steering import (
+            list_queued_steering,
+            pop_next_queued,
+            reference_fields,
+            requeue_steering,
+        )
 
         directory = self.directory(identifier)
         if not list_queued_steering(directory):
@@ -1780,13 +1888,13 @@ class ConversationTurnMixin(_TurnsBase):
                 return None
             if self._is_project_running(directory, excluding_pid=excluding_pid):
                 return None
-            next_item = pop_next_queued(directory)
+            next_item = pop_next_queued(directory, steer_id=steer_id)
             if not next_item:
                 return None
             try:
                 return self.send(
                     identifier,
-                    {"message": next_item["message"]},
+                    {"message": next_item["message"], **reference_fields(next_item)},
                     _excluding_pid=excluding_pid,
                 )
             except Exception:

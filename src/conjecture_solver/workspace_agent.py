@@ -13,7 +13,7 @@ import os
 import signal
 from pathlib import Path
 
-from .session_title import extract_and_strip_session_title
+from .session_title import EMPTY_AGENT_REPLY, extract_and_strip_session_title
 from .workspace_external import run_external
 from .workspace_model import model_for as model_for
 from .workspace_model import read_provider
@@ -201,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
                 swarm_role=args.swarm_role,
             )
             extracted_title, answer = extract_and_strip_session_title(answer)
+        if not answer.strip():
+            raise ValueError(EMPTY_AGENT_REPLY)
         if workspace and args.project:
             with contextlib.suppress(OSError, ValueError):
                 workspace.finalize_turn_title(

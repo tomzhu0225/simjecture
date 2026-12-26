@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from ..process_identity import read_process_identity
 from ..research_storage import put
-from ..session_title import extract_and_strip_session_title
+from ..session_title import EMPTY_AGENT_REPLY, extract_and_strip_session_title
 from ..web.steering import consume_pending_steering, has_pending_steering
 from ..workspace_paths import _save_brief_with_inherited_fallback, public_error
 from .types import (
@@ -46,6 +46,7 @@ class _SessionEntry:
     stop_event: threading.Event = field(default_factory=threading.Event)
     warm_done: threading.Event = field(default_factory=threading.Event)
     warm_error: Exception | None = None
+    retire_after_turn: bool = False
 
 
 def _pool_id(workspace_root: Path | str, project_id: str) -> tuple[str, str]:
@@ -504,7 +505,11 @@ class WorkspaceSessionPool:
             return entry is not None and entry.state == "busy"
 
     def evict_matching(
-        self, workspace_root: Path, matches: Callable[[SessionKey], bool]
+        self,
+        workspace_root: Path,
+        matches: Callable[[SessionKey], bool],
+        *,
+        finish_active: bool = False,
     ) -> None:
         """Close matching transports without interrupting unrelated conversations."""
         root = str(workspace_root.resolve())
@@ -515,13 +520,18 @@ class WorkspaceSessionPool:
                 if workspace == root and matches(entry.key)
             ]
         for project, entry in candidates:
-            self._evict(workspace_root, project, expected=entry)
+            self._evict(workspace_root, project, expected=entry, finish_active=finish_active)
 
     def evict(self, workspace_root: Path, project_id: str) -> None:
         self._evict(workspace_root, project_id)
 
     def _evict(
-        self, workspace_root: Path, project_id: str, *, expected: _SessionEntry | None = None
+        self,
+        workspace_root: Path,
+        project_id: str,
+        *,
+        expected: _SessionEntry | None = None,
+        finish_active: bool = False,
     ) -> None:
         pool_id = _pool_id(workspace_root, project_id)
         was_busy = False
@@ -529,10 +539,14 @@ class WorkspaceSessionPool:
         with self._lock:
             if expected is not None and self._entries.get(pool_id) is not expected:
                 return
-            entry = self._entries.pop(pool_id, None)
+            entry = self._entries.get(pool_id)
             if entry is None:
                 return
             was_busy = entry.state == "busy"
+            if finish_active and was_busy:
+                entry.retire_after_turn = True
+                return
+            self._entries.pop(pool_id)
             entry.state = "closed"
             entry.stop_event.set()
             entry.warm_done.set()
@@ -965,6 +979,10 @@ class WorkspaceSessionPool:
         extracted_title: str | None = None
         if isinstance(answer, str) and answer:
             extracted_title, answer = extract_and_strip_session_title(answer)
+        is_error = bool(result.is_error or result.interrupted)
+        if not answer or not answer.strip():
+            is_error = True
+            answer = "The agent turn was stopped." if result.interrupted else EMPTY_AGENT_REPLY
         if not is_builtin:
             if result.cursor and result.cursor != transport.cursor:
                 _persist_session_cursor(project_dir, request.config, result.cursor)
@@ -987,9 +1005,6 @@ class WorkspaceSessionPool:
                         )
                         if note:
                             answer = f"{answer}\n\n{note}" if answer else note
-        is_error = bool(result.is_error or result.interrupted)
-        if result.interrupted and not answer:
-            answer = "The agent turn was stopped."
         if workspace is not None:
             finalize_title = getattr(workspace, "finalize_turn_title", None)
             if callable(finalize_title):
@@ -1033,6 +1048,7 @@ class WorkspaceSessionPool:
             if self._entries.get(pool_id) is entry:
                 keep_alive = (
                     not self._closed
+                    and not entry.retire_after_turn
                     and not turn_errored
                     and entry.state == "busy"
                     and self._safe_is_alive(entry.transport)

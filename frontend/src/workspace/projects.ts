@@ -1,3 +1,4 @@
+import { captureMessage } from "../shared/composer-message.ts";
 import { safeParseJson } from "../shared/api.ts";
 import { icon } from "../shared/icons.ts";
 import { renderConversationComputerUse } from "./computer-use.ts";
@@ -26,7 +27,7 @@ import {
 } from "./state.ts";
 import { renderAgentSwitchWarning } from "./agent-picker.ts";
 import { renderShowcaseBanner, renderSidebarShowcases } from "./showcase.ts";
-import { homeExamplePrompts } from "./tools-catalog.ts";
+import { homeExamplePrompts, selectStudyTools } from "./tools-catalog.ts";
 
 let refreshProjectController: AbortController | null = null;
 let openProjectController: AbortController | null = null;
@@ -453,8 +454,11 @@ export async function reloadProjects(signal?: AbortSignal): Promise<void> {
   h.renderProjects();
 }
 
-function setProjectLoadingState(loading: boolean, title = ""): void {
+export function setProjectLoadingState(loading: boolean, title = ""): void {
   const viewEl = $("view-project");
+  if (viewEl) viewEl.inert = loading;
+  const composer = $<HTMLTextAreaElement>("chat-input");
+  if (composer) composer.disabled = loading || isProjectReadonly();
   if (viewEl?.dataset) {
     if (loading) viewEl.dataset.loading = "true";
     else delete viewEl.dataset.loading;
@@ -524,8 +528,21 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
     if (request === currentState.projectRequest) {
       currentState.loadingProjectId = null;
       setProjectLoadingState(false);
-      if (!currentState.project && currentState.view === "project" && !isAbortError(error)) {
-        h.view("home");
+      if (currentState.view === "project") {
+        const previous = currentState.project;
+        if (previous) {
+          currentState.messageRevision = "";
+          h.renderProject(true);
+          h.renderProjects();
+          syncHostedProjectStream(previous);
+        } else {
+          h.view("home");
+        }
+        if (typeof history !== "undefined") {
+          history.replaceState(null, "", previous
+            ? "#" + h.projectHash(previous.id, { view: currentState.mode })
+            : "#home");
+        }
       }
     }
     throw error;
@@ -557,7 +574,10 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
     project,
     sameProject ? currentState.routeStudy : null,
   );
-  currentState.briefDirty = false;
+  if (!sameProject) {
+    currentState.briefDirty = false;
+    currentState.briefDraft = null;
+  }
   currentState.messageRevision = "";
   currentState.preparedBriefSignature = "";
   currentState.briefSummarySignature = "";
@@ -627,13 +647,14 @@ export async function refreshProject(
   return updated;
 }
 
-function renderPreparedBrief(p: ProjectDetail): void {
+export function renderPreparedBrief(p: ProjectDetail): void {
   const currentState = ws();
   const hostedMode = isHosted();
-  const b = p.brief;
+  const b = currentState.briefDraft ?? p.brief;
   if (!b) return;
   const sig = JSON.stringify([
     b,
+    currentState.briefDirty,
     p.continuation_draft,
     p.agent?.backend,
     p.agent?.model,
@@ -655,6 +676,9 @@ function renderPreparedBrief(p: ProjectDetail): void {
   const detailsEl = $("prepared-details");
   if (!detailsEl) return;
   detailsEl.replaceChildren();
+  if (currentState.briefDirty) {
+    detailsEl.append(el("p", SimjectureI18n.message("workspace.brief.unsaved"), "field-help"));
+  }
   if (p.continuation_draft) {
     const fileCount = p.continuation_draft.files?.length ?? 0;
     const parent = el(
@@ -1175,11 +1199,38 @@ function renderMessages(p: ProjectDetail, force: boolean): void {
   currentState.messageRevision = revision;
 }
 
+// Drafts and failed uploads live only in this page, scoped to their originating chat.
+const chatDrafts = new Map<string, string>();
+const failedUploads = new Map<string, File[]>();
+
+export function forgetChatDraft(id: string): void {
+  chatDrafts.delete(id);
+  failedUploads.delete(id);
+  const input = $<HTMLTextAreaElement>("chat-input");
+  if (input?.dataset.draftOwner === id) {
+    input.value = "";
+    delete input.dataset.draftOwner;
+  }
+}
+
+function showChatDraft(id: string): void {
+  const input = $<HTMLTextAreaElement>("chat-input");
+  if (!input || input.dataset.draftOwner === id) return;
+  const previous = input.dataset.draftOwner;
+  if (previous && input.value) chatDrafts.set(previous, input.value);
+  input.dataset.draftOwner = id;
+  input.value = chatDrafts.get(id) || "";
+  chatDrafts.delete(id);
+  globalThis.WorkspaceComposer?.update("chat-input");
+  renderFailedUploads(id);
+}
+
 export function renderProject(force = false, signal?: AbortSignal): void {
   const currentState = ws();
   const hostedMode = isHosted();
   const p = currentState.project;
-  if (!p) return;
+  if (!p || currentState.loadingProjectId) return;
+  showChatDraft(p.id);
   h.renderMachineSelection();
   renderAgentSwitchWarning();
   const titleEl = $("project-title");
@@ -1195,6 +1246,8 @@ export function renderProject(force = false, signal?: AbortSignal): void {
     );
   }
   const projectReadonly = isProjectReadonly(p);
+  const composer = $<HTMLTextAreaElement>("chat-input");
+  if (composer) composer.disabled = projectReadonly;
   renderShowcaseBanner(p);
   renderSidebarShowcases();
   const sendBtn = $<HTMLButtonElement>("send-message");
@@ -1331,7 +1384,8 @@ export function renderProject(force = false, signal?: AbortSignal): void {
     inspector.scrollTop = inspectorScroll;
   }
 
-  if (!currentState.briefDirty || force) {
+  if (!currentState.briefDirty) {
+    currentState.briefBase = p.brief ?? null;
     const b = p.brief || {};
     const qInput = $<HTMLTextAreaElement>("brief-question");
     const cInput = $<HTMLTextAreaElement>("brief-criteria");
@@ -1360,9 +1414,9 @@ export function renderProject(force = false, signal?: AbortSignal): void {
       );
     }
     const selectedTools = b.capability_directory ?? (hostedMode ? "hosted-tools" : "auto");
-    if (toolsSelect && Array.from(toolsSelect.options).some((o) => o.value === selectedTools)) {
-      toolsSelect.value = selectedTools;
-    }
+    if (toolsSelect) selectStudyTools(toolsSelect, selectedTools);
+    const director = $<HTMLInputElement>("research-director");
+    if (director && !hostedMode) director.checked = b.director_enabled ?? true;
     if (swarmToggle) {
       swarmToggle.checked = hostedMode ? false : (b.swarm_enabled ?? true);
       swarmToggle.disabled = hostedMode || currentState.readonly;
@@ -1381,24 +1435,10 @@ export async function send(): Promise<void> {
   const currentState = ws();
   const activeProject = currentState.project;
   const project = activeProject?.id;
-  if (!project || !activeProject || isProjectReadonly(activeProject)) return;
-  const knowledge = (globalThis as unknown as {
-    WorkspaceKnowledge?: {
-      references?: (id: string) => unknown[];
-      clear?: (id: string, items: unknown[]) => void;
-    };
-  }).WorkspaceKnowledge;
-  const refsApi = (globalThis as unknown as {
-    WorkspaceRefs?: {
-      references?: (id: string) => Array<{ kind?: string }>;
-      clear?: (id: string, items: unknown[]) => void;
-    };
-  }).WorkspaceRefs;
-  const references = [...(knowledge?.references?.(project) || [])];
-  const convRefs = [...(refsApi?.references?.(project) || [])];
-  const hasBtwRef = convRefs.some((r) => r.kind === "btw");
-  const message =
-    draft.trim() || (hasBtwRef ? SimjectureI18n.t("workspace.btw.emptySendFallback") : "");
+  if (!project || !activeProject || isProjectReadonly(activeProject) || currentState.loadingProjectId) return;
+  if (!attachmentsReady(project)) return;
+  const captured = captureMessage(project, draft);
+  const { message } = captured.payload;
   if (!message) return;
 
   // i18n-technical-start: optimistic user/assistant placeholder render and rollback on send failure
@@ -1434,13 +1474,9 @@ export async function send(): Promise<void> {
     // Navigation and new typing may happen while either request is pending.
     await h.saveConversationAgent("conversation", { onlyIfChanged: true });
     cancelScheduledPrewarm();
-    const payload: Record<string, unknown> = { project, message };
-    if (references.length) payload.knowledge_refs = references;
-    if (convRefs.length) payload.conversation_refs = convRefs;
-    await api("message", payload);
+    await api("message", captured.payload);
     accepted = true;
-    if (references.length) knowledge?.clear?.(project, references);
-    if (convRefs.length) refsApi?.clear?.(project, convRefs);
+    captured.clear();
     if (hostedStreamErrorProjectId === project) {
       hostedStreamErrorProjectId = null;
       hostedStreamRetryAfter = 0;
@@ -1481,6 +1517,8 @@ export async function send(): Promise<void> {
           input.value = draft;
           globalThis.WorkspaceComposer?.update("chat-input");
         }
+      } else if (!chatDrafts.has(project)) {
+        chatDrafts.set(project, draft);
       }
     }
     throw error;
@@ -1492,6 +1530,50 @@ export async function send(): Promise<void> {
 
 const MAX_UPLOAD_BYTES = 64 * 1024 ** 2;
 let pendingHomeFiles: File[] = [];
+const uploading = new Map<string, number>();
+
+export function attachmentsReady(id?: string): boolean {
+  if (!id) return true;
+  if (uploading.has(id)) {
+    toast(SimjectureI18n.message("workspace.files.uploadPending"), true);
+    return false;
+  }
+  if (!failedUploads.has(id)) return true;
+  toast(SimjectureI18n.message("workspace.files.uploadBlocked"), true);
+  return false;
+}
+
+function renderFailedUploads(id: string): void {
+  const host = $("chat-upload-errors");
+  if (!host || ws().project?.id !== id) return;
+  const files = failedUploads.get(id) || [];
+  host.hidden = files.length === 0;
+  host.replaceChildren();
+  if (!files.length) return;
+  host.append(el("span", SimjectureI18n.message("workspace.files.uploadBlocked")));
+  for (const file of files) {
+    const row = el("div", undefined, "composer-attachment-chip");
+    const name = el("span", undefined, "composer-attachment-name");
+    name.textContent = file.name;
+    name.title = file.name;
+    const retry = el("button", SimjectureI18n.message("workspace.files.retryUpload"), "quiet");
+    const remove = el("button", SimjectureI18n.message("ui.remove"), "quiet");
+    retry.type = remove.type = "button";
+    retry.disabled = isProjectReadonly() || !canUploadFiles();
+    retry.onclick = () => void action(retry, async () => {
+      remove.disabled = true;
+      await uploadFilesList(id, [file]);
+    });
+    remove.onclick = () => {
+      const keep = (failedUploads.get(id) || []).filter((item) => item !== file);
+      if (keep.length) failedUploads.set(id, keep);
+      else failedUploads.delete(id);
+      renderFailedUploads(id);
+    };
+    row.append(name, retry, remove);
+    host.append(row);
+  }
+}
 
 function canUploadFiles(): boolean {
   const currentState = ws();
@@ -1580,10 +1662,18 @@ export function stageHomeFiles(fileList: ArrayLike<File> | null | undefined): Fi
       );
       continue;
     }
-    const existingIndex = pendingHomeFiles.findIndex((item) => item.name === file.name);
-    if (existingIndex >= 0) pendingHomeFiles[existingIndex] = file;
-    else pendingHomeFiles.push(file);
-    added.push(file);
+    let candidate = file;
+    const dot = file.name.lastIndexOf(".");
+    const stem = dot > 0 ? file.name.slice(0, dot) : file.name;
+    const suffix = dot > 0 ? file.name.slice(dot) : "";
+    let index = 2;
+    while (pendingHomeFiles.some((item) => item.name.toLowerCase() === candidate.name.toLowerCase())) {
+      candidate = new File([file], `${stem}-${index++}${suffix}`, {
+        type: file.type, lastModified: file.lastModified,
+      });
+    }
+    pendingHomeFiles.push(candidate);
+    added.push(candidate);
   }
   renderHomePendingFiles();
   return added;
@@ -1601,6 +1691,7 @@ export async function uploadFilesList(
   const shouldRefresh = options.refresh !== false;
   let uploaded = 0;
   let failed = 0;
+  uploading.set(projectId, (uploading.get(projectId) || 0) + 1);
   for (const file of files) {
     try {
       if (file.size > MAX_UPLOAD_BYTES) {
@@ -1622,14 +1713,24 @@ export async function uploadFilesList(
         reader.readAsDataURL(file);
       });
       await api("upload", { project: projectId, name: file.name, data });
+      const keep = failedUploads.get(projectId)?.filter((item) => item !== file);
+      if (keep?.length) failedUploads.set(projectId, keep);
+      else failedUploads.delete(projectId);
       uploaded += 1;
       toast(SimjectureI18n.live(() => SimjectureI18n.t("ui.saved", { p0: file.name })));
     } catch (error) {
       failed += 1;
+      const pending = failedUploads.get(projectId) || [];
+      if (!pending.includes(file)) pending.push(file);
+      failedUploads.set(projectId, pending);
       const msg = error instanceof Error ? error.message : String(error);
       toast(msg, true);
     }
   }
+  const remaining = (uploading.get(projectId) || 1) - 1;
+  if (remaining) uploading.set(projectId, remaining);
+  else uploading.delete(projectId);
+  renderFailedUploads(projectId);
   if (uploaded > 0 && shouldRefresh) {
     try {
       const updated = await api<ProjectDetail>(`project?id=${encodeURIComponent(projectId)}`);
@@ -1656,7 +1757,7 @@ export async function uploadProjectFiles(
   const projectId = currentState.project?.id;
   const files = Array.from(input.files || []);
   input.value = "";
-  if (currentState.readonly || !projectId || !files.length) return;
+  if (currentState.loadingProjectId || currentState.readonly || !projectId || !files.length) return;
   await uploadFilesList(projectId, files, { fileReaderFactory, refresh: true });
 }
 
@@ -1705,7 +1806,8 @@ export function submitQuickStart(
       knowledge_sources: knowledge?.selection?.(),
     });
     if (stagedFiles.length) {
-      await uploadFilesList(p.id, stagedFiles, { fileReaderFactory, refresh: false });
+      const result = await uploadFilesList(p.id, stagedFiles, { fileReaderFactory, refresh: false });
+      if (result.failed && message) chatDrafts.set(p.id, message);
       clearHomePendingFiles(stagedFiles);
     }
     await h.reloadProjects();
@@ -1722,6 +1824,10 @@ export function submitQuickStart(
     }
     if (chatInput) chatInput.value = message;
     globalThis.WorkspaceComposer?.update("chat-input");
+    if (!attachmentsReady(p.id)) {
+      chatInput?.focus?.();
+      return;
+    }
     const sendBtn = $<HTMLButtonElement>("send-message");
     if (sendBtn) sendBtn.disabled = true;
     try {
@@ -1826,6 +1932,7 @@ export function initProjectsUi(): void {
   if (chatForm) {
     chatForm.onsubmit = (e) => {
       e.preventDefault();
+      if (ws().loadingProjectId || !attachmentsReady(ws().project?.id)) return;
       if (window.WorkspaceRefs?.tryHandleSlashCommand?.()) return;
       if (window.WorkspaceSteering?.isActive()) {
         window.WorkspaceSteering.submitFromKeyboard(false);
@@ -1845,6 +1952,7 @@ export function initProjectsUi(): void {
     inputEl.onkeydown = (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
+        if (inputId === "chat-input" && (ws().loadingProjectId || !attachmentsReady(ws().project?.id))) return;
         if (inputId === "chat-input" && window.WorkspaceRefs?.tryHandleSlashCommand?.()) {
           return;
         }

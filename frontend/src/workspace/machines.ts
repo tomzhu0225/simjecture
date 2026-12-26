@@ -169,6 +169,16 @@ export function renderMachineSelection(): void {
     option.selected = item.isSelected;
     select.add(option);
   }
+  // Keep saved workers selectable, even while the catalogue is unavailable.
+  for (const id of selected) {
+    if (!id || items.some((item) => item.id === id)) continue;
+    const missing = new Option("", id);
+    SimjectureI18n.bindText(missing, () =>
+      SimjectureI18n.t("workspace.brief.unavailableWorker", { id }),
+    );
+    missing.selected = true;
+    select.add(missing);
+  }
   if (select.options[0]) select.options[0].selected = !selected.some(Boolean);
 }
 
