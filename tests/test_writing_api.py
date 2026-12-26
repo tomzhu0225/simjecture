@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -41,6 +42,22 @@ def live_server(tmp_path: Path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_replacing_writing_file_preserves_private_mode(tmp_path: Path):
+    with live_server(tmp_path) as (app, client, headers):
+        pid = app.workspace.create({"name": "Draft"})["id"]
+        path = app.workspace.directory(pid) / "files" / "private.tex"
+        path.write_text("initial")
+        path.chmod(0o600)
+        changed = client.post(
+            "/api/workspace/writing/file",
+            headers=headers,
+            json={"project_id": pid, "path": path.name, "content": "revised"},
+        )
+        assert changed.status_code == 200 and path.read_text() == "revised"
+        if os.name == "posix":
+            assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_writing_status_workspace_templates_and_file_crud(tmp_path: Path):

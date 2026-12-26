@@ -179,7 +179,7 @@ export function openSaveVersionDialog(
 
   form.onsubmit = async (event) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || ctx.project()?.id !== pid) return;
     const name = input.value.trim();
     if (!name) return;
     submitting = true;

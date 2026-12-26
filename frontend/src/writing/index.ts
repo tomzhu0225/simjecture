@@ -391,6 +391,7 @@ export function createWorkspaceWriting(): WorkspaceWritingApi {
       ) => {
         const root = normRoot(helpers?.getRoot?.());
         const canEdit =
+          !data.truncated && data.kind !== "binary" &&
           !rCtx.readonly?.() && !isStudyRootId(root) && !helpers?.isRootReadOnly?.();
         if (mode === "primary" && isEditableExt(data.path) && canEdit) {
           body.append(buildDirectEditor(store, data, helpers, editorActions));
