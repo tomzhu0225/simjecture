@@ -353,6 +353,7 @@ def build_restart_argv(
     run_directory: Path | None = None,
     scan_roots: tuple[Path, ...] = (),
     engine: str = "native",
+    verbose: bool = False,
 ) -> list[str] | None:
     """Build a safe argv to re-exec the local Simjecture web server after an upgrade."""
     if not isinstance(port, int) or not (1 <= port <= 65_535):
@@ -383,11 +384,15 @@ def build_restart_argv(
         "--no-open",
     ]
     if run_directory is not None:
-        argv.extend(["--run", str(Path(run_directory).resolve())])
+        # The web CLI accepts this as a positional argument. argparse treats
+        # "--run" as an abbreviation for "--runs-root" and changes workspaces.
+        argv.append(str(Path(run_directory).resolve()))
     for scan_root in scan_roots:
         argv.extend(["--scan-root", str(Path(scan_root).resolve())])
     if engine and engine != "native":
         argv.extend(["--engine", engine])
+    if verbose:
+        argv.append("--verbose")
     return argv
 
 

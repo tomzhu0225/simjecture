@@ -218,15 +218,23 @@ def test_apply_upgrade_git_and_restart_argv(
         runs_root=tmp_path / "runs",
         run_directory=tmp_path / "first",
         scan_roots=(tmp_path / "extra", tmp_path / "more"),
-        engine="custom",
+        verbose=True,
     )
     assert argv == [
         str(launcher.resolve()), "--runs-root", str(tmp_path / "runs"),
         "--host", "127.0.0.1", "--port", "8765", "--no-open",
-        "--run", str(tmp_path / "first"),
+        str(tmp_path / "first"),
         "--scan-root", str(tmp_path / "extra"), "--scan-root", str(tmp_path / "more"),
-        "--engine", "custom",
+        "--verbose",
     ]
+    # start-workspace supplies its default before passing through the remaining arguments.
+    parsed = cli.build_parser(_command="web").parse_args(
+        ["web", "--runs-root", str(ws_root / "artifacts"), *argv[1:]]
+    )
+    assert parsed.runs_root == str(tmp_path / "runs")
+    assert parsed.run_directory == str(tmp_path / "first")
+    assert parsed.scan_root == [str(tmp_path / "extra"), str(tmp_path / "more")]
+    assert parsed.verbose and parsed.no_open
     assert (
         update_check.build_restart_argv(
             {"install_method": "pip"}, host="0.0.0.0", port=8765, runs_root=tmp_path
