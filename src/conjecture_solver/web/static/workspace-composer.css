@@ -468,13 +468,13 @@
 
 
 /* Computer Use inline approval banner */
-#computer-use-access {
+#computer-use-access, #btw-computer-use-access {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 14px;
   margin: 0 0 6px;
 }
-#computer-use-access > button {
+#computer-use-access > button, #btw-computer-use-access > button {
   font-size: var(--text-sm);
   color: var(--text-soft);
   white-space: normal;

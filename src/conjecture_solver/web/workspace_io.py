@@ -257,10 +257,10 @@ def tool_estimate(history: Any, action: str) -> int | None:
     return round(median)
 
 
-def folder_name(value: str) -> str:
+def folder_name(value: str, *, max_bytes: int = 65) -> str:
     name = re.sub(r"[^\w-]+", "-", value.lower(), flags=re.UNICODE).strip("-_")
     # Filesystems limit basename bytes; leave room for dates and derived suffixes.
-    name = name.encode("utf-8")[:65].decode("utf-8", errors="ignore").rstrip("-_")
+    name = name.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore").rstrip("-_")
     return name or "research"
 
 

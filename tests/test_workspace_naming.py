@@ -88,3 +88,25 @@ def test_names_remain_valid_identifiers(tmp_path, name):
     conversation = Workspace(tmp_path / ".workspace").create({"name": name})
     assert re.fullmatch(r"[\w-]{1,100}", conversation["id"])
     assert conversation["name"] == name
+
+
+def test_recreating_a_chat_cannot_inherit_old_side_chats(tmp_path):
+    from conjecture_solver.btw_chat import create_btw_side_chat, list_btw_side_chats
+
+    ws = Workspace(tmp_path / ".workspace", runs_root=tmp_path)
+    original = ws.create({"name": "Analysis"})["id"]
+    child = create_btw_side_chat(ws, original, title="First run", auto_send=False)["project_id"]
+    data = ws.directory(child) / "files" / "old.csv"
+    data.write_text("first study")
+    ws.delete_project(original, {"confirm": original})
+    replacement = ws.create({"name": "Analysis"})["id"]
+    assert original != replacement
+    assert not list_btw_side_chats(ws, replacement, include_archived=True)
+    assert data.read_text() == "first study"
+
+    # Simulate a legacy child whose parent ID was reused before the upgrade.
+    path = ws.directory(child) / "project.json"
+    record = json.loads(path.read_text())
+    record.update(parent_project_id=replacement, created_at=1)
+    private_json(path, record)
+    assert not ws.project(replacement)["side_chats"]

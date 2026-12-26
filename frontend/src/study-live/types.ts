@@ -432,7 +432,7 @@ export interface StudyLiveApi {
 }
 
 export interface StudyWorkspaceRefs {
-  tryHandleSlashText?: (text: string, opts?: { campaign?: string }) => boolean;
+  tryHandleSlashText?: (text: string, opts?: import("../refs/types.ts").BtwLaunchOptions) => boolean;
   bindSlashBtw?: (
     inputEl: HTMLTextAreaElement,
     formEl: HTMLFormElement,

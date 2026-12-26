@@ -12,7 +12,7 @@ import {
   saveConversationAgent,
 } from "./agent-picker.ts";
 import { initBenchmarksHostUi } from "./benchmarks-host.ts";
-import { initComputerUseUi } from "./computer-use.ts";
+import { initComputerUseUi, renderConversationComputerUse } from "./computer-use.ts";
 import { initMachinesUi } from "./machines.ts";
 import {
   closeHostedProjectStream,
@@ -59,6 +59,7 @@ function buildExtensionContext(): Record<string, unknown> {
     state: ws(),
     readonly: () => isProjectReadonly(),
     project: () => ws().project,
+    renderConversationComputerUse,
     projects: () => ws().projects,
     setProject: (p: ProjectDetail | null) => {
       ws().project = p;

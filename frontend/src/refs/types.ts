@@ -99,6 +99,7 @@ export interface BacklinkItem {
 
 export interface RefsProjectRecord extends WorkspaceProject {
   id: string;
+  computer_use?: import("../workspace/state.ts").ConversationComputerUseState;
   name?: string;
   title?: string;
   running?: boolean;
@@ -140,6 +141,7 @@ export interface BtwHighlightTarget {
 
 // i18n-technical-start: TypeScript extension context interface
 export interface RefsContext extends Omit<WorkspaceExtensionContext, "project" | "refreshProject"> {
+  renderConversationComputerUse?: typeof import("../workspace/computer-use.ts").renderConversationComputerUse;
   hosted?: boolean;
   project: () => RefsProjectRecord | null;
   openProject: (id: string) => Promise<unknown>;
@@ -149,6 +151,11 @@ export interface RefsContext extends Omit<WorkspaceExtensionContext, "project" |
 
 export interface SlashBindOptions {
   getCampaign?: (() => string | null | undefined) | null;
+}
+
+export interface BtwLaunchOptions {
+  campaign?: string | null;
+  onCreated?: () => void;
 }
 
 export interface WorkspaceRefsApi {
@@ -162,7 +169,7 @@ export interface WorkspaceRefsApi {
     project?: RefsProjectRecord | null,
   ): void;
   tryHandleSlashCommand(): boolean;
-  tryHandleSlashText(rawText: string, opts?: { campaign?: string | null }): boolean;
+  tryHandleSlashText(rawText: string, opts?: BtwLaunchOptions): boolean;
   launchBtw(promptText?: string, opts?: { campaign?: string | null }): Promise<void>;
   bindSlashBtw(
     inputEl: HTMLTextAreaElement | HTMLInputElement | null,

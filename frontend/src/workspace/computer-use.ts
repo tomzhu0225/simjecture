@@ -111,8 +111,17 @@ export function renderComputerUseSettings(): void {
   }
 }
 
-function renderChatPermissions(project: ProjectDetail | null): void {
-  const row = $("computer-use-access");
+type PermissionChat = Pick<ProjectDetail, "id" | "computer_use" | "running" | "readonly">;
+
+interface PermissionPanel {
+  access: HTMLElement | null;
+  banner: HTMLElement;
+  current: () => PermissionChat | null;
+  refresh: (id: string) => Promise<unknown>;
+}
+
+function renderChatPermissions(project: PermissionChat | null, panel: PermissionPanel): void {
+  const row = panel.access;
   if (!row) return;
   const permissions = project?.computer_use;
   const signature = JSON.stringify([project?.id, permissions?.browser, permissions?.desktop]);
@@ -124,13 +133,17 @@ function renderChatPermissions(project: ProjectDetail | null): void {
 
   for (const tier of ["browser", "desktop"] as const) {
     const permission = permissions[tier];
-    if (!permission || permission.global_policy !== "ask") continue;
+    if (!permission || permission.global_policy === "deny") continue;
     const granted = permission.session_policy === "allow_session";
+    const always = permission.global_policy === "allow_always";
+    if (granted && always) continue;
     if (!granted && permission.session_policy !== "deny") continue;
-    const key = granted ? messages[tier].revoke : messages[tier].reset;
+    const key = always
+      ? tier === "browser" ? "workspace.computerUse.inheritBrowser" : "workspace.computerUse.inheritDesktop"
+      : granted ? messages[tier].revoke : messages[tier].reset;
     const button = el("button", SimjectureI18n.live(() => SimjectureI18n.t(key)), "quiet");
     button.onclick = () => void action(button, async () => {
-      if (ws().project?.id !== project.id || isProjectReadonly() || isHosted()) return;
+      if (panel.current()?.id !== project.id || isProjectReadonly() || isHosted()) return;
       const result = await api<ComputerUsePermissionResponse>("computer-use-permission", {
         project: project.id,
         tier,
@@ -138,21 +151,30 @@ function renderChatPermissions(project: ProjectDetail | null): void {
       });
       ws().settings = result.settings;
       renderComputerUseSettings();
-      toast(SimjectureI18n.message("workspace.computerUse.askRestored"));
-      if (ws().project?.id === project.id) await h.refreshProject(project.id);
+      toast(SimjectureI18n.message(result.permission.allowed
+        ? messages[tier].allow_always : "workspace.computerUse.askRestored"));
+      if (panel.current()?.id === project.id) await panel.refresh(project.id);
     });
     row.append(button);
     row.hidden = false;
   }
 }
 
-export function renderConversationComputerUse(project: ProjectDetail | null): void {
-  const banner = $("computer-use-banner");
+export function renderConversationComputerUse(
+  project: PermissionChat | null,
+  side?: PermissionPanel,
+): void {
+  const banner = side?.banner ?? $("computer-use-banner");
   if (!banner) return;
+  const panel = side ?? {
+    banner, access: $("computer-use-access"),
+    current: () => ws().project,
+    refresh: (id: string) => h.refreshProject(id),
+  };
   const cu = project?.computer_use;
   const pending = cu?.pending_request;
-  const editable = project && !isHosted() && !isProjectReadonly(project) && !cu?.hosted_disabled;
-  renderChatPermissions(editable && !pending ? project : null);
+  const editable = project && !isHosted() && !isProjectReadonly() && !project.readonly && !cu?.hosted_disabled;
+  renderChatPermissions(editable && !pending ? project : null, panel);
   if (
     !editable ||
     !pending ||
@@ -180,7 +202,7 @@ export function renderConversationComputerUse(project: ProjectDetail | null): vo
       ),
     ),
   );
-  heading.id = "computer-use-heading";
+  heading.id = side ? "btw-computer-use-heading" : "computer-use-heading";
   banner.setAttribute("aria-labelledby", heading.id);
   const reasonEl = el("p", String(pending.reason || ""), "computer-use-banner-reason");
   const info = el(
@@ -192,7 +214,7 @@ export function renderConversationComputerUse(project: ProjectDetail | null): vo
     ),
     "computer-use-banner-info",
   );
-  info.id = "computer-use-permission-info";
+  info.id = side ? "btw-computer-use-permission-info" : "computer-use-permission-info";
   banner.setAttribute("aria-describedby", info.id);
   const actions = el("div", "", "computer-use-banner-actions");
 
@@ -203,7 +225,7 @@ export function renderConversationComputerUse(project: ProjectDetail | null): vo
   ] as const;
   for (const [decision, key, style] of choices) {
     const button = el("button", SimjectureI18n.live(() => SimjectureI18n.t(key)), style);
-    button.onclick = () => void applyConversationDecision(project.id, pending, decision, button);
+    button.onclick = () => void applyConversationDecision(project.id, pending, decision, button, panel);
     actions.append(button);
   }
   const policy = ws().settings.computer_use;
@@ -231,10 +253,11 @@ async function applyConversationDecision(
   pending: PermissionRequest,
   decision: Decision,
   trigger: HTMLButtonElement,
+  panel: PermissionPanel,
 ): Promise<void> {
-  if (ws().project?.id !== projectId || isProjectReadonly() || isHosted()) return;
+  if (panel.current()?.id !== projectId || isProjectReadonly() || isHosted()) return;
   const { tier, id: requestId } = pending;
-  const wasRunning = Boolean(ws().project?.running || pending.waiting);
+  const wasRunning = Boolean(panel.current()?.running || pending.waiting);
   const labels = tier === "desktop" ? messages.desktop : messages.browser;
   await action(trigger, async () => {
     const buttons = trigger.parentElement?.querySelectorAll("button");
@@ -252,21 +275,21 @@ async function applyConversationDecision(
     }
     ws().settings = res.settings;
     renderComputerUseSettings();
-    const banner = $("computer-use-banner");
+    const { banner } = panel;
     if (banner && banner.dataset.requestId === requestId) {
       banner.hidden = true;
       delete banner.dataset.requestId;
       banner.replaceChildren();
     }
     toast(SimjectureI18n.message(res.permission.allowed ? labels[decision] : labels.deny));
-    if (ws().project?.id !== projectId) return;
-    if (res.permission.allowed && !wasRunning && !ws().project?.running) {
+    if (panel.current()?.id !== projectId) return;
+    if (res.permission.allowed && !wasRunning && !panel.current()?.running) {
       await api("message", {
         project: projectId,
         message: SimjectureI18n.t("workspace.computerUse.autoContinuePrompt"),
       });
     }
-    await h.refreshProject(projectId);
+    await panel.refresh(projectId);
   });
 }
 

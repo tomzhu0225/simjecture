@@ -1760,6 +1760,8 @@
   "workspace.computerUse.playwrightUnavailable": "Playwright was detected but is unavailable. Check Node.js, the browser installation and the Simjecture workspace dependencies.",
   "workspace.computerUse.resetBrowser": "Browser access denied · Ask again",
   "workspace.computerUse.resetDesktop": "Desktop access denied · Ask again",
+  "workspace.computerUse.inheritBrowser": "Browser blocked in this chat · Allow using global settings",
+  "workspace.computerUse.inheritDesktop": "Desktop blocked in this chat · Allow using global settings",
   "workspace.computerUse.revokeBrowser": "Revoke browser access",
   "workspace.computerUse.revokeDesktop": "Revoke desktop access",
   "workspace.computerUse.sectionTitle": "Computer use",

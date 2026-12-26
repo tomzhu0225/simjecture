@@ -1761,6 +1761,8 @@ export interface I18nKeyParamMap {
   readonly "workspace.computerUse.desktopUnsupported": never;
   readonly "workspace.computerUse.grantedAlwaysToast": never;
   readonly "workspace.computerUse.grantedSessionToast": never;
+  readonly "workspace.computerUse.inheritBrowser": never;
+  readonly "workspace.computerUse.inheritDesktop": never;
   readonly "workspace.computerUse.installExtension": never;
   readonly "workspace.computerUse.playwrightInfo": "browser";
   readonly "workspace.computerUse.playwrightSetup": never;

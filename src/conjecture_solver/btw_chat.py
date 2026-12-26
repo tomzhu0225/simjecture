@@ -355,16 +355,24 @@ def list_btw_side_chats(
     workspace: Any, parent_project_id: str, *, include_archived: bool = False
 ) -> list[dict[str, Any]]:
     """List active (non-archived) `/btw` side chats belonging to ``parent_project_id``."""
-    root_id, _, _ = _resolve_root_parent(workspace, parent_project_id)
+    root_id, _, parent = _resolve_root_parent(workspace, parent_project_id)
     rows: list[dict[str, Any]] = []
     if workspace.projects_root.is_dir():
         for proj_file in workspace.projects_root.glob("*/project.json"):
-            if proj_file.is_symlink():
+            if proj_file.is_symlink() or proj_file.parent.is_symlink():
                 continue
             rec = _read_json(proj_file)
             if not isinstance(rec, dict) or not rec.get("side_chat"):
                 continue
             if str(rec.get("parent_project_id") or "") != root_id:
+                continue
+            # Older workspaces could reuse a deleted parent's date-and-title ID.
+            child_time, parent_time = rec.get("created_at"), parent.get("created_at")
+            if (
+                isinstance(child_time, (int, float))
+                and isinstance(parent_time, (int, float))
+                and child_time < parent_time
+            ):
                 continue
             if not include_archived and rec.get("archived"):
                 continue

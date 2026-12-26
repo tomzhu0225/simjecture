@@ -134,14 +134,17 @@ async function submitComposer(form: HTMLFormElement, ctrl: ComposerController): 
   if (!text) return;
 
   const isSlashBtw = /^\/btw(?:\s|$)/i.test(text);
-  if (isSlashBtw && getWorkspaceRefs()?.tryHandleSlashText?.(text, { campaign })) {
-    uiState.composerDraft = "";
-    uiState.composerCaret = [0, 0];
-    textarea.value = "";
-    textarea.style.height = "";
-    setComposerError(errEl, uiState, "");
-    return;
-  }
+  if (isSlashBtw && getWorkspaceRefs()?.tryHandleSlashText?.(text, {
+    campaign,
+    onCreated: () => {
+      if (textarea.value.trim() !== text) return;
+      uiState.composerDraft = "";
+      uiState.composerCaret = [0, 0];
+      textarea.value = "";
+      textarea.style.height = "";
+      setComposerError(errEl, uiState, "");
+    },
+  })) return;
 
   if (uiState.composerSubmitting) return;
   const terminal = Boolean(ctrl.terminal);

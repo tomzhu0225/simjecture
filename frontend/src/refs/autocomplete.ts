@@ -32,7 +32,7 @@ export interface AutocompleteDeps {
   getCtx: () => RefsContext | null;
   onAddReference: (item: RefItem) => void;
   onTryHandleSlashCommand: () => boolean;
-  onTryHandleSlashText: (rawText: string, opts?: { campaign?: string | null }) => boolean;
+  onTryHandleSlashText: (rawText: string, opts?: import("./types.ts").BtwLaunchOptions) => boolean;
 }
 
 export interface AutocompleteController {
@@ -451,9 +451,12 @@ export function createAutocompleteController(deps: AutocompleteDeps): Autocomple
         } else {
           const meta = boundSlashMeta.get(inputEl);
           const campaign = meta?.getCampaign?.() || acState.getCampaign?.() || null;
-          inputEl.value = "";
-          inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-          deps.onTryHandleSlashText(SLASH_CMD_BTW, campaign ? { campaign } : {});
+          const draft = inputEl.value;
+          deps.onTryHandleSlashText(SLASH_CMD_BTW, { campaign, onCreated: () => {
+            if (inputEl.value !== draft) return;
+            inputEl.value = "";
+            inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+          } });
         }
         return;
       }

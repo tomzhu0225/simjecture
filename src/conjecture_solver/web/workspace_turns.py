@@ -285,12 +285,12 @@ class ConversationTurnMixin(_TurnsBase):
         if swarm_mode not in SWARM_MODES:
             raise ValueError("Unknown swarm mode")
         with self.lock():
-            base = f"{date.today().isoformat()}-{folder_name(name)}"
-            identifier = base
-            count = 2
+            # References and side chats can outlive the original folder. A title
+            # and date alone must never identify a replacement conversation.
+            base = f"{date.today().isoformat()}-{folder_name(name, max_bytes=52)}"
+            identifier = f"{base}-{uuid.uuid4().hex[:16]}"
             while (self.projects_root / identifier).exists():
-                identifier = f"{base}-{count}"
-                count += 1
+                identifier = f"{base}-{uuid.uuid4().hex[:16]}"
             directory = self.projects_root / identifier
             (directory / "files").mkdir(parents=True)
             (directory / "turns").mkdir()

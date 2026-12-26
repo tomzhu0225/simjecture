@@ -1760,6 +1760,8 @@
   "workspace.computerUse.playwrightUnavailable": "已检测到 Playwright 扩展，但暂时无法连接。请检查 Node.js、浏览器和 Simjecture 工作区依赖是否已安装。",
   "workspace.computerUse.resetBrowser": "已拒绝浏览器控制 · 允许再次申请",
   "workspace.computerUse.resetDesktop": "已拒绝桌面控制 · 允许再次申请",
+  "workspace.computerUse.inheritBrowser": "当前对话已拒绝浏览器控制 · 按全局设置允许",
+  "workspace.computerUse.inheritDesktop": "当前对话已拒绝桌面控制 · 按全局设置允许",
   "workspace.computerUse.revokeBrowser": "撤销浏览器控制权限",
   "workspace.computerUse.revokeDesktop": "撤销桌面控制权限",
   "workspace.computerUse.sectionTitle": "计算机操作",
