@@ -653,7 +653,7 @@ class ComputerUseDispatcher:
                 self._audit(name, {"error": type(exc).__name__}, tier="desktop", ok=False)
                 raise
             safe_args = {k: v for k, v in args.items() if k != "text"}
-            self._audit(name, safe_args, tier="desktop", ok=True)
+            self._audit(name, safe_args, tier="desktop", ok=res.get("ok") is not False)
             return res
 
         self._check_tier_permission(
@@ -668,7 +668,8 @@ class ComputerUseDispatcher:
         except Exception as exc:
             self._audit(name, {"error": type(exc).__name__}, tier="browser", ok=False)
             raise
-        self._audit(name, {k: v for k, v in args.items() if k != "text"}, tier="browser", ok=True)
+        safe_args = {k: v for k, v in args.items() if k != "text"}
+        self._audit(name, safe_args, tier="browser", ok=res.get("ok") is not False)
         return res
 
 
@@ -864,6 +865,8 @@ def create_computer_use_server(
             return sdk_result(
                 mcp_types, {"ok": False, "error": str(exc)[:2000], "tool": name}, error=True
             )
+        if result.get("ok") is False:
+            return sdk_result(mcp_types, result, error=True)
         if (
             name in {"browser_screenshot", "desktop_screenshot", "desktop_snapshot"}
             and isinstance(result, dict)

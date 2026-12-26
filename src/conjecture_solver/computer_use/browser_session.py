@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -63,6 +64,73 @@ _KEY_DEFINITIONS: dict[str, tuple[str, str, int]] = {
     "pageup": ("PageUp", "PageUp", 33),
     "pagedown": ("PageDown", "PageDown", 34),
 }
+
+# Keep the original value (possibly a password) and form identity in the page's
+# execution context. Only counts and booleans cross the protocol on verification.
+_PREPARE_INPUT = r"""function(doClear) {
+    const field = this;
+    const editable = field.isContentEditable || field.tagName === 'TEXTAREA' ||
+        (field.tagName === 'INPUT' && ['text', 'password', 'email', 'url', 'search',
+            'tel', 'number'].includes(field.type));
+    const available = () => field.isConnected && !field.readOnly &&
+        !field.matches(':disabled, [aria-disabled=true], [aria-readonly=true]');
+    if (!editable || !available()) return null;
+    const form = field.form;
+    const focused = () => available() && field.getRootNode().activeElement === field &&
+        field.form === form;
+    field.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    field.focus();
+    if (!focused()) return null;
+    const read = () => field.isContentEditable
+        ? field.innerText.replace(/\u00a0/g, ' ') : field.value;
+    const prefix = doClear ? '' : read();
+    let moveEnd = false;
+    if (field.isContentEditable) {
+        const selection = window.getSelection();
+        selection.selectAllChildren(field);
+        if (!doClear) selection.collapseToEnd();
+    } else if (doClear) {
+        field.select();
+    } else if (field.selectionStart !== null) {
+        field.setSelectionRange(prefix.length, prefix.length);
+    } else {
+        // Email and number inputs do not implement setSelectionRange.
+        moveEnd = true;
+    }
+    const r = field.getBoundingClientRect();
+    let submitted = false;
+    let enter = null;
+    const onSubmit = e => { if (e.target === form) submitted = true; };
+    const onKey = e => { if (e.key === 'Enter') enter = e; };
+    return {
+        info: {isPassword: field.type === 'password', moveEnd, hasForm: !!form,
+               x: r.left + r.width / 2, y: r.top + r.height / 2},
+        focused,
+        verify(text, submit) {
+            const expected = text.replace(/\r\n?/g, '\n');
+            const value = read();
+            const inserted = value.startsWith(prefix) ? value.slice(prefix.length) : '';
+            const matched = value === prefix + expected;
+            const actualChars = Array.from(inserted);
+            let typed = 0;
+            for (const char of expected) {
+                if (actualChars[typed] !== char) break;
+                typed++;
+            }
+            const ready = focused();
+            if (submit && matched && ready) {
+                form?.addEventListener('submit', onSubmit, true);
+                field.addEventListener('keydown', onKey, true);
+            }
+            return {matched, ready, typed};
+        },
+        finish() {
+            form?.removeEventListener('submit', onSubmit, true);
+            field.removeEventListener('keydown', onKey, true);
+            return {submitted, hasForm: !!form, canceled: !enter || enter.defaultPrevented};
+        },
+    };
+}"""
 
 
 def _ax_val(node: dict[str, Any], field: str) -> str:
@@ -171,7 +239,7 @@ class BrowserSession:
             return False
         return clean == origin or clean.startswith(f"{origin}/") or clean.startswith(f"{origin}?")
 
-    def _ensure_connected(self) -> tuple[CDPClient, str]:
+    def _connect_client(self) -> CDPClient:
         if self._client is None or not self._client.is_open:
             self._endpoint = ensure_browser_cdp(
                 self._state_dir,
@@ -185,12 +253,16 @@ class BrowserSession:
                 use_wsl_relay=bool(self._endpoint.get("use_wsl_relay")),
                 timeout=timeout,
             )
-            self._target_id = None
             self._session_id = None
+            self._refs.clear()
+        return self._client
+
+    def _ensure_connected(self) -> tuple[CDPClient, str]:
+        client = self._connect_client()
         if self._session_id is None or self._target_id is None:
             self._attach_best_page()
-        assert self._client is not None and self._session_id is not None
-        return self._client, self._session_id
+        assert self._session_id is not None
+        return client, self._session_id
 
     def _page_targets(self) -> list[dict[str, Any]]:
         assert self._client is not None
@@ -225,8 +297,10 @@ class BrowserSession:
         assert self._client is not None
         pages = self._page_targets()
         non_sim = [p for p in pages if not self._is_simjecture_tab(str(p.get("url") or ""))]
-        remembered = self._cli_state().get("tab_id")
-        if remembered and any(p.get("targetId") == remembered for p in non_sim):
+        remembered = self._target_id or self._cli_state().get("tab_id")
+        if remembered:
+            if not any(p.get("targetId") == remembered for p in non_sim):
+                raise CDPError("Selected tab is unavailable. List tabs and switch to a new target.")
             self._attach_target(remembered)
             return
         web_pages = [
@@ -250,10 +324,8 @@ class BrowserSession:
             # Never replay input on a different tab when the user closes the target.
             if "Session with given id not found" in str(exc) or "Target closed" in str(exc):
                 self._session_id = None
-                self._target_id = None
                 self._refs.clear()
-                self._remember_cli_tab()
-                raise CDPError("Tab closed. List tabs and take a new snapshot.") from exc
+                raise CDPError("Tab closed. List tabs and switch to a new target.") from exc
             raise
 
     def _eval(self, expression: str, *, await_promise: bool = False) -> Any:
@@ -399,14 +471,25 @@ class BrowserSession:
             meta = dict(entry)
             return obj_id, meta
         if text:
-            needle = text.strip().lower()
+            needle = " ".join(text.casefold().split())
             if not needle:
                 raise ValueError("Specify non-empty text to click")
-            if not self._refs:
-                self.snapshot(include_text=False)
-            for key, entry in self._refs.items():
-                if needle in str(entry.get("name") or "").lower():
-                    return self._resolve_object_id(ref=key)
+            self.snapshot(include_text=False)
+            labels = {
+                key: " ".join(str(entry.get("name") or "").casefold().split())
+                for key, entry in self._refs.items()
+            }
+            matches = [key for key, label in labels.items() if label == needle]
+            if not matches:
+                # "Run" may identify "Run analysis", but never "Rerun".
+                word = re.compile(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])")
+                matches = [key for key, label in labels.items() if word.search(label)]
+            if len(matches) == 1:
+                return self._resolve_object_id(ref=matches[0])
+            if len(matches) > 1:
+                raise ValueError("Several elements match that text. Choose a snapshot ref.")
+            if not selector:
+                raise ValueError("No element matches that text. Take a new browser snapshot.")
         if selector:
             expr = f"document.querySelector({json.dumps(selector)})"
             res = self._page_call("Runtime.evaluate", {"expression": expr, "returnByValue": False})
@@ -418,18 +501,25 @@ class BrowserSession:
         raise ValueError("Specify ref (from browser_snapshot), selector, or text")
 
 
-    def _call_on_object(self, object_id: str, fn_decl: str, args: list[Any] | None = None) -> Any:
+    def _call_on_object(
+        self,
+        object_id: str,
+        fn_decl: str,
+        args: list[Any] | None = None,
+        *,
+        by_value: bool = True,
+    ) -> Any:
         payload: dict[str, Any] = {
             "objectId": object_id,
             "functionDeclaration": fn_decl,
-            "returnByValue": True,
+            "returnByValue": by_value,
         }
         if args:
             payload["arguments"] = [{"value": a} for a in args]
         res = self._page_call("Runtime.callFunctionOn", payload)
         if res.get("exceptionDetails"):
             raise CDPError(str(res["exceptionDetails"].get("text") or "Element action failed"))
-        return (res.get("result") or {}).get("value")
+        return (res.get("result") or {}).get("value" if by_value else "objectId")
 
     def navigate(self, url: str, *, wait_seconds: float = 10.0) -> dict[str, Any]:
         safe_url = validate_navigation_url(url)
@@ -552,56 +642,84 @@ class BrowserSession:
         submit: bool = False,
     ) -> dict[str, Any]:
         obj_id, meta = self._resolve_object_id(ref=ref, selector=selector)
-        is_password = bool(meta.get("is_password"))
-        info = self._call_on_object(
-            obj_id,
-            """function(doClear) {
-                const editable = this.isContentEditable || this.tagName === 'TEXTAREA' ||
-                    (this.tagName === 'INPUT' && ['text', 'password', 'email', 'url', 'search',
-                        'tel', 'number'].includes(this.type));
-                if (!editable || !this.isConnected || this.readOnly ||
-                    this.matches(':disabled, [aria-disabled=true], [aria-readonly=true]'))
-                    return null;
-                this.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
-                const r = this.getBoundingClientRect();
-                this.focus();
-                if (this.getRootNode().activeElement !== this) return null;
-                const isPwd = (
-                    this.tagName === 'INPUT'
-                    && (this.type || '').toLowerCase() === 'password'
-                );
-                if (doClear) {
-                    if (this.isContentEditable) window.getSelection().selectAllChildren(this);
-                    else this.select();
-                }
-                return {isPassword: isPwd, x: r.left + r.width / 2, y: r.top + r.height / 2};
-            }""",
-            [bool(clear)],
-        )
-        if not isinstance(info, dict):
+        guard = self._call_on_object(obj_id, _PREPARE_INPUT, [bool(clear)], by_value=False)
+        if not guard:
             raise CDPError("Target is not an editable, focused field. Take a new snapshot.")
-        if info.get("isPassword"):
-            is_password = True
-        if info.get("x") and info.get("y"):
-            self._show_agent_cursor(float(info["x"]), float(info["y"]), click=False)
-        if text or clear:
-            # Chromium replaces the selection and emits the native input event itself.
-            self._page_call("Input.insertText", {"text": str(text)})
-        if submit:
-            # Enter already performs implicit form submission. Respect pages that
-            # cancel it, handle it themselves, or use Enter to insert a newline.
-            self.press_key("Enter")
-        return {
-            "ok": True,
-            "target": meta.get("ref") or selector,
-            "typed_chars": len(str(text)),
-            "password_masked": is_password,
-            "submitted": bool(submit),
-            **self._page_meta(),
-        }
+        try:
+            info = self._call_on_object(guard, "function() { return this.info; }")
+            if info.get("x") and info.get("y"):
+                self._show_agent_cursor(float(info["x"]), float(info["y"]), click=False)
+            if info.get("moveEnd"):
+                self._dispatch_key("End")
+            if not self._call_on_object(guard, "function() { return this.focused(); }"):
+                raise CDPError("Target lost focus. Take a new snapshot before typing.")
+            if text or clear:
+                self._page_call("Input.insertText", {"text": str(text)})
+            check = self._call_on_object(
+                guard,
+                "function(value, submit) { return this.verify(value, submit); }",
+                [str(text), bool(submit)],
+            )
+            result = {
+                "ok": bool(check["matched"]),
+                "target": meta.get("ref") or selector,
+                "typed_chars": check["typed"],
+                "password_masked": bool(info.get("isPassword") or meta.get("is_password")),
+                "enter_pressed": False,
+                "submitted": False,
+            }
+            if not check["matched"]:
+                result["reason"] = "The field rejected or changed the supplied text."
+            elif submit and not check["ready"]:
+                result.update(ok=False, reason="The target or focus changed. Enter was not sent.")
+            elif submit:
+                # Observe a single native Enter. Never retry on cancellation or navigation.
+                outcome = self._submit_input(guard, has_form=bool(info.get("hasForm")))
+                result["enter_pressed"] = True
+                result["submitted"] = outcome["submitted"]
+                if not outcome["submitted"] and (outcome["canceled"] or outcome["hasForm"]):
+                    result.update(
+                        ok=False,
+                        reason="Enter was sent but submission was not confirmed. Check the page.",
+                    )
+            return {**result, **self._page_meta()}
+        finally:
+            with suppress(CDPError):
+                self._page_call("Runtime.releaseObject", {"objectId": guard})
 
+    def _submit_input(self, guard: str, *, has_form: bool) -> dict[str, Any]:
+        client, sid = self._client, self._session_id
+        if client:
+            client.drain_events()
+        try:
+            self._dispatch_key("Enter")
+        finally:
+            try:
+                outcome = self._call_on_object(guard, "function() { return this.finish(); }")
+            except CDPError:
+                # A real form navigation can destroy the old execution context
+                # before key-up. Only trust a new form event on this CDP session.
+                navigated = bool(
+                    has_form
+                    and client
+                    and client.drain_events(
+                        lambda event: (
+                            event.get("sessionId") == sid
+                            and event.get("method")
+                            in {"Page.frameRequestedNavigation", "Page.frameScheduledNavigation"}
+                            and event.get("params", {}).get("reason")
+                            in {"formSubmissionGet", "formSubmissionPost"}
+                        )
+                    )
+                )
+                outcome = {"submitted": navigated, "hasForm": has_form, "canceled": True}
+        return outcome
 
     def press_key(self, key: str) -> dict[str, Any]:
+        self._dispatch_key(key)
+        return {"ok": True, "key": key, **self._page_meta()}
+
+    def _dispatch_key(self, key: str) -> None:
         parts = [p.strip() for p in str(key or "").split("+") if p.strip()]
         if not parts:
             raise ValueError("Specify a key name such as Enter, Tab, Escape, or Control+a")
@@ -618,6 +736,9 @@ class BrowserSession:
         key_val, code_val, vk = _KEY_DEFINITIONS.get(
             main.lower(), (main, default_code, default_vk)
         )
+        printable = len(key_val) == 1 and modifiers in (0, mod_map["shift"])
+        if printable and modifiers == mod_map["shift"]:
+            key_val = key_val.upper()
         base = {
             "key": key_val,
             "code": code_val,
@@ -625,14 +746,13 @@ class BrowserSession:
             "nativeVirtualKeyCode": vk,
             "modifiers": modifiers,
         }
-        down_params = {**base, "type": "rawKeyDown" if modifiers else "keyDown"}
-        if not modifiers and len(key_val) == 1:
+        down_params = {**base, "type": "rawKeyDown" if modifiers and not printable else "keyDown"}
+        if printable:
             down_params["text"] = key_val
         elif key_val == "Enter":
             down_params["text"] = "\r"
         self._page_call("Input.dispatchKeyEvent", down_params)
         self._page_call("Input.dispatchKeyEvent", {**base, "type": "keyUp"})
-        return {"ok": True, "key": key, **self._page_meta()}
 
     def select_option(
         self,
@@ -648,10 +768,15 @@ class BrowserSession:
                 if (this.tagName !== 'SELECT') {
                     throw new Error('Target element is not a <select>');
                 }
+                if (!this.isConnected || this.matches(':disabled, [aria-disabled=true]'))
+                    return null;
                 const needle = String(targetVal);
                 for (const opt of this.options) {
                     if (opt.value === needle || (opt.textContent || '').trim() === needle) {
-                        this.value = opt.value;
+                        if (opt.matches(':disabled, [aria-disabled=true]') ||
+                            opt.closest('optgroup:disabled, optgroup[aria-disabled=true]'))
+                            return null;
+                        this.selectedIndex = opt.index;
                         this.dispatchEvent(new Event('input', {bubbles: true}));
                         this.dispatchEvent(new Event('change', {bubbles: true}));
                         return {value: opt.value, label: (opt.textContent || '').trim()};
@@ -661,6 +786,8 @@ class BrowserSession:
             }""",
             [str(value)],
         )
+        if not isinstance(chosen, dict):
+            raise CDPError("Dropdown or option is disabled or unavailable.")
         return {"ok": True, "target": meta.get("ref") or selector, "selected": chosen}
 
     def scroll(
@@ -742,20 +869,24 @@ class BrowserSession:
         url: str | None = None,
         query: str | None = None,
     ) -> dict[str, Any]:
-        client, _ = self._ensure_connected()
         act = str(action or "list").strip().lower()
+        # Listing and explicit switches must work even when the last tab vanished.
+        client = self._connect_client()
+        current = self._target_id or self._cli_state().get("tab_id")
         if act == "list":
             pages = self._page_targets()
+            if not any(t.get("targetId") == current for t in pages):
+                current = None
             return {
                 "browser_mode": self._endpoint.get("mode"),
                 "browser": self._endpoint.get("browser"),
-                "active_tab_id": self._target_id,
+                "active_tab_id": current,
                 "tabs": [
                     {
                         "tab_id": str(t["targetId"]),
                         "title": str(t.get("title") or ""),
                         "url": str(t.get("url") or ""),
-                        "active": str(t["targetId"]) == self._target_id,
+                        "active": str(t["targetId"]) == current,
                         "is_simjecture": self._is_simjecture_tab(str(t.get("url") or "")),
                     }
                     for t in pages
@@ -789,11 +920,17 @@ class BrowserSession:
             self._remember_cli_tab()
             return {"ok": True, "tab_id": target, **self._page_meta()}
         if act == "close":
-            target = tab_id or self._target_id
+            target = tab_id or current
             if not target:
-                raise ValueError("No active tab to close")
-            client.call("Target.closeTarget", {"targetId": target})
-            if target == self._target_id:
+                raise ValueError("No active tab to close. List tabs and specify a tab ID.")
+            pages = self._page_targets()
+            page = next((t for t in pages if t.get("targetId") == target), None)
+            if page is None or (not tab_id and self._is_simjecture_tab(str(page.get("url")))):
+                raise CDPError("Selected tab is unavailable. List tabs and switch to a new target.")
+            result = client.call("Target.closeTarget", {"targetId": target})
+            if result.get("success") is False:
+                raise CDPError("The browser could not close the selected tab.")
+            if target == current:
                 self._target_id = None
                 self._session_id = None
                 self._refs.clear()

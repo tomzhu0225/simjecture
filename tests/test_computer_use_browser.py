@@ -20,6 +20,7 @@ from conjecture_solver.computer_use.builtin_tools import computer_use_builtin_to
 from conjecture_solver.computer_use.cdp_client import _WS_MAGIC, CDPError
 from conjecture_solver.computer_use.mcp_server import ComputerUseDispatcher
 from conjecture_solver.computer_use.permissions import (
+    AUDIT_LOG_FILENAME,
     ComputerUsePermissionError,
     append_audit_entry,
     load_global_policy,
@@ -226,7 +227,17 @@ class _FakeCDPServer:
             result = {"object": {"objectId": f"obj-{params.get('backendNodeId')}"}}
         elif method == "Runtime.callFunctionOn":
             fn = str(params.get("functionDeclaration") or "")
-            if "getBoundingClientRect" in fn:
+            if not params.get("returnByValue", True) and "isPassword" in fn:
+                result = {"result": {"objectId": "input-action"}}
+            elif "this.info" in fn:
+                result = {"result": {"value": {"isPassword": True}}}
+            elif "this.verify" in fn:
+                text = params["arguments"][0]["value"]
+                verified = {"matched": True, "ready": True, "typed": len(text)}
+                result = {"result": {"value": verified}}
+            elif "this.finish" in fn:
+                result = {"result": {"value": {"submitted": True}}}
+            elif "getBoundingClientRect" in fn:
                 result = {"result": {"value": {"x": 120, "y": 80, "w": 60, "h": 24}}}
             elif "isPassword" in fn:
                 result = {"result": {"value": {"isPassword": True}}}
@@ -930,6 +941,9 @@ def test_one_shot_cli_refs_are_scoped_to_conversation_and_document(tmp_path, cap
         assert "stale" in run(first, "click", "--ref", ref, code=1)["error"]
         assert sum(name == "DOM.resolveNode" for name, _ in server.calls) == 1
         assert run(first, "click", "--text", "Run Analysis")["clicked"] == ref
+        assert run(first, "forward", code=1)["ok"] is False
+        audit = workspace.directory(first) / AUDIT_LOG_FILENAME
+        assert json.loads(audit.read_text().splitlines()[-1])["ok"] is False
         run(first, "close")
         assert not state.exists()
         assert run(first, "click", "--ref", ref, code=1)["ok"] is False
@@ -1015,6 +1029,11 @@ def test_browser_only_stdio_server_enforces_listed_tools(tmp_path):
             assert not any(name.startswith("desktop_") for name in names)
             response = await client.call_tool("browser_snapshot", {})
             assert "Run Analysis" in response.content[0].text
+            failed = await client.call_tool("browser_forward", {})
+            assert getattr(failed, "isError", getattr(failed, "is_error", False))
+            assert json.loads(failed.content[0].text)["ok"] is False
+            audit = workspace.directory(project) / AUDIT_LOG_FILENAME
+            assert json.loads(audit.read_text().splitlines()[-1])["ok"] is False
             disabled = await client.call_tool("desktop_request_permission", {"reason": "Review"})
             assert getattr(disabled, "isError", getattr(disabled, "is_error", False))
             assert load_pending_request(workspace.root, project) is None
