@@ -452,7 +452,8 @@ def handle_workspace_get(
                 raise WebApplicationError("Update check is disabled in hosted mode", status=403)
             force_raw = (query.get("force", ["0"])[0] or "").strip().lower()
             force = force_raw in {"1", "true", "yes"}
-            handler._json(check_for_update(force=force))
+            preview = query.get("include_preview", []) == ["1"]
+            handler._json(check_for_update(force=force, include_preview=preview))
         elif endpoint == "update-status":
             from ..update_check import get_update_job_status
 
@@ -563,11 +564,19 @@ def _dispatch_workspace_post_org(
     if endpoint == "settings":
         return workspace.save_settings(payload)
     if endpoint == "update-apply":
-        from ..update_check import start_background_upgrade
+        from ..update_check import is_preview_version, start_background_upgrade
 
         if getattr(workspace, "hosted", False):
             raise WebApplicationError("Updates are disabled in hosted mode", status=403)
+        channel = payload.get("channel", "stable")
+        confirmed = payload.get("confirm_version")
+        if channel == "preview":
+            if not is_preview_version(confirmed):
+                raise ValueError("Confirm the exact experimental version to install.")
+        elif channel != "stable" or "confirm_version" in payload:
+            raise ValueError("Choose a stable update or explicitly confirm a preview.")
         return start_background_upgrade(
+            confirmed_preview=confirmed,
             on_success=getattr(srv, "_restart_handler", None),
         )
     if endpoint == "computer-use-settings":

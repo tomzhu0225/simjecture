@@ -115,6 +115,12 @@ ssh -p 22 -N -L 8766:127.0.0.1:8765 YOUR_USER@YOUR_SERVER
 
 更详细的部署说明见 [安装文档](https://drawingsword.com/simjecture/getting-started/installation.html)。
 
+本地工作区默认只检查稳定版。想试用候选版本时，在 **设置 → 运行环境** 中打开 **显示实验版更新**。当前浏览器会记住选择，稳定版更新仍可单独安装。点击 **查看详情**，核对版本号后再决定是否安装。实验版可能存在问题，安装前请保存工作并备份重要项目。关闭开关会隐藏后续实验版，不会回退已安装的版本。正式版发布后，仍可通过常规更新升级。
+
+![窄屏下的实验版安装确认示例，包含风险说明、取消按钮和待安装的版本号](../_static/guides/experimental-confirmation-zh.png)
+
+使用命令行时，`simjecture update --check --preview` 只检查候选版本，`simjecture update --preview` 会在安装前请求确认。该选项仅对当前命令生效。使用 0.9.5 或更早版本的同学，可从上面的 Releases 页面查看候选版本的安装说明。
+
 ## 3. 连接模型，完成第一次小任务
 
 本地运行 Simjecture 需要配置你有权限使用的模型；在线试用站则内置了限额内的模型与算力。你也可以在浏览器界面的 **设置（Settings）** 中将界面语言切换为简体中文。

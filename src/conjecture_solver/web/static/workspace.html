@@ -402,6 +402,25 @@
               </div>
             </div>
             <p id="update-result" class="field-help" role="status"></p>
+            <div id="settings-preview-row" class="settings-row settings-row-toggle" hidden>
+              <div>
+                <label for="show-preview-updates" data-i18n="workspace.update.showPreviews">Show experimental releases</label>
+                <p id="preview-help" class="field-help" data-i18n="workspace.update.previewHelp">See release candidates in this browser. Each installation requires confirmation.</p>
+              </div>
+              <input id="show-preview-updates" class="settings-switch" type="checkbox" role="switch" aria-describedby="preview-help" />
+            </div>
+            <p id="preview-result" class="field-help" role="status" hidden></p>
+            <div id="preview-offer" hidden>
+              <div>
+                <strong id="preview-version"></strong>
+                <span class="experimental-badge" data-i18n="workspace.update.experimental">Experimental</span>
+                <p class="field-help" data-i18n="workspace.update.previewRisk">This release candidate may contain bugs.</p>
+              </div>
+              <div class="settings-row-value">
+                <a id="preview-release-link" target="_blank" rel="noopener noreferrer" data-i18n="workspace.update.releaseNotes" hidden>Release notes</a>
+                <button id="review-preview" class="secondary" type="button" aria-haspopup="dialog" data-i18n="workspace.update.reviewPreview">Review</button>
+              </div>
+            </div>
             <div class="settings-row">
               <span class="settings-row-label" data-i18n="workspace.settings.agents">Coding agents</span>
               <div id="detected-agents" class="settings-row-value"></div>
@@ -1130,6 +1149,16 @@
       </main>
     </div>
     <div id="toast" class="toast" role="status" popover="manual" hidden></div>
+    <dialog id="preview-update-dialog" aria-labelledby="preview-update-title" aria-describedby="preview-update-impact preview-update-warning">
+      <span class="experimental-badge" data-i18n="workspace.update.experimental">Experimental</span>
+      <h2 id="preview-update-title"></h2>
+      <p id="preview-update-impact"></p>
+      <p id="preview-update-warning" data-i18n="workspace.update.previewWarning">This release candidate may contain bugs. Save your work and back up important projects before installing.</p>
+      <div class="form-actions">
+        <button id="cancel-preview-update" type="button" class="secondary" autofocus data-i18n="ui.cancel">Cancel</button>
+        <button id="confirm-preview-update" type="button" class="primary"></button>
+      </div>
+    </dialog>
     <dialog id="delete-dialog" aria-labelledby="delete-title">
       <form id="delete-form">
         <h2 id="delete-title" data-i18n="ui.delete-conversation-2">Delete conversation?</h2>
