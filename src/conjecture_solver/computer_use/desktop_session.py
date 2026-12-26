@@ -310,7 +310,7 @@ def _ensure_windows_uv(root: Path) -> Path:
         return Path(on_path)
     arch = _windows_arch()
     url, expected_sha = _UV_RELEASES[arch]
-    req = urllib.request.Request(url, headers={"User-Agent": "Simjecture/0.9.5"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Simjecture/0.9.6rc1"})
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310
             zip_bytes = resp.read()
@@ -553,7 +553,7 @@ class DesktopSession:
                 {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "simjecture-desktop", "version": "0.9.5"},
+                    "clientInfo": {"name": "simjecture-desktop", "version": "0.9.6rc1"},
                 },
             )
             self._server_info = dict(init_res.get("serverInfo") or {})
