@@ -106,6 +106,7 @@ export interface ProjectBrief {
   hours?: number;
   completion_policy?: string;
   allow_solver_development?: boolean;
+  director_enabled?: boolean;
   capability_directory?: string;
   machine_ids?: string[];
   swarm_enabled?: boolean;
@@ -437,6 +438,8 @@ export interface WorkspaceState {
   readonly: boolean;
   hosting: HostingDetail | null;
   briefDirty: boolean;
+  briefBase: ProjectBrief | null;
+  briefDraft: ProjectBrief | null;
   messageRevision: string;
   preparedBriefSignature: string;
   briefSummarySignature: string;
@@ -499,6 +502,8 @@ export const state: WorkspaceState = {
   readonly: false,
   hosting: null,
   briefDirty: false,
+  briefBase: null,
+  briefDraft: null,
   messageRevision: "",
   preparedBriefSignature: "",
   briefSummarySignature: "",

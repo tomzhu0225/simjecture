@@ -914,6 +914,22 @@ export function renderHomeExamples(): void {
   if (smallEl) SimjectureI18n.content(smallEl, example.detail);
 }
 
+export function selectStudyTools(select: HTMLSelectElement, desired: string): void {
+  for (const option of Array.from(select.options)) {
+    if (option.dataset?.missingTool && option.value !== desired) option.remove();
+  }
+  if (desired && !Array.from(select.options).some((option) => option.value === desired)) {
+    const missing = new Option("", desired);
+    missing.dataset.missingTool = "true";
+    missing.title = desired;
+    SimjectureI18n.bindText(missing, () =>
+      SimjectureI18n.t("ui.saved-tool-restriction-check-availability"),
+    );
+    select.add(missing);
+  }
+  select.value = desired;
+}
+
 export async function refreshTools(signal?: AbortSignal): Promise<void> {
   const fetched = await api<ToolRecord[]>("tools", undefined, { signal });
   const currentState = ws();
@@ -953,14 +969,7 @@ export async function refreshTools(signal?: AbortSignal): Promise<void> {
     const desired = currentState.briefDirty
       ? previous
       : currentState.project?.brief?.capability_directory ?? previous ?? "auto";
-    if (desired && !Array.from(studyTools.options).some((o) => o.value === desired)) {
-      studyTools.add(
-        SimjectureI18n.bindText(new Option("", desired), () =>
-          SimjectureI18n.t("ui.saved-tool-restriction-check-availability"),
-        ) as HTMLOptionElement,
-      );
-    }
-    studyTools.value = desired;
+    selectStudyTools(studyTools, desired);
     if (hostedMode) {
       studyTools.replaceChildren(
         SimjectureI18n.bindText(new Option("", "hosted-tools"), () =>

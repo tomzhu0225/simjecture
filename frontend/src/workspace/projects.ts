@@ -26,7 +26,7 @@ import {
 } from "./state.ts";
 import { renderAgentSwitchWarning } from "./agent-picker.ts";
 import { renderShowcaseBanner, renderSidebarShowcases } from "./showcase.ts";
-import { homeExamplePrompts } from "./tools-catalog.ts";
+import { homeExamplePrompts, selectStudyTools } from "./tools-catalog.ts";
 
 let refreshProjectController: AbortController | null = null;
 let openProjectController: AbortController | null = null;
@@ -571,7 +571,10 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
     project,
     sameProject ? currentState.routeStudy : null,
   );
-  currentState.briefDirty = false;
+  if (!sameProject) {
+    currentState.briefDirty = false;
+    currentState.briefDraft = null;
+  }
   currentState.messageRevision = "";
   currentState.preparedBriefSignature = "";
   currentState.briefSummarySignature = "";
@@ -641,13 +644,14 @@ export async function refreshProject(
   return updated;
 }
 
-function renderPreparedBrief(p: ProjectDetail): void {
+export function renderPreparedBrief(p: ProjectDetail): void {
   const currentState = ws();
   const hostedMode = isHosted();
-  const b = p.brief;
+  const b = currentState.briefDraft ?? p.brief;
   if (!b) return;
   const sig = JSON.stringify([
     b,
+    currentState.briefDirty,
     p.continuation_draft,
     p.agent?.backend,
     p.agent?.model,
@@ -669,6 +673,9 @@ function renderPreparedBrief(p: ProjectDetail): void {
   const detailsEl = $("prepared-details");
   if (!detailsEl) return;
   detailsEl.replaceChildren();
+  if (currentState.briefDirty) {
+    detailsEl.append(el("p", SimjectureI18n.message("workspace.brief.unsaved"), "field-help"));
+  }
   if (p.continuation_draft) {
     const fileCount = p.continuation_draft.files?.length ?? 0;
     const parent = el(
@@ -1372,7 +1379,8 @@ export function renderProject(force = false, signal?: AbortSignal): void {
     inspector.scrollTop = inspectorScroll;
   }
 
-  if (!currentState.briefDirty || force) {
+  if (!currentState.briefDirty) {
+    currentState.briefBase = p.brief ?? null;
     const b = p.brief || {};
     const qInput = $<HTMLTextAreaElement>("brief-question");
     const cInput = $<HTMLTextAreaElement>("brief-criteria");
@@ -1401,9 +1409,9 @@ export function renderProject(force = false, signal?: AbortSignal): void {
       );
     }
     const selectedTools = b.capability_directory ?? (hostedMode ? "hosted-tools" : "auto");
-    if (toolsSelect && Array.from(toolsSelect.options).some((o) => o.value === selectedTools)) {
-      toolsSelect.value = selectedTools;
-    }
+    if (toolsSelect) selectStudyTools(toolsSelect, selectedTools);
+    const director = $<HTMLInputElement>("research-director");
+    if (director && !hostedMode) director.checked = b.director_enabled ?? true;
     if (swarmToggle) {
       swarmToggle.checked = hostedMode ? false : (b.swarm_enabled ?? true);
       swarmToggle.disabled = hostedMode || currentState.readonly;

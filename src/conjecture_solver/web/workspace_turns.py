@@ -564,7 +564,7 @@ class ConversationTurnMixin(_TurnsBase):
                     status="working"
                     if live
                     else "error"
-                    if result and result.get("is_error")
+                    if result and (result.get("is_error") or result.get("subtype") == "error")
                     else "complete"
                     if result
                     else "interrupted",
@@ -591,6 +591,19 @@ class ConversationTurnMixin(_TurnsBase):
                     links=links,
                 )
             )
+        # Keep the receipt on disk to avoid an automatic retry loop. Only a
+        # completed answer should be linked as an explanation in the UI.
+        replies = {m["turn"]: m for m in messages if m.get("role") == "assistant"}
+        for study in studies_list:
+            receipt = study.get("report_turn")
+            if not isinstance(receipt, str) or receipt not in replies:
+                continue
+            reply = replies[receipt]
+            if reply.get("running"):
+                study.pop("report_turn")
+            elif reply["status"] != "complete" or not str(reply["content"] or "").strip():
+                study["failed_report_turn"] = study.pop("report_turn")
+                study["explain_on_finish"] = False
         from ..btw_chat import list_btw_side_chats, read_forked_history_preview
         from ..linked_folders import (
             conversation_attachments,
@@ -966,6 +979,7 @@ class ConversationTurnMixin(_TurnsBase):
                     if (
                         isinstance(prev_req, dict)
                         and prev_req.get("report_campaign") == report_campaign
+                        and prev_req.get("report_attempt") == payload.get("report_attempt")
                     ):
                         return {
                             "message": "Report already handed to the agent",
@@ -1384,6 +1398,11 @@ class ConversationTurnMixin(_TurnsBase):
                         swarm_mode=swarm_mode,
                         created_at=ws_time().time(),
                         report_campaign=report_campaign,
+                        **(
+                            {"report_attempt": payload["report_attempt"]}
+                            if report_campaign and payload.get("report_attempt")
+                            else {}
+                        ),
                         knowledge_refs=references,
                         conversation_refs=compact_refs,
                     ),

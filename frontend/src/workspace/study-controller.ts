@@ -2,6 +2,7 @@ import type { WaTabGroupElement } from "../../types/webawesome.d.ts";
 import type { StudyBudgetControl } from "../../types/api-workspace.d.ts";
 import { scrollIntoViewSafe } from "../shared/motion.ts";
 import { createRequestKey } from "../shared/uuid.ts";
+import { renderPreparedBrief } from "./projects.ts";
 import {
   $,
   action,
@@ -80,7 +81,7 @@ function toastContinuationResult(result: {
   );
 }
 
-export function briefPayload(): Record<string, unknown> {
+export function briefPayload(): ProjectBrief & { project?: string } {
   const machinesSelect = $<HTMLSelectElement>("study-machines");
   return {
     project: ws().project?.id,
@@ -90,12 +91,15 @@ export function briefPayload(): Record<string, unknown> {
     hours: Number($<HTMLInputElement>("brief-hours")?.value ?? 1),
     completion_policy: $<HTMLSelectElement>("brief-policy")?.value ?? "answer",
     allow_solver_development: Boolean($<HTMLInputElement>("solver-development")?.checked),
+    ...(!isHosted()
+      ? { director_enabled: $<HTMLInputElement>("research-director")?.checked ?? true }
+      : {}),
     capability_directory: $<HTMLSelectElement>("study-tools")?.value ?? "auto",
     machine_ids: machinesSelect
       ? Array.from(machinesSelect.selectedOptions)
           .map((o) => o.value)
           .filter(Boolean)
-      : [],
+      : ws().project?.brief?.machine_ids ?? [],
     ...swarmStudyFields(),
   };
 }
@@ -105,10 +109,19 @@ export async function saveBrief(): Promise<void> {
   const projectId = currentState.project?.id;
   const request = currentState.projectRequest;
   if (!projectId) return;
-  const brief = await api<ProjectBrief>("brief", briefPayload());
+  const draft = currentState.briefDraft;
+  const brief = await api<ProjectBrief>("brief", {
+    ...briefPayload(),
+    expected_brief: currentState.briefBase,
+  });
   if (ws().project?.id !== projectId || ws().projectRequest !== request || !ws().project) return;
   ws().project!.brief = brief;
-  ws().briefDirty = false;
+  ++currentState.projectFetchSeq;
+  currentState.briefBase = brief;
+  if (currentState.briefDraft === draft) {
+    currentState.briefDirty = false;
+    currentState.briefDraft = null;
+  }
   ws().launchKey = null;
   h.renderProject();
 }
@@ -1137,7 +1150,9 @@ export async function prepareStudy(approach: string): Promise<void> {
 export async function launchStudy(): Promise<void> {
   const currentState = ws();
   const id = currentState.project?.id;
-  if (!id) return;
+  if (!id || currentState.loadingProjectId) return;
+  const reviewed = currentState.project?.brief;
+  const draft = currentState.briefDraft;
   const request = currentState.projectRequest;
   const route = location.hash;
   const stillHere = () =>
@@ -1160,12 +1175,18 @@ export async function launchStudy(): Promise<void> {
 
   await h.saveConversationAgent("conversation", { onlyIfChanged: true });
   if (!stillHere()) return;
+  if (draft !== currentState.briefDraft ||
+      JSON.stringify(reviewed) !== JSON.stringify(currentState.project?.brief)) {
+    throw new Error(SimjectureI18n.t("workspace.brief.reviewAgain"));
+  }
   if (currentState.briefDirty || !currentState.project?.brief) await h.saveBrief();
   if (!stillHere()) return;
+  if (currentState.briefDirty) throw new Error(SimjectureI18n.t("workspace.brief.reviewAgain"));
   currentState.launchKey ||= createRequestKey();
   const launchPayload: Record<string, unknown> = {
     project: id,
     request_key: currentState.launchKey,
+    expected_brief: currentState.project?.brief,
     capability_directory: $<HTMLSelectElement>("study-tools")?.value ?? "",
     execution_backend: $<HTMLSelectElement>("execution-backend")?.value ?? "",
     director_enabled: Boolean($<HTMLInputElement>("research-director")?.checked),
@@ -1523,6 +1544,7 @@ export function initStudyControllerUi(): void {
         ws().project = updated;
         ++ws().projectFetchSeq;
         ws().briefDirty = false;
+        ws().briefDraft = null;
         ws().launchKey = null;
         h.renderProject(true);
         scrollIntoViewSafe($("study-preparation"), { block: "center" });
@@ -1552,8 +1574,11 @@ export function initStudyControllerUi(): void {
   const briefForm = $<HTMLFormElement>("brief-form");
   if (briefForm) {
     briefForm.oninput = () => {
-      ws().briefDirty = true;
-      ws().launchKey = null;
+      const state = ws();
+      state.briefDirty = true;
+      state.briefDraft = briefPayload();
+      state.launchKey = null;
+      if (state.project?.brief) renderPreparedBrief(state.project);
     };
     briefForm.onsubmit = (e) => {
       e.preventDefault();
@@ -1577,8 +1602,13 @@ export function initStudyControllerUi(): void {
   if (saveBriefBtn) {
     saveBriefBtn.onclick = () =>
       action(saveBriefBtn, async () => {
+        const id = ws().project?.id;
         await saveBrief();
-        toast(SimjectureI18n.message("ui.study-brief-saved"));
+        if (ws().project?.id === id) {
+          toast(SimjectureI18n.message(ws().briefDirty
+            ? "workspace.brief.newerEdits"
+            : "ui.study-brief-saved"));
+        }
       });
   }
 

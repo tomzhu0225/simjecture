@@ -1704,6 +1704,10 @@ export interface I18nKeyParamMap {
   readonly "workspace.availableToolsHelp": never;
   readonly "workspace.benchmarkCommunityHelp": never;
   readonly "workspace.benchmarkIntro": never;
+  readonly "workspace.brief.newerEdits": never;
+  readonly "workspace.brief.reviewAgain": never;
+  readonly "workspace.brief.unavailableWorker": "id";
+  readonly "workspace.brief.unsaved": never;
   readonly "workspace.briefAfterHelp": never;
   readonly "workspace.btw.artifactsHeading": never;
   readonly "workspace.btw.closeSideChat": never;
