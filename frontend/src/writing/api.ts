@@ -9,6 +9,7 @@ import {
   type WritingStore,
 } from "./state.ts";
 import {
+  type DraftRecord,
   getWorkspaceFilesRuntime,
   getWorkspacePluginsRuntime,
   isEditableExt,
@@ -144,7 +145,7 @@ export interface SaveFileOptions {
 async function performSaveFile(
   store: WritingStore,
   pid: string,
-  drafts: WritingStore["draftByPath"],
+  drafts: Map<string, DraftRecord>,
   root: string,
   path: string,
   content: string,
