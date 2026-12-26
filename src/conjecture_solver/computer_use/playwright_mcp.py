@@ -24,7 +24,12 @@ from ..mcp_sdk import (
     sdk_result,
 )
 from .browser_launch import validate_navigation_url
-from .permissions import ComputerUsePermissionError, append_audit_entry, require_permission
+from .permissions import (
+    ComputerUsePermissionError,
+    append_audit_entry,
+    mark_browser_use,
+    require_permission,
+)
 
 
 def playwright_command(extension: dict[str, Any], output: Path) -> tuple[str, ...]:
@@ -153,6 +158,7 @@ class PlaywrightSession:
         weakref.finalize(self, self._stack.close)
         self._lock = threading.Lock()
         self._client: Any = None
+        self._using_browser = False
         self._portal: Any = None
         self._tools: list[dict[str, Any]] = []
 
@@ -222,7 +228,10 @@ class PlaywrightSession:
             try:
                 if self._client is None:
                     self._connect()
-                    # Permission may have changed while npx installed Playwright.
+                if not self._using_browser:
+                    self._stack.enter_context(mark_browser_use(self.root, self.project))
+                    self._using_browser = True
+                    # Permission may have changed during installation or discovery.
                     require_permission(self.root, self.project, tier="browser", action=name)
                 result = self._portal.call(self._client.call_tool, name, arguments)
                 ok = not result.is_error
@@ -251,6 +260,7 @@ class PlaywrightSession:
                 )
 
     def close(self) -> None:
+        self._using_browser = False
         self._client = self._portal = None
         with suppress(Exception):
             self._stack.close()

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import tempfile
 import time
 import uuid
 from contextlib import suppress
@@ -219,6 +220,30 @@ def _project_dir(workspace_root: Path, project_id: str) -> Path | None:
     if projects_root.is_symlink() or candidate.is_symlink() or not candidate.is_dir():
         return None
     return candidate
+
+
+def mark_browser_use(root: Path, project_id: str) -> Any:
+    """Hold a private marker for the lifetime of a browser client, across processes.
+
+    Tool discovery does not open a tab. Callers recheck permission after
+    registering, so revocation either sees the client or prevents its first call.
+    """
+    directory = _project_dir(root, project_id)
+    if directory is None:
+        raise ValueError("Unknown conversation")
+    return tempfile.NamedTemporaryFile(dir=directory, prefix=".browser-client-")
+
+
+def has_browser_client(root: Path, project_id: str) -> bool:
+    directory = _project_dir(root, project_id)
+    if directory is None:
+        return True
+    try:
+        with os.scandir(directory) as entries:
+            return any(entry.name.startswith(".browser-client-") for entry in entries)
+    except OSError:
+        # If we cannot establish that the client is idle, evict it.
+        return True
 
 
 def _load_session_policy(workspace_root: Path, project_id: str | None, tier: str) -> str:

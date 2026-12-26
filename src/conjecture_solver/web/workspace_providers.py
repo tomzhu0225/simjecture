@@ -38,18 +38,26 @@ else:
 
 def _has_computer_access(key: SessionKey, tiers: set[str]) -> bool:
     """Direct MCP connections live until their session is closed."""
+    from ..computer_use.permissions import has_browser_client
+
+    gated_browser = False
     for server in key.mcp_servers:
         if server.name == "playwright" and "browser" in tiers:
-            return True
+            if server.args[:2] != ("-m", "conjecture_solver.computer_use.playwright_mcp"):
+                return True
+            gated_browser = True
         if server.name == "windows-mcp" and "desktop" in tiers:
             return True
         if server.name == "simjecture-computer":
             args = server.args
             if "--tiers" not in args or args[-1] == "--tiers":
                 return True
-            if tiers.intersection(args[args.index("--tiers") + 1].split(",")):
+            affected = tiers.intersection(args[args.index("--tiers") + 1].split(","))
+            if affected == {"browser"} and args[:2] == ("-m", "conjecture_solver.cli"):
+                gated_browser = True
+            elif affected:
                 return True
-    return False
+    return gated_browser and has_browser_client(Path(key.workspace_root), key.project_id)
 
 
 class ProviderWorkspaceMixin(_ProviderBase):
@@ -185,7 +193,14 @@ class ProviderWorkspaceMixin(_ProviderBase):
                 self.root, directory.name, tier, decision, request_id=payload.get("request_id")
             )
             if previous.allowed and not resolved["allowed"]:
-                self.evict_session(directory.name)
+                if tier == "browser" and self._session_pool is not None:
+                    self._session_pool.evict_matching(
+                        self.root,
+                        lambda key: key.project_id == directory.name
+                        and _has_computer_access(key, {tier}),
+                    )
+                else:
+                    self.evict_session(directory.name)
                 if tier == "desktop":
                     stop_desktop_worker(self.root / "computer-use")
                 else:
@@ -431,7 +446,7 @@ class ProviderWorkspaceMixin(_ProviderBase):
                     if current.get("model"):
                         return current
                 record.update(agent=agent, updated_at=ws_time().time())
-                if swarm_mode is not None:
+                if swarm_mode is not None and not update_all:
                     record["swarm_mode"] = swarm_mode
                 ws_put(path, record)
                 if update_all:
@@ -439,14 +454,8 @@ class ProviderWorkspaceMixin(_ProviderBase):
                         if other == path or other.is_symlink() or other.parent.is_symlink():
                             continue
                         project = ws_load(other)
-                        changed = False
                         if project.get("agent") != agent:
                             project["agent"] = agent
-                            changed = True
-                        if swarm_mode is not None and project.get("swarm_mode") != swarm_mode:
-                            project["swarm_mode"] = swarm_mode
-                            changed = True
-                        if changed:
                             ws_put(other, project)
             if model:
                 ws_private_json(self.preferences_path, agent)

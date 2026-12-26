@@ -401,7 +401,9 @@ export async function saveConversationAgent(
       if (current?.model) return current;
       payload.only_if_model_missing = true;
     }
-    const result = await api<AgentConfig>("agent", payload);
+    const changes = { ...payload };
+    if (updateAll) delete changes.swarm_mode;
+    const result = await api<AgentConfig>("agent", changes);
     activeState.routeMemory[result.backend] = result;
     const savedAgent: AgentConfig = payload.swarm_mode
       ? { ...result, swarm_mode: payload.swarm_mode }

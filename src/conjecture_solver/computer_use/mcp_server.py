@@ -29,6 +29,7 @@ from .permissions import (
     append_audit_entry,
     load_global_policy,
     load_pending_request,
+    mark_browser_use,
     require_permission,
     resolve_permission,
 )
@@ -470,6 +471,7 @@ class ComputerUseDispatcher:
             self._state_dir = (Path.home() / ".local/share/simjecture/computer-use").resolve()
         self._screenshot_dir = Path(screenshot_dir) if screenshot_dir else None
         self._browser: BrowserSession | None = None
+        self._browser_use: Any = None
         self._desktop: DesktopSession | None = None
 
     def _effective_screenshot_dir(self) -> Path:
@@ -658,6 +660,9 @@ class ComputerUseDispatcher:
             "browser", name, reason=_describe_browser_request(name, args)
         )
         session = self._ensure_browser_session()
+        if self._workspace_root and self._project_id and self._browser_use is None:
+            self._browser_use = mark_browser_use(self._workspace_root, self._project_id)
+            require_permission(self._workspace_root, self._project_id, tier="browser", action=name)
         try:
             res = self._dispatch_browser(session, name, args)
         except Exception as exc:
@@ -820,6 +825,9 @@ class ComputerUseDispatcher:
             self._browser = None
         elif stop_browser:
             stop_managed_browser(self._state_dir)
+        if self._browser_use is not None:
+            self._browser_use.close()
+            self._browser_use = None
         if self._desktop is not None:
             self._desktop.close()
             self._desktop = None
