@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from ..path_safety import resolve_contained_path
 from ..session_title import (
     AUTO_TITLE_PROMPT_INSTRUCTION,
+    EMPTY_AGENT_REPLY,
     TITLE_SOURCE_AUTO_AGENT,
     TITLE_SOURCE_AUTO_FALLBACK,
     TITLE_SOURCE_AUTO_PROMPT,
@@ -355,6 +356,8 @@ class ConversationTurnMixin(_TurnsBase):
         is_error: bool = False,
     ) -> str | None:
         """Finalize Turn-1 automatic titling after turn completion (or stream recovery)."""
+        if is_error:
+            return None
         directory = self.directory(identifier)
         snapshot = ws_load(directory / "project.json")
         if not is_auto_title_pending(snapshot):
@@ -368,8 +371,6 @@ class ConversationTurnMixin(_TurnsBase):
                 candidate = sanitize_session_title(extract_native_title(native_log))
         if candidate:
             return self.apply_auto_title(identifier, candidate)
-        if is_error:
-            return None
         with self.lock():
             record = ws_load(directory / "project.json")
             if not is_auto_title_pending(record):
@@ -489,7 +490,7 @@ class ConversationTurnMixin(_TurnsBase):
             simulations.extend(commands)
             preview = native.pop("preview", "") if native else ""
             live_title = native.pop("session_title", None) if native else None
-            if live_title and is_auto_title_pending(project):
+            if live_title and preview.strip() and is_auto_title_pending(project):
                 applied_title = self.apply_auto_title(identifier, live_title)
                 if applied_title:
                     project["name"] = applied_title
@@ -556,6 +557,10 @@ class ConversationTurnMixin(_TurnsBase):
             raw_content = (result or {}).get("result", "")
             if isinstance(raw_content, str) and "simjecture-title" in raw_content.lower():
                 _, raw_content = extract_and_strip_session_title(raw_content)
+            # Older logs may have persisted a title-only turn as a success.
+            if result and isinstance(raw_content, str) and not raw_content.strip():
+                raw_content = EMPTY_AGENT_REPLY
+                result.update(result=raw_content, subtype="error", is_error=True)
             messages.append(
                 dict(
                     role="assistant",

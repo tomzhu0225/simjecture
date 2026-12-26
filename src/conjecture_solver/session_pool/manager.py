@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from ..process_identity import read_process_identity
 from ..research_storage import put
-from ..session_title import extract_and_strip_session_title
+from ..session_title import EMPTY_AGENT_REPLY, extract_and_strip_session_title
 from ..web.steering import consume_pending_steering, has_pending_steering
 from ..workspace_paths import _save_brief_with_inherited_fallback, public_error
 from .types import (
@@ -979,6 +979,10 @@ class WorkspaceSessionPool:
         extracted_title: str | None = None
         if isinstance(answer, str) and answer:
             extracted_title, answer = extract_and_strip_session_title(answer)
+        is_error = bool(result.is_error or result.interrupted)
+        if not answer or not answer.strip():
+            is_error = True
+            answer = "The agent turn was stopped." if result.interrupted else EMPTY_AGENT_REPLY
         if not is_builtin:
             if result.cursor and result.cursor != transport.cursor:
                 _persist_session_cursor(project_dir, request.config, result.cursor)
@@ -1001,9 +1005,6 @@ class WorkspaceSessionPool:
                         )
                         if note:
                             answer = f"{answer}\n\n{note}" if answer else note
-        is_error = bool(result.is_error or result.interrupted)
-        if result.interrupted and not answer:
-            answer = "The agent turn was stopped."
         if workspace is not None:
             finalize_title = getattr(workspace, "finalize_turn_title", None)
             if callable(finalize_title):

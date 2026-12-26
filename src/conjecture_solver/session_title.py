@@ -25,6 +25,7 @@ TITLE_SOURCE_USER = "user"
 
 MAX_AUTO_TITLE_CHARS = 60
 MAX_RAW_TAG_CHARS = 240
+EMPTY_AGENT_REPLY = "The agent returned no visible answer. Review any saved files before retrying."
 _MAX_SANITIZE_INPUT_CHARS = 160
 _TAG_PREFIX_TOKEN = "simjecture-title:"
 
@@ -42,6 +43,9 @@ _LEADING_TITLE_TAG_RE = re.compile(
 _LEADING_UNCLOSED_TAG_RE = re.compile(
     r"^[ \t\r\n]*<!--\s*simjecture-title\s*:([^\r\n]*)\r?\n+",
     re.IGNORECASE,
+)
+_UNFINISHED_TITLE_LINE_RE = re.compile(
+    r"^[ \t]*<!--[ \t]*simjecture-title[ \t]*(?::[^\r\n]*)?$", re.IGNORECASE
 )
 _TRAILING_TITLE_TAG_RE = re.compile(
     r"(?:\r?\n)[ \t]*<!--\s*simjecture-title\s*:([^\r\n]*?)-->[ \t\r\n]*$",
@@ -263,13 +267,14 @@ def _strip_trailing_tag(text: str, *, streaming: bool) -> tuple[str | None, str]
     if match and _is_outside_fenced_code(text[: match.start()]):
         title = sanitize_session_title(match.group(1))
         return title, text[: match.start()].rstrip(" \t\r\n")
-    if streaming:
-        last_nl = text.rfind("\n")
-        if last_nl >= 0:
-            prefix = text[:last_nl]
-            tail = text[last_nl + 1 :]
-            if _is_partial_tag_prefix(tail, min_len=2) and _is_outside_fenced_code(prefix):
-                return None, prefix.rstrip(" \t\r\n")
+    last_nl = text.rfind("\n")
+    tail = text[last_nl + 1 :]
+    if (streaming and _is_partial_tag_prefix(tail, min_len=2)) or (
+        "-->" not in tail and _UNFINISHED_TITLE_LINE_RE.fullmatch(tail)
+    ):
+        prefix = text[:last_nl] if last_nl >= 0 else ""
+        if _is_outside_fenced_code(prefix):
+            return None, prefix.rstrip(" \t\r\n")
     return None, text
 
 
@@ -325,6 +330,7 @@ def extract_and_strip_session_title(raw_text: str) -> tuple[str | None, str]:
 
 __all__ = [
     "AUTO_TITLE_PROMPT_INSTRUCTION",
+    "EMPTY_AGENT_REPLY",
     "MAX_AUTO_TITLE_CHARS",
     "MAX_RAW_TAG_CHARS",
     "TITLE_SOURCE_AUTO_AGENT",

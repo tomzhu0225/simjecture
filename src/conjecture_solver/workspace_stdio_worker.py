@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import urlparse
 
-from .session_title import extract_and_strip_session_title
+from .session_title import EMPTY_AGENT_REPLY, extract_and_strip_session_title
 from .workspace_model import model_for as _default_model_for
 from .workspace_model import read_provider
 from .workspace_paths import ACTIVE_COMMANDS, STEER_INTERRUPT, facade_attr, public_error
@@ -321,7 +321,8 @@ def _finalize_turn_history(
         for step in agent.memory.steps:
             if isinstance(step, FinalAnswerStep):
                 _, clean_out = extract_and_strip_session_title(str(step.output))
-                messages.append({"role": "assistant", "content": clean_out})
+                if clean_out.strip():
+                    messages.append({"role": "assistant", "content": clean_out})
                 continue
             messages.extend(step_messages(step))
     llm.conversation_history = messages
@@ -428,6 +429,8 @@ def _execute_turn(
             )
             state.in_turn = False
             extracted_title, answer = extract_and_strip_session_title(answer)
+            if not answer.strip():
+                raise ValueError(EMPTY_AGENT_REPLY)
             if workspace is not None and project:
                 with contextlib.suppress(OSError, ValueError):
                     workspace.finalize_turn_title(
