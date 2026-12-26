@@ -40,7 +40,8 @@ def _has_computer_access(key: SessionKey, tiers: set[str]) -> bool:
     """Direct MCP connections live until their session is closed."""
     from ..computer_use.permissions import has_browser_client
 
-    gated_browser = False
+    # Built-in CDP tools run inside the worker without an MCP descriptor.
+    gated_browser = key.backend == "builtin" and "browser" in tiers
     for server in key.mcp_servers:
         if server.name == "playwright" and "browser" in tiers:
             if server.args[:2] != ("-m", "conjecture_solver.computer_use.playwright_mcp"):

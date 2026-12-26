@@ -9,7 +9,7 @@ import stat
 import tempfile
 import time
 import uuid
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -225,7 +225,7 @@ def _project_dir(workspace_root: Path, project_id: str) -> Path | None:
     return candidate
 
 
-def mark_browser_use(root: Path, project_id: str) -> Any:
+def mark_browser_use(root: Path, project_id: str) -> ExitStack:
     """Hold a private marker for the lifetime of a browser client, across processes.
 
     Tool discovery does not open a tab. Callers recheck permission after
@@ -234,7 +234,17 @@ def mark_browser_use(root: Path, project_id: str) -> Any:
     directory = _project_dir(root, project_id)
     if directory is None:
         raise ValueError("Unknown conversation")
-    return tempfile.NamedTemporaryFile(dir=directory, prefix=".browser-client-")
+    with ExitStack() as stack:
+        marker = stack.enter_context(
+            tempfile.NamedTemporaryFile(dir=directory, prefix=".browser-client-")
+        )
+        if os.name == "posix":
+            import fcntl
+
+            # The kernel releases this lock even on a worker crash. Windows
+            # uses the temporary file's native delete-on-close semantics.
+            fcntl.flock(marker, fcntl.LOCK_SH)
+        return stack.pop_all()
 
 
 def has_browser_client(root: Path, project_id: str) -> bool:
@@ -243,7 +253,20 @@ def has_browser_client(root: Path, project_id: str) -> bool:
         return True
     try:
         with os.scandir(directory) as entries:
-            return any(entry.name.startswith(".browser-client-") for entry in entries)
+            for entry in entries:
+                if not entry.name.startswith(".browser-client-"):
+                    continue
+                if os.name != "posix" or not entry.is_file(follow_symlinks=False):
+                    return True
+                import fcntl
+
+                # Only an abandoned marker can be locked exclusively. Never
+                # unlink it here since another process may still be starting.
+                with suppress(FileNotFoundError):
+                    fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(fd, "rb") as marker:
+                        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
     except OSError:
         # If we cannot establish that the client is idle, evict it.
         return True

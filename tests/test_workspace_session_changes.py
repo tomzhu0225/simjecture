@@ -1,5 +1,6 @@
 """Busy turns own their settings until completion. Access revocation stays immediate."""
 
+import os
 import threading
 
 import pytest
@@ -89,3 +90,22 @@ def test_setting_changes_respect_running_turns(tmp_path, monkeypatch, change):
     finally:
         release.set()
         pool.shutdown()
+
+
+def test_only_live_browser_clients_count_after_a_worker_exits(tmp_path):
+    from types import SimpleNamespace
+
+    from conjecture_solver.web.workspace_providers import _has_computer_access
+
+    ws = Workspace(tmp_path / ".workspace", runs_root=tmp_path)
+    pid = ws.create({"name": "Closing browser"})["id"]
+    key = SimpleNamespace(backend="builtin", mcp_servers=(), workspace_root=ws.root, project_id=pid)
+    if os.name == "posix":
+        (ws.directory(pid) / ".browser-client-abandoned").touch(mode=0o600)
+    assert not has_browser_client(ws.root, pid)
+    with mark_browser_use(ws.root, pid):
+        with mark_browser_use(ws.root, pid):
+            assert _has_computer_access(key, {"browser"})
+        assert has_browser_client(ws.root, pid)
+        assert not _has_computer_access(key, {"desktop"})
+    assert not _has_computer_access(key, {"browser"})

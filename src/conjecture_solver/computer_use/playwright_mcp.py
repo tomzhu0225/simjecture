@@ -262,6 +262,7 @@ class PlaywrightSession:
                 ok = not result.is_error
                 return result
             except ComputerUsePermissionError as exc:
+                self.close()
                 return sdk_result(types, exc.to_payload(), error=True)
             except Exception:
                 self.close()

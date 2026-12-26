@@ -651,15 +651,21 @@ class ComputerUseDispatcher:
         self._check_tier_permission(
             "browser", name, reason=_describe_browser_request(name, args)
         )
-        session = self._ensure_browser_session()
-        if self._workspace_root and self._project_id and self._browser_use is None:
-            self._browser_use = mark_browser_use(self._workspace_root, self._project_id)
-            require_permission(self._workspace_root, self._project_id, tier="browser", action=name)
         try:
+            session = self._ensure_browser_session()
+            if self._workspace_root and self._project_id and self._browser_use is None:
+                self._browser_use = mark_browser_use(self._workspace_root, self._project_id)
+                require_permission(
+                    self._workspace_root, self._project_id, tier="browser", action=name
+                )
             res = self._dispatch_browser(session, name, args)
         except Exception as exc:
+            if isinstance(exc, ComputerUsePermissionError):
+                self._release_browser_use()
             self._audit(name, {"error": type(exc).__name__}, tier="browser", ok=False)
             raise
+        if name == "browser_close":
+            self._release_browser_use()
         safe_args = {k: v for k, v in args.items() if k != "text"}
         self._audit(name, safe_args, tier="browser", ok=res.get("ok") is not False)
         return res
@@ -812,15 +818,18 @@ class ComputerUseDispatcher:
             return res
         raise ValueError(f"Unknown Desktop tool: {name}")
 
+    def _release_browser_use(self) -> None:
+        if self._browser_use is not None:
+            self._browser_use.close()
+            self._browser_use = None
+
     def close(self, *, stop_browser: bool = False) -> None:
         if self._browser is not None:
             self._browser.close(stop_browser=stop_browser)
             self._browser = None
         elif stop_browser:
             stop_managed_browser(self._state_dir)
-        if self._browser_use is not None:
-            self._browser_use.close()
-            self._browser_use = None
+        self._release_browser_use()
         if self._desktop is not None:
             self._desktop.close()
             self._desktop = None
