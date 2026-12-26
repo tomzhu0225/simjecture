@@ -59,7 +59,11 @@ def check_parameter_readback(
     mismatches: list[dict[str, Any]] = []
     max_rel_err = 0.0
     for name, req_val, obs_val in pairs:
-        if isinstance(req_val, bool):
+        if req_val is None or obs_val is None:
+            mismatches.append(
+                dict(parameter=name, requested=req_val, actual=obs_val, reason="missing value")
+            )
+        elif isinstance(req_val, bool):
             ok = isinstance(obs_val, bool) and obs_val is req_val
             if not ok:
                 mismatches.append({"parameter": name, "requested": req_val, "actual": obs_val})
@@ -96,7 +100,7 @@ def check_parameter_readback(
 
     return {
         "oracle": "parameter_readback",
-        "passed": len(mismatches) == 0,
+        "passed": bool(pairs) and not mismatches,
         "checked_count": len(pairs),
         "max_rel_error": max_rel_err,
         "rel_tol": rel_tol,
@@ -629,8 +633,10 @@ def check_mtf_diffraction_bounds(
     dc_ok = True
     dc_err = 0.0
     if zero_indices.size > 0:
-        idx0 = int(zero_indices[0])
-        dc_err = max(abs(float(mtf_t[idx0]) - 1.0), abs(float(mtf_s[idx0]) - 1.0))
+        dc_err = max(
+            float(np.max(np.abs(mtf_t[zero_indices] - 1.0))),
+            float(np.max(np.abs(mtf_s[zero_indices] - 1.0))),
+        )
         dc_ok = dc_err <= zero_tol
 
     min_mtf = float(min(np.min(mtf_t), np.min(mtf_s)))
@@ -649,15 +655,16 @@ def check_mtf_diffraction_bounds(
     )
     cutoff_ok = max_above_cutoff <= ceiling_tol
 
-    huygens_ok = True
+    huygens_ok = huygens_tangential is None and huygens_sagittal is None
     max_huygens_diff = None
     if huygens_tangential is not None and huygens_sagittal is not None:
         ht = np.asarray(huygens_tangential, dtype=float)
         hs = np.asarray(huygens_sagittal, dtype=float)
         if ht.shape != freqs.shape or hs.shape != freqs.shape:
             raise ValueError("Huygens MTF arrays must match freqs_lpmm shape")
-        max_huygens_diff = float(max(np.max(np.abs(mtf_t - ht)), np.max(np.abs(mtf_s - hs))))
-        huygens_ok = math.isfinite(max_huygens_diff) and (max_huygens_diff <= huygens_tol)
+        if np.all(np.isfinite(ht)) and np.all(np.isfinite(hs)):
+            max_huygens_diff = float(max(np.max(np.abs(mtf_t - ht)), np.max(np.abs(mtf_s - hs))))
+            huygens_ok = max_huygens_diff <= huygens_tol
 
     all_ok = finite_ok and dc_ok and nonneg_ok and ceiling_ok and cutoff_ok and huygens_ok
     return {
@@ -796,39 +803,40 @@ def abeles_thin_film_rt(
     c_sub = complex(n_sub)
     snell = c_inc * math.sin(theta_i_rad)
 
-    def _cos_and_eta(n_val: complex) -> tuple[complex, complex]:
+    def _fields(n_val: complex) -> tuple[complex, complex]:
+        # Carry the tangential electric and magnetic fields for unit amplitude.
+        # Their ratio H/E would diverge at the p-polarized critical angle.
+        if not n_val:
+            raise ValueError("Refractive indices must be nonzero")
         cos_t = complex(np.sqrt(1.0 + 0.0j - (snell / n_val) ** 2))
         if np.imag(n_val * cos_t) < 0.0:
             cos_t = -cos_t
-        eta = (n_val * cos_t) if polarization == "s" else (n_val / cos_t)
-        return cos_t, eta
+        return (1.0 + 0j, n_val * cos_t) if polarization == "s" else (cos_t, n_val)
 
-    cos_0, eta_0 = _cos_and_eta(c_inc)
-    cos_s, eta_s = _cos_and_eta(c_sub)
+    e0, h0 = _fields(c_inc)
+    es, hs = _fields(c_sub)
     k0 = 2.0 * math.pi / float(wavelength_nm)
     m = np.eye(2, dtype=complex)
     for n_layer, d_nm in layers:
-        c_layer = complex(n_layer)
-        cos_j, eta_j = _cos_and_eta(c_layer)
-        delta = k0 * c_layer * float(d_nm) * cos_j
+        e, h = _fields(complex(n_layer))
+        kd = k0 * float(d_nm)
+        delta = kd * e * h
         c_d = np.cos(delta)
-        s_d = np.sin(delta)
-        layer_m = np.array([[c_d, -1j * s_d / eta_j], [-1j * eta_j * s_d, c_d]], dtype=complex)
+        # sin(delta) / delta has a finite limit even for a grazing layer.
+        factor = -1j * kd * (np.sin(delta) / delta if delta else 1.0)
+        layer_m = np.array([[c_d, factor * e**2], [factor * h**2, c_d]], dtype=complex)
         m = m @ layer_m
 
-    denom = eta_0 * m[0, 0] + eta_0 * eta_s * m[0, 1] + m[1, 0] + eta_s * m[1, 1]
-    r_tan = (eta_0 * m[0, 0] + eta_0 * eta_s * m[0, 1] - m[1, 0] - eta_s * m[1, 1]) / denom
-    t_tan = (2.0 * eta_0) / denom
-    # Macleod's tangential E_x/H_y matrix gives r_tan = -r_p and t_tan = t_p * (cos_s / cos_0)
-    # relative to the standard Fresnel (s, p) electric-field basis used in fresnel_coefficients().
-    if polarization == "p":
-        r_amp = -r_tan
-        t_amp = t_tan * (cos_0 / cos_s) if abs(cos_s) > 0.0 else complex("nan")
-    else:
-        r_amp = r_tan
-        t_amp = t_tan
-    reflectance = float(abs(r_tan) ** 2)
-    transmittance = float((np.real(eta_s) / np.real(eta_0)) * (abs(t_tan) ** 2))
+    b, c = m @ np.array([es, hs])
+    denom = h0 * b + e0 * c
+    incident_flux = (e0.conjugate() * h0).real
+    if incident_flux <= 0 or denom == 0:
+        raise ValueError("Undefined incident flux or singular film boundary")
+    r_tan = (h0 * b - e0 * c) / denom
+    r_amp = -r_tan if polarization == "p" else r_tan
+    t_amp = 2.0 * e0 * h0 / denom
+    reflectance = float(abs(r_amp) ** 2)
+    transmittance = float((es.conjugate() * hs).real / incident_flux * abs(t_amp) ** 2)
     return {
         "r": complex(r_amp),
         "t": complex(t_amp),
@@ -872,7 +880,7 @@ def check_energy_and_polarization(
             )
             if not ok:
                 violations.append({"index": idx, "R": r_val, "T": t_val, "R_plus_T": total})
-        checks["sequential_rt_passive"] = len(violations) == 0
+        checks["sequential_rt_passive"] = len(sequential_rt) > 0 and not violations
         details["sequential_rt"] = {
             "count": len(sequential_rt),
             "max_R_plus_T": max_rt,
@@ -886,27 +894,38 @@ def check_energy_and_polarization(
         flux_ok = math.isfinite(ratio) and (-nsc_tol <= ratio <= 1.0 + nsc_tol)
         checks["nsc_flux_passive"] = flux_ok
         nsc_detail: dict[str, Any] = {"source_flux": src, "detector_flux": det, "ratio": ratio}
-        if "samples" in nsc_flux and len(nsc_flux["samples"]) >= 2:
-            s1, s2 = sorted(nsc_flux["samples"], key=lambda item: float(item["n_rays"]))[:2]
-            n1, n2 = float(s1["n_rays"]), float(s2["n_rays"])
-            std1, std2 = float(s1["std"]), float(s2["std"])
-            expected_ratio = math.sqrt(n1 / n2) if n2 > 0 else math.inf
-            observed_ratio = (std2 / std1) if std1 > 0 else math.inf
-            rel_scale = (observed_ratio / expected_ratio) if expected_ratio > 0 else math.inf
+        if "samples" in nsc_flux:
+            samples = sorted(nsc_flux["samples"], key=lambda item: float(item["n_rays"]))
+            comparisons = []
             lo, hi = shot_noise_ratio_bounds
-            shot_ok = (
-                n2 > n1 > 0
-                and math.isfinite(rel_scale)
-                and (lo <= rel_scale <= hi)
+            for sample in samples[1:]:
+                # Compare every measurement to the same baseline so a gradual
+                # drift over a long sweep cannot compound between adjacent runs.
+                n1, n2 = float(samples[0]["n_rays"]), float(sample["n_rays"])
+                std1, std2 = float(samples[0]["std"]), float(sample["std"])
+                expected = math.sqrt(n1 / n2) if n2 > n1 > 0 else math.inf
+                observed = std2 / std1 if std1 > 0 else math.inf
+                scale = observed / expected if expected > 0 else math.inf
+                valid = all(math.isfinite(x) for x in (n1, n2, std1, std2, expected, scale))
+                comparisons.append(
+                    {
+                        "n1": n1,
+                        "n2": n2,
+                        "observed_std_ratio": observed,
+                        "expected_sqrt_ratio": expected,
+                        "relative_scaling": scale,
+                        "passed": valid and lo <= scale <= hi,
+                    }
+                )
+            checks["nsc_shot_noise_scaling"] = bool(comparisons) and all(
+                comparison["passed"] for comparison in comparisons
             )
-            checks["nsc_shot_noise_scaling"] = shot_ok
-            nsc_detail["shot_noise"] = {
-                "n1": n1,
-                "n2": n2,
-                "observed_std_ratio": observed_ratio,
-                "expected_sqrt_ratio": expected_ratio,
-                "relative_scaling": rel_scale,
-            }
+            # Preserve the two-run summary and identify the first failing pair.
+            if comparisons:
+                nsc_detail["shot_noise"] = next(
+                    (row for row in comparisons if not row["passed"]), comparisons[0]
+                )
+            nsc_detail["shot_noise_comparisons"] = comparisons
         details["nsc_flux"] = nsc_detail
 
     if mueller_matrices is not None:
@@ -914,12 +933,12 @@ def check_energy_and_polarization(
             check_mueller_physicality(m, eig_tol=eig_tol, passive_tol=rt_tol)
             for m in mueller_matrices
         ]
-        checks["cloude_mueller_physical"] = all(r["passed"] for r in m_results)
+        checks["cloude_mueller_physical"] = bool(m_results) and all(r["passed"] for r in m_results)
         details["mueller"] = m_results
 
     if stokes_vectors is not None:
         s_results = [check_stokes_physicality(s, tol=stokes_tol) for s in stokes_vectors]
-        checks["stokes_physical"] = all(r["passed"] for r in s_results)
+        checks["stokes_physical"] = bool(s_results) and all(r["passed"] for r in s_results)
         details["stokes"] = s_results
 
     return {
