@@ -46,6 +46,30 @@ container hosts that restrict user namespaces, see
 [restricted containers](../how-to/restricted-containers.md) to configure PRoot or
 native execution explicitly.
 
+### Stable and experimental updates
+
+The local workspace checks for stable releases by default. To try a release
+candidate (RC), turn on **Settings → Environment → Show experimental releases**.
+This preference is saved in the current browser. Stable updates stay available
+separately. Choose **Review** to see which version would be installed, then
+confirm or cancel. An experimental build may contain bugs. Save your work and
+back up important projects before installing.
+
+![Example of the optional experimental release card and its Review button](../_static/guides/experimental-updates.png)
+
+Turning the switch off hides future previews and leaves the installed version
+in place. When the final stable release is available, the usual **Update**
+button offers it even if you turned previews off.
+
+If you use the CLI, `simjecture update --check --preview` checks for a candidate
+without installing it. Run `simjecture update --preview` to review the version
+and confirm. The flag applies only to that command. For Git checkouts the
+updater fast-forwards to the selected version's tag on `origin`.
+
+Versions through 0.9.5 only check for stable releases. To try an RC from one
+of those versions, use the versioned installer in the candidate's
+[GitHub release notes](https://github.com/tomzhu0225/simjecture/releases).
+
 ### Managed installation and restricted hosts
 
 On namespace-restricted hosts, a root invocation prepares a dedicated non-root

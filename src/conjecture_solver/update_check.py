@@ -19,32 +19,29 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import __version__
 
 GITHUB_REPO = "tomzhu0225/simjecture"
 LATEST_RELEASE_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+RECENT_RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=10"
 RELEASE_TAG_URL_TEMPLATE = f"https://github.com/{GITHUB_REPO}/releases/tag/v{{version}}"
 RELEASE_DOWNLOAD_URL_TEMPLATE = (
     f"https://github.com/{GITHUB_REPO}/releases/download/v{{version}}/{{asset}}"
 )
-INSTALLER_LATEST_URL = (
-    f"https://github.com/{GITHUB_REPO}/releases/latest/download/install.sh"
-)
-_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
-_CURRENT_PEP440_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:rc(\d+))?$")
-_SAFE_RELEASE_URL_RE = re.compile(
-    rf"^https://github\.com/{re.escape(GITHUB_REPO)}/releases/tag/v\d+\.\d+\.\d+$"
-)
+INSTALLER_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest/download/install.sh"
+_NUMBER = r"(0|[1-9][0-9]{0,8})"
+_VERSION_RE = re.compile(rf"v?{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:rc([1-9][0-9]{{0,8}}))?")
 _SHA256_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?([A-Za-z0-9._-]+)$")
 _MAX_API_BYTES = 65_536
+_MAX_RELEASES_BYTES = 1_048_576
 _MAX_ASSET_BYTES = 1_048_576
 _CACHE_TTL_SECONDS = 6 * 3600.0
 _DEFAULT_TIMEOUT_SECONDS = 3.0
 
 _CACHE_LOCK = threading.Lock()
-_CACHE_ENTRY: tuple[float, dict[str, Any]] | None = None
+_CACHE: dict[str, tuple[float, Any, str]] = {}
 
 _UPGRADE_LOCK = threading.Lock()
 _UPGRADE_STATE: dict[str, Any] = {
@@ -60,29 +57,45 @@ _UPGRADE_STATE: dict[str, Any] = {
 }
 
 
-def parse_semver(raw: str | None) -> tuple[int, int, int] | None:
-    """Parse a strict X.Y.Z release version (with optional leading 'v')."""
+class _VersionKey(NamedTuple):
+    major: int
+    minor: int
+    patch: int
+    final: bool
+    candidate: int
+
+
+def _version_key(raw: str | None) -> _VersionKey | None:
+    """Order rc2 before rc10, then the final release of the same version."""
     if not isinstance(raw, str):
         return None
-    match = _SEMVER_RE.fullmatch(raw.strip())
+    match = _VERSION_RE.fullmatch(raw)
     if not match:
         return None
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    major, minor, patch, rc = match.groups()
+    return _VersionKey(int(major), int(minor), int(patch), rc is None, int(rc or 0))
 
 
-def is_newer_version(latest: str | None, current: str | None) -> bool:
-    """Return True when latest is a valid X.Y.Z release newer than current (including rcN)."""
-    parsed_latest = parse_semver(latest)
-    if parsed_latest is None or not isinstance(current, str):
-        return False
-    match = _CURRENT_PEP440_RE.fullmatch(current.strip())
-    if not match:
-        return False
-    cur_base = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
-    cur_is_final = match.group(4) is None
-    if parsed_latest != cur_base:
-        return parsed_latest > cur_base
-    return not cur_is_final
+def parse_semver(raw: str | None) -> tuple[int, int, int] | None:
+    """Parse a strict stable X.Y.Z release version (with optional leading 'v')."""
+    key = _version_key(raw.strip() if isinstance(raw, str) else raw)
+    return key[:3] if key and key.final else None
+
+
+def is_preview_version(version: Any) -> bool:
+    """An explicit preview selection must be the exact published X.Y.ZrcN version."""
+    key = _version_key(version)
+    return bool(key and not key.final and not version.startswith("v"))
+
+
+def is_newer_version(
+    latest: str | None, current: str | None, *, include_preview: bool = False
+) -> bool:
+    """Keep prereleases out of stable checks, including for people already on an RC."""
+    candidate, installed = _version_key(latest), _version_key(current)
+    return bool(
+        candidate and installed and (candidate.final or include_preview) and candidate > installed
+    )
 
 
 def _update_check_disabled() -> bool:
@@ -111,7 +124,7 @@ def detect_install_info(package_file: Path | None = None) -> tuple[str, Path | N
             return (
                 "git",
                 parent,
-                "git pull --ff-only && uv sync --frozen --extra workspace",
+                "simjecture update",
             )
     return ("pip", None, "pip install --upgrade simjecture")
 
@@ -135,10 +148,89 @@ def _default_fetch_bytes(url: str, *, timeout: float, max_bytes: int, accept: st
 
 
 def clear_update_cache() -> None:
-    """Clear the in-memory update check cache (used in tests)."""
-    global _CACHE_ENTRY
+    """Forget stable and preview metadata after a successful upgrade."""
     with _CACHE_LOCK:
-        _CACHE_ENTRY = None
+        _CACHE.clear()
+
+
+def _release_metadata(
+    url: str,
+    *,
+    force: bool,
+    timeout: float,
+    fetcher: Callable[[str, float, int, str], bytes] | None,
+) -> tuple[Any, str]:
+    # Cache only upstream data. The selection and upgrade method depend on the
+    # local installation, and a stable lookup must never inherit a preview.
+    if not force and fetcher is None:
+        with _CACHE_LOCK:
+            cached = _CACHE.get(url)
+            if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+                return cached[1], cached[2]
+    checked_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    limit = _MAX_RELEASES_BYTES if url == RECENT_RELEASES_API_URL else _MAX_API_BYTES
+    accept = "application/vnd.github+json"
+    try:
+        payload = (
+            fetcher(url, timeout, limit, accept)
+            if fetcher
+            else _default_fetch_bytes(url, timeout=timeout, max_bytes=limit, accept=accept)
+        )
+        data = json.loads(payload.decode("utf-8"))
+    except (OSError, ValueError, RecursionError, urllib.error.URLError):
+        return None, checked_at
+    if fetcher is None:
+        with _CACHE_LOCK:
+            _CACHE[url] = (time.monotonic(), data, checked_at)
+    return data, checked_at
+
+
+def _preview_offer(releases: Any, *, current: str, stable: str, method: str) -> dict[str, Any]:
+    """Find the highest published RC newer than both installed and stable versions."""
+    if not isinstance(releases, list):
+        return {"status": "unavailable"}
+    candidates = {}
+    for item in releases:
+        if (
+            not isinstance(item, dict)
+            or item.get("draft") is not False
+            or not item.get("published_at")
+        ):
+            continue
+        tag = item.get("tag_name")
+        if not isinstance(tag, str) or not tag.startswith("v"):
+            continue
+        version = tag[1:]
+        if item.get("prerelease") is False and is_newer_version(version, stable):
+            # A stable release may have landed between the two requests.
+            stable = version
+        elif item.get("prerelease") is True and is_preview_version(version):
+            candidates[version] = item
+    version = max(candidates, key=_version_key, default=None)
+    if not version or not all(
+        is_newer_version(version, installed, include_preview=True)
+        for installed in (current, stable)
+    ):
+        return {"status": "no_preview"}
+    status = "update_available"
+    if method == "workspace-installer":
+        # GitHub publishes release metadata before the packaging job attaches files.
+        assets = candidates[version].get("assets")
+        uploaded = {
+            asset["name"]
+            for asset in (assets if isinstance(assets, list) else [])
+            if isinstance(asset, dict)
+            and isinstance(asset.get("name"), str)
+            and asset.get("state") == "uploaded"
+        }
+        required = {"SHA256SUMS", "install.sh", f"simjecture-{version}-workspace.tar.gz"}
+        if not required <= uploaded:
+            status = "preparing"
+    return {
+        "status": status,
+        "version": version,
+        "release_url": RELEASE_TAG_URL_TEMPLATE.format(version=version),
+    }
 
 
 def check_for_update(
@@ -148,12 +240,12 @@ def check_for_update(
     timeout: float = _DEFAULT_TIMEOUT_SECONDS,
     fetcher: Callable[[str, float, int, str], bytes] | None = None,
     package_file: Path | None = None,
+    include_preview: bool = False,
 ) -> dict[str, Any]:
-    """Check GitHub Releases for a newer stable Simjecture version (fail-open, cached)."""
-    global _CACHE_ENTRY
+    """Always report the stable update separately from any optional experimental offer."""
     current = (current_version or __version__).strip()
     install_method, install_root, upgrade_cmd = detect_install_info(package_file)
-    base: dict[str, Any] = {
+    result: dict[str, Any] = {
         "current_version": current,
         "latest_version": None,
         "update_available": False,
@@ -166,57 +258,55 @@ def check_for_update(
         "checked_at": None,
     }
     if fetcher is None and _update_check_disabled():
-        return base
+        return result
 
-    now = time.monotonic()
-    if not force and fetcher is None:
-        with _CACHE_LOCK:
-            if _CACHE_ENTRY is not None and (now - _CACHE_ENTRY[0]) < _CACHE_TTL_SECONDS:
-                cached = dict(_CACHE_ENTRY[1])
-                cached["current_version"] = current
-                return cached
-
-    fetch_fn = fetcher or (
-        lambda url, t, limit, acc: _default_fetch_bytes(
-            url, timeout=t, max_bytes=limit, accept=acc
-        )
+    data, result["checked_at"] = _release_metadata(
+        LATEST_RELEASE_API_URL, force=force, timeout=timeout, fetcher=fetcher
     )
-    checked_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    try:
-        raw = fetch_fn(
-            LATEST_RELEASE_API_URL,
-            timeout,
-            _MAX_API_BYTES,
-            "application/vnd.github+json",
+    result["status"] = "unavailable"
+    if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
+        return result
+    parsed = parse_semver(data.get("tag_name"))
+    if parsed is None:
+        return result
+    latest = ".".join(map(str, parsed))
+    newer = is_newer_version(latest, current)
+    result.update(
+        latest_version=latest,
+        update_available=newer,
+        status="update_available" if newer else "up_to_date",
+        release_url=RELEASE_TAG_URL_TEMPLATE.format(version=latest),
+    )
+    if include_preview:
+        releases, _ = _release_metadata(
+            RECENT_RELEASES_API_URL, force=force, timeout=timeout, fetcher=fetcher
         )
-        data = json.loads(raw.decode("utf-8"))
-        if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
-            result = {**base, "status": "unavailable", "checked_at": checked_at}
-        else:
-            parsed = parse_semver(data.get("tag_name"))
-            if parsed is None:
-                result = {**base, "status": "unavailable", "checked_at": checked_at}
-            else:
-                latest = f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
-                release_url = RELEASE_TAG_URL_TEMPLATE.format(version=latest)
-                if not _SAFE_RELEASE_URL_RE.fullmatch(release_url):
-                    raise ValueError("Invalid release URL")
-                newer = is_newer_version(latest, current)
-                result = {
-                    **base,
-                    "latest_version": latest,
-                    "update_available": newer,
-                    "status": "update_available" if newer else "up_to_date",
-                    "release_url": release_url,
-                    "checked_at": checked_at,
-                }
-    except (OSError, ValueError, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError):
-        result = {**base, "status": "unavailable", "checked_at": checked_at}
-
-    if fetcher is None:
-        with _CACHE_LOCK:
-            _CACHE_ENTRY = (time.monotonic(), dict(result))
+        result["preview"] = _preview_offer(
+            releases, current=current, stable=latest, method=install_method
+        )
     return result
+
+
+def _confirmed_preview(info: dict[str, Any], version: str) -> dict[str, Any]:
+    """Never substitute a different RC or a stable release for the one selected."""
+    offer = info.get("preview") or {}
+    if not (
+        is_preview_version(version)
+        and offer.get("status") == "update_available"
+        and offer.get("version") == version
+        and is_newer_version(version, info.get("current_version"), include_preview=True)
+        and is_newer_version(version, info.get("latest_version"), include_preview=True)
+    ):
+        raise ValueError("The experimental release changed or is unavailable. Check again.")
+    return {
+        **info,
+        "status": "update_available",
+        "update_available": True,
+        "latest_version": version,
+        "release_url": RELEASE_TAG_URL_TEMPLATE.format(version=version),
+        "cli_command": "simjecture update --preview",
+        "upgrade_command": "simjecture update --preview",
+    }
 
 
 def verify_installer_checksum(script_bytes: bytes, sha256sums_text: str) -> str:
@@ -248,6 +338,7 @@ def _extract_error_tail(completed: subprocess.CompletedProcess[Any]) -> str:
 def apply_upgrade(
     info: dict[str, Any],
     *,
+    confirmed_preview: str | None = None,
     timeout: float = 30.0,
     fetcher: Callable[[str, float, int, str], bytes] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
@@ -255,10 +346,15 @@ def apply_upgrade(
 ) -> int:
     """Execute a verified upgrade matching the detected local installation method."""
     latest = info.get("latest_version")
-    parsed = parse_semver(latest if isinstance(latest, str) else None)
-    if parsed is None:
-        raise ValueError("Cannot upgrade without a validated X.Y.Z target version")
-    target = f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
+    if confirmed_preview is not None:
+        if not is_preview_version(confirmed_preview) or latest != confirmed_preview:
+            raise ValueError("Confirm the exact experimental release before installing.")
+        target = confirmed_preview
+    else:
+        parsed = parse_semver(latest)
+        if parsed is None:
+            raise ValueError("Cannot upgrade without a validated X.Y.Z target version")
+        target = ".".join(map(str, parsed))
     method = str(info.get("install_method") or "pip")
     root_raw = info.get("install_root")
     run_kwargs: dict[str, Any] = {"check": False}
@@ -281,9 +377,20 @@ def apply_upgrade(
         sums_text = fetch_fn(sums_url, timeout, _MAX_API_BYTES, "text/plain").decode("utf-8")
         script_bytes = fetch_fn(script_url, timeout, _MAX_ASSET_BYTES, "application/octet-stream")
         verify_installer_checksum(script_bytes, sums_text)
+        # The release packager embeds the version used to download the workspace archive.
+        pins = [
+            line for line in script_bytes.splitlines() if line.startswith(b"SIMJECTURE_VERSION=")
+        ]
+        if pins != [f"SIMJECTURE_VERSION={target}".encode("ascii")]:
+            raise ValueError("The verified installer does not match the selected version.")
         env = {**os.environ, "SIMJECTURE_INSTALL_DIR": str(install_root)}
+        # A development checkout or release mirror must not override the selected build.
+        env.pop("SIMJECTURE_SOURCE_DIR", None)
+        env.pop("SIMJECTURE_RELEASE_BASE", None)
         with tempfile.TemporaryDirectory(prefix="simjecture-update-") as tmpdir:
-            script_path = Path(tmpdir) / "install.sh"
+            # install.sh otherwise discovers a source tree in its parent directory.
+            script_path = Path(tmpdir) / "bootstrap" / "install.sh"
+            script_path.parent.mkdir()
             script_path.write_bytes(script_bytes)
             os.chmod(script_path, 0o700)
             completed = runner(
@@ -299,17 +406,28 @@ def apply_upgrade(
         if not root_raw:
             raise ValueError("Git checkout root directory could not be resolved")
         repo_root = Path(str(root_raw)).resolve()
-        completed = runner(["git", "-C", str(repo_root), "pull", "--ff-only"], **run_kwargs)
+        # The tip of main can already contain a different candidate. Fast-forward
+        # to the chosen release tag only, without switching branches or resetting.
+        completed = runner(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "pull",
+                "--ff-only",
+                "--no-tags",
+                "origin",
+                f"refs/tags/v{target}",
+            ],
+            **run_kwargs,
+        )
         if completed.returncode != 0:
             if capture_output:
                 raise RuntimeError(_extract_error_tail(completed))
             return int(completed.returncode)
-        # Fast-forwarding the current branch may succeed without reaching
-        # the release advertised by GitHub, particularly on a feature branch.
         with (repo_root / "pyproject.toml").open("rb") as stream:
             project = tomllib.load(stream).get("project", {})
-        revision = parse_semver(project.get("version"))
-        if project.get("name") != "simjecture" or revision is None or revision < parsed:
+        if project.get("name") != "simjecture" or project.get("version") != target:
             raise RuntimeError(
                 f"The current Git branch does not contain Simjecture v{target}. "
                 "Check its upstream branch before updating."
@@ -425,19 +543,25 @@ def get_update_job_status() -> dict[str, Any]:
 
 def start_background_upgrade(
     *,
+    confirmed_preview: str | None = None,
     on_success: Callable[[dict[str, Any]], bool] | None = None,
     checker: Callable[..., dict[str, Any]] | None = None,
     upgrader: Callable[..., int] | None = None,
 ) -> dict[str, Any]:
     """Start a verified in-place upgrade in a background thread (single-flight)."""
+    if confirmed_preview is not None and not is_preview_version(confirmed_preview):
+        raise ValueError("Confirm the exact X.Y.ZrcN release candidate.")
     with _UPGRADE_LOCK:
         if _UPGRADE_STATE["state"] in {"running", "restarting"}:
+            active = _UPGRADE_STATE["target_version"]
+            if (active if is_preview_version(active) else None) != confirmed_preview:
+                raise ValueError("A different update is already in progress.")
             return dict(_UPGRADE_STATE)
         _UPGRADE_STATE.update(
             {
                 "state": "running",
                 "current_version": __version__,
-                "target_version": None,
+                "target_version": confirmed_preview,
                 "install_method": None,
                 "started_at": time.time(),
                 "finished_at": None,
@@ -447,15 +571,23 @@ def start_background_upgrade(
             }
         )
     check_fn = checker or check_for_update
-    upgrade_fn = upgrader or (lambda info: apply_upgrade(info, capture_output=True))
+    upgrade_fn = upgrader or (
+        lambda info: apply_upgrade(info, capture_output=True, confirmed_preview=confirmed_preview)
+    )
 
     def _worker() -> None:
         try:
-            info = check_fn(force=True)
+            info = (
+                check_fn(force=True, include_preview=True)
+                if confirmed_preview
+                else check_fn(force=True)
+            )
             if info.get("status") == "disabled":
                 raise RuntimeError("Update checks are disabled on this machine.")
             if info.get("status") == "unavailable" or not parse_semver(info.get("latest_version")):
                 raise RuntimeError("Could not verify the latest Simjecture release. Try again.")
+            if confirmed_preview:
+                info = _confirmed_preview(info, confirmed_preview)
             if not info.get("update_available"):
                 if info.get("status") != "up_to_date":
                     raise RuntimeError("Could not determine the update status. Try again.")
@@ -533,6 +665,11 @@ def start_background_update_notice() -> None:
 def configure_update_parser(parser: Any) -> None:
     """Configure the `simjecture update` CLI subcommand."""
     parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="Opt in to an experimental release candidate for this command only",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="Check whether a newer release is available without modifying the installation",
@@ -553,7 +690,16 @@ def configure_update_parser(parser: Any) -> None:
 
 
 def _update_cli(args: Any) -> int:
-    info = check_for_update(force=True)
+    try:
+        return _run_update_cli(args)
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"Update failed. {error}", file=sys.stderr)
+        return 1
+
+
+def _run_update_cli(args: Any) -> int:
+    preview = bool(getattr(args, "preview", False))
+    info = check_for_update(force=True, include_preview=preview)
     if getattr(args, "as_json", False):
         print(json.dumps(info, indent=2))
         return 0
@@ -566,8 +712,27 @@ def _update_cli(args: Any) -> int:
     if status == "unavailable" or not latest:
         print(f"Simjecture v{current}: could not reach GitHub Releases to check for updates.")
         return 1
-    if not info.get("update_available"):
-        print(f"Simjecture v{current} is up to date (latest: v{latest}).")
+    if preview:
+        offer = info.get("preview") or {}
+        if offer.get("status") == "no_preview":
+            print("No newer experimental release candidate is available.")
+            if info.get("update_available"):
+                print(f"Stable v{latest} is available. Run 'simjecture update' to install it.")
+            return 0
+        if offer.get("status") == "preparing":
+            print("The experimental installer is still being prepared. Check again later.")
+            return 1
+        if offer.get("status") != "update_available":
+            print("Could not check experimental releases. No changes made.")
+            return 1
+        latest = offer["version"]
+        info = _confirmed_preview(info, latest)
+        print("Experimental release candidate. Save your work and back up important projects.")
+    elif not info.get("update_available"):
+        if is_preview_version(current):
+            print(f"Using experimental v{current}. The latest stable release is v{latest}.")
+        else:
+            print(f"Simjecture v{current} is up to date (latest: v{latest}).")
         return 0
     print(f"Simjecture v{latest} is available (currently v{current}).")
     print(f"Release notes: {info['release_url']}")
@@ -576,16 +741,18 @@ def _update_cli(args: Any) -> int:
         return 0
     if not getattr(args, "yes", False):
         if not sys.stdin.isatty():
-            print(
-                f"Non-interactive terminal: re-run with 'simjecture update --yes' or run:\n"
-                f"  {info['upgrade_command']}"
-            )
+            print(f"Non-interactive terminal. To proceed, run '{info['cli_command']} --yes'.")
             return 2
-        reply = input(f"Upgrade Simjecture v{current} -> v{latest} now? [y/N]: ").strip().lower()
+        target_label = f"experimental v{latest}" if preview else f"v{latest}"
+        reply = (
+            input(f"Upgrade Simjecture v{current} to {target_label} now? [y/N] ").strip().lower()
+        )
         if reply not in {"y", "yes"}:
             print("Upgrade cancelled.")
             return 0
-    rc = apply_upgrade(info)
+        if preview:
+            info = _confirmed_preview(check_for_update(force=True, include_preview=True), latest)
+    rc = apply_upgrade(info, confirmed_preview=latest if preview else None)
     if rc == 0 and info.get("install_method") == "workspace-installer":
         print(f"Upgraded to Simjecture v{latest}. Restart start-workspace to load the new version.")
     return rc

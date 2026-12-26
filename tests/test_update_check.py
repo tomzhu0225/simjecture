@@ -85,7 +85,7 @@ def test_detect_install_info_workspace_git_and_pip(tmp_path: Path) -> None:
 def test_apply_upgrade_verifies_sha256_and_fails_closed_on_tamper(tmp_path: Path) -> None:
     ws_root = tmp_path / "simjecture"
     ws_root.mkdir()
-    script_bytes = b"#!/usr/bin/env bash\necho ok\n"
+    script_bytes = b"#!/usr/bin/env bash\nSIMJECTURE_VERSION=0.9.4\necho ok\n"
     good_hash = hashlib.sha256(script_bytes).hexdigest()
     bad_hash = "0" * 64
     calls: list[tuple[list[str], dict[str, Any]]] = []
@@ -203,7 +203,10 @@ def test_apply_upgrade_git_and_restart_argv(
         runner=_runner,
     )
     assert rc == 0
-    assert calls[0] == ["git", "-C", str(repo.resolve()), "pull", "--ff-only"]
+    assert calls[0] == [
+        "git", "-C", str(repo.resolve()), "pull", "--ff-only", "--no-tags", "origin",
+        "refs/tags/v0.9.5",
+    ]
     assert calls[1][:4] == ["/usr/bin/uv", "sync", "--project", str(repo.resolve())]
 
     ws_root = tmp_path / "ws"
@@ -344,7 +347,10 @@ def test_git_update_does_not_claim_success_on_an_older_branch(tmp_path):
             {"latest_version": "0.9.6", "install_method": "git", "install_root": str(tmp_path)},
             runner=unchanged,
         )
-    assert commands == [["git", "-C", str(tmp_path), "pull", "--ff-only"]]
+    assert commands == [[
+        "git", "-C", str(tmp_path), "pull", "--ff-only", "--no-tags", "origin",
+        "refs/tags/v0.9.6",
+    ]]
 
 
 @pytest.mark.parametrize("reason", ["unavailable", "disabled"])

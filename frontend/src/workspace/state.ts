@@ -372,6 +372,11 @@ export interface UpdateCheckPayload {
   upgrade_command?: string;
   cli_command?: string;
   checked_at?: string | null;
+  preview?: {
+    status: "update_available" | "no_preview" | "preparing" | "unavailable";
+    version?: string;
+    release_url?: string;
+  };
 }
 
 export interface UpdateJobStatus {
