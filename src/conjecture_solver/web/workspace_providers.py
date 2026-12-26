@@ -151,13 +151,27 @@ class ProviderWorkspaceMixin(_ProviderBase):
     def save_computer_use_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         from ..computer_use.browser_launch import stop_managed_browser
         from ..computer_use.desktop_session import prewarm_windows_mcp, stop_desktop_worker
-        from ..computer_use.permissions import revoke_all_permissions, save_global_policy
+        from ..computer_use.permissions import (
+            reset_desktop_restrictions,
+            revoke_all_permissions,
+            save_global_policy,
+        )
 
         if getattr(self, "hosted", False):
             raise ValueError("Computer Use is disabled in hosted mode")
         if not isinstance(payload, dict):
             raise ValueError("Invalid Computer Use settings payload")
         with self.lock():
+            if "reset_desktop_restrictions" in payload:
+                if len(payload) != 1 or payload["reset_desktop_restrictions"] is not True:
+                    raise ValueError("Reset desktop restrictions separately from other changes.")
+                reset_desktop_restrictions(self.root)
+                stop_desktop_worker(self.root / "computer-use")
+                if self._session_pool is not None:
+                    self._session_pool.evict_matching(
+                        self.root, lambda key: _has_computer_access(key, {"desktop"})
+                    )
+                return self.settings()
             policy = save_global_policy(self.root, payload)
             revoked = set()
             for tier, stop in (("browser", stop_managed_browser), ("desktop", stop_desktop_worker)):

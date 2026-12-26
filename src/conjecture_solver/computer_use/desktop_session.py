@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import io
 import json
 import os
 import platform
@@ -451,6 +452,27 @@ def _validate_output_filename(filename: str | None) -> str:
     return cleaned
 
 
+def _desktop_image(data: str, destination: Path | None) -> tuple[bytes, str]:
+    """Keep lossless captures unchanged and encode requested JPEGs as JPEGs."""
+    from PIL import Image
+
+    try:
+        raw = base64.b64decode(data, validate=True)
+        with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG")) as image:
+            target = image.format
+            if destination is not None:
+                target = "PNG" if destination.suffix.lower() == ".png" else "JPEG"
+            if target == image.format:
+                image.verify()
+            else:
+                converted = io.BytesIO()
+                image.convert("RGB").save(converted, format=target)
+                raw = converted.getvalue()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        raise DesktopError("Windows returned an invalid screenshot image.") from error
+    return raw, "image/png" if target == "PNG" else "image/jpeg"
+
+
 def _label_signatures(text: str) -> dict[str, str]:
     """Bind a Windows-MCP label to its window, coordinates and UI description."""
     result = {}
@@ -636,7 +658,6 @@ class DesktopSession:
             raw = self._rpc_unlocked("tools/call", {"name": clean_name, "arguments": clean_args})
         texts: list[str] = []
         image_data: str | None = None
-        mime_type: str | None = None
         for item in raw.get("content") or []:
             if not isinstance(item, dict):
                 continue
@@ -644,25 +665,36 @@ class DesktopSession:
                 texts.append(item["text"])
             elif item.get("type") == "image" and isinstance(item.get("data"), str):
                 image_data = item["data"]
-                mime_type = str(item.get("mimeType") or "image/png")
         is_error = bool(raw.get("isError"))
         combined_text = "\n".join(texts).strip()
         if is_error:
             raise DesktopError(combined_text or f"windows-mcp tool {clean_name} failed")
+        requires_image = clean_name == "Screenshot" or (
+            clean_name == "Snapshot" and clean_args.get("use_vision")
+        )
+        if not image_data and (
+            requires_image or (
+                clean_name == "Snapshot" and combined_text.startswith("Error capturing desktop")
+            )
+        ):
+            raise DesktopError(combined_text or "Windows returned no screenshot image.")
         out: dict[str, Any] = {"ok": True, "tool": clean_name}
         if combined_text:
             out["text"] = combined_text
         if raw.get("structuredContent") is not None:
             out["structured"] = raw["structuredContent"]
         if image_data is not None:
+            dest = None
             if output_dir is not None:
                 dest = screenshot_path(output_dir, _validate_output_filename(filename))
-                save_screenshot(dest, base64.b64decode(image_data, validate=True))
+            image, mime_type = _desktop_image(image_data, dest)
+            if dest is not None:
+                save_screenshot(dest, image)
                 out["path"] = str(dest)
-                out["bytes"] = dest.stat().st_size
-            out["mime_type"] = mime_type or "image/png"
+                out["bytes"] = len(image)
+            out["mime_type"] = mime_type
             if include_base64:
-                out["data"] = image_data
+                out["data"] = base64.b64encode(image).decode("ascii")
         return out
 
     def status(self) -> dict[str, Any]:

@@ -311,7 +311,7 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
         """Capture a desktop screenshot via windows-mcp saved to files/computer-use/.
 
         Args:
-            filename: Optional PNG filename.
+            filename: Optional PNG or JPEG filename.
             use_annotation: Draw numbered UI element annotations on the screenshot.
         """
         return _run(

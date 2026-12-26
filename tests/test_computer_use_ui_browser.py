@@ -1,5 +1,6 @@
 """Exercise the shipped Computer use UI and real Chromium form behavior offline."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -8,11 +9,13 @@ import pytest
 from conjecture_solver.computer_use import browser_launch, desktop_session
 from conjecture_solver.computer_use.browser_session import BrowserSession
 from conjecture_solver.computer_use.permissions import (
+    POLICY_FILENAME,
     load_global_policy,
     record_pending_request,
     require_permission,
     resolve_permission,
     save_global_policy,
+    set_conversation_permission,
 )
 from tests.conftest import make_web_app, maybe_screenshot, serve_http
 
@@ -28,6 +31,35 @@ def computer_site(tmp_path, monkeypatch):
             yield app.workspace, origin
     finally:
         app.close()
+
+
+def test_legacy_window_list_requires_review_and_new_consent(computer_site, page_expect):
+    workspace, origin = computer_site
+    page, expect = page_expect
+    pid = workspace.create({"name": "Restricted desktop"})["id"]
+    set_conversation_permission(workspace.root, pid, "desktop", "allow_session")
+    old = {
+        "desktop_policy": "allow_always",
+        "browser_policy": "allow_always",
+        "desktop_allowed_windows": "Report",
+    }
+    (workspace.root / POLICY_FILENAME).write_text(json.dumps(old))
+    page.goto(origin + "/workspace#settings")
+    info = page.locator("#setting-cu-desktop-info")
+    expect(info).to_contain_text("Desktop control is blocked")
+    desktop = page.locator("#setting-cu-desktop-toggle")
+    expect(desktop).to_be_disabled()
+    assert not resolve_permission(workspace.root, pid, "desktop").allowed
+    clear = page.locator("#setting-cu-desktop-reset")
+    with page.expect_response("**/api/workspace/computer-use-settings", timeout=4000) as reset:
+        clear.click()
+    assert reset.value.ok
+    expect(clear).to_be_hidden()
+    expect(info).to_contain_text("entire desktop")
+    expect(desktop).to_be_enabled()
+    expect(desktop).not_to_be_checked()
+    assert resolve_permission(workspace.root, pid, "desktop").scope == "ask"
+    assert resolve_permission(workspace.root, pid, "browser").allowed
 
 
 def test_settings_switches_persist_independently(computer_site, page_expect, tmp_path):

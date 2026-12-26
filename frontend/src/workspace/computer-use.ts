@@ -91,18 +91,23 @@ export function renderComputerUseSettings(): void {
   }
   const desktopToggle = $<HTMLInputElement>("setting-cu-desktop-toggle");
   const unsupported = cu?.desktop_supported === false;
+  const review = Boolean(cu?.desktop_requires_review);
+  const reset = $<HTMLButtonElement>("setting-cu-desktop-reset");
+  if (reset) reset.hidden = !review || currentState.readonly;
   if (desktopToggle) {
     desktopToggle.checked = cu?.desktop_policy === "allow_always";
     // Keep revocation available if the workspace moved to a different machine.
-    desktopToggle.disabled = currentState.readonly || (unsupported && !desktopToggle.checked);
+    desktopToggle.disabled = currentState.readonly || review || (unsupported && !desktopToggle.checked);
   }
   const desktopInfo = $("setting-cu-desktop-info");
   if (desktopInfo) {
     SimjectureI18n.bindText(desktopInfo, () =>
       SimjectureI18n.t(
-        unsupported
-          ? "workspace.computerUse.desktopUnsupported"
-          : "workspace.computerUse.desktopInfo",
+        review
+          ? "workspace.computerUse.desktopReview"
+          : unsupported
+            ? "workspace.computerUse.desktopUnsupported"
+            : "workspace.computerUse.desktopInfo",
       ),
     );
   }
@@ -325,5 +330,18 @@ export function initComputerUseUi(): void {
   const desktopToggle = $<HTMLInputElement>("setting-cu-desktop-toggle");
   if (desktopToggle) {
     desktopToggle.onchange = () => void saveGlobalComputerUse(desktopToggle, "desktop_policy");
+  }
+  const reset = $<HTMLButtonElement>("setting-cu-desktop-reset");
+  if (reset) {
+    reset.onclick = () => void action(reset, async () => {
+      if (isHosted() || ws().readonly || !ws().settings.computer_use?.desktop_requires_review) return;
+      ws().settings = await api<WorkspaceSettingsDetail>("computer-use-settings", {
+        reset_desktop_restrictions: true,
+      });
+      renderComputerUseSettings();
+      toast(SimjectureI18n.message("workspace.computerUse.askRestored"));
+      const activeId = ws().project?.id;
+      if (activeId) await h.refreshProject(activeId);
+    });
   }
 }

@@ -133,8 +133,6 @@ def _default_policy() -> dict[str, Any]:
         "schema_version": 1,
         "browser_policy": "ask",
         "desktop_policy": "ask",
-        "desktop_failsafe_corner": True,
-        "desktop_allowed_windows": "",
         "preferred_browser": "auto",
         "cdp_url": "",
         "browser_headless": False,
@@ -153,11 +151,15 @@ def load_global_policy(workspace_root: Path | str) -> dict[str, Any]:
     dp = str(raw.get("desktop_policy") or "ask").strip().lower()
     if dp in ALLOWED_GLOBAL_POLICIES:
         policy["desktop_policy"] = dp
-    if isinstance(raw.get("desktop_failsafe_corner"), bool):
-        policy["desktop_failsafe_corner"] = raw["desktop_failsafe_corner"]
-    raw_allowed = raw.get("desktop_allowed_windows")
-    if isinstance(raw_allowed, str):
-        policy["desktop_allowed_windows"] = raw_allowed.strip()[:500]
+    # Older versions serialized true and an empty list on every settings save.
+    # A custom restriction must never turn into unconstrained desktop access.
+    if (
+        raw.get("desktop_requires_review")
+        or raw.get("desktop_failsafe_corner") is False
+        or str(raw.get("desktop_allowed_windows") or "").strip()
+    ):
+        policy["desktop_requires_review"] = True
+        policy["desktop_policy"] = "deny"
     pref = str(raw.get("preferred_browser") or "auto").strip().lower()
     if pref in ALLOWED_PREFERRED_BROWSERS:
         policy["preferred_browser"] = pref
@@ -178,6 +180,11 @@ def save_global_policy(
     """Validate and atomically persist global Computer Use settings."""
     root = Path(workspace_root).resolve()
     current = load_global_policy(root)
+    if {"desktop_failsafe_corner", "desktop_allowed_windows"}.intersection(updates):
+        raise ValueError(
+            "Windows-MCP does not support a corner stop or a window allowlist. "
+            "Desktop approval applies to the entire desktop."
+        )
     if "browser_policy" in updates and updates["browser_policy"] is not None:
         bp = str(updates["browser_policy"]).strip().lower()
         if bp not in ALLOWED_GLOBAL_POLICIES:
@@ -187,15 +194,11 @@ def save_global_policy(
         dp = str(updates["desktop_policy"]).strip().lower()
         if dp not in ALLOWED_GLOBAL_POLICIES:
             raise ValueError("Choose ask, allow_always, or deny for desktop permission")
-        current["desktop_policy"] = dp
-    if "desktop_failsafe_corner" in updates and updates["desktop_failsafe_corner"] is not None:
-        if not isinstance(updates["desktop_failsafe_corner"], bool):
-            raise ValueError("desktop_failsafe_corner must be a boolean")
-        current["desktop_failsafe_corner"] = updates["desktop_failsafe_corner"]
-    if "desktop_allowed_windows" in updates and updates["desktop_allowed_windows"] is not None:
-        if not isinstance(updates["desktop_allowed_windows"], str):
-            raise ValueError("desktop_allowed_windows must be a comma-separated string")
-        current["desktop_allowed_windows"] = updates["desktop_allowed_windows"].strip()[:500]
+        if current.get("desktop_requires_review"):
+            if dp == "allow_always":
+                raise ValueError("Review unsupported desktop settings before granting access.")
+        else:
+            current["desktop_policy"] = dp
     if "preferred_browser" in updates and updates["preferred_browser"] is not None:
         pref = str(updates["preferred_browser"]).strip().lower()
         if pref not in ALLOWED_PREFERRED_BROWSERS:
@@ -450,6 +453,12 @@ def set_conversation_permission(
     if pdir is None:
         raise ValueError(f"Unknown conversation: {project_id}")
     with ReentrantFileLock(pdir / ".computer-use.lock", wait_seconds=5):
+        if (
+            tier == "desktop"
+            and clean in {"allow_session", "allow_always"}
+            and load_global_policy(root).get("desktop_requires_review")
+        ):
+            raise ValueError("Review unsupported desktop settings before granting access.")
         if request_id is not None:
             pending = _pending_for(pdir, tier)
             if (
@@ -577,6 +586,17 @@ def revoke_all_permissions(
         "policy": policy,
         "revoked_sessions": cleared_conversations,
     }
+
+
+def reset_desktop_restrictions(root: Path) -> None:
+    """After explicit review, discard legacy restrictions and require fresh consent."""
+    if not load_global_policy(root).get("desktop_requires_review"):
+        raise ValueError("There are no unsupported desktop settings to clear.")
+    # Keep new calls blocked until every legacy grant has been removed.
+    policy = revoke_all_permissions(root, target_policy="deny", tiers=("desktop",))["policy"]
+    policy.pop("desktop_requires_review", None)
+    policy["desktop_policy"] = "ask"
+    _atomic_private_json(root / POLICY_FILENAME, policy)
 
 
 def append_audit_entry(

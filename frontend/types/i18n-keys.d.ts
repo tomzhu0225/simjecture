@@ -1758,8 +1758,10 @@ export interface I18nKeyParamMap {
   readonly "workspace.computerUse.denyBtn": never;
   readonly "workspace.computerUse.desktopAlwaysToast": never;
   readonly "workspace.computerUse.desktopBannerTitle": never;
+  readonly "workspace.computerUse.desktopClear": never;
   readonly "workspace.computerUse.desktopDeniedToast": never;
   readonly "workspace.computerUse.desktopInfo": never;
+  readonly "workspace.computerUse.desktopReview": never;
   readonly "workspace.computerUse.desktopSessionToast": never;
   readonly "workspace.computerUse.desktopToggleLabel": never;
   readonly "workspace.computerUse.desktopUnsupported": never;

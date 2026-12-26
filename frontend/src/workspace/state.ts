@@ -45,8 +45,7 @@ export interface ComputerUsePolicy {
   browser_policy?: "ask" | "allow_always" | "deny" | string;
   desktop_policy?: "ask" | "allow_always" | "deny" | string;
   desktop_supported?: boolean;
-  desktop_failsafe_corner?: boolean;
-  desktop_allowed_windows?: string;
+  desktop_requires_review?: boolean;
   preferred_browser?: "auto" | "edge" | "chrome" | "chromium" | string;
   cdp_url?: string;
   browser_headless?: boolean;
