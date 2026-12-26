@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -15,6 +16,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..path_safety import resolve_contained_path
 from ..session_title import (
     AUTO_TITLE_PROMPT_INSTRUCTION,
     TITLE_SOURCE_AUTO_AGENT,
@@ -55,6 +57,13 @@ else:
 
 
 _PROCESS_IDENTITY_FIELDS = frozenset({"pid", "starttime", "argv", "launched_at", "run_directory"})
+
+
+def _retired_project(root: Path, identifier: str) -> Path:
+    # Child chats, open tabs and queued writes can outlive a conversation.
+    # Reserve its URL without retaining the original title or file contents.
+    digest = hashlib.sha256(identifier.encode()).hexdigest()
+    return resolve_contained_path(root, f"retired-projects/{digest}")
 
 
 def _mcp_python_env() -> tuple[tuple[str, str], ...]:
@@ -234,6 +243,7 @@ class ConversationTurnMixin(_TurnsBase):
                         if ws_alive(record):
                             raise ValueError("Stop active autonomous studies before deleting")
             self.evict_session(identifier)
+            ws_private_json(_retired_project(self.root, identifier), {})
             ws_shutil().rmtree(directory)
             self.knowledge.forget_conversation(identifier)
             # Frozen per-turn/study/subagent/swarm connections belong to this conversation only.
@@ -285,12 +295,14 @@ class ConversationTurnMixin(_TurnsBase):
         if swarm_mode not in SWARM_MODES:
             raise ValueError("Unknown swarm mode")
         with self.lock():
-            # References and side chats can outlive the original folder. A title
-            # and date alone must never identify a replacement conversation.
-            base = f"{date.today().isoformat()}-{folder_name(name, max_bytes=52)}"
-            identifier = f"{base}-{uuid.uuid4().hex[:16]}"
-            while (self.projects_root / identifier).exists():
-                identifier = f"{base}-{uuid.uuid4().hex[:16]}"
+            base = f"{date.today().isoformat()}-{folder_name(name)}"
+            identifier = base
+            count = 2
+            while (self.projects_root / identifier).exists() or _retired_project(
+                self.root, identifier
+            ).exists():
+                identifier = f"{base}-{count}"
+                count += 1
             directory = self.projects_root / identifier
             (directory / "files").mkdir(parents=True)
             (directory / "turns").mkdir()
@@ -778,7 +790,6 @@ class ConversationTurnMixin(_TurnsBase):
         from ..computer_use.desktop_session import windows_mcp_server_spec
         from ..computer_use.permissions import load_global_policy, resolve_permission
         from ..computer_use.playwright_mcp import playwright_command
-        from ..path_safety import resolve_contained_path
         from ..session_pool.types import MCPServerSpec
 
         if getattr(self, "hosted", False):
