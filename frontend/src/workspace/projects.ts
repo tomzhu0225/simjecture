@@ -457,6 +457,8 @@ export async function reloadProjects(signal?: AbortSignal): Promise<void> {
 export function setProjectLoadingState(loading: boolean, title = ""): void {
   const viewEl = $("view-project");
   if (viewEl) viewEl.inert = loading;
+  const composer = $<HTMLTextAreaElement>("chat-input");
+  if (composer) composer.disabled = loading || isProjectReadonly();
   if (viewEl?.dataset) {
     if (loading) viewEl.dataset.loading = "true";
     else delete viewEl.dataset.loading;
@@ -1244,6 +1246,8 @@ export function renderProject(force = false, signal?: AbortSignal): void {
     );
   }
   const projectReadonly = isProjectReadonly(p);
+  const composer = $<HTMLTextAreaElement>("chat-input");
+  if (composer) composer.disabled = projectReadonly;
   renderShowcaseBanner(p);
   renderSidebarShowcases();
   const sendBtn = $<HTMLButtonElement>("send-message");

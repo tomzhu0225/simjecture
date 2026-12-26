@@ -9,9 +9,16 @@ def test_delayed_or_failed_switch_never_targets_last_project(workspace_site, pag
     ws, base = workspace_site
     page, expect = page_expect
     first, second = [ws.create({"name": title})["id"] for title in ("First", "Second")]
-    page.goto(f"{base}/workspace#project={first}")
+    opening = []
+    initial = f"**/api/workspace/project?id={first}"
+    page.route(initial, lambda route: opening.append(route), times=1)
+    with page.expect_request(initial, timeout=5000):
+        page.goto(f"{base}/workspace#project={first}")
     composer = page.locator("#chat-input")
+    expect(composer).to_be_disabled()
+    opening[0].continue_()
     composer.fill("Only for First")
+    expect(composer).to_have_value("Only for First")
     target = page.get_by_role("button", name="Second", exact=True)
     pending = []
     endpoint = f"**/api/workspace/project?id={second}"
