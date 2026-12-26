@@ -1759,6 +1759,7 @@
   "workspace.computerUse.grantedAlwaysToast": "Browser control allowed across this workspace. Revoke it in Settings.",
   "workspace.computerUse.grantedSessionToast": "Browser control allowed for this conversation.",
   "workspace.computerUse.installExtension": "Connect tabs with Playwright ↗",
+  "workspace.computerUse.playwrightDisabled": "The Playwright Extension is disabled. Enable it in the browser profile you want to use, then refresh Simjecture.",
   "workspace.computerUse.playwrightInfo": "Playwright will use {browser}. Select an existing tab before clicking Allow in the extension. Access can include other tabs and signed-in accounts.",
   "workspace.computerUse.playwrightSetup": "To use signed-in tabs, install the Playwright Extension in Edge or Chrome and refresh this page. Without it, the agent may open a separate browser profile.",
   "workspace.computerUse.playwrightUnavailable": "Playwright was detected but is unavailable. Check Node.js, the browser installation and the Simjecture workspace dependencies.",

@@ -92,7 +92,10 @@ def test_signed_in_tab_instructions_in_settings_and_approval(
     computer_site, page_expect, monkeypatch, tmp_path
 ):
     workspace, origin = computer_site
-    extension = {"installed": True, "ready": True, "browser_name": "Microsoft Edge"}
+    extension = {
+        "installed": True, "ready": True, "browser_name": "Microsoft Edge",
+        "profile_directory": "Profile 2",
+    }
     monkeypatch.setattr(browser_launch, "detect_playwright_extension", lambda *a, **kw: extension)
     project = workspace.create({"name": "Signed-in tab"})["id"]
     record_pending_request(
@@ -102,6 +105,7 @@ def test_signed_in_tab_instructions_in_settings_and_approval(
     page.goto(origin + "/workspace#settings")
     info = page.locator("#setting-cu-browser-info")
     expect(info).to_contain_text("Microsoft Edge")
+    expect(info).to_contain_text("Profile 2")
     expect(info).to_contain_text("Playwright")
     expect(page.locator("#setting-cu-install-extension")).to_be_hidden()
     page.locator("#language-select").select_option("zh-CN")
@@ -115,6 +119,9 @@ def test_signed_in_tab_instructions_in_settings_and_approval(
     extension["ready"] = False
     page.reload()
     expect(banner).to_contain_text("Node.js")
+    extension["disabled"] = True
+    page.reload()
+    expect(banner).to_contain_text("Playwright Extension is disabled")
     save_global_policy(workspace.root, {"cdp_url": "http://127.0.0.1:9222"})
     page.reload()
     expect(banner).to_contain_text("signed-in tabs")

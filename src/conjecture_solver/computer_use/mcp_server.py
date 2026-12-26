@@ -522,17 +522,9 @@ class ComputerUseDispatcher:
         if self._workspace_root is not None:
             extension = workspace_playwright_extension(self._state_dir, policy)
             if extension:
-                if not extension.get("ready"):
-                    raise ValueError(
-                        "Playwright Extension detected. Check Node.js and the browser "
-                        "installation before connecting to your signed-in profile."
-                    )
-                raise ValueError(
-                    "This workspace uses the Playwright Extension. Use the attached playwright "
-                    "MCP browser_tabs(action='list') tool and select the existing tab in the "
-                    "extension. If unavailable, report the connection problem and stop. "
-                    "No separate browser was opened."
-                )
+                from .browser_launch import playwright_connection_help
+
+                raise ValueError(playwright_connection_help(extension))
         pref = str(policy.get("preferred_browser") or "auto")
         cdp_url = str(policy.get("cdp_url") or "")
         headless = bool(policy.get("browser_headless", False))

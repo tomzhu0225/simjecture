@@ -56,11 +56,15 @@ function playwrightInfo(): string {
     return SimjectureI18n.t("workspace.computerUse.playwrightSetup");
   }
   if (!policy.playwright_extension_installed) return "";
+  if (policy.playwright_extension_disabled) {
+    return SimjectureI18n.t("workspace.computerUse.playwrightDisabled");
+  }
   if (!policy.playwright_extension_ready || !policy.playwright_browser_name) {
     return SimjectureI18n.t("workspace.computerUse.playwrightUnavailable");
   }
   return SimjectureI18n.t("workspace.computerUse.playwrightInfo", {
-    browser: policy.playwright_browser_name,
+    browser: [policy.playwright_browser_name, policy.playwright_profile_directory]
+      .filter(Boolean).join(" · "),
   });
 }
 

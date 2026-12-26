@@ -92,7 +92,9 @@ class ProviderWorkspaceMixin(_ProviderBase):
                 "desktop_supported": desktop_host_supported()[0],
                 "playwright_extension_installed": bool(pw_ext.get("installed")),
                 "playwright_extension_ready": bool(pw_ext.get("ready")),
+                "playwright_extension_disabled": bool(pw_ext.get("disabled")),
                 "playwright_browser_name": pw_ext.get("browser_name"),
+                "playwright_profile_directory": pw_ext.get("profile_directory"),
                 "playwright_extension_install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
             }
         return {k: v for k, v in config.items() if k != "api_key"} | {

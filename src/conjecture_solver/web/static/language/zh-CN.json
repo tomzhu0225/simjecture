@@ -1759,6 +1759,7 @@
   "workspace.computerUse.grantedAlwaysToast": "已允许此工作区的所有对话控制浏览器，可在设置中撤销。",
   "workspace.computerUse.grantedSessionToast": "已允许当前对话控制浏览器。",
   "workspace.computerUse.installExtension": "安装 Playwright 扩展以连接标签页 ↗",
+  "workspace.computerUse.playwrightDisabled": "Playwright 扩展已停用。请在要使用的浏览器个人资料中启用扩展，然后刷新 Simjecture。",
   "workspace.computerUse.playwrightInfo": "Playwright 将使用 {browser}。在扩展中先选择已有标签页，再点击“允许”。授权后，智能体可能访问其他标签页和已登录的账号。",
   "workspace.computerUse.playwrightSetup": "如需使用已登录的标签页，请在 Edge 或 Chrome 中安装 Playwright 扩展，然后刷新此页。未安装扩展时，智能体可能使用独立的浏览器配置文件。",
   "workspace.computerUse.playwrightUnavailable": "已检测到 Playwright 扩展，但暂时无法连接。请检查 Node.js、浏览器和 Simjecture 工作区依赖是否已安装。",

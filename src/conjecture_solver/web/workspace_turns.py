@@ -1346,8 +1346,8 @@ class ConversationTurnMixin(_TurnsBase):
                 cu_notes: list[str] = []
                 attached = {s.name for s in session_key.mcp_servers} if session_key else set()
                 builtin = config.get("backend") == "builtin"
-                builtin_playwright = False
-                if builtin and not session_key and (
+                extension: dict[str, Any] = {}
+                if "playwright" not in attached and (
                     browser_allowed or browser_permission.scope == "ask"
                 ):
                     from ..computer_use.browser_launch import workspace_playwright_extension
@@ -1356,8 +1356,7 @@ class ConversationTurnMixin(_TurnsBase):
                     extension = workspace_playwright_extension(
                         self.root / "computer-use", load_global_policy(self.root)
                     )
-                    builtin_playwright = bool(extension.get("ready"))
-                if "playwright" in attached or builtin_playwright:
+                if "playwright" in attached or (builtin and extension.get("ready")):
                     cu_notes.append(
                         "Use the attached `playwright` browser tools, starting with "
                         "browser_tabs(action='list'). Simjecture asks for permission on the "
@@ -1366,6 +1365,14 @@ class ConversationTurnMixin(_TurnsBase):
                         "and the target from browser_snapshot for browser_click or browser_type. "
                         "If the connection fails, tell the user and stop. Never switch to "
                         "another profile, browser CLI or desktop to work around it."
+                    )
+                elif extension:
+                    from ..computer_use.browser_launch import playwright_connection_help
+
+                    cu_notes.append(
+                        "Signed-in browser control is unavailable on this turn. "
+                        + playwright_connection_help(extension)
+                        + " For browser tasks, report this and stop. Do not switch profiles."
                     )
                 elif browser_allowed:
                     if builtin or "simjecture-computer" in attached:
@@ -1475,6 +1482,16 @@ class ConversationTurnMixin(_TurnsBase):
                                 directory,
                                 config,
                                 context_hashes={"bridge": prev_bridge_hash},
+                            )
+                    if not builtin and "playwright" in attached:
+                        # A persistent transport failed after the prompt was prepared.
+                        from ..computer_use.browser_launch import playwright_connection_help
+
+                        with (turn / "prompt.txt").open("a", encoding="utf-8") as stream:
+                            stream.write(
+                                "\nThis fallback turn has no attached browser tools. "
+                                + playwright_connection_help({"ready": True})
+                                + " For browser tasks, report this and stop.\n"
                             )
                     if fallback_prompt_replacement is not None:
                         old_ctx, new_ctx = fallback_prompt_replacement
