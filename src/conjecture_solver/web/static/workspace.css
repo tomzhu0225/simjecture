@@ -260,6 +260,7 @@ summary { font-size: var(--text-md, 16px); color: var(--text-muted, var(--muted)
   font-size: var(--text-xs, 12px); margin-left: 6px; vertical-align: middle;
 }
 .toast {
+  pointer-events: none;
   position: fixed; bottom: 25px; left: 50%; transform: translateX(-50%);
   max-width: min(650px, 90vw); border-radius: var(--radius-md, 10px);
   background: #343046; color: #ffffff; padding: 13px 22px;

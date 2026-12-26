@@ -16,6 +16,7 @@ import { initComputerUseUi } from "./computer-use.ts";
 import { initMachinesUi } from "./machines.ts";
 import {
   closeHostedProjectStream,
+  forgetChatDraft,
   formatLiveElapsed,
   formatLiveIdleSince,
   initProjectsUi,
@@ -742,6 +743,7 @@ function initDeleteDialog(): void {
           project: id,
           confirm: id,
         });
+        forgetChatDraft(id);
         const currentState = ws();
         if (currentState.project?.id === id) {
           closeHostedProjectStream({ resetCooldown: true });

@@ -1817,12 +1817,15 @@ export interface I18nKeyParamMap {
   readonly "workspace.files.pdfZoomIn": never;
   readonly "workspace.files.pdfZoomOut": never;
   readonly "workspace.files.previous": never;
+  readonly "workspace.files.retryUpload": never;
   readonly "workspace.files.searchPlaceholder": never;
   readonly "workspace.files.studyFilesNamed": "id";
   readonly "workspace.files.studyFilesRoot": never;
   readonly "workspace.files.switchFile": never;
   readonly "workspace.files.toggleWide": never;
   readonly "workspace.files.truncated": never;
+  readonly "workspace.files.uploadBlocked": never;
+  readonly "workspace.files.uploadPending": never;
   readonly "workspace.files.viewCode": never;
   readonly "workspace.files.viewDiff": never;
   readonly "workspace.files.viewFlat": never;
