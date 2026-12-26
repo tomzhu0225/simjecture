@@ -503,11 +503,32 @@ class WorkspaceSessionPool:
             entry = self._entries.get(pool_id)
             return entry is not None and entry.state == "busy"
 
+    def evict_matching(
+        self, workspace_root: Path, matches: Callable[[SessionKey], bool]
+    ) -> None:
+        """Close matching transports without interrupting unrelated conversations."""
+        root = str(workspace_root.resolve())
+        with self._lock:
+            candidates = [
+                (project, entry)
+                for (workspace, project), entry in self._entries.items()
+                if workspace == root and matches(entry.key)
+            ]
+        for project, entry in candidates:
+            self._evict(workspace_root, project, expected=entry)
+
     def evict(self, workspace_root: Path, project_id: str) -> None:
+        self._evict(workspace_root, project_id)
+
+    def _evict(
+        self, workspace_root: Path, project_id: str, *, expected: _SessionEntry | None = None
+    ) -> None:
         pool_id = _pool_id(workspace_root, project_id)
         was_busy = False
         transport: SessionTransport | None = None
         with self._lock:
+            if expected is not None and self._entries.get(pool_id) is not expected:
+                return
             entry = self._entries.pop(pool_id, None)
             if entry is None:
                 return

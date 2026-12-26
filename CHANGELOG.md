@@ -4,6 +4,11 @@ This project follows semantic versioning. Dates use ISO 8601.
 
 ## Unreleased
 
+- **Computer use permissions.** Browser and desktop switches now save reliably. Each chat can revoke its own access or allow new requests after a denial. Approvals identify the requested capability, expire when the wait ends, and work on narrow screens.
+- **Signed-in tabs.** When the Playwright Extension is installed, the first approved action can use an existing Edge or Chrome tab. Settings shows which browser will connect. If Playwright cannot connect, the agent reports the problem without launching a separate profile.
+- **Browser control.** One-shot commands remember the selected tab and snapshot references for the same conversation and page. Form submission respects the page's Enter handling. Blocked targets, stale references and unrelated browser processes are left alone.
+- **Windows desktop control.** Fixed WSL2 browser relay connections and Windows helper startup hangs. Desktop control now exposes an explicit list of GUI tools. Vision snapshots return their images, and saved captures stay in the conversation's files.
+
 ## 0.9.5 - 2026-12-25
 
 - **Built-in Computer Use — Tier 1 Browser Control (`#167`):**

@@ -16,6 +16,7 @@ import hmac
 import json
 import os
 import platform
+import queue
 import re
 import shutil
 import subprocess
@@ -29,7 +30,10 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from .browser_launch import is_wsl
+from ..fs_atomic import atomic_write_json, atomic_write_text, read_json_safe
+from ..path_safety import resolve_contained_path
+from .browser_launch import _windows_localappdata_wsl, is_wsl
+from .captures import save_screenshot, screenshot_path
 
 
 def _win_path_to_wsl(win_path: str) -> Path | None:
@@ -89,7 +93,14 @@ _UV_RELEASES: dict[str, tuple[str, str]] = {
 }
 _UV_ALLOWED_MEMBERS = frozenset({"uv.exe", "uvx.exe"})
 _WINDOWS_MCP_PYTHON = "3.14"
-_WINDOWS_MCP_EXCLUDED_TOOLS = "PowerShell,Registry"
+# Both the attached server and the built-in wrapper expose the same GUI tools.
+# New upstream tools must not expand what a desktop approval authorizes.
+_WINDOWS_MCP_GUI_TOOLS = (
+    "App", "Click", "Clipboard", "ControlStatus", "DisplayInventory", "Move", "MultiEdit",
+    "MultiSelect", "Notification", "Screenshot", "Scroll", "Shortcut", "Snapshot", "Type",
+    "Wait", "WaitFor",
+)
+_RPC_TIMEOUT_SECONDS = 60.0
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 _CONFIG_TOML_CONTENT = (
     "# Managed by Simjecture for standardized Windows Desktop Control.\n"
@@ -147,28 +158,21 @@ def _windows_local_appdata() -> Path | None:
     if cmd_exe:
         with suppress(OSError, subprocess.SubprocessError):
             proc = subprocess.run(
-                [cmd_exe, "/c", "echo %LOCALAPPDATA%"],
+                [cmd_exe, "/d", "/u", "/c", "echo %LOCALAPPDATA%"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
-                text=True,
                 timeout=5,
                 check=False,
             )
-            win_dir = proc.stdout.strip()
-            if win_dir and "%" not in win_dir:
+            win_dir = proc.stdout.decode("utf-16-le", errors="replace").strip()
+            if proc.returncode == 0 and win_dir and "%" not in win_dir:
                 wsl_dir = _win_path_to_wsl(win_dir)
                 if wsl_dir is not None:
                     _LOCAL_APPDATA_CACHE = wsl_dir
                     return wsl_dir
-    users_root = Path("/mnt/c/Users")
-    if users_root.is_dir():
-        for cand in sorted(users_root.iterdir()):
-            if cand.name.lower() in {"public", "default", "default user", "all users"}:
-                continue
-            local_app = cand / "AppData" / "Local"
-            if local_app.is_dir():
-                _LOCAL_APPDATA_CACHE = local_app
-                return local_app
-    return None
+    # Resolve the signed-in Windows account only. A different user's profile
+    # must never supply a helper executable or receive the installation.
+    return _windows_localappdata_wsl()
 
 
 def _simjecture_windows_root() -> Path | None:
@@ -178,10 +182,10 @@ def _simjecture_windows_root() -> Path | None:
 
 def _ensure_config_file(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    cfg = root / "windows-mcp-config.toml"
+    cfg = resolve_contained_path(root, "windows-mcp-config.toml")
     existing = cfg.read_text(encoding="utf-8", errors="replace") if cfg.is_file() else ""
     if existing != _CONFIG_TOML_CONTENT:
-        cfg.write_text(_CONFIG_TOML_CONTENT, encoding="utf-8")
+        atomic_write_text(cfg, _CONFIG_TOML_CONTENT, mode=0o600)
     return cfg
 
 
@@ -202,8 +206,8 @@ def _windows_mcp_args(config_path: Path | None) -> tuple[str, ...]:
         "stdio",
         "--language",
         "auto",
-        "--exclude-tools",
-        _WINDOWS_MCP_EXCLUDED_TOOLS,
+        "--tools",
+        ",".join(_WINDOWS_MCP_GUI_TOOLS),
     ]
     if config_path is not None:
         win_cfg = _wsl_path_to_win(config_path) if is_wsl() else str(config_path)
@@ -212,7 +216,7 @@ def _windows_mcp_args(config_path: Path | None) -> tuple[str, ...]:
     return tuple(args)
 
 
-def detect_windows_mcp() -> dict[str, Any]:
+def detect_windows_mcp(*, prepare: bool = False) -> dict[str, Any]:
     """Detect whether standardized ``windows-mcp`` is installed on the Windows host."""
     supported, host_info = desktop_host_supported()
     if not supported:
@@ -239,8 +243,10 @@ def detect_windows_mcp() -> dict[str, Any]:
                 break
     cfg_path: Path | None = None
     if exe is not None and root is not None:
-        with suppress(OSError):
+        if prepare:
             cfg_path = _ensure_config_file(root)
+        elif (root / "windows-mcp-config.toml").is_file():
+            cfg_path = root / "windows-mcp-config.toml"
     return {
         "supported": True,
         "host_info": host_info,
@@ -314,7 +320,7 @@ def _ensure_windows_uv(root: Path) -> Path:
 
 def ensure_windows_mcp_installed(state_dir: Path | None = None) -> dict[str, Any]:
     """Ensure MIT ``windows-mcp`` is installed in ``%LOCALAPPDATA%\\Simjecture``."""
-    info = detect_windows_mcp()
+    info = detect_windows_mcp(prepare=True)
     if not info["supported"]:
         raise DesktopError(str(info["host_info"]))
     if info["installed"]:
@@ -335,7 +341,7 @@ def ensure_windows_mcp_installed(state_dir: Path | None = None) -> dict[str, Any
 
                     fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         try:
-            again = detect_windows_mcp()
+            again = detect_windows_mcp(prepare=True)
             if again["installed"]:
                 return again
             uv_exe = _ensure_windows_uv(root)
@@ -369,8 +375,7 @@ def ensure_windows_mcp_installed(state_dir: Path | None = None) -> dict[str, Any
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout or "").strip()[-400:]
                 raise DesktopError(f"Failed to install windows-mcp: {err}")
-            _ensure_config_file(root)
-            final = detect_windows_mcp()
+            final = detect_windows_mcp(prepare=True)
             if not final["installed"]:
                 raise DesktopError("windows-mcp installed but windows-mcp.exe was not found")
             return final
@@ -408,7 +413,7 @@ def windows_mcp_server_spec() -> Any:
     """Return an ``MCPServerSpec`` for ``windows-mcp`` when installed, else ``None``."""
     from ..session_pool.types import MCPServerSpec
 
-    info = detect_windows_mcp()
+    info = detect_windows_mcp(prepare=True)
     if not info.get("installed") or not info.get("executable"):
         return None
     return MCPServerSpec(
@@ -446,6 +451,20 @@ def _validate_output_filename(filename: str | None) -> str:
     return cleaned
 
 
+def _label_signatures(text: str) -> dict[str, str]:
+    """Bind a Windows-MCP label to its window, coordinates and UI description."""
+    result = {}
+    window = ""
+    for line in text.splitlines():
+        row = line.lstrip(" \t│├└─")
+        if row.startswith('window "'):
+            window = row
+        match = re.match(r"\[#(\d+)\] \(-?\d+,\s*-?\d+\) ", row)
+        if match:
+            result[match[1]] = hashlib.sha256(f"{window}\n{row}".encode()).hexdigest()
+    return result
+
+
 class DesktopSession:
     """Thin stdio JSON-RPC 2.0 MCP client wrapping standard ``windows-mcp``."""
 
@@ -455,18 +474,27 @@ class DesktopSession:
         *,
         command_override: list[str] | None = None,
         env_override: dict[str, str] | None = None,
+        cli_scope: str | None = None,
     ) -> None:
         self._state_dir = Path(state_dir)
+        self._label_path: Path | None = None
+        if cli_scope is not None:
+            key = hashlib.sha256(cli_scope.encode()).hexdigest()[:24]
+            self._label_path = resolve_contained_path(self._state_dir, f"desktop-cli-{key}.json")
         self._command_override = list(command_override) if command_override else None
         self._env_override = dict(env_override) if env_override else None
         self._proc: subprocess.Popen[bytes] | None = None
+        self._replies: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._req_id = 0
-        self._lock = threading.Lock()
+        # A failed initialize closes the child while call_tool still holds this lock.
+        self._lock = threading.RLock()
         self._server_info: dict[str, Any] = {}
 
     def _ensure_started(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             return
+        if self._proc is not None:
+            self.close()
         if self._command_override is not None:
             cmd = list(self._command_override)
             env = dict(os.environ)
@@ -483,13 +511,20 @@ class DesktopSession:
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 env=env,
             )
         except OSError as exc:
             raise DesktopError(f"Failed to start windows-mcp: {exc}") from exc
         self._proc = proc
         self._req_id = 0
+        self._replies = queue.Queue()
+        threading.Thread(
+            target=self._read_replies,
+            args=(proc, self._replies),
+            daemon=True,
+            name="simjecture-desktop-stdio",
+        ).start()
         try:
             init_res = self._rpc_unlocked(
                 "initialize",
@@ -504,6 +539,22 @@ class DesktopSession:
         except Exception:
             self.close()
             raise
+
+    @staticmethod
+    def _read_replies(
+        proc: subprocess.Popen[bytes], replies: queue.Queue[dict[str, Any] | None]
+    ) -> None:
+        """Use a pipe reader on both Windows and WSL so a silent server cannot hang a turn."""
+        assert proc.stdout is not None
+        try:
+            with proc.stdout:
+                for line in proc.stdout:
+                    with suppress(ValueError):
+                        msg = json.loads(line)
+                        if isinstance(msg, dict) and "id" in msg:
+                            replies.put(msg)
+        finally:
+            replies.put(None)
 
     def _notify_unlocked(self, method: str, params: dict[str, Any]) -> None:
         if self._proc is None or self._proc.stdin is None:
@@ -525,21 +576,17 @@ class DesktopSession:
             self._proc.stdin.flush()
         except OSError as exc:
             raise DesktopError(f"Failed writing to windows-mcp stdio: {exc}") from exc
+        deadline = time.monotonic() + _RPC_TIMEOUT_SECONDS
         while True:
-            raw = self._proc.stdout.readline()
-            if not raw:
-                err = ""
-                if self._proc.stderr is not None:
-                    with suppress(OSError):
-                        err = self._proc.stderr.read().decode("utf-8", errors="replace").strip()
-                raise DesktopError(
-                    f"windows-mcp exited unexpectedly{(': ' + err[-300:]) if err else ''}"
-                )
             try:
-                msg = json.loads(raw.decode("utf-8", errors="replace"))
-            except ValueError:
-                continue
-            if not isinstance(msg, dict) or msg.get("id") != req_id:
+                msg = self._replies.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty as exc:
+                self.close()
+                raise DesktopError(f"windows-mcp timed out during {method}") from exc
+            if msg is None:
+                self.close()
+                raise DesktopError(f"windows-mcp exited unexpectedly during {method}")
+            if msg.get("id") != req_id:
                 continue
             if "error" in msg and msg["error"]:
                 err_obj = msg["error"]
@@ -548,6 +595,21 @@ class DesktopSession:
             result = msg.get("result")
             return result if isinstance(result, dict) else {"value": result}
 
+
+    def _restore_cli_label(self, label: int) -> None:
+        # Label IDs belong to one windows-mcp process. A new CLI command must
+        # populate that process's UI tree and verify the target before using it.
+        assert self._label_path is not None
+        state = read_json_safe(self._label_path, max_bytes=1_048_576)
+        labels = state.get("labels") if isinstance(state, dict) else None
+        expected = labels.get(str(label)) if isinstance(labels, dict) else None
+        if not expected:
+            raise DesktopError("Unknown desktop label. Run desktop snapshot first.")
+        fresh = self.call_tool(
+            "Snapshot", {"use_vision": False, "use_dom": bool(state.get("use_dom"))}
+        )
+        if _label_signatures(fresh.get("text", "")).get(str(label)) != expected:
+            raise DesktopError("Desktop target changed. Run desktop snapshot again.")
 
     def call_tool(
         self,
@@ -562,10 +624,14 @@ class DesktopSession:
         clean_name = str(tool_name or "").strip()
         if not clean_name or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", clean_name):
             raise ValueError(f"Invalid windows-mcp tool name: {tool_name!r}")
-        if clean_name.lower() in {"powershell", "registry"}:
+        if clean_name not in _WINDOWS_MCP_GUI_TOOLS:
             raise ValueError(f"Tool {clean_name!r} is disabled in Simjecture Desktop Control")
         clean_args = {k: v for k, v in (arguments or {}).items() if v is not None}
+        if "save_path" in clean_args:
+            raise ValueError("Use desktop_screenshot to save images to conversation files")
         with self._lock:
+            if self._label_path is not None and "label" in clean_args:
+                self._restore_cli_label(clean_args["label"])
             self._ensure_started()
             raw = self._rpc_unlocked("tools/call", {"name": clean_name, "arguments": clean_args})
         texts: list[str] = []
@@ -590,13 +656,8 @@ class DesktopSession:
             out["structured"] = raw["structuredContent"]
         if image_data is not None:
             if output_dir is not None:
-                safe_name = _validate_output_filename(filename)
-                out_dir = Path(output_dir).resolve()
-                out_dir.mkdir(parents=True, exist_ok=True)
-                dest = (out_dir / safe_name).resolve()
-                if not dest.is_relative_to(out_dir):
-                    raise ValueError("Screenshot path escapes output directory")
-                dest.write_bytes(base64.b64decode(image_data))
+                dest = screenshot_path(output_dir, _validate_output_filename(filename))
+                save_screenshot(dest, base64.b64decode(image_data, validate=True))
                 out["path"] = str(dest)
                 out["bytes"] = dest.stat().st_size
             out["mime_type"] = mime_type or "image/png"
@@ -617,8 +678,28 @@ class DesktopSession:
             "server_info": dict(self._server_info),
         }
 
-    def snapshot(self, *, use_vision: bool = False, use_dom: bool = False) -> dict[str, Any]:
-        return self.call_tool("Snapshot", {"use_vision": use_vision, "use_dom": use_dom})
+    def snapshot(
+        self,
+        *,
+        use_vision: bool = False,
+        use_dom: bool = False,
+        output_dir: Path | None = None,
+        include_base64: bool = False,
+    ) -> dict[str, Any]:
+        result = self.call_tool(
+            "Snapshot",
+            {"use_vision": use_vision, "use_dom": use_dom},
+            output_dir=output_dir if use_vision else None,
+            include_base64=use_vision and (include_base64 or output_dir is None),
+        )
+        if self._label_path is not None:
+            self._state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            atomic_write_json(
+                self._label_path,
+                {"labels": _label_signatures(result.get("text", "")), "use_dom": use_dom},
+                mode=0o600,
+            )
+        return result
 
     def screenshot(
         self,

@@ -166,11 +166,22 @@
 }
 
 .settings-row > label,
+.settings-row-toggle > div > label,
 .settings-row-label {
   margin: 0;
   color: var(--text);
   font-size: var(--text-base, 14px);
   font-weight: 500;
+}
+
+#settings-computer-use .field-help {
+  margin: 4px 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+#setting-cu-help {
+  padding-bottom: 8px;
 }
 
 .settings-row > select {

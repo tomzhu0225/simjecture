@@ -639,6 +639,9 @@ def serve_stdio(
             return 0
         finally:
             _kill_active_commands()
+            browser = getattr(workspace, "_playwright_session", None)
+            if browser is not None:
+                browser.close()
     return 0
 
 

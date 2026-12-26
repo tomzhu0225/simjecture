@@ -1,72 +1,81 @@
 ---
 name: computer-use
-description: Control an external web browser (including Windows Edge/Chrome from WSL2) via DOM/ARIA accessibility snapshots without relying on screenshots.
+description: Use a browser or Windows desktop with the user's permission. Inspect page elements and desktop UI controls before acting.
 ---
 
-# Simjecture Computer Use (Built-in Capability)
+# Simjecture Computer Use
 
-Simjecture ships built-in, permission-gated external browser control across all
-supported backends (`agy`, `grok`, `codex`, `codex-glm`, and the built-in API
-agent).
+Browser control and experimental Windows desktop control have separate permissions.
+Both are available locally and disabled in hosted mode.
 
-## Permission Model
+## Ask for access
 
-Computer Use is **fail-closed** and disabled in hosted mode:
-- Default global policy is **Ask per session**.
-- Call browser tools directly (`browser_navigate(...)` or `simjecture computer browser ... navigate <URL>`). When permission has not been granted yet, Simjecture automatically shows an approval banner in the chat and waits for the user to click **Allow this session** or **Allow always**, then executes immediately in the same turn.
-- Users can revoke access anytime in **Settings → Computer use**.
+Call the relevant tool directly. By default Simjecture asks in the chat and waits
+for the user. **Allow for this chat** applies to the current conversation until
+revoked. **Allow always** applies across the workspace. Only the user grants
+access. Respect a denial, cancellation or takeover and stop the operation.
+After an approval, check the result before retrying an action that could submit
+a form or change data.
 
-## DOM/ARIA-First Workflow (No Screenshots Needed)
+The user can revoke chat access beside the composer. Turning off the corresponding
+switch in **Settings → Computer use** revokes existing grants across the workspace
+and restores approval per conversation.
 
-Always prefer semantic DOM/ARIA snapshots over screenshots:
-1. When Microsoft's official **Playwright Extension** is installed in Edge/Chrome
-   (`https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm`),
-   Simjecture automatically attaches Microsoft's `@playwright/mcp` (`playwright` MCP)
-   directly to your existing logged-in Edge/Chrome tabs in the background (grouped in
-   a blue "Simjecture" tab group). Call `browser_tabs(action="list")` first to see
-   open tabs and `browser_tabs(action="switch", ...)` to jump to the right tab.
-   If the extension is not installed yet, Simjecture falls back to its built-in
-   DOM/ARIA browser engine (matching the browser Simjecture is open in).
-2. Call `browser_navigate(url=...)` — opens the URL and returns an ARIA tree
-   with interactive element refs (`e1`, `e2`, ...).
-3. Inspect the returned `tree` and `elements` list (`[e1] link "Docs"`,
-   `[e2] searchbox "Search"`, `[e3] button "Submit"`).
-4. Interact semantically:
-   - `browser_click(ref="e3")`
-   - `browser_type(ref="e2", text="query", submit=True)`
-   - `browser_select(ref="e5", value="Option A")`
-   - `browser_press(key="Enter")` / `browser_scroll(direction="down")`
-   - `browser_snapshot()` after dynamic updates to refresh refs.
-   - `browser_extract_text()` for clean full-page or section text.
-5. Only use `browser_screenshot` when inspecting visual layouts, plots, or
-   `<canvas>` elements that have no DOM text.
+## Browser control
 
-## CLI Fallback (One-Shot / Non-MCP Agents)
+When Playwright is available, use it from the first action. Start with
+`browser_tabs(action="list")` to identify the right tab. Avoid
+navigating away from a user's work. Use a new tab for unrelated pages.
+Prefer `browser_snapshot()` for DOM and accessibility information. Use a
+screenshot when the content is visual, such as a plot or canvas.
 
-If MCP tools are not yet attached in the current turn, invoke the CLI directly
-(it automatically prompts for permission and proceeds once the user clicks Allow):
+Use the tools and argument names advertised by the connected server. Each
+provider has its own tab identifiers and element references.
+
+| Action | Playwright (MCP or API) | Built-in CDP controller |
+| --- | --- | --- |
+| Select a tab | `browser_tabs(action="select", index=1)` | `browser_tabs(action="switch", tab_id="…")` |
+| Open a URL | `browser_navigate(url=…)` | `browser_navigate(url=…)` |
+| Click a button | `browser_click(target="e3")` | `browser_click(ref="e3")` |
+| Fill a field | `browser_type(target="e2", text="query")` | `browser_type(ref="e2", text="query")` |
+| Choose an option | `browser_select_option(target="e5", values=["A"])` | `browser_select(ref="e5", value="A")` |
+| Press Enter | `browser_press_key(key="Enter")` | `browser_press(key="Enter")` |
+
+Use the references in the latest snapshot. Refresh after navigation, tab changes
+or page updates. Set `submit=True` when typing to press Enter once.
+
+With the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
+the user picks an existing signed-in Edge or Chrome tab before clicking
+**Allow** in the extension. An empty selection opens a blank tab. If the
+expected tab is missing, ask the user to add it to the Simjecture tab group.
+If Playwright cannot connect, explain the problem and stop. Do not open a
+separate browser profile or use desktop control to work around it.
+
+## CLI fallback
+
+When Playwright is absent and no browser tools are attached, use the workspace
+path and conversation ID provided by Simjecture. The built-in CDP controller
+can attach to a local debugging endpoint or launch a separate browser profile.
+Check the tab list before assuming a site is signed in. Replace the example
+reference with one from the snapshot.
 
 ```bash
-simjecture computer browser --workspace <ROOT> --project <ID> navigate https://example.com
-simjecture computer browser --workspace <ROOT> --project <ID> snapshot
-simjecture computer browser --workspace <ROOT> --project <ID> click --ref e1
+simjecture computer browser --workspace "$ROOT" --project "$ID" navigate https://example.com
+simjecture computer browser --workspace "$ROOT" --project "$ID" snapshot
+simjecture computer browser --workspace "$ROOT" --project "$ID" click --ref e1
 ```
 
+## Experimental Windows desktop control
 
-## Tier 2: Experimental Desktop Control (Windows & WSL2 → Windows)
+Desktop control requires Windows or WSL2 with Windows interop. Approval may
+install `windows-mcp` into `%LOCALAPPDATA%\Simjecture`.
 
-When permitted (`--tier desktop`), Simjecture attaches the standardized
-MIT-licensed **`windows-mcp`** MCP server directly on Windows (or natively
-over WSL2 → Windows stdio, auto-installed via SHA-256-verified `uv` into
-`%LOCALAPPDATA%\Simjecture` on first use):
-
-1. Prefer `Snapshot(use_vision=False)` for fast UI Automation element labels,
-   window handles, and display geometry, or `Screenshot()` for visual context.
-2. Act with `Click(loc=[x, y] | label=id)`, `Type(text=..., press_enter=...)`,
-   `Shortcut(shortcut="win" | "ctrl+s")`, `App(mode="launch"|"switch", name=...)`,
-   `Move(...)`, `Scroll(...)`, and `WaitFor(...)`.
-3. Visual control indicator & safety: `windows-mcp` automatically renders a
-   glowing blue border around active monitors, a top control banner, and a
-   cursor ring with click ripples while AI controls the desktop. Moving your
-   mouse or pressing a key immediately yields control back to you. Always call
-   `ControlStatus(release=true)` when your desktop task is done.
+1. With `windows-mcp`, start with `Snapshot(use_vision=False)` for UI Automation
+   labels or `Screenshot()` for a visual check. Use `Click(label=…)`, `Type(text=…)`,
+   `Shortcut(shortcut="ctrl+s")` or `App(mode="switch", name=…)` as needed.
+2. With built-in tools use `desktop_snapshot`, `desktop_click`, `desktop_type`
+   and `desktop_hotkey`. The CLI equivalent starts with
+   `simjecture computer desktop --workspace "$ROOT" --project "$ID" snapshot`.
+3. The desktop indicator shows active control. Yield immediately when the user
+   moves the mouse or types. Release control when finished using
+   `ControlStatus(release=True)` or `desktop_control_status(release=True)`.

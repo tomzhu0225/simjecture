@@ -44,6 +44,7 @@ export interface ExecutionSettings {
 export interface ComputerUsePolicy {
   browser_policy?: "ask" | "allow_always" | "deny" | string;
   desktop_policy?: "ask" | "allow_always" | "deny" | string;
+  desktop_supported?: boolean;
   desktop_failsafe_corner?: boolean;
   desktop_allowed_windows?: string;
   preferred_browser?: "auto" | "edge" | "chrome" | "chromium" | string;
@@ -51,6 +52,8 @@ export interface ComputerUsePolicy {
   browser_headless?: boolean;
   hosted_disabled?: boolean;
   playwright_extension_installed?: boolean;
+  playwright_extension_ready?: boolean;
+  playwright_browser_name?: string | null;
   playwright_extension_install_url?: string;
 }
 
@@ -78,6 +81,7 @@ export interface ConversationComputerUseState {
     action?: string;
     reason?: string;
     requested_at?: number;
+    waiting?: boolean;
     status?: string;
   } | null;
 }
@@ -626,7 +630,7 @@ export interface WorkspaceTestOverrides {
   bytes?: (n: number | null | undefined) => string;
   toast?: (message: unknown, error?: boolean) => void;
   action?: (
-    button: HTMLButtonElement | HTMLSelectElement | null,
+    button: HTMLButtonElement | HTMLSelectElement | HTMLInputElement | null,
     fn: () => Promise<void>,
     keepDisabled?: () => boolean,
   ) => Promise<void>;
@@ -871,7 +875,7 @@ const RUNNING_LOCKED_BUTTONS = new Set([
 ]);
 
 export async function action(
-  button: HTMLButtonElement | HTMLSelectElement | null,
+  button: HTMLButtonElement | HTMLSelectElement | HTMLInputElement | null,
   fn: () => Promise<void>,
   keepDisabled?: () => boolean,
 ): Promise<void> {

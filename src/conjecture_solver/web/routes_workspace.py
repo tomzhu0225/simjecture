@@ -425,7 +425,7 @@ def handle_workspace_get(
             from .. import __version__
             from ..computer_use.browser_launch import record_client_browser
 
-            if not getattr(workspace, "hosted", False):
+            if srv.application.allow_mutations and not getattr(workspace, "hosted", False):
                 headers = getattr(handler, "headers", None)
                 ua = headers.get("User-Agent", "") if headers is not None else ""
                 host_hdr = headers.get("Host", "") if headers is not None else ""

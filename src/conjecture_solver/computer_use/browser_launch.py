@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from ..fs_atomic import atomic_write_json
 from .cdp_client import CDPError, http_get_loopback_json, probe_loopback_port
 
 _MANAGED_STATE_FILENAME = "managed_browser.json"
@@ -142,9 +144,7 @@ def record_client_browser(
     payload = {"browser": kind, "origin": origin, "updated_at": time.time()}
     with suppress(OSError):
         state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        (state_dir / _CLIENT_BROWSER_FILENAME).write_text(
-            json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8"
-        )
+        atomic_write_json(state_dir / _CLIENT_BROWSER_FILENAME, payload, mode=0o600)
     return payload
 
 
@@ -416,7 +416,7 @@ def _profile_has_playwright_extension(profile_dir: Path) -> bool:
         prefs_path = profile_dir / fname
         if prefs_path.is_symlink() or not prefs_path.is_file():
             continue
-        with suppress(OSError, ValueError):
+        with suppress(OSError, ValueError, AttributeError):
             data = json.loads(prefs_path.read_text(encoding="utf-8", errors="ignore"))
             rec = ((data.get("extensions") or {}).get("settings") or {}).get(
                 PLAYWRIGHT_EXTENSION_ID
@@ -494,7 +494,11 @@ def detect_playwright_extension(
             )
             return {
                 "installed": True,
-                "ready": bool(resolved_cmd and (not via_wsl or exe_path)),
+                "ready": bool(
+                    resolved_cmd
+                    and (not via_wsl or exe_path)
+                    and importlib.util.find_spec("mcp") is not None
+                ),
                 "extension_id": PLAYWRIGHT_EXTENSION_ID,
                 "install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
                 "browser_id": kind,
@@ -516,6 +520,18 @@ def detect_playwright_extension(
         "mcp_command": resolved_cmd[0] if resolved_cmd else None,
         "npx_path": npx_path,
     }
+
+
+def workspace_playwright_extension(
+    state_dir: Path, policy: dict[str, Any]
+) -> dict[str, Any]:
+    """Prefer an installed extension unless a different connection was requested."""
+    if policy.get("cdp_url") or policy.get("browser_headless"):
+        return {}
+    extension = detect_playwright_extension(
+        state_dir, preferred_browser=str(policy.get("preferred_browser") or "auto")
+    )
+    return extension if extension.get("installed") else {}
 
 
 def _live_profile_dap_candidates(
@@ -595,15 +611,19 @@ def _read_managed_state(state_dir: Path) -> dict[str, Any]:
         if path.is_symlink() or not path.is_file():
             return {}
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict) or data.get("mode") != "managed":
+            return {}
+        port = data.get("port")
+        if type(port) is not int or not 1 <= port <= 65535:
+            return {}
+        return data
     except (OSError, ValueError):
         return {}
 
 
 def _write_managed_state(state_dir: Path, payload: dict[str, Any]) -> None:
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = state_dir / _MANAGED_STATE_FILENAME
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    atomic_write_json(state_dir / _MANAGED_STATE_FILENAME, payload, mode=0o600)
 
 
 def _probe_cdp_endpoint(http_base: str, *, use_wsl_relay: bool) -> dict[str, Any] | None:
@@ -614,8 +634,30 @@ def _probe_cdp_endpoint(http_base: str, *, use_wsl_relay: bool) -> dict[str, Any
             timeout=2.5,
         )
         return info if isinstance(info, dict) and info.get("webSocketDebuggerUrl") else None
-    except (OSError, CDPError, ValueError):
+    except (OSError, EOFError, CDPError, ValueError):
         return None
+
+
+def _probe_managed_browser(state_dir: Path, managed: dict[str, Any]) -> dict[str, Any] | None:
+    """A port or PID can be reused after the original browser exits."""
+    port = managed["port"]
+    info = _probe_cdp_endpoint(
+        f"http://127.0.0.1:{port}", use_wsl_relay=bool(managed.get("use_wsl_relay"))
+    )
+    if not info:
+        return None
+    ws_url = str(info["webSocketDebuggerUrl"])
+    if managed.get("endpoint_id"):
+        identity = hashlib.sha256(ws_url.encode()).hexdigest()
+        return info if identity == managed["endpoint_id"] else None
+    # Older releases saved only the port. Check the isolated profile's own
+    # DevToolsActivePort before adopting or closing a pre-upgrade browser.
+    profile = state_dir / "browser-profile"
+    if managed.get("via_wsl") and (local_app := _windows_localappdata_wsl()):
+        slug = hashlib.sha256(str(state_dir.resolve()).encode()).hexdigest()[:12]
+        profile = local_app / "Simjecture" / "profiles" / f"profile-{slug}"
+    expected = _parse_devtools_active_port(profile / "DevToolsActivePort")
+    return info if expected == (port, urlsplit(ws_url).path) else None
 
 
 def browser_runtime_status(
@@ -623,6 +665,7 @@ def browser_runtime_status(
     *,
     preferred_browser: str = "auto",
     cdp_url: str = "",
+    headless: bool = False,
 ) -> dict[str, Any]:
     """Non-mutating status check of detected browsers and any active session."""
     browsers = detect_browsers()
@@ -630,14 +673,23 @@ def browser_runtime_status(
     client_browser = str(client_info.get("browser") or "") or None
     default_browser = detect_default_browser()
     selected = select_browser(preferred_browser, browsers, state_dir=state_dir)
-    live_profile = None if cdp_url else discover_live_profile_cdp(
-        state_dir, preferred_browser=preferred_browser
+    pw_ext = detect_playwright_extension(
+        state_dir, preferred_browser=preferred_browser, detected_browsers=browsers
     )
-    managed = _read_managed_state(state_dir)
+    use_playwright = bool(pw_ext.get("installed") and not cdp_url and not headless)
+    live_profile = (
+        None
+        if cdp_url or use_playwright
+        else discover_live_profile_cdp(state_dir, preferred_browser=preferred_browser)
+    )
+    # A managed window from an earlier turn is unrelated to the extension.
+    managed = {} if use_playwright else _read_managed_state(state_dir)
     active_info: dict[str, Any] | None = None
     via_wsl = bool(managed.get("via_wsl")) if managed else is_wsl()
     if cdp_url:
-        http_base = cdp_url.replace("ws://", "http://", 1)
+        http_base = (
+            f"http://{urlsplit(cdp_url).netloc}" if cdp_url.startswith("ws://") else cdp_url
+        )
         info = _probe_cdp_endpoint(http_base, use_wsl_relay=is_wsl())
         if info:
             active_info = {
@@ -650,8 +702,7 @@ def browser_runtime_status(
         active_info = live_profile
     elif managed.get("port"):
         http_base = f"http://127.0.0.1:{int(managed['port'])}"
-        use_relay = bool(managed.get("use_wsl_relay"))
-        info = _probe_cdp_endpoint(http_base, use_wsl_relay=use_relay)
+        info = _probe_managed_browser(state_dir, managed)
         if info:
             active_info = {
                 "mode": "managed",
@@ -662,20 +713,24 @@ def browser_runtime_status(
                 "via_wsl": via_wsl,
                 "profile_dir": managed.get("profile_dir", ""),
             }
-    pw_ext = detect_playwright_extension(
-        state_dir, preferred_browser=preferred_browser, detected_browsers=browsers
-    )
+    ready = bool(active_info) if cdp_url else bool(active_info or selected)
+    if use_playwright:
+        ready = bool(pw_ext.get("ready"))
+        selected = next(
+            (b for b in browsers if b.get("path") == pw_ext.get("executable_path")), None
+        )
     return {
         "platform": "wsl" if is_wsl() else sys.platform,
         "client_browser": client_browser,
         "default_browser": default_browser,
         "detected_browsers": browsers,
         "selected_browser": selected,
+        "provider": "playwright" if use_playwright else "cdp",
         "playwright_extension": pw_ext,
         "live_profile_available": bool(pw_ext.get("ready") or live_profile is not None),
         "live_profile_setup_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
         "active": active_info,
-        "ready": bool(pw_ext.get("ready") or active_info or selected or cdp_url),
+        "ready": ready,
     }
 
 
@@ -695,6 +750,7 @@ def ensure_browser_cdp(
                 "cdp_url": cdp_url,
                 "ws_url": cdp_url,
                 "via_wsl": is_wsl(),
+                "use_wsl_relay": is_wsl(),
             }
         info = _probe_cdp_endpoint(cdp_url, use_wsl_relay=is_wsl())
         if not info:
@@ -708,6 +764,7 @@ def ensure_browser_cdp(
             "ws_url": str(info["webSocketDebuggerUrl"]),
             "browser": str(info.get("Browser") or ""),
             "via_wsl": is_wsl(),
+            "use_wsl_relay": is_wsl(),
         }
 
     live_profile = discover_live_profile_cdp(state_dir, preferred_browser=preferred_browser)
@@ -719,7 +776,7 @@ def ensure_browser_cdp(
         http_base = f"http://127.0.0.1:{int(managed['port'])}"
         via_wsl = bool(managed.get("via_wsl"))
         use_relay = bool(managed.get("use_wsl_relay"))
-        info = _probe_cdp_endpoint(http_base, use_wsl_relay=use_relay)
+        info = _probe_managed_browser(state_dir, managed)
         if info:
             return {
                 "mode": "managed",
@@ -790,8 +847,13 @@ def ensure_browser_cdp(
                     break
         time.sleep(0.15)
     if info is None or port is None:
-        with suppress(OSError):
+        with suppress(OSError, subprocess.TimeoutExpired):
             proc.terminate()
+            proc.wait(timeout=2)
+        if proc.poll() is None:
+            with suppress(OSError, subprocess.TimeoutExpired):
+                proc.kill()
+                proc.wait(timeout=2)
         raise CDPError(
             f"Launched {selected['name']} but CDP did not respond within {startup_timeout:.0f}s."
         )
@@ -803,6 +865,7 @@ def ensure_browser_cdp(
         "path": str(selected["path"]),
         "pid": proc.pid,
         "port": port,
+        "endpoint_id": hashlib.sha256(str(info["webSocketDebuggerUrl"]).encode()).hexdigest(),
         "via_wsl": via_wsl,
         "use_wsl_relay": used_relay,
         "profile_dir": profile_arg,
@@ -819,30 +882,24 @@ def ensure_browser_cdp(
 def stop_managed_browser(state_dir: Path) -> bool:
     """Gracefully close only a Simjecture-managed browser instance (never external ones)."""
     managed = _read_managed_state(state_dir)
-    if not managed or managed.get("mode") != "managed":
+    if not managed:
         return False
     closed = False
-    port = managed.get("port")
-    via_wsl = bool(managed.get("via_wsl"))
-    use_relay = bool(managed.get("use_wsl_relay"))
-    if port:
-        http_base = f"http://127.0.0.1:{int(port)}"
-        info = _probe_cdp_endpoint(http_base, use_wsl_relay=use_relay)
-        if info and info.get("webSocketDebuggerUrl"):
-            from .cdp_client import CDPClient
+    info = _probe_managed_browser(state_dir, managed)
+    if info:
+        from .cdp_client import CDPClient
 
-            with suppress(Exception):
-                client = CDPClient(str(info["webSocketDebuggerUrl"]), use_wsl_relay=use_relay)
-                try:
-                    client.call("Browser.close", timeout=5.0)
-                    closed = True
-                finally:
-                    client.close()
-    pid = managed.get("pid")
-    if not closed and isinstance(pid, int) and pid > 1 and not via_wsl:
-        with suppress(OSError):
-            os.kill(pid, 15)
-            closed = True
+        with suppress(OSError, EOFError, CDPError):
+            client = CDPClient(
+                str(info["webSocketDebuggerUrl"]),
+                use_wsl_relay=bool(managed.get("use_wsl_relay")),
+                timeout=3.0,
+            )
+            try:
+                client.call("Browser.close", timeout=5.0)
+                closed = True
+            finally:
+                client.close()
     with suppress(OSError):
         (state_dir / _MANAGED_STATE_FILENAME).unlink(missing_ok=True)
     return closed
