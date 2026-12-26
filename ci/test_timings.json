@@ -52,8 +52,9 @@
     "tests/test_campaign_jobs.py": 1.14,
     "tests/test_campaign_kernel.py": 8.71,
     "tests/test_ci_rules.py": 1.17,
-    "tests/test_computer_use_browser.py": 0.5,
-    "tests/test_computer_use_desktop.py": 0.5,
+    "tests/test_computer_use_browser.py": 2.94,
+    "tests/test_computer_use_desktop.py": 0.71,
+    "tests/test_computer_use_ui_browser.py": 4.24,
     "tests/test_continuation_browser.py": 6.47,
     "tests/test_continuation_chat.py": 4.71,
     "tests/test_control.py": 0.04,
@@ -69,6 +70,7 @@
     "tests/test_direct_steering.py": 1.82,
     "tests/test_docs_links.py": 0.01,
     "tests/test_domain_plugins.py": 0.2,
+    "tests/test_electromechanical_capabilities.py": 1.5,
     "tests/test_elmer_em.py": 1.94,
     "tests/test_engineering_tools.py": 2.26,
     "tests/test_euler_formal.py": 0.01,
@@ -267,8 +269,7 @@
     "tests/test_writing_engine.py": 9.14,
     "tests/test_writing_skills.py": 0.09
   },
-  "generated_at": "2026-12-07T02:56:58Z",
+  "generated_at": "2026-12-26T00:09:21Z",
   "schema_version": 1,
-  "source_run": "local-7shard-sysmon-post-wave2",
-  "tests/test_electromechanical_capabilities.py": 1.5
+  "source_run": "local-0.9.5-computer-use"
 }

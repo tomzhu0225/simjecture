@@ -18,6 +18,7 @@ from conjecture_solver.computer_use.desktop_session import (
     DesktopError,
     DesktopSession,
     _extract_verified_uv_zip,
+    _windows_mcp_args,
 )
 from conjecture_solver.computer_use.mcp_server import (
     ComputerUseDispatcher,
@@ -39,9 +40,14 @@ _PNG_1X1 = base64.b64encode(
     b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
 ).decode("ascii")
 
+_SNAPSHOT_TEXT = (
+    'Focused: Taskbar [0] Button Start\nUI Tree:\nwindow "Report"\n'
+    '└── [#0] (50,30) edit "Search reports"'
+)
 _FAKE_WINDOWS_MCP_SCRIPT = f"""
 import json, sys
 
+has_snapshot = False
 for raw in sys.stdin:
     raw = raw.strip()
     if not raw:
@@ -62,10 +68,15 @@ for raw in sys.stdin:
         name = params.get("name")
         args = params.get("arguments") or {{}}
         if name == "Snapshot":
+            has_snapshot = True
             res = {{
-                "content": [{{"type": "text", "text": "Focused: Taskbar [0] Button Start"}}],
+                "content": [{{"type": "text", "text": {_SNAPSHOT_TEXT!r}}}],
                 "isError": False,
             }}
+            if args.get("use_vision"):
+                res["content"].append(
+                    {{"type": "image", "data": {_PNG_1X1!r}, "mimeType": "image/png"}}
+                )
         elif name == "Screenshot":
             res = {{
                 "content": [
@@ -80,6 +91,8 @@ for raw in sys.stdin:
                 "content": [{{"type": "text", "text": body}}],
                 "isError": False,
             }}
+        elif args.get("label") is not None and not has_snapshot:
+            res = {{"isError": True, "content": [{{"type": "text", "text": "No UI tree"}}]}}
         elif name in ("Click", "Move", "Scroll", "Type", "Shortcut", "App"):
             res = {{
                 "content": [{{"type": "text", "text": json.dumps({{"tool": name, "args": args}})}}],
@@ -150,6 +163,9 @@ def test_desktop_session_windows_mcp_stdio_client(tmp_path: Path) -> None:
         snap = sess.snapshot()
         assert snap["ok"] is True
         assert "Button Start" in snap["text"]
+        assert sess.snapshot(use_vision=True)["data"] == _PNG_1X1
+        visual = sess.snapshot(use_vision=True, output_dir=tmp_path / "shots")
+        assert Path(visual["path"]).read_bytes() == base64.b64decode(_PNG_1X1)
 
         clicked = sess.click(loc=[16, 1420], button="left", clicks=1)
         assert '"loc": [16, 1420]' in clicked["text"]
@@ -181,6 +197,15 @@ def test_desktop_session_windows_mcp_stdio_client(tmp_path: Path) -> None:
             sess.call_tool("PowerShell", {"command": "dir"})
         with pytest.raises(ValueError, match="disabled"):
             sess.call_tool("Registry", {"mode": "get"})
+        args = _windows_mcp_args(None)
+        enabled = set(args[args.index("--tools") + 1].split(","))
+        assert {"Snapshot", "ControlStatus", "Click", "Type", "WaitFor"} <= enabled
+        for tool in ("PowerShell", "Registry", "FileSystem", "Process", "Scrape", "Unknown"):
+            assert tool not in enabled
+            with pytest.raises(ValueError, match="disabled"):
+                sess.call_tool(tool, {})
+        with pytest.raises(ValueError, match="desktop_screenshot"):
+            sess.call_tool("Screenshot", {"save_path": "other.png"})
     finally:
         sess.close()
 
@@ -190,6 +215,7 @@ def test_desktop_permissions_and_windows_mcp_wiring_across_backends(
 ) -> None:
     from conjecture_solver.computer_use import browser_launch, desktop_session
 
+    monkeypatch.setattr(desktop_session, "desktop_host_supported", lambda: (True, "Windows"))
     monkeypatch.setattr(
         browser_launch,
         "detect_playwright_extension",
@@ -198,13 +224,13 @@ def test_desktop_permissions_and_windows_mcp_wiring_across_backends(
     monkeypatch.setattr(
         desktop_session,
         "detect_windows_mcp",
-        lambda: {
+        lambda **kw: {
             "supported": True,
             "host_info": "WSL2 -> Windows host",
             "installed": True,
             "executable": "/fake/windows-mcp.exe",
             "config_path": "/fake/windows-mcp-config.toml",
-            "args": ("serve", "--transport", "stdio", "--exclude-tools", "PowerShell,Registry"),
+            "args": _windows_mcp_args(None),
             "env": (("ANONYMIZED_TELEMETRY", "false"),),
         },
     )
@@ -231,7 +257,9 @@ def test_desktop_permissions_and_windows_mcp_wiring_across_backends(
         key, _, _ = w._session_key_for(p1, proj, {"backend": backend, "model": "m"})
         wmcp_spec = next(s for s in key.mcp_servers if s.name == "windows-mcp")
         assert wmcp_spec.command == "/fake/windows-mcp.exe"
-        assert "PowerShell,Registry" in wmcp_spec.args
+        assert wmcp_spec.args == _windows_mcp_args(None)
+        selected = wmcp_spec.args[wmcp_spec.args.index("--tools") + 1].split(",")
+        assert "PowerShell" not in selected and "Registry" not in selected
         cu_spec = next(s for s in key.mcp_servers if s.name == "simjecture-computer")
         assert cu_spec.args[-1] == "browser"
 
@@ -239,7 +267,7 @@ def test_desktop_permissions_and_windows_mcp_wiring_across_backends(
     monkeypatch.setattr(
         desktop_session,
         "detect_windows_mcp",
-        lambda: {"supported": True, "host_info": "WSL2", "installed": False},
+        lambda **kw: {"supported": True, "host_info": "WSL2", "installed": False},
     )
     key_fb, _, _ = w._session_key_for(p1, proj, {"backend": "agy", "model": "m"})
     assert not any(s.name == "windows-mcp" for s in key_fb.mcp_servers)
@@ -316,3 +344,172 @@ def test_desktop_live_blocking_approval_cli_and_activity_labels(tmp_path: Path) 
     assert describe_tool("mcp_windows-mcp_Click", {})["label"] == "Clicking on desktop"
     assert describe_tool("mcp_windows_mcp_Snapshot", {})["label"] == "Inspecting desktop UI"
     assert describe_tool("mcp_windows-mcp_ControlStatus", {})["label"] == "Checking desktop control"
+
+
+def test_concurrent_approvals_stale_banners_and_denial(tmp_path: Path) -> None:
+    from conjecture_solver.computer_use.permissions import record_pending_request
+
+    workspace, project = _make_workspace(tmp_path)
+    browser = record_pending_request(workspace.root, project, tier="browser", reason="Read docs")
+    desktop = record_pending_request(workspace.root, project, tier="desktop", reason="See app")
+    assert browser and desktop
+    assert load_pending_request(workspace.root, project) == browser
+    stale = {"tier": "desktop", "request_id": browser["id"], "decision": "allow_always"}
+    with pytest.raises(ValueError, match="request"):
+        workspace.set_computer_use_permission(project, stale)
+    assert not resolve_permission(workspace.root, project, "desktop").allowed
+    workspace.set_computer_use_permission(
+        project, {"tier": "browser", "request_id": browser["id"], "decision": "deny"}
+    )
+    assert load_pending_request(workspace.root, project) == desktop
+    with pytest.raises(ValueError, match="request"):
+        workspace.set_computer_use_permission(project, {**stale, "tier": "browser"})
+    dispatcher = ComputerUseDispatcher(workspace_root=workspace.root, project_id=project)
+    denied = dispatcher.call("browser_request_permission", {"reason": "Try again"})
+    assert denied["code"] == "permission_denied"
+    assert load_pending_request(workspace.root, project) == desktop
+    workspace.set_computer_use_permission(
+        project, {"tier": "desktop", "request_id": desktop["id"], "decision": "allow_session"}
+    )
+    assert load_pending_request(workspace.root, project) is None
+    assert resolve_permission(workspace.root, project, "desktop").allowed
+    assert not resolve_permission(workspace.root, project, "browser").allowed
+
+
+def test_timed_out_request_does_not_leave_an_approval_button(tmp_path: Path) -> None:
+    workspace, project = _make_workspace(tmp_path)
+    with pytest.raises(ComputerUsePermissionError) as error:
+        require_permission(workspace.root, project, tier="desktop", wait_seconds=0.04)
+    assert error.value.code == "permission_timeout"
+    assert load_pending_request(workspace.root, project) is None
+    assert not resolve_permission(workspace.root, project, "desktop").allowed
+
+
+def test_failed_desktop_handshake_is_reaped_instead_of_hanging(tmp_path: Path) -> None:
+    # An initialization failure used to acquire the same non-reentrant lock twice.
+    script = tmp_path / "broken_server.py"
+    script.write_text("import sys\nsys.stdin.readline()\nsys.exit(1)\n")
+    session = DesktopSession(tmp_path, command_override=[sys.executable, str(script)])
+    errors = []
+
+    def run() -> None:
+        try:
+            session.snapshot()
+        except DesktopError as exc:
+            errors.append(str(exc))
+
+    worker = threading.Thread(target=run, daemon=True)
+    try:
+        worker.start()
+        worker.join(timeout=3)
+        assert not worker.is_alive()
+        assert len(errors) == 1 and "exited" in errors[0]
+        assert session._proc is None
+    finally:
+        if session._proc is not None:
+            session._proc.kill()
+            session._proc.wait(timeout=2)
+
+
+def test_windows_helper_silent_during_initialization(tmp_path, monkeypatch):
+    from conjecture_solver.computer_use import desktop_session
+
+    monkeypatch.setattr(desktop_session, "_RPC_TIMEOUT_SECONDS", 0.2)
+    session = DesktopSession(
+        tmp_path, command_override=[sys.executable, "-c", "import sys; sys.stdin.read()"]
+    )
+    try:
+        with pytest.raises(DesktopError, match="timed out during initialize"):
+            session.snapshot()
+        assert session._proc is None
+    finally:
+        session.close()
+
+
+def test_windows_discovery_never_creates_config_until_preparation(tmp_path, monkeypatch):
+    from conjecture_solver.computer_use import desktop_session
+
+    root = tmp_path / "Simjecture"
+    exe = root / "windows-mcp-venv" / "Scripts" / "windows-mcp.exe"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    monkeypatch.setattr(desktop_session, "desktop_host_supported", lambda: (True, "Windows"))
+    monkeypatch.setattr(desktop_session, "_simjecture_windows_root", lambda: root)
+    monkeypatch.setattr(desktop_session, "is_wsl", lambda: False)
+    assert desktop_session.detect_windows_mcp()["installed"]
+    config = root / "windows-mcp-config.toml"
+    assert not config.exists()
+    assert desktop_session.windows_mcp_server_spec() is not None
+    assert "enabled = true" in config.read_text()
+    config.write_text("# existing settings")
+    assert desktop_session.detect_windows_mcp()["installed"]
+    assert config.read_text() == "# existing settings"
+
+
+def test_revoking_browser_keeps_unrelated_sessions_alive(tmp_path):
+    from dataclasses import replace
+
+    from conjecture_solver.session_pool import WorkspaceSessionPool
+    from conjecture_solver.session_pool.types import MCPServerSpec
+    from tests.test_session_pool_manager import FakeTransport, _make_key, _wait_ready
+
+    workspace, first = _make_workspace(tmp_path)
+    pool = WorkspaceSessionPool(
+        max_warm_sessions=4,
+        reaper_interval_seconds=0,
+        transport_factory=lambda key, cfg, cursor: FakeTransport(key),
+    )
+    workspace.enable_session_pool(pool)
+    try:
+        second = workspace.create({"name": "Only desktop"})["id"]
+        third = workspace.create({"name": "Only knowledge"})["id"]
+        fourth = workspace.create({"name": "Built in browser"})["id"]
+        for project, name, args in (
+            (first, "playwright", ()),
+            (second, "windows-mcp", ()),
+            (third, "simjecture-knowledge", ()),
+            (fourth, "simjecture-computer", ("--tiers", "browser")),
+        ):
+            spec = MCPServerSpec(name=name, command="offline", args=args)
+            key = replace(_make_key(workspace.root, project), mcp_servers=(spec,))
+            pool.prewarm(workspace.root, project, key=key, config={"backend": "agy"})
+            _wait_ready(pool, project)
+        workspace.save_computer_use_settings({"browser_policy": "ask"})
+        assert {s["project_id"] for s in pool.status()["sessions"]} == {second, third}
+        workspace.save_computer_use_settings({"desktop_policy": "deny"})
+        assert {s["project_id"] for s in pool.status()["sessions"]} == {third}
+    finally:
+        pool.shutdown()
+
+
+def test_one_shot_desktop_cli_verifies_label_before_acting(tmp_path, monkeypatch, capsys):
+    from conjecture_solver.cli import main as cli_main
+    from conjecture_solver.computer_use import desktop_session
+
+    workspace, project = _make_workspace(tmp_path)
+    save_global_policy(workspace.root, {"desktop_policy": "allow_always"})
+    helper = tmp_path / "windows_mcp_fixture.py"
+    script = _FAKE_WINDOWS_MCP_SCRIPT
+    helper.write_text(script)
+    monkeypatch.setattr(
+        desktop_session,
+        "ensure_windows_mcp_installed",
+        lambda *args: {"executable": sys.executable, "args": ("-u", str(helper))},
+    )
+
+    def run(*args, code=0):
+        result = cli_main([
+            "computer", "desktop", "--workspace", str(workspace.root), "--project", project,
+            "--no-wait", *args,
+        ])
+        assert result == code
+        return json.loads(capsys.readouterr().out)
+
+    assert "Unknown desktop label" in run("click", "--label", "0", code=1)["error"]
+    assert "Search reports" in run("snapshot")["text"]
+    assert '"label": 0' in run("click", "--label", "0")["text"]
+    assert '"loc": [2, 3]' in run("type", "example", "--x", "2", "--y", "3")["text"]
+    state = next((workspace.root / "computer-use").glob("desktop-cli-*.json"))
+    assert "Search reports" not in state.read_text()
+    helper.write_text(script.replace("Search reports", "Different control"))
+    assert "target changed" in run("type", "abc", "--label", "0", code=1)["error"]

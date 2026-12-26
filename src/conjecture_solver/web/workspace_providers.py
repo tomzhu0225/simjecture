@@ -28,11 +28,28 @@ from .workspace_io import (
 )
 
 if TYPE_CHECKING:
+    from ..session_pool.types import SessionKey
     from .workspace_io import _WorkspaceHost
 
     _ProviderBase = _WorkspaceHost
 else:
     _ProviderBase = object
+
+
+def _has_computer_access(key: SessionKey, tiers: set[str]) -> bool:
+    """Direct MCP connections live until their session is closed."""
+    for server in key.mcp_servers:
+        if server.name == "playwright" and "browser" in tiers:
+            return True
+        if server.name == "windows-mcp" and "desktop" in tiers:
+            return True
+        if server.name == "simjecture-computer":
+            args = server.args
+            if "--tiers" not in args or args[-1] == "--tiers":
+                return True
+            if tiers.intersection(args[args.index("--tiers") + 1].split(",")):
+                return True
+    return False
 
 
 class ProviderWorkspaceMixin(_ProviderBase):
@@ -43,6 +60,7 @@ class ProviderWorkspaceMixin(_ProviderBase):
             PLAYWRIGHT_EXTENSION_INSTALL_URL,
             detect_playwright_extension,
         )
+        from ..computer_use.desktop_session import desktop_host_supported
         from ..computer_use.permissions import load_global_policy
 
         config = ws_load(self.settings_path)
@@ -63,6 +81,7 @@ class ProviderWorkspaceMixin(_ProviderBase):
             )
             cu_policy = raw_policy | {
                 "hosted_disabled": False,
+                "desktop_supported": desktop_host_supported()[0],
                 "playwright_extension_installed": bool(pw_ext.get("installed")),
                 "playwright_extension_install_url": PLAYWRIGHT_EXTENSION_INSTALL_URL,
             }
@@ -127,26 +146,19 @@ class ProviderWorkspaceMixin(_ProviderBase):
             raise ValueError("Invalid Computer Use settings payload")
         with self.lock():
             policy = save_global_policy(self.root, payload)
-            revoked = False
-            if payload.get("browser_policy") in {"ask", "deny"}:
-                revoke_all_permissions(
-                    self.root,
-                    target_policy=str(policy["browser_policy"]),
-                    tiers=("browser",),
+            revoked = set()
+            for tier, stop in (("browser", stop_managed_browser), ("desktop", stop_desktop_worker)):
+                key = f"{tier}_policy"
+                if payload.get(key) is None or policy[key] == "allow_always":
+                    continue
+                revoke_all_permissions(self.root, target_policy=policy[key], tiers=(tier,))
+                stop(self.root / "computer-use")
+                revoked.add(tier)
+            if revoked and self._session_pool is not None:
+                self._session_pool.evict_matching(
+                    self.root, lambda key: _has_computer_access(key, revoked)
                 )
-                stop_managed_browser(self.root / "computer-use")
-                revoked = True
-            if payload.get("desktop_policy") in {"ask", "deny"}:
-                revoke_all_permissions(
-                    self.root,
-                    target_policy=str(policy["desktop_policy"]),
-                    tiers=("desktop",),
-                )
-                stop_desktop_worker(self.root / "computer-use")
-                revoked = True
-            if revoked:
-                self._evict_all_sessions()
-        if payload.get("desktop_policy") == "allow_always":
+        if payload.get("desktop_policy") is not None and policy["desktop_policy"] == "allow_always":
             prewarm_windows_mcp(self.root / "computer-use")
         return self.settings()
 
@@ -155,7 +167,7 @@ class ProviderWorkspaceMixin(_ProviderBase):
     ) -> dict[str, Any]:
         from ..computer_use.browser_launch import stop_managed_browser
         from ..computer_use.desktop_session import prewarm_windows_mcp, stop_desktop_worker
-        from ..computer_use.permissions import set_conversation_permission
+        from ..computer_use.permissions import resolve_permission, set_conversation_permission
 
         if getattr(self, "hosted", False):
             raise ValueError("Computer Use is disabled in hosted mode")
@@ -165,13 +177,17 @@ class ProviderWorkspaceMixin(_ProviderBase):
         tier = str(payload.get("tier") or "browser").strip().lower()
         decision = str(payload.get("decision") or "").strip().lower()
         with self.lock():
-            resolved = set_conversation_permission(self.root, directory.name, tier, decision)
-            if decision == "deny":
+            previous = resolve_permission(self.root, directory.name, tier)
+            resolved = set_conversation_permission(
+                self.root, directory.name, tier, decision, request_id=payload.get("request_id")
+            )
+            if previous.allowed and not resolved["allowed"]:
+                self.evict_session(directory.name)
                 if tier == "desktop":
                     stop_desktop_worker(self.root / "computer-use")
                 else:
                     stop_managed_browser(self.root / "computer-use")
-        if tier == "desktop" and decision in {"allow_session", "allow_always"}:
+        if tier == "desktop" and resolved["allowed"]:
             prewarm_windows_mcp(self.root / "computer-use")
         return {"permission": resolved, "settings": self.settings()}
 

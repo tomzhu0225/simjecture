@@ -47,6 +47,40 @@ folders and are never returned by the settings API. Each autonomous API study fr
 its own connection snapshot so later changes to your default connection do not affect
 running studies. Keep keys out of chat messages.
 
+## Allow browser or desktop control
+
+In a local conversation, ask the agent to do something specific, such as
+“Open the results page in a new tab and read the plot labels.” Leave the
+**Settings → Computer use** switches off to review requests in each chat.
+Browser and desktop permissions are separate. Hosted workspaces disable both,
+and read-only sessions cannot grant access.
+
+![Browser approval with a choice of scope and a link to connect tabs](../_static/guides/computer-use-browser.png)
+
+- **Allow for this chat** lets the waiting action continue. The grant stays with
+  the conversation across reloads. Use **Revoke browser access** or **Revoke
+  desktop access** above the message box to end it.
+- **Allow always** grants that capability across the workspace. A chat where
+  you chose **Deny** remains blocked. Turn off the corresponding switch in
+  Settings to revoke existing grants and ask again in each conversation.
+- **Deny** blocks that capability in this chat. With the workspace switch off,
+  select **Ask again** to let the agent request access the next time it needs it.
+
+![Workspace switches for browser and experimental desktop control](../_static/guides/computer-use-settings.png)
+
+**Browser.** The built-in controller can open a separate browser profile.
+To work with signed-in Edge or Chrome tabs, use **Connect tabs with Playwright**
+and the Playwright extension with a compatible CLI agent. Ask the agent to list
+the connected tabs before acting on one.
+
+**Desktop (experimental).** Windows or WSL2 with Windows interop is required.
+Approval can install `windows-mcp` on the Windows host and lets the agent see the
+screen, click and type. Close private windows first. Move the mouse or press a
+key to take back control. [See the desktop prompt on a narrow screen](../_static/guides/computer-use-desktop-narrow.png).
+
+If a prompt expires, ask the agent to retry. When an element changes or a page
+reloads, take a fresh snapshot before acting on it.
+
 ## Your first study
 
 1. On Overview, choose an example prompt or type your own question, select your agent

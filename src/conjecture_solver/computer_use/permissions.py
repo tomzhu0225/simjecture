@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import stat
 import time
 import uuid
 from contextlib import suppress
@@ -12,8 +14,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..fs_atomic import ReentrantFileLock, atomic_write_json, read_json_safe
+
 POLICY_FILENAME = "computer-use-policy.json"
 PENDING_REQUEST_FILENAME = "computer_use_request.json"
+_PENDING_FILES = {
+    "browser": PENDING_REQUEST_FILENAME,
+    "desktop": "computer_use_desktop_request.json",
+}
 AUDIT_LOG_FILENAME = "computer_use_audit.jsonl"
 
 ALLOWED_TIERS = frozenset({"browser", "desktop"})
@@ -81,24 +89,17 @@ class PermissionDecision:
 
 def _atomic_private_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_name(f".{uuid.uuid4().hex}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream, indent=2, sort_keys=True)
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    atomic_write_json(path, payload, mode=0o600)
 
 
 def _read_json_dict(path: Path) -> dict[str, Any]:
     try:
-        if path.is_symlink() or not path.is_file():
+        if path.is_symlink() or path.stat().st_nlink != 1:
             return {}
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        return loaded if isinstance(loaded, dict) else {}
-    except (OSError, ValueError):
+    except OSError:
         return {}
+    loaded = read_json_safe(path, strict_finite=True)
+    return loaded if isinstance(loaded, dict) else {}
 
 
 def validate_loopback_cdp_url(raw: Any) -> str:
@@ -211,13 +212,13 @@ def save_global_policy(
 
 
 def _project_dir(workspace_root: Path, project_id: str) -> Path | None:
-    if not project_id or "/" in project_id or "\\" in project_id or ".." in project_id:
+    if not project_id or not re.fullmatch(r"[\w-]{1,100}", project_id):
         return None
     projects_root = workspace_root.resolve().parent / "projects"
-    candidate = (projects_root / project_id).resolve()
-    if not candidate.is_relative_to(projects_root.resolve()):
+    candidate = projects_root / project_id
+    if projects_root.is_symlink() or candidate.is_symlink() or not candidate.is_dir():
         return None
-    return candidate if candidate.is_dir() and not candidate.is_symlink() else None
+    return candidate
 
 
 def _load_session_policy(workspace_root: Path, project_id: str | None, tier: str) -> str:
@@ -225,8 +226,10 @@ def _load_session_policy(workspace_root: Path, project_id: str | None, tier: str
         return "inherit"
     pdir = _project_dir(workspace_root, project_id)
     if pdir is None:
-        return "inherit"
+        return "deny"
     record = _read_json_dict(pdir / "project.json")
+    if not record or record.get("id", project_id) != project_id:
+        return "deny"
     cu = record.get("computer_use")
     if not isinstance(cu, dict):
         return "inherit"
@@ -308,24 +311,48 @@ def resolve_permission(
         global_policy=global_policy,
         session_policy=session_policy,
         reason=(
-            f"{tier_label} requires your permission. Choose 'Allow this session' "
+            f"{tier_label} requires your permission. Choose 'Allow for this chat' "
             "or 'Allow always' in Simjecture."
         ),
     )
 
 
+def _pending_for(pdir: Path, tier: str | None = None) -> dict[str, Any] | None:
+    # The original request file may also contain a pre-upgrade desktop request.
+    pending = []
+    for filename in _PENDING_FILES.values():
+        data = _read_json_dict(pdir / filename)
+        if data.get("status") != "pending" or not data.get("id"):
+            continue
+        if data.get("tier") not in ("browser", "desktop") or (tier and data["tier"] != tier):
+            continue
+        created = data.get("requested_at")
+        if not isinstance(created, (float, int)):
+            continue
+        expiry = data.get("expires_at", created + 600)
+        if isinstance(expiry, (float, int)) and time.time() < expiry:
+            data["expires_at"] = expiry
+            pending.append(data)
+    return min(pending, key=lambda item: item["requested_at"], default=None)
+
+
 def load_pending_request(
-    workspace_root: Path | str, project_id: str | None
+    workspace_root: Path | str, project_id: str | None, *, tier: str | None = None
 ) -> dict[str, Any] | None:
-    if not project_id:
-        return None
-    pdir = _project_dir(Path(workspace_root), project_id)
+    """Return the oldest actionable request, keeping browser and desktop independent."""
+    pdir = _project_dir(Path(workspace_root), project_id) if project_id else None
     if pdir is None:
         return None
-    data = _read_json_dict(pdir / PENDING_REQUEST_FILENAME)
-    if data.get("status") != "pending":
+    request = _pending_for(pdir, tier)
+    if not request:
         return None
-    return data
+    if resolve_permission(workspace_root, project_id, request["tier"]).scope == "ask":
+        return request
+    # A Settings change or an approval in another chat can resolve one tier.
+    if tier is not None:
+        return None
+    other = "desktop" if request["tier"] == "browser" else "browser"
+    return load_pending_request(workspace_root, project_id, tier=other)
 
 
 def record_pending_request(
@@ -335,33 +362,48 @@ def record_pending_request(
     tier: str = "browser",
     action: str = "",
     reason: str = "",
+    wait_seconds: float = 0.0,
 ) -> dict[str, Any] | None:
-    """Persist a pending approval request for the conversation UI to display."""
+    """Persist one live approval per tier, shared by concurrent callers."""
     if not project_id or tier not in ALLOWED_TIERS:
         return None
     pdir = _project_dir(Path(workspace_root), project_id)
     if pdir is None:
         return None
-    payload = {
-        "id": uuid.uuid4().hex[:12],
-        "tier": tier,
-        "action": str(action or "")[:120],
-        "reason": str(reason or "")[:500],
-        "requested_at": time.time(),
-        "status": "pending",
-    }
-    _atomic_private_json(pdir / PENDING_REQUEST_FILENAME, payload)
-    return payload
+    with ReentrantFileLock(pdir / ".computer-use.lock", wait_seconds=5):
+        if resolve_permission(workspace_root, project_id, tier).scope != "ask":
+            return None
+        existing = _pending_for(pdir, tier)
+        if existing:
+            return existing
+        now = time.time()
+        payload = {
+            "id": uuid.uuid4().hex[:12],
+            "tier": tier,
+            "action": str(action or "")[:120],
+            "reason": str(reason or "")[:500],
+            "requested_at": now,
+            "expires_at": now + (min(wait_seconds, 600.0) if wait_seconds > 0 else 600.0),
+            "waiting": wait_seconds > 0,
+            "status": "pending",
+        }
+        _atomic_private_json(pdir / _PENDING_FILES[tier], payload)
+        return payload
+
+
+def _clear_pending(pdir: Path, tiers: tuple[str, ...], request_id: str | None = None) -> None:
+    for filename in _PENDING_FILES.values():
+        path = pdir / filename
+        data = _read_json_dict(path)
+        if data.get("tier") in tiers and (request_id is None or data.get("id") == request_id):
+            path.unlink(missing_ok=True)
 
 
 def clear_pending_request(workspace_root: Path | str, project_id: str | None) -> None:
-    if not project_id:
-        return
-    pdir = _project_dir(Path(workspace_root), project_id)
-    if pdir is None:
-        return
-    with suppress(OSError):
-        (pdir / PENDING_REQUEST_FILENAME).unlink(missing_ok=True)
+    pdir = _project_dir(Path(workspace_root), project_id) if project_id else None
+    if pdir and any((pdir / name).is_file() for name in _PENDING_FILES.values()):
+        with ReentrantFileLock(pdir / ".computer-use.lock", wait_seconds=5):
+            _clear_pending(pdir, ("browser", "desktop"))
 
 
 def set_conversation_permission(
@@ -369,8 +411,10 @@ def set_conversation_permission(
     project_id: str,
     tier: str,
     decision: str,
+    *,
+    request_id: str | None = None,
 ) -> dict[str, Any]:
-    """Apply a user's permission decision ('allow_session', 'allow_always', 'deny', 'inherit')."""
+    """Apply a user decision. Banner responses must match the current request."""
     if tier not in ALLOWED_TIERS:
         raise ValueError(f"Unsupported Computer Use tier: {tier}")
     clean = str(decision or "").strip().lower()
@@ -380,33 +424,29 @@ def set_conversation_permission(
     pdir = _project_dir(root, project_id)
     if pdir is None:
         raise ValueError(f"Unknown conversation: {project_id}")
-    if clean == "allow_always":
-        save_global_policy(root, {f"{tier}_policy": "allow_always"})
-        session_val = "inherit"
-    else:
-        session_val = clean
-    proj_path = pdir / "project.json"
-    record = _read_json_dict(proj_path)
-    if not record:
-        raise ValueError(f"Missing project metadata for {project_id}")
-    raw_cu = record.get("computer_use")
-    cu = dict(raw_cu) if isinstance(raw_cu, dict) else {}
-    cu[tier] = session_val
-    record["computer_use"] = cu
-    record["updated_at"] = time.time()
-    _atomic_private_json(proj_path, record)
-    pending_path = pdir / PENDING_REQUEST_FILENAME
-    if clean == "deny" and pending_path.is_file() and not pending_path.is_symlink():
-        existing = _read_json_dict(pending_path)
-        if existing.get("status") == "pending" and existing.get("tier") == tier:
-            existing["status"] = "denied"
-            existing["resolved_at"] = time.time()
-            _atomic_private_json(pending_path, existing)
-        else:
-            clear_pending_request(root, project_id)
-    else:
-        clear_pending_request(root, project_id)
-    return resolve_permission(root, project_id, tier).to_dict()
+    with ReentrantFileLock(pdir / ".computer-use.lock", wait_seconds=5):
+        if request_id is not None:
+            pending = _pending_for(pdir, tier)
+            if (
+                not pending
+                or pending["id"] != request_id
+                or resolve_permission(root, project_id, tier).scope != "ask"
+            ):
+                raise ValueError("This permission request is no longer active.")
+        proj_path = pdir / "project.json"
+        record = _read_json_dict(proj_path)
+        if not record or record.get("id", project_id) != project_id:
+            raise ValueError(f"Missing project metadata for {project_id}")
+        raw_cu = record.get("computer_use")
+        cu = dict(raw_cu) if isinstance(raw_cu, dict) else {}
+        cu[tier] = "inherit" if clean == "allow_always" else clean
+        record["computer_use"] = cu
+        record["updated_at"] = time.time()
+        _atomic_private_json(proj_path, record)
+        if clean == "allow_always":
+            save_global_policy(root, {f"{tier}_policy": "allow_always"})
+        _clear_pending(pdir, (tier,))
+        return resolve_permission(root, project_id, tier).to_dict()
 
 
 def require_permission(
@@ -419,7 +459,7 @@ def require_permission(
     hosted: bool = False,
     wait_seconds: float = 0.0,
 ) -> PermissionDecision:
-    """Enforce server-side permission; optionally waits live for user approval in UI."""
+    """Enforce server-side permission, optionally waiting live for user approval."""
     decision = resolve_permission(workspace_root, project_id, tier, hosted=hosted)
     if decision.allowed:
         return decision
@@ -431,34 +471,39 @@ def require_permission(
             tier=tier,
             action=action,
             reason=reason or f"Agent requested {tier} control ({action or 'action'})",
+            wait_seconds=wait_seconds,
         )
-        if wait_seconds > 0 and pending is not None:
-            req_id = pending.get("id")
-            pdir = _project_dir(Path(workspace_root), project_id)
+        if pending is None:
+            decision = resolve_permission(workspace_root, project_id, tier, hosted=hosted)
+            if decision.allowed:
+                return decision
+        elif wait_seconds > 0:
             deadline = time.monotonic() + min(float(wait_seconds), 600.0)
-            while time.monotonic() < deadline:
-                latest = resolve_permission(workspace_root, project_id, tier, hosted=hosted)
-                if latest.allowed:
-                    clear_pending_request(workspace_root, project_id)
-                    return latest
-                if latest.scope in {"session_denied", "global_denied", "hosted_disabled"}:
-                    decision = latest
+            while True:
+                pdir = _project_dir(Path(workspace_root), project_id)
+                current = _pending_for(pdir, tier) if pdir else None
+                decision = resolve_permission(workspace_root, project_id, tier, hosted=hosted)
+                if decision.allowed:
+                    # The grant may have come from Settings or another conversation.
+                    if pdir:
+                        with ReentrantFileLock(pdir / ".computer-use.lock", wait_seconds=5):
+                            _clear_pending(pdir, (tier,), pending["id"])
+                    return decision
+                if decision.scope != "ask":
                     pending = None
                     break
-                if pdir is not None:
-                    req_data = _read_json_dict(pdir / PENDING_REQUEST_FILENAME)
-                    if req_data.get("id") == req_id and req_data.get("status") == "denied":
-                        decision = PermissionDecision(
-                            tier=tier,
-                            allowed=False,
-                            scope="session_denied",
-                            global_policy=latest.global_policy,
-                            session_policy="deny",
-                            reason=f"{tier.title()} control was denied by the user.",
-                        )
-                        pending = None
-                        break
-                time.sleep(0.2)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not current or current["id"] != pending["id"]:
+                    expired = remaining <= 0 or time.time() >= pending["expires_at"]
+                    raise ComputerUsePermissionError(
+                        f"{tier.title()} control approval "
+                        + ("timed out. Request access again." if expired else "was canceled."),
+                        tier=tier,
+                        code="permission_timeout" if expired else "permission_denied",
+                        global_policy=decision.global_policy,
+                        session_policy=decision.session_policy,
+                    )
+                time.sleep(min(0.2, remaining))
     code = "permission_required" if decision.scope == "ask" else "permission_denied"
     raise ComputerUsePermissionError(
         decision.reason,
@@ -484,7 +529,7 @@ def revoke_all_permissions(
     policy = save_global_policy(root, {f"{t}_policy": target_policy for t in selected})
     projects_root = root.parent / "projects"
     cleared_conversations = 0
-    if projects_root.is_dir():
+    if projects_root.is_dir() and not projects_root.is_symlink():
         for proj_path in projects_root.glob("*/project.json"):
             if proj_path.is_symlink() or proj_path.parent.is_symlink():
                 continue
@@ -502,12 +547,7 @@ def revoke_all_permissions(
                     record["updated_at"] = time.time()
                     _atomic_private_json(proj_path, record)
                     cleared_conversations += 1
-            pending_file = proj_path.parent / PENDING_REQUEST_FILENAME
-            if pending_file.exists() and not pending_file.is_symlink():
-                existing = _read_json_dict(pending_file)
-                if not existing or existing.get("tier") in selected:
-                    with suppress(OSError):
-                        pending_file.unlink()
+            _clear_pending(proj_path.parent, selected)
     return {
         "policy": policy,
         "revoked_sessions": cleared_conversations,
@@ -531,8 +571,20 @@ def append_audit_entry(
     if isinstance(details, dict):
         for k, v in details.items():
             key = str(k)
-            if any(tok in key.lower() for tok in ("password", "secret", "token", "cookie", "key")):
+            if (
+                key.lower() in {"text", "value", "arguments", "selector"}
+                or any(
+                    tok in key.lower() for tok in ("password", "secret", "token", "cookie", "key")
+                )
+                or isinstance(v, (dict, list, tuple))
+            ):
                 safe_details[key] = "[redacted]"
+            elif key.lower() == "url":
+                try:
+                    url = urlsplit(str(v))
+                    safe_details[key] = f"{url.scheme}://{url.hostname}" if url.hostname else ""
+                except ValueError:
+                    safe_details[key] = "[redacted]"
             elif isinstance(v, (int, float, bool)) or v is None:
                 safe_details[key] = v
             else:
@@ -546,5 +598,14 @@ def append_audit_entry(
     }
     with suppress(OSError):
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with target.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(entry, separators=(",", ":")) + "\n")
+        if target.is_symlink():
+            return
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(target, flags, 0o600)
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                os.write(fd, (json.dumps(entry, separators=(",", ":")) + "\n").encode())
+        finally:
+            os.close(fd)

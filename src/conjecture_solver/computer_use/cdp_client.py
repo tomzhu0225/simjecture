@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import queue
+import select
 import shutil
 import socket
 import struct
@@ -64,6 +65,9 @@ class _StreamTransport:
     def send_all(self, data: bytes) -> None:
         raise NotImplementedError
 
+    def set_read_timeout(self, seconds: float | None) -> None:
+        raise NotImplementedError
+
     def close(self) -> None:
         raise NotImplementedError
 
@@ -104,6 +108,9 @@ class _SocketTransport(_StreamTransport):
         with self._lock:
             self._sock.sendall(data)
 
+    def set_read_timeout(self, seconds: float | None) -> None:
+        self._sock.settimeout(seconds)
+
     def close(self) -> None:
         with suppress(OSError):
             self._sock.shutdown(socket.SHUT_RDWR)
@@ -112,8 +119,9 @@ class _SocketTransport(_StreamTransport):
 
 
 _PS_TCP_RELAY_SCRIPT = r"""
-param([string]$TargetHost, [int]$TargetPort)
 $ErrorActionPreference = 'Stop'
+$TargetHost = $env:SIMJECTURE_RELAY_HOST
+$TargetPort = [int]$env:SIMJECTURE_RELAY_PORT
 $client = New-Object System.Net.Sockets.TcpClient
 $task = $client.ConnectAsync($TargetHost, $TargetPort)
 if (-not $task.Wait(3000) -or -not $client.Connected) {
@@ -123,24 +131,12 @@ if (-not $task.Wait(3000) -or -not $client.Connected) {
 $net = $client.GetStream()
 $stdin = [Console]::OpenStandardInput()
 $stdout = [Console]::OpenStandardOutput()
-$t1 = [System.Threading.Tasks.Task]::Run([Action]{
-    try {
-        $buf = New-Object byte[] 16384
-        while (($n = $stdin.Read($buf, 0, $buf.Length)) -gt 0) {
-            $net.Write($buf, 0, $n)
-            $net.Flush()
-        }
-    } catch {} finally { try { $client.Close() } catch {} }
-})
 try {
-    $buf2 = New-Object byte[] 16384
-    while (($n = $net.Read($buf2, 0, $buf2.Length)) -gt 0) {
-        $stdout.Write($buf2, 0, $n)
-        $stdout.Flush()
-    }
-} catch {} finally {
-    try { $client.Close() } catch {}
-    try { $t1.Wait(500) } catch {}
+    $up = $stdin.CopyToAsync($net, 16384)
+    $down = $net.CopyToAsync($stdout, 16384)
+    [void][System.Threading.Tasks.Task]::WaitAny($up, $down)
+} finally {
+    $client.Close()
 }
 """
 
@@ -154,12 +150,11 @@ class _WindowsLoopbackRelay(_StreamTransport):
         env = os.environ.copy()
         env["SIMJECTURE_RELAY_HOST"] = target_host
         env["SIMJECTURE_RELAY_PORT"] = str(int(port))
-        script = _PS_TCP_RELAY_SCRIPT.replace(
-            "param([string]$TargetHost, [int]$TargetPort)",
-            "$TargetHost = $env:SIMJECTURE_RELAY_HOST; "
-            "$TargetPort = [int]$env:SIMJECTURE_RELAY_PORT",
-        )
-        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        # WSL only forwards explicitly listed Linux variables to Windows binaries.
+        env["WSLENV"] = ":".join(filter(None, (
+            env.get("WSLENV"), "SIMJECTURE_RELAY_HOST/w", "SIMJECTURE_RELAY_PORT/w",
+        )))
+        encoded = base64.b64encode(_PS_TCP_RELAY_SCRIPT.encode("utf-16-le")).decode("ascii")
         cmd = [
             "powershell.exe",
             "-NoProfile",
@@ -171,7 +166,7 @@ class _WindowsLoopbackRelay(_StreamTransport):
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             env=env,
             start_new_session=True,
         )
@@ -180,13 +175,22 @@ class _WindowsLoopbackRelay(_StreamTransport):
             raise CDPError("Failed to open stdio pipes for Windows loopback relay")
         self._lock = threading.Lock()
         self._buf = bytearray()
-        self._timeout = timeout
+        self._timeout: float | None = timeout
+
+    def set_read_timeout(self, seconds: float | None) -> None:
+        self._timeout = seconds
+
+    def _read(self, size: int) -> bytes:
+        assert self._proc.stdout is not None
+        if self._timeout is not None:
+            ready, _, _ = select.select([self._proc.stdout], [], [], self._timeout)
+            if not ready:
+                raise CDPError("Windows loopback relay timed out")
+        return self._proc.stdout.read1(size)
 
     def recv_exact(self, n: int) -> bytes:
-        assert self._proc.stdout is not None
-        read_fn = getattr(self._proc.stdout, "read1", self._proc.stdout.read)
         while len(self._buf) < n:
-            chunk = read_fn(max(4096, n - len(self._buf)))
+            chunk = self._read(max(4096, n - len(self._buf)))
             if not chunk:
                 raise EOFError("Windows loopback relay closed")
             self._buf.extend(chunk)
@@ -199,9 +203,7 @@ class _WindowsLoopbackRelay(_StreamTransport):
             out = bytes(self._buf[:max_bytes])
             del self._buf[:max_bytes]
             return out
-        assert self._proc.stdout is not None
-        read_fn = getattr(self._proc.stdout, "read1", self._proc.stdout.read)
-        return read_fn(max_bytes)
+        return self._read(max_bytes)
 
     def send_all(self, data: bytes) -> None:
         assert self._proc.stdin is not None
@@ -218,8 +220,11 @@ class _WindowsLoopbackRelay(_StreamTransport):
         with suppress(OSError, subprocess.TimeoutExpired):
             self._proc.wait(timeout=2)
         if self._proc.poll() is None:
-            with suppress(OSError):
+            with suppress(OSError, subprocess.TimeoutExpired):
                 self._proc.kill()
+                self._proc.wait(timeout=2)
+        if self._proc.stdout:
+            self._proc.stdout.close()
 
 
 def open_loopback_transport(
@@ -237,7 +242,7 @@ def open_loopback_transport(
     try:
         return _SocketTransport(host, port, timeout=min(timeout, 2.0), read_timeout=read_timeout)
     except OSError:
-        return _WindowsLoopbackRelay(host, port, timeout=timeout)
+        return _WindowsLoopbackRelay(host, port, timeout=read_timeout or timeout)
 
 
 def probe_loopback_port(
@@ -379,9 +384,16 @@ class CDPClient:
             path = f"{path}?{parsed.query}"
         self._ws_url = ws_url
         self._transport = open_loopback_transport(
-            host, port, use_wsl_relay=use_wsl_relay, timeout=timeout
+            host, port, use_wsl_relay=use_wsl_relay, timeout=timeout, read_timeout=timeout
         )
-        self._handshake(host, port, path)
+        try:
+            self._handshake(host, port, path)
+            # After the upgrade, the idle reader waits indefinitely. Calls have
+            # their own response deadlines and may be minutes apart.
+            self._transport.set_read_timeout(None)
+        except (OSError, EOFError, CDPError):
+            self._transport.close()
+            raise
         self._closed = False
         self._next_id = 0
         self._lock = threading.Lock()

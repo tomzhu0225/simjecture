@@ -9,12 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from .browser_launch import stop_managed_browser
-from .desktop_session import stop_desktop_worker
+from .cdp_client import CDPError
+from .desktop_session import DesktopError, stop_desktop_worker
 from .mcp_server import ComputerUseDispatcher, run_mcp_stdio
 from .permissions import (
     ComputerUsePermissionError,
-    record_pending_request,
-    resolve_permission,
     revoke_all_permissions,
     set_conversation_permission,
 )
@@ -62,30 +61,14 @@ def _handle_mcp(args: argparse.Namespace) -> int:
 def _handle_request_permission(args: argparse.Namespace) -> int:
     if args.workspace is None or not args.project:
         raise ValueError("--workspace and --project are required to request permission")
-    decision = resolve_permission(args.workspace, args.project, args.tier)
-    if decision.allowed:
-        _emit_json({"ok": True, "already_allowed": True, "permission": decision.to_dict()})
-        return 0
-    pending = record_pending_request(
-        args.workspace,
-        args.project,
-        tier=args.tier,
-        action="request_permission",
-        reason=args.reason or f"Agent requested {args.tier} control",
-    )
-    _emit_json(
-        {
-            "ok": False,
-            "code": "permission_required",
-            "permission": decision.to_dict(),
-            "pending_request": pending,
-            "next_step": (
-                "Ask the user to approve browser control in Simjecture "
-                "(Allow this session or Allow always)."
-            ),
-        }
-    )
-    return 0
+    dispatcher = ComputerUseDispatcher(workspace_root=args.workspace, project_id=args.project)
+    result = dispatcher.call(f"{args.tier}_request_permission", {"reason": args.reason})
+    if result.get("code") == "permission_required":
+        result["next_step"] = (
+            f"Ask the user to approve {args.tier} control in the Simjecture conversation."
+        )
+    _emit_json(result)
+    return 3 if result.get("code") == "permission_denied" else 0
 
 
 def _handle_grant(args: argparse.Namespace) -> int:
@@ -118,6 +101,7 @@ def _handle_desktop(args: argparse.Namespace) -> int:
     disp = ComputerUseDispatcher(
         workspace_root=args.workspace,
         project_id=args.project,
+        one_shot=True,
         allow_local_cli=bool(args.allow_local and args.workspace is None),
         state_dir=_resolve_state_dir(args.workspace),
         approval_wait_seconds=0.0 if args.no_wait else 180.0,
@@ -169,10 +153,14 @@ def _handle_desktop(args: argparse.Namespace) -> int:
             },
         )
     elif sub == "type":
+        loc = [args.x, args.y] if args.x is not None and args.y is not None else None
+        if loc is None and args.label is None:
+            raise ValueError("Use --label from desktop snapshot or provide both --x and --y")
         tool_name, tool_args = (
             "desktop_type",
             {
                 "text": args.value,
+                "loc": loc,
                 "label": args.label,
                 "clear": bool(args.clear),
                 "press_enter": bool(args.submit),
@@ -191,11 +179,20 @@ def _handle_desktop(args: argparse.Namespace) -> int:
         tool_name, tool_args = ("desktop_close", {})
     else:
         raise ValueError(f"Unknown desktop action: {sub}")
+    return _run_action(disp, tool_name, tool_args)
+
+
+def _run_action(
+    disp: ComputerUseDispatcher, tool_name: str, tool_args: dict[str, Any]
+) -> int:
     try:
         result = disp.call(tool_name, {k: v for k, v in tool_args.items() if v is not None})
     except ComputerUsePermissionError as exc:
         _emit_json(exc.to_payload())
         return 3
+    except (CDPError, DesktopError, OSError, EOFError, ValueError) as exc:
+        _emit_json({"ok": False, "tool": tool_name, "error": str(exc)})
+        return 1
     finally:
         disp.close(stop_browser=False)
     _emit_json(result)
@@ -206,6 +203,7 @@ def _handle_browser(args: argparse.Namespace) -> int:
     disp = ComputerUseDispatcher(
         workspace_root=args.workspace,
         project_id=args.project,
+        one_shot=True,
         allow_local_cli=bool(args.allow_local and args.workspace is None),
         state_dir=_resolve_state_dir(args.workspace),
         approval_wait_seconds=0.0 if args.no_wait else 180.0,
@@ -282,13 +280,7 @@ def _handle_browser(args: argparse.Namespace) -> int:
         tool_name, tool_args = ("browser_close", {"stop_browser": bool(args.stop_browser)})
     else:
         raise ValueError(f"Unknown browser action: {sub}")
-    try:
-        result = disp.call(tool_name, {k: v for k, v in tool_args.items() if v is not None})
-    except ComputerUsePermissionError as exc:
-        _emit_json(exc.to_payload())
-        return 3
-    _emit_json(result)
-    return 0
+    return _run_action(disp, tool_name, tool_args)
 
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
@@ -452,6 +444,8 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
 
     d_type = dsub.add_parser("type")
     d_type.add_argument("value")
+    d_type.add_argument("--x", type=int, default=None)
+    d_type.add_argument("--y", type=int, default=None)
     d_type.add_argument("--label", type=int, default=None)
     d_type.add_argument("--clear", action="store_true")
     d_type.add_argument("--submit", action="store_true")

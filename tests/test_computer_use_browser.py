@@ -58,6 +58,7 @@ class _FakeCDPServer:
         self._stop = threading.Event()
         self._url = "https://example.org/"
         self._title = "Example Research Portal"
+        self.loader_id = "document-1"
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
 
@@ -196,6 +197,8 @@ class _FakeCDPServer:
         elif method == "Page.navigate":
             self._url = str(params.get("url") or self._url)
             result = {"frameId": "f1"}
+        elif method == "Page.getFrameTree":
+            result = {"frameTree": {"frame": {"id": "f1", "loaderId": self.loader_id}}}
         elif method == "Accessibility.getFullAXTree":
             result = {
                 "nodes": [
@@ -695,3 +698,180 @@ def test_playwright_extension_detection_and_mcp_wiring(
         assert len(pw) == 1
         assert "--background" in pw[0].args
         assert any(a.startswith("extension://msedge/Default") for a in pw[0].args)
+
+
+def test_one_shot_cli_refs_are_scoped_to_conversation_and_document(tmp_path, capsys):
+    from conjecture_solver.cli import main as cli_main
+
+    workspace, first, second = _make_workspace(tmp_path)
+    server = _FakeCDPServer()
+
+    def run(project: str, *args: str, code: int = 0) -> dict[str, Any]:
+        command = [
+            "computer", "browser", "--workspace", str(workspace.root),
+            "--project", project, "--no-wait", *args,
+        ]
+        assert cli_main(command) == code
+        return json.loads(capsys.readouterr().out)
+
+    try:
+        save_global_policy(
+            workspace.root, {"cdp_url": server.http_url, "browser_policy": "allow_always"}
+        )
+        result = run(first, "navigate", "https://example.org/")
+        ref = result["elements"][0]["ref"]
+        assert run(first, "click", "--ref", ref)["clicked"] == ref
+        state = next((workspace.root / "computer-use").glob("browser-cli-*.json"))
+        assert "supersecret" not in state.read_text()
+        assert "Run Analysis" not in state.read_text()
+        assert run(second, "click", "--ref", ref, code=1)["ok"] is False
+        server.loader_id = "document-2"
+        assert "stale" in run(first, "click", "--ref", ref, code=1)["error"]
+        assert sum(name == "DOM.resolveNode" for name, _ in server.calls) == 1
+        assert run(first, "click", "--text", "Run Analysis")["clicked"] == ref
+        run(first, "close")
+        assert not state.exists()
+        assert run(first, "click", "--ref", ref, code=1)["ok"] is False
+    finally:
+        server.close()
+
+
+def test_screenshot_and_audit_destinations_are_private(tmp_path):
+    from conjecture_solver.computer_use.captures import screenshot_path
+
+    workspace, project, _ = _make_workspace(tmp_path)
+    directory = workspace.directory(project)
+    outside = tmp_path / "original.png"
+    outside.write_bytes(b"unchanged")
+    shots = directory / "files" / "computer-use"
+    shots.mkdir()
+    for name in ("../outside.png", "dir/name.png", ".hidden.png", "aux.png", "image.png:ads"):
+        with pytest.raises(ValueError):
+            screenshot_path(shots, name)
+    linked = shots / "linked.png"
+    linked.hardlink_to(outside)
+    with pytest.raises(ValueError):
+        screenshot_path(shots, linked.name)
+    linked.unlink()
+    linked.symlink_to(outside)
+    with pytest.raises(ValueError):
+        screenshot_path(shots, linked.name)
+    linked.unlink()
+    shots.rmdir()
+    shots.symlink_to(tmp_path, target_is_directory=True)
+    dispatcher = ComputerUseDispatcher(workspace_root=workspace.root, project_id=project)
+    with pytest.raises(ValueError):
+        dispatcher._effective_screenshot_dir()
+
+    audit = directory / "computer_use_audit.jsonl"
+    audit.hardlink_to(outside)
+    append_audit_entry(workspace.root, project, tier="browser", action="ignored")
+    audit.unlink()
+    audit.symlink_to(outside)
+    append_audit_entry(workspace.root, project, tier="browser", action="ignored")
+    assert outside.read_bytes() == b"unchanged"
+    audit.unlink()
+    append_audit_entry(
+        workspace.root, project, tier="desktop", action="desktop_call",
+        details={"arguments": {"text": "sensitive input"}, "url": "https://example.org/?k=foo"},
+    )
+    text = audit.read_text()
+    assert "sensitive input" not in text and "foo" not in text
+    assert json.loads(text)["details"]["url"] == "https://example.org"
+
+
+def test_browser_only_stdio_server_enforces_listed_tools(tmp_path):
+    import asyncio
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    workspace, project, _ = _make_workspace(tmp_path)
+    server = _FakeCDPServer()
+    save_global_policy(
+        workspace.root, {"browser_policy": "allow_always", "cdp_url": server.http_url}
+    )
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m", "conjecture_solver.cli", "computer", "mcp", "--tiers", "browser",
+            "--workspace", str(workspace.root), "--project", project,
+        ],
+        env={"PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+        cwd=tmp_path,
+    )
+
+    async def exchange():
+        async with (
+            stdio_client(params) as (reader, writer),
+            ClientSession(reader, writer) as client,
+        ):
+            await client.initialize()
+            names = {tool.name for tool in (await client.list_tools()).tools}
+            assert "browser_snapshot" in names
+            assert not any(name.startswith("desktop_") for name in names)
+            response = await client.call_tool("browser_snapshot", {})
+            assert "Run Analysis" in response.content[0].text
+            disabled = await client.call_tool("desktop_request_permission", {"reason": "Review"})
+            assert getattr(disabled, "isError", getattr(disabled, "is_error", False))
+            assert load_pending_request(workspace.root, project) is None
+            workspace.revoke_computer_use({"policy": "deny"})
+            denied = await client.call_tool("browser_snapshot", {})
+            assert json.loads(denied.content[0].text)["code"] == "permission_denied"
+
+    try:
+        # Sync Playwright can already own this thread's event loop on browser shards.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(asyncio.run, asyncio.wait_for(exchange(), timeout=10)).result()
+    finally:
+        server.close()
+
+
+def test_stop_only_closes_the_same_managed_browser(tmp_path: Path):
+    from conjecture_solver.computer_use.browser_launch import (
+        _write_managed_state,
+        stop_managed_browser,
+    )
+
+    server = _FakeCDPServer()
+    try:
+        state = {"mode": "managed", "port": server.port, "endpoint_id": "stale"}
+        _write_managed_state(tmp_path, state)
+        assert not stop_managed_browser(tmp_path)
+        assert not server.calls
+        ws = f"ws://127.0.0.1:{server.port}/devtools/browser/fake"
+        state["endpoint_id"] = hashlib.sha256(ws.encode()).hexdigest()
+        _write_managed_state(tmp_path, state)
+        assert stop_managed_browser(tmp_path)
+        assert server.calls == [("Browser.close", {})]
+    finally:
+        server.close()
+
+
+def test_explicit_windows_cdp_and_relay_environment(tmp_path, monkeypatch):
+    from conjecture_solver.computer_use import browser_launch, cdp_client
+
+    monkeypatch.setattr(browser_launch, "is_wsl", lambda: True)
+    server = _FakeCDPServer()
+    try:
+        for endpoint in (server.http_url, f"ws://127.0.0.1:{server.port}/devtools/browser/fake"):
+            info = browser_launch.ensure_browser_cdp(tmp_path, cdp_url=endpoint)
+            assert info["use_wsl_relay"] is True
+    finally:
+        server.close()
+
+    def check_environment(cmd, *, env, **kwargs):
+        assert cmd[0] == "powershell.exe"
+        assert env["SIMJECTURE_RELAY_HOST"] == "127.0.0.1"
+        assert env["SIMJECTURE_RELAY_PORT"] == str(server.port)
+        assert {"EXISTING/u", "SIMJECTURE_RELAY_HOST/w", "SIMJECTURE_RELAY_PORT/w"} <= set(
+            env["WSLENV"].split(":")
+        )
+        raise FileNotFoundError("no PowerShell needed for the environment check")
+
+    monkeypatch.setenv("WSLENV", "EXISTING/u")
+    monkeypatch.setattr(cdp_client.subprocess, "Popen", check_environment)
+    with pytest.raises(FileNotFoundError, match="no PowerShell needed"):
+        cdp_client._WindowsLoopbackRelay("localhost", server.port)

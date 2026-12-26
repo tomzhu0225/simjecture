@@ -451,9 +451,25 @@
 
 
 /* Computer Use inline approval banner */
+#computer-use-access {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0 0 6px;
+}
+#computer-use-access > button {
+  font-size: var(--text-sm);
+  color: var(--text-soft);
+  white-space: normal;
+}
+
 .computer-use-banner {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: 45dvh;
   gap: 6px;
   margin: 6px 0 8px;
   padding: 10px 12px;
@@ -463,11 +479,48 @@
 }
 .computer-use-banner-reason {
   margin: 0;
+  flex: 0 0 auto;
+  line-height: 1.5;
+  max-height: 6em;
+  overflow-y: auto;
   font-size: var(--text-sm, 13px);
+}
+.computer-use-banner-info {
+  flex: 0 0 auto;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
 }
 .computer-use-banner-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-top: 2px;
+}
+.computer-use-banner-actions > * {
+  max-width: 100%;
+  white-space: normal;
+  font-size: var(--text-sm);
+}
+.computer-use-banner-actions > a {
+  color: var(--accent-strong);
+  margin-inline-start: auto;
+}
+.computer-use-banner-actions > button.quiet {
+  min-height: 42px;
+  padding: 6px 12px;
+}
+@media (max-width: 600px) {
+  .computer-use-banner-actions > button {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+  .computer-use-banner-actions > button.primary {
+    flex-basis: 100%;
+  }
+  .computer-use-banner-actions > a {
+    margin: 0;
+  }
 }

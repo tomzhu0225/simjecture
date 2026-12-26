@@ -16,6 +16,7 @@ from ..mcp_sdk import (
     sdk_result,
 )
 from ..mcp_types import _compact_json
+from ..path_safety import resolve_contained_path
 from .browser_launch import browser_runtime_status, stop_managed_browser
 from .browser_session import BrowserSession
 from .desktop_session import DesktopSession, detect_windows_mcp, stop_desktop_worker
@@ -24,7 +25,6 @@ from .permissions import (
     append_audit_entry,
     load_global_policy,
     load_pending_request,
-    record_pending_request,
     require_permission,
     resolve_permission,
 )
@@ -42,7 +42,7 @@ BROWSER_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "name": "browser_request_permission",
         "description": (
             "Ask the user in Simjecture's UI for permission to control the external browser "
-            "(Allow this session or Allow always). Call this when browser permission is 'ask'."
+            "(Allow for this chat or Allow always). Call this when browser permission is 'ask'."
         ),
         "inputSchema": {
             "type": "object",
@@ -353,7 +353,7 @@ DESKTOP_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "desktop_type",
-        "description": "Type text into the focused window or element via windows-mcp Type.",
+        "description": "Type text at loc=[x,y] or a Snapshot label via windows-mcp Type.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -448,6 +448,7 @@ class ComputerUseDispatcher:
         state_dir: Path | None = None,
         screenshot_dir: Path | None = None,
         approval_wait_seconds: float = 0.0,
+        one_shot: bool = False,
     ) -> None:
         self._workspace_root = (
             Path(workspace_root).resolve() if workspace_root is not None else None
@@ -456,13 +457,14 @@ class ComputerUseDispatcher:
         self._hosted = bool(hosted)
         self._allow_local_cli = bool(allow_local_cli)
         self._approval_wait_seconds = max(0.0, float(approval_wait_seconds))
+        self._cli_scope = (project_id or "") if one_shot else None
         if state_dir is not None:
             self._state_dir = Path(state_dir).resolve()
         elif self._workspace_root is not None:
             self._state_dir = self._workspace_root / "computer-use"
         else:
             self._state_dir = (Path.home() / ".local/share/simjecture/computer-use").resolve()
-        self._screenshot_dir = Path(screenshot_dir).resolve() if screenshot_dir else None
+        self._screenshot_dir = Path(screenshot_dir) if screenshot_dir else None
         self._browser: BrowserSession | None = None
         self._desktop: DesktopSession | None = None
 
@@ -470,14 +472,12 @@ class ComputerUseDispatcher:
         if self._screenshot_dir is not None:
             return self._screenshot_dir
         if self._workspace_root is not None and self._project_id:
-            return (
-                self._workspace_root.parent
-                / "projects"
-                / self._project_id
-                / "files"
-                / "computer-use"
-            ).resolve()
-        return (self._state_dir / "screenshots").resolve()
+            return resolve_contained_path(
+                self._workspace_root.parent / "projects",
+                Path(self._project_id) / "files" / "computer-use",
+                allow_hidden=False,
+            )
+        return resolve_contained_path(self._state_dir, "screenshots")
 
     def _check_tier_permission(self, tier: str, action: str, reason: str = "") -> None:
         if self._hosted:
@@ -508,7 +508,7 @@ class ComputerUseDispatcher:
 
     def _ensure_desktop_session(self) -> DesktopSession:
         if self._desktop is None:
-            self._desktop = DesktopSession(self._state_dir)
+            self._desktop = DesktopSession(self._state_dir, cli_scope=self._cli_scope)
         return self._desktop
 
     def _ensure_browser_session(self) -> BrowserSession:
@@ -522,6 +522,7 @@ class ComputerUseDispatcher:
                 preferred_browser=pref,
                 cdp_url=cdp_url,
                 headless=headless,
+                cli_scope=self._cli_scope,
             )
         return self._browser
 
@@ -550,7 +551,7 @@ class ComputerUseDispatcher:
                 else {"tier": "browser", "allowed": self._allow_local_cli, "scope": "local_cli"}
             )
             pending = (
-                load_pending_request(self._workspace_root, self._project_id)
+                load_pending_request(self._workspace_root, self._project_id, tier="browser")
                 if self._workspace_root is not None
                 else None
             )
@@ -561,29 +562,31 @@ class ComputerUseDispatcher:
             )
             return {"permission": perm, "pending_request": pending, "runtime": runtime}
 
-        if name == "browser_request_permission":
-            if self._hosted or self._workspace_root is None:
+        if name in {"browser_request_permission", "desktop_request_permission"}:
+            tier = name.split("_", 1)[0]
+            if self._hosted or self._workspace_root is None or not self._project_id:
                 return {
                     "ok": False,
                     "code": "permission_denied",
-                    "error": "Unavailable in this mode.",
+                    "error": "Permission requests require a local conversation.",
                 }
-            perm = resolve_permission(self._workspace_root, self._project_id, "browser")
-            if perm.allowed:
-                return {"ok": True, "already_allowed": True, "permission": perm.to_dict()}
-            pending = record_pending_request(
-                self._workspace_root,
-                self._project_id,
-                tier="browser",
-                action="browser_request_permission",
-                reason=str(args.get("reason") or "Agent requested external browser control"),
-            )
+            before = resolve_permission(self._workspace_root, self._project_id, tier)
+            try:
+                permission = require_permission(
+                    self._workspace_root,
+                    self._project_id,
+                    tier=tier,
+                    action=name,
+                    reason=str(args.get("reason") or f"Agent requested {tier} control"),
+                    wait_seconds=self._approval_wait_seconds,
+                )
+            except ComputerUsePermissionError as exc:
+                current = resolve_permission(self._workspace_root, self._project_id, tier)
+                return {**exc.to_payload(), "permission": current.to_dict()}
             return {
-                "ok": False,
-                "code": "permission_required",
-                "permission": perm.to_dict(),
-                "pending_request": pending,
-                "message": "Permission request sent to the user in Simjecture.",
+                "ok": True,
+                "already_allowed": before.allowed,
+                "permission": permission.to_dict(),
             }
 
         if name == "desktop_status":
@@ -596,7 +599,7 @@ class ComputerUseDispatcher:
                 else {"tier": "desktop", "allowed": self._allow_local_cli, "scope": "local_cli"}
             )
             pending = (
-                load_pending_request(self._workspace_root, self._project_id)
+                load_pending_request(self._workspace_root, self._project_id, tier="desktop")
                 if self._workspace_root is not None
                 else None
             )
@@ -618,31 +621,6 @@ class ComputerUseDispatcher:
                 "runtime": runtime,
             }
 
-        if name == "desktop_request_permission":
-            if self._hosted or self._workspace_root is None:
-                return {
-                    "ok": False,
-                    "code": "permission_denied",
-                    "error": "Unavailable in this mode.",
-                }
-            perm = resolve_permission(self._workspace_root, self._project_id, "desktop")
-            if perm.allowed:
-                return {"ok": True, "already_allowed": True, "permission": perm.to_dict()}
-            pending = record_pending_request(
-                self._workspace_root,
-                self._project_id,
-                tier="desktop",
-                action="desktop_request_permission",
-                reason=str(args.get("reason") or "Agent requested experimental desktop control"),
-            )
-            return {
-                "ok": False,
-                "code": "permission_required",
-                "permission": perm.to_dict(),
-                "pending_request": pending,
-                "message": "Desktop permission request sent to the user in Simjecture.",
-            }
-
         if name.startswith("desktop_"):
             self._check_tier_permission(
                 "desktop", name, reason=_describe_desktop_request(name, args)
@@ -651,7 +629,7 @@ class ComputerUseDispatcher:
             try:
                 res = self._dispatch_desktop(desktop, name, args)
             except Exception as exc:
-                self._audit(name, {"error": str(exc)[:200]}, tier="desktop", ok=False)
+                self._audit(name, {"error": type(exc).__name__}, tier="desktop", ok=False)
                 raise
             safe_args = {k: v for k, v in args.items() if k != "text"}
             self._audit(name, safe_args, tier="desktop", ok=True)
@@ -664,7 +642,7 @@ class ComputerUseDispatcher:
         try:
             res = self._dispatch_browser(session, name, args)
         except Exception as exc:
-            self._audit(name, {"error": str(exc)[:200]}, tier="browser", ok=False)
+            self._audit(name, {"error": type(exc).__name__}, tier="browser", ok=False)
             raise
         self._audit(name, {k: v for k, v in args.items() if k != "text"}, tier="browser", ok=True)
         return res
@@ -741,16 +719,21 @@ class ComputerUseDispatcher:
                 include_base64=bool(args.get("include_image", False)),
             )
         if name == "browser_close":
-            return session.close(stop_browser=bool(args.get("stop_browser", False)))
+            return session.close(
+                stop_browser=bool(args.get("stop_browser", False)), forget_tab=True
+            )
         raise ValueError(f"Unknown Computer Use tool: {name}")
 
     def _dispatch_desktop(
         self, desktop: DesktopSession, name: str, args: dict[str, Any]
     ) -> dict[str, Any]:
         if name == "desktop_snapshot":
+            vision = bool(args.get("use_vision", False))
             return desktop.snapshot(
-                use_vision=bool(args.get("use_vision", False)),
+                use_vision=vision,
                 use_dom=bool(args.get("use_dom", False)),
+                output_dir=self._effective_screenshot_dir() if vision else None,
+                include_base64=bool(args.get("include_image")),
             )
         if name == "desktop_screenshot":
             return desktop.screenshot(
@@ -837,11 +820,17 @@ def create_computer_use_server(
         definitions.extend(BROWSER_TOOL_DEFINITIONS)
     if "desktop" in tiers:
         definitions.extend(DESKTOP_TOOL_DEFINITIONS)
+    exposed = {tool["name"] for tool in definitions}
 
     async def call_handler(*args: Any, **kwargs: Any) -> Any:
         name, arguments = extract_call_tool_args(*args, **kwargs)
         try:
-            result = await asyncio.to_thread(dispatcher.call, name, dict(arguments))
+            if name not in exposed:
+                raise ValueError(f"Tool is not enabled on this Computer Use server: {name}")
+            params = dict(arguments)
+            if name == "desktop_snapshot" and params.get("use_vision"):
+                params["include_image"] = True
+            result = await asyncio.to_thread(dispatcher.call, name, params)
         except ComputerUsePermissionError as exc:
             return sdk_result(mcp_types, exc.to_payload(), error=True)
         except Exception as exc:
@@ -849,7 +838,7 @@ def create_computer_use_server(
                 mcp_types, {"ok": False, "error": str(exc)[:2000], "tool": name}, error=True
             )
         if (
-            name in {"browser_screenshot", "desktop_screenshot"}
+            name in {"browser_screenshot", "desktop_screenshot", "desktop_snapshot"}
             and isinstance(result, dict)
             and result.get("data")
         ):

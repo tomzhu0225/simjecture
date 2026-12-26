@@ -13,9 +13,11 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
     """Return Computer Use tools for the built-in API agent (omitted in hosted/deny mode)."""
     if getattr(workspace, "hosted", False):
         return []
+    from .desktop_session import desktop_host_supported
+
     policy = load_global_policy(workspace.root)
     browser_enabled = policy.get("browser_policy") != "deny"
-    desktop_enabled = policy.get("desktop_policy") != "deny"
+    desktop_enabled = policy.get("desktop_policy") != "deny" and desktop_host_supported()[0]
     if not browser_enabled and not desktop_enabled:
         return []
 
@@ -166,17 +168,25 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
         )
 
     @tool
-    def browser_tabs(action: str = "list", tab_id: str = "", url: str = "") -> str:
+    def browser_tabs(
+        action: str = "list", tab_id: str = "", url: str = "", query: str = ""
+    ) -> str:
         """List, open, switch, or close browser tabs.
 
         Args:
             action: list, new, switch, or close.
             tab_id: Target tab ID for switch or close.
             url: Optional http(s):// URL when opening a new tab.
+            query: URL or title substring to switch to when tab_id is omitted.
         """
         return _run(
             "browser_tabs",
-            {"action": action, "tab_id": tab_id or None, "url": url or None},
+            {
+                "action": action,
+                "tab_id": tab_id or None,
+                "url": url or None,
+                "query": query or None,
+            },
         )
 
     @tool
@@ -289,17 +299,26 @@ def computer_use_builtin_tools(project: str, workspace: Any) -> list[Any]:
         )
 
     @tool
-    def desktop_type(text: str, label: int | None = None, press_enter: bool = False) -> str:
-        """Type text into the focused window or labeled element via windows-mcp.
+    def desktop_type(
+        text: str,
+        label: int | None = None,
+        press_enter: bool = False,
+        x: int | None = None,
+        y: int | None = None,
+    ) -> str:
+        """Type text at screen coordinates or a label from desktop_snapshot.
 
         Args:
             text: Text to type (max 4000 characters).
             label: Optional Snapshot element label to focus before typing.
             press_enter: Press Enter after typing.
+            x: Screen pixel x coordinate (provide with y if omitting label).
+            y: Screen pixel y coordinate (provide with x if omitting label).
         """
+        loc = [x, y] if x is not None and y is not None else None
         return _run(
             "desktop_type",
-            {"text": text, "label": label, "press_enter": press_enter},
+            {"text": text, "loc": loc, "label": label, "press_enter": press_enter},
         )
 
     @tool

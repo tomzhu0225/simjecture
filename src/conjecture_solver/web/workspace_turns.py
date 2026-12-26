@@ -779,6 +779,7 @@ class ConversationTurnMixin(_TurnsBase):
         from ..computer_use.browser_launch import detect_playwright_extension
         from ..computer_use.desktop_session import windows_mcp_server_spec
         from ..computer_use.permissions import load_global_policy, resolve_permission
+        from ..path_safety import resolve_contained_path
         from ..session_pool.types import MCPServerSpec
 
         if getattr(self, "hosted", False):
@@ -807,7 +808,9 @@ class ConversationTurnMixin(_TurnsBase):
                 )
             )
             if pw_ext.get("ready") and pw_ext.get("mcp_command") and pw_ext.get("cdp_endpoint"):
-                output_dir = str((self.directory(identifier) / "files" / "computer-use").resolve())
+                output_dir = str(
+                    resolve_contained_path(self.directory(identifier), "files/computer-use")
+                )
                 base_args = tuple(str(a) for a in (pw_ext.get("mcp_base_args") or ()))
                 specs.append(
                     MCPServerSpec(
@@ -1306,74 +1309,64 @@ class ConversationTurnMixin(_TurnsBase):
                     prompt += format_conversation_refs_prompt(frozen_conv_refs)
                 if swarm_mode != "off" and not getattr(self, "hosted", False):
                     prompt += "\n" + swarm_coordination_prompt(swarm_mode)
+                # Describe the tools attached to this turn, not the software that
+                # happens to be installed on the host. The API uses its own wrappers.
                 cu_notes: list[str] = []
+                attached = {s.name for s in session_key.mcp_servers} if session_key else set()
+                builtin = config.get("backend") == "builtin"
                 if browser_allowed:
-                    from ..computer_use.browser_launch import detect_playwright_extension
-                    from ..computer_use.permissions import load_global_policy
-
-                    cu_pol = load_global_policy(self.root)
-                    cu_pw_ready = bool(
-                        not cu_pol.get("cdp_url")
-                        and detect_playwright_extension(
-                            self.root / "computer-use",
-                            preferred_browser=str(cu_pol.get("preferred_browser") or "auto"),
-                        ).get("ready")
-                    )
-                    if cu_pw_ready:
+                    if "playwright" in attached:
                         cu_notes.append(
-                            "External browser control is ALLOWED via the attached `playwright` "
-                            "MCP server (Microsoft Playwright connected directly to the user's "
-                            "live Edge/Chrome browser in the background). Call `playwright` tools "
-                            "(`browser_tabs`, `browser_snapshot`, `browser_navigate`, "
-                            "`browser_click`, `browser_type`) directly; do NOT call "
-                            "`simjecture-computer` for browser actions."
+                            "Use the attached `playwright` MCP for the user's browser. "
+                            "List tabs with browser_tabs(action='list'), select with "
+                            "browser_tabs(action='select', index=...), and use the target "
+                            "from browser_snapshot for browser_click or browser_type."
+                        )
+                    elif builtin or "simjecture-computer" in attached:
+                        cu_notes.append(
+                            "Use browser_tabs(action='list'), browser_snapshot and "
+                            "browser_click(ref=...) or browser_type(ref=...) for browser control."
                         )
                     else:
                         cu_notes.append(
-                            "External browser control is ALLOWED via the attached "
-                            "`simjecture-computer` MCP server (DOM/ARIA snapshot-first: "
-                            "`browser_tabs`, `browser_navigate`, `browser_snapshot`, "
-                            "`browser_click`, `browser_type`; no screenshots needed)."
+                            "Use the permission-gated browser CLI in WORKSPACE_TOOLS.md."
                         )
                 if desktop_allowed:
-                    from ..computer_use.desktop_session import detect_windows_mcp
-
-                    if detect_windows_mcp().get("installed"):
+                    if "windows-mcp" in attached:
                         cu_notes.append(
-                            "Experimental Desktop control is ALLOWED via the attached "
-                            "`windows-mcp` MCP server (standard Windows-MCP running natively "
-                            "on the user's Windows desktop with glowing active-control border "
-                            "and automatic user mouse/keyboard takeover). Call `windows-mcp` "
-                            "tools (`Snapshot`, `Screenshot`, `Click`, `Type`, `Shortcut`, "
-                            "`App`, `Move`, `Scroll`, `WaitFor`) directly, and call "
-                            "`ControlStatus(release=true)` when finished."
+                            "Use the attached `windows-mcp` tools Snapshot, Click, Type, "
+                            "Shortcut and App. Call ControlStatus(release=true) when finished."
+                        )
+                    elif builtin or "simjecture-computer" in attached:
+                        cu_notes.append(
+                            "Use desktop_snapshot, desktop_click, desktop_type, desktop_hotkey "
+                            "and desktop_app. Call desktop_control_status(release=true) when done."
                         )
                     else:
                         cu_notes.append(
-                            "Experimental Desktop control is ALLOWED via `simjecture-computer` "
-                            "MCP (`desktop_snapshot`, `desktop_screenshot`, `desktop_click`, "
-                            "`desktop_type`, `desktop_hotkey`, `desktop_app`, `desktop_call`). "
-                            "First call automatically installs `windows-mcp` on the Windows host."
+                            "Use the permission-gated Windows desktop CLI in WORKSPACE_TOOLS.md."
                         )
                 elif not getattr(self, "hosted", False):
                     from ..computer_use.desktop_session import desktop_host_supported
-                    from ..computer_use.permissions import resolve_permission
 
-                    dt_dec = resolve_permission(
-                        self.root, identifier, "desktop", hosted=False
-                    )
-                    if dt_dec.scope == "ask" and desktop_host_supported()[0]:
-                        cu_notes.append(
-                            "OS-level Windows Desktop control (outside the browser, powered by "
-                            "standard `windows-mcp` with glowing active-control border) is "
-                            "built-in and permission-gated. When the user asks to control "
-                            "Windows apps, screen, mouse, keyboard, or the taskbar, run `"
-                            f"{sys.executable} -m conjecture_solver.cli computer desktop "
-                            f"--workspace {str(self.root)!r} --project {identifier!r} "
-                            "snapshot|screenshot|click|type|hotkey|app|call` directly — it "
-                            "automatically prompts the user for approval in Simjecture and "
-                            "proceeds immediately once allowed."
+                    if (
+                        resolve_permission(self.root, conv_id, "desktop").scope == "ask"
+                        and desktop_host_supported()[0]
+                    ):
+                        tool = (
+                            "desktop_snapshot"
+                            if builtin
+                            else "the desktop CLI in WORKSPACE_TOOLS.md"
                         )
+                        cu_notes.append(
+                            f"For Windows desktop tasks, use {tool}. "
+                            "Simjecture will ask the user for desktop access."
+                        )
+                if cu_notes:
+                    cu_notes.append(
+                        "Respect denied or revoked access. If a tool is missing, consult "
+                        "the computer-use skill for the permission-gated fallback."
+                    )
                 cu_note = ("\n" + "\n".join(cu_notes)) if cu_notes else ""
                 cu_hash = context_hash(cu_note)
                 if cu_note and (not continuing or prev_hashes.get("computer_use") != cu_hash):
@@ -1498,6 +1491,7 @@ class ConversationTurnMixin(_TurnsBase):
 
 
     def stop(self, identifier: Any) -> dict[str, Any]:
+        from ..computer_use.permissions import clear_pending_request
         from ..process_identity import is_self_or_own_session
 
         directory = self.directory(identifier)
@@ -1526,6 +1520,8 @@ class ConversationTurnMixin(_TurnsBase):
                 ):
                     with suppress(ProcessLookupError, PermissionError, OSError):
                         ws_os().killpg(pid, signal.SIGTERM)
+        if not getattr(self, "hosted", False):
+            clear_pending_request(self.root, directory.name)
         return {"message": "Stop requested"}
 
     def upload(self, identifier: Any, payload: dict[str, Any]) -> dict[str, Any]:

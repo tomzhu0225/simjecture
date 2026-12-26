@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from ..fs_atomic import atomic_write_json, read_json_safe
+from ..path_safety import resolve_contained_path
 from .browser_launch import (
     browser_runtime_status,
     ensure_browser_cdp,
@@ -16,6 +19,7 @@ from .browser_launch import (
     stop_managed_browser,
     validate_navigation_url,
 )
+from .captures import save_screenshot, screenshot_path
 from .cdp_client import CDPClient, CDPError
 
 _INTERACTIVE_ROLES = frozenset(
@@ -98,6 +102,7 @@ class BrowserSession:
         preferred_browser: str = "auto",
         cdp_url: str = "",
         headless: bool = False,
+        cli_scope: str | None = None,
     ) -> None:
         self._state_dir = Path(state_dir).resolve()
         self._preferred_browser = preferred_browser
@@ -108,7 +113,45 @@ class BrowserSession:
         self._target_id: str | None = None
         self._session_id: str | None = None
         self._refs: dict[str, dict[str, Any]] = {}
+        self._cli_path: Path | None = None
+        if cli_scope is not None:
+            key = hashlib.sha256(cli_scope.encode()).hexdigest()[:24]
+            self._cli_path = resolve_contained_path(state_dir, f"browser-cli-{key}.json")
 
+    def _cli_state(self) -> dict[str, Any]:
+        if not self._cli_path:
+            return {}
+        data = read_json_safe(self._cli_path, max_bytes=32_768)
+        return data if isinstance(data, dict) else {}
+
+    def _loader_id(self) -> str:
+        tree = self._page_call("Page.getFrameTree").get("frameTree", {})
+        return str(tree.get("frame", {}).get("loaderId") or "")
+
+    def _remember_cli_tab(self, *, snapshot: bool = False) -> None:
+        """Share only opaque IDs between one-shot commands, never form values or page text."""
+        if not self._cli_path:
+            return
+        if not self._target_id:
+            self._cli_path.unlink(missing_ok=True)
+            return
+        state: dict[str, Any] = {"tab_id": self._target_id}
+        if snapshot:
+            state["loader_id"] = self._loader_id()
+            state["refs"] = {ref: obj["backendDOMNodeId"] for ref, obj in self._refs.items()}
+        self._state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_write_json(self._cli_path, state, mode=0o600)
+
+    def _restore_cli_ref(self, ref: str) -> dict[str, Any] | None:
+        state = self._cli_state()
+        refs = state.get("refs")
+        node = refs.get(ref) if isinstance(refs, dict) else None
+        if type(node) is not int or not state.get("loader_id"):
+            return None
+        self._ensure_connected()
+        if state.get("tab_id") != self._target_id or state["loader_id"] != self._loader_id():
+            return None
+        return {"ref": ref, "backendDOMNodeId": node}
 
     def status(self) -> dict[str, Any]:
         info = browser_runtime_status(
@@ -181,6 +224,10 @@ class BrowserSession:
         assert self._client is not None
         pages = self._page_targets()
         non_sim = [p for p in pages if not self._is_simjecture_tab(str(p.get("url") or ""))]
+        remembered = self._cli_state().get("tab_id")
+        if remembered and any(p.get("targetId") == remembered for p in non_sim):
+            self._attach_target(remembered)
+            return
         web_pages = [
             p for p in non_sim if str(p.get("url") or "").startswith(("http://", "https://"))
         ]
@@ -199,12 +246,13 @@ class BrowserSession:
         try:
             return client.call(method, params, session_id=sid, timeout=timeout)
         except CDPError as exc:
-            # Target may have been closed externally; retry once on a fresh target.
+            # Never replay input on a different tab when the user closes the target.
             if "Session with given id not found" in str(exc) or "Target closed" in str(exc):
                 self._session_id = None
                 self._target_id = None
-                client, sid = self._ensure_connected()
-                return client.call(method, params, session_id=sid, timeout=timeout)
+                self._refs.clear()
+                self._remember_cli_tab()
+                raise CDPError("Tab closed. List tabs and take a new snapshot.") from exc
             raise
 
     def _eval(self, expression: str, *, await_promise: bool = False) -> Any:
@@ -319,6 +367,7 @@ class BrowserSession:
         if include_text:
             body_text = self.extract_text(max_chars=max(200, min(int(max_text_chars), 16000)))
             result["page_text"] = body_text["text"]
+        self._remember_cli_tab(snapshot=True)
         return result
 
     def _resolve_object_id(
@@ -332,10 +381,10 @@ class BrowserSession:
         meta: dict[str, Any] = {}
         if ref:
             key = ref.strip()
-            entry = self._refs.get(key)
+            entry = self._refs.get(key) or self._restore_cli_ref(key)
             if entry is None:
                 raise ValueError(
-                    f"Unknown element ref {ref!r}. Call browser_snapshot first to get current refs."
+                    f"Unknown or stale element ref {ref!r}. Take a new browser snapshot."
                 )
             resolved = self._page_call(
                 "DOM.resolveNode", {"backendNodeId": int(entry["backendDOMNodeId"])}
@@ -350,6 +399,10 @@ class BrowserSession:
             return obj_id, meta
         if text:
             needle = text.strip().lower()
+            if not needle:
+                raise ValueError("Specify non-empty text to click")
+            if not self._refs:
+                self.snapshot(include_text=False)
             for key, entry in self._refs.items():
                 if needle in str(entry.get("name") or "").lower():
                     return self._resolve_object_id(ref=key)
@@ -463,20 +516,28 @@ class BrowserSession:
                 return {x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height};
             }""",
         )
-        if isinstance(box, dict) and float(box.get("w") or 0) > 0 and float(box.get("h") or 0) > 0:
-            x, y = float(box["x"]), float(box["y"])
-            self._show_agent_cursor(x, y, click=True)
-            self._page_call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+        if not isinstance(box, dict) or not box.get("w") or not box.get("h"):
+            raise CDPError("Target is hidden. Take a new browser snapshot.")
+        x, y = float(box["x"]), float(box["y"])
+        self._page_call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+        # Hover may have opened a menu or moved the target since we measured it.
+        if not self._call_on_object(
+            obj_id,
+            """function(x, y) {
+                if (!this.isConnected || this.matches(':disabled, [aria-disabled=true]'))
+                    return false;
+                const hit = this.getRootNode().elementFromPoint(x, y);
+                return !!hit && this.contains(hit);
+            }""",
+            [x, y],
+        ):
+            raise CDPError("Target is disabled or covered. Take a new browser snapshot.")
+        self._show_agent_cursor(x, y, click=True)
+        for event in ("mousePressed", "mouseReleased"):
             self._page_call(
                 "Input.dispatchMouseEvent",
-                {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1},
+                {"type": event, "x": x, "y": y, "button": "left", "clickCount": 1},
             )
-            self._page_call(
-                "Input.dispatchMouseEvent",
-                {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1},
-            )
-        else:
-            self._call_on_object(obj_id, "function() { this.click(); return true; }")
         time.sleep(0.2)
         return {"ok": True, "clicked": meta.get("ref") or selector or text, **self._page_meta()}
 
@@ -494,47 +555,41 @@ class BrowserSession:
         info = self._call_on_object(
             obj_id,
             """function(doClear) {
+                const editable = this.isContentEditable || this.tagName === 'TEXTAREA' ||
+                    (this.tagName === 'INPUT' && ['text', 'password', 'email', 'url', 'search',
+                        'tel', 'number'].includes(this.type));
+                if (!editable || !this.isConnected || this.readOnly ||
+                    this.matches(':disabled, [aria-disabled=true], [aria-readonly=true]'))
+                    return null;
                 this.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
                 const r = this.getBoundingClientRect();
                 this.focus();
+                if (this.getRootNode().activeElement !== this) return null;
                 const isPwd = (
                     this.tagName === 'INPUT'
                     && (this.type || '').toLowerCase() === 'password'
                 );
                 if (doClear) {
-                    if ('value' in this && typeof this.value === 'string') {
-                        const proto = Object.getPrototypeOf(this);
-                        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-                        if (desc && desc.set) { desc.set.call(this, ''); } else { this.value = ''; }
-                        this.dispatchEvent(new Event('input', {bubbles: true}));
-                    } else if (this.isContentEditable) {
-                        this.textContent = '';
-                    }
+                    if (this.isContentEditable) window.getSelection().selectAllChildren(this);
+                    else this.select();
                 }
                 return {isPassword: isPwd, x: r.left + r.width / 2, y: r.top + r.height / 2};
             }""",
             [bool(clear)],
         )
-        if isinstance(info, dict):
-            if info.get("isPassword"):
-                is_password = True
-            if info.get("x") and info.get("y"):
-                self._show_agent_cursor(float(info["x"]), float(info["y"]), click=False)
-        if text:
+        if not isinstance(info, dict):
+            raise CDPError("Target is not an editable, focused field. Take a new snapshot.")
+        if info.get("isPassword"):
+            is_password = True
+        if info.get("x") and info.get("y"):
+            self._show_agent_cursor(float(info["x"]), float(info["y"]), click=False)
+        if text or clear:
+            # Chromium replaces the selection and emits the native input event itself.
             self._page_call("Input.insertText", {"text": str(text)})
-            self._call_on_object(
-                obj_id,
-                "function() { this.dispatchEvent(new Event('input', {bubbles: true})); "
-                "this.dispatchEvent(new Event('change', {bubbles: true})); return true; }",
-            )
         if submit:
+            # Enter already performs implicit form submission. Respect pages that
+            # cancel it, handle it themselves, or use Enter to insert a newline.
             self.press_key("Enter")
-            with suppress(CDPError):
-                self._call_on_object(
-                    obj_id,
-                    "function() { if (this.form && typeof this.form.requestSubmit === 'function') "
-                    "{ this.form.requestSubmit(); } return true; }",
-                )
         return {
             "ok": True,
             "target": meta.get("ref") or selector,
@@ -710,6 +765,7 @@ class BrowserSession:
             created = client.call("Target.createTarget", {"url": target_url})
             tid = str(created.get("targetId") or "")
             self._attach_target(tid)
+            self._remember_cli_tab()
             return {"ok": True, "tab_id": tid, **self._page_meta()}
         if act == "switch":
             target = tab_id
@@ -729,6 +785,7 @@ class BrowserSession:
                 raise ValueError("Specify tab_id or matching query to switch tabs")
             client.call("Target.activateTarget", {"targetId": target})
             self._attach_target(target)
+            self._remember_cli_tab()
             return {"ok": True, "tab_id": target, **self._page_meta()}
         if act == "close":
             target = tab_id or self._target_id
@@ -739,6 +796,7 @@ class BrowserSession:
                 self._target_id = None
                 self._session_id = None
                 self._refs.clear()
+                self._remember_cli_tab()
             return {"ok": True, "closed_tab_id": target}
         raise ValueError("action must be list, new, switch, or close")
 
@@ -796,23 +854,17 @@ class BrowserSession:
         include_base64: bool = False,
     ) -> dict[str, Any]:
         """Optional visual capture; Tier 1 browsing never requires screenshots."""
-        out_root = Path(output_dir).resolve()
-        out_root.mkdir(parents=True, exist_ok=True)
-        safe_name = Path(filename).name if filename else f"browser-{int(time.time() * 1000)}.png"
+        safe_name = filename or f"browser-{time.time_ns()}.png"
         if not safe_name.lower().endswith(".png"):
             safe_name += ".png"
-        if safe_name.startswith(".") or "/" in safe_name or "\\" in safe_name:
-            raise ValueError("Invalid screenshot filename")
-        dest = (out_root / safe_name).resolve()
-        if not dest.is_relative_to(out_root):
-            raise ValueError("Screenshot path escapes output directory")
+        dest = screenshot_path(output_dir, safe_name)
         params: dict[str, Any] = {"format": "png"}
         if full_page:
             params["captureBeyondViewport"] = True
         res = self._page_call("Page.captureScreenshot", params, timeout=25.0)
         b64 = str(res.get("data") or "")
-        raw = base64.b64decode(b64)
-        dest.write_bytes(raw)
+        raw = base64.b64decode(b64, validate=True)
+        save_screenshot(dest, raw)
         payload: dict[str, Any] = {
             "ok": True,
             "path": str(dest),
@@ -824,7 +876,7 @@ class BrowserSession:
             payload["data"] = b64
         return payload
 
-    def close(self, *, stop_browser: bool = False) -> dict[str, Any]:
+    def close(self, *, stop_browser: bool = False, forget_tab: bool = False) -> dict[str, Any]:
         if self._client is not None:
             with suppress(Exception):
                 self._client.close()
@@ -832,5 +884,7 @@ class BrowserSession:
         self._target_id = None
         self._session_id = None
         self._refs.clear()
+        if forget_tab or stop_browser:
+            self._remember_cli_tab()
         stopped = stop_managed_browser(self._state_dir) if stop_browser else False
         return {"ok": True, "stopped_managed_browser": stopped}
