@@ -237,7 +237,11 @@ def _consume_stream_activity(
             event = json.loads(line)
         except ValueError:
             continue
-        item = event.get("item", {})
+        if not isinstance(event, dict):
+            continue
+        item = event.get("item")
+        if not isinstance(item, dict):
+            continue
         kind = item.get("type")
         if not judge and kind in {"command_execution", "file_change", "web_search"}:
             label = {
