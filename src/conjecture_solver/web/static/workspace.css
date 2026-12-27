@@ -653,8 +653,13 @@ wa-split-panel.project-layout::part(divider):hover {
   flex: 1; min-height: 160px; height: auto; max-height: none; overflow: auto;
   padding: 20px 5px 12px 0; scrollbar-width: thin;
   scrollbar-color: var(--border-strong, #dcdde7) transparent;
+  contain: layout style paint;
 }
-.message { margin-bottom: 26px; }
+.message {
+  margin-bottom: 26px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
 .message-role {
   display: block; font-size: var(--text-xs, 12px); text-transform: uppercase;
   letter-spacing: 1.1px; color: var(--text-muted, var(--muted)); margin-bottom: 9px;
