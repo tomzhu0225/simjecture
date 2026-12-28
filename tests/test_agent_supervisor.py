@@ -713,3 +713,90 @@ def test_review_handoff_records_effective_status_and_unknown_native_usage(tmp_pa
     assert receipt["interruption_reason"] == "review_handoff"
     assert receipt["usage"] is None and receipt["missing_usage"]
     assert supervisor.state["usage_unreported_threads"] == {"synthetic-thread": "worker"}
+
+
+def test_consume_stream_activity_ignores_non_dict_json_lines(tmp_path):
+    from conjecture_solver.supervisor_launch import _consume_stream_activity
+
+    root = tmp_path / "campaign"
+    root.mkdir()
+    args = argparse.Namespace(
+        campaign=root,
+        state_dir=root / "supervisor",
+        wall_seconds=30,
+        turn_seconds=5,
+        backend="agy",
+        model="fixture",
+        judge_model="fixture",
+        executable="agy",
+        workflow="frontier",
+    )
+    supervisor = AgentSupervisor(args)
+    directory = supervisor.directory / "turn-00001"
+    directory.mkdir()
+    response_path = directory / "response.json"
+    response_path.write_text(
+        "\n".join(
+            [
+                json.dumps(["--output-format", "stream-json"]),
+                json.dumps("plain-string"),
+                json.dumps(42),
+                json.dumps(None),
+                json.dumps({"type": "item.started", "item": None}),
+                json.dumps({"type": "item.started", "item": ["not-a-dict"]}),
+                json.dumps({"type": "item.started", "item": {"type": "command_execution"}}),
+            ]
+        )
+        + "\n"
+    )
+
+    observed, offset, pending = _consume_stream_activity(
+        supervisor,
+        directory,
+        judge=False,
+        observed_bytes=0,
+        stream_offset=0,
+        pending_line="",
+    )
+    assert observed == response_path.stat().st_size
+    assert offset == observed
+    assert pending == ""
+    assert supervisor.state["output_bytes"] == observed
+    assert supervisor.state["activity"] == "Running a command"
+
+
+def test_launch_handles_live_non_dict_json_stdout_and_codex_usage(tmp_path):
+    root = tmp_path / "campaign"
+    root.mkdir()
+    executable = tmp_path / "slow-array-fixture"
+    executable.write_text(
+        _python_s_shebang()
+        + "import json, sys, time\n"
+        "print(json.dumps(sys.argv[1:]), flush=True)\n"
+        "print(json.dumps({'type': 'thread.started', 'thread_id': 'th-1'}), flush=True)\n"
+        "print(json.dumps({'type': 'turn.completed', 'usage': "
+        "{'input_tokens': 3, 'output_tokens': 5}}), flush=True)\n"
+        "time.sleep(0.1)\n"
+    )
+    executable.chmod(0o755)
+    args = argparse.Namespace(
+        campaign=root,
+        state_dir=root / "supervisor",
+        wall_seconds=30,
+        turn_seconds=5,
+        launch_poll_seconds=0.01,
+        backend="codex",
+        model="fixture",
+        judge_model="fixture",
+        executable=str(executable),
+        workflow="frontier",
+    )
+    supervisor = AgentSupervisor(args)
+    directory = supervisor.directory / "turn-00001"
+    directory.mkdir()
+    assert supervisor.launch(directory, "Non-dict JSON stream fixture.") == 0
+    assert supervisor.state["worker_cursor"] == "th-1"
+    assert supervisor.state["usage_by_thread"]["th-1"] == {
+        "input_tokens": 3,
+        "output_tokens": 5,
+    }

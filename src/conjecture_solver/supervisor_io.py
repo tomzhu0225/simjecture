@@ -726,6 +726,8 @@ def record_launch_usage(
                 event = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(event, dict):
+                continue
             if event.get("type") == "thread.started" and event.get("thread_id"):
                 thread_id = event["thread_id"]
             if event.get("type") == "turn.completed":
