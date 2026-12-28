@@ -39,6 +39,7 @@ const CSS_BUNDLES = [
       "workspace.css",
       "account-rail.css",
       "workspace-composer.css",
+      "workspace-dual-agent.css",
       "workspace-projects.css",
       "workspace-home.css",
       "workspace-tour.css",

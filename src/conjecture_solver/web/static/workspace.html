@@ -768,8 +768,136 @@
                           <option value="divide_and_conquer" data-i18n="workspace.swarm.strategy.divide_and_conquer">Divide &amp; conquer</option>
                         </select>
                       </div>
+                      <div id="dual-agent-control" class="dual-agent-control" hidden>
+                        <label class="dual-agent-toggle">
+                          <input id="conversation-dual-agent" type="checkbox" />
+                          <span data-i18n="workspace.dual.enable">Enable Agent 2</span>
+                          <span class="dual-agent-badge" id="dual-agent-active-badge" hidden data-i18n="workspace.dual.active">On</span>
+                        </label>
+                        <div id="dual-agent-panel" class="dual-agent-panel" hidden>
+                          <div class="dual-agent-fields">
+                            <div>
+                              <label for="conversation-backend-2" data-i18n="workspace.dual.agent2">Agent 2</label>
+                              <select id="conversation-backend-2"></select>
+                            </div>
+                            <div class="dual-model-control">
+                              <label for="conversation-model-2" data-i18n="ui.model">Model</label>
+                              <select id="conversation-model-2"></select>
+                              <small id="dual-model-status" role="status"></small>
+                              <button type="button" class="quiet" id="dual-model-retry" hidden data-i18n="workspace.dual.retry">Retry</button>
+                            </div>
+                            <div id="custom-model-control-2" hidden>
+                              <label for="custom-model-2" data-i18n="ui.model-id">Model ID</label>
+                              <input id="custom-model-2" placeholder="Exact model ID" data-i18n-placeholder="ui.exact-model-id" />
+                            </div>
+                            <div>
+                              <label for="conversation-effort-2" data-i18n="ui.reasoning-effort">Reasoning effort</label>
+                              <select id="conversation-effort-2"></select>
+                            </div>
+                            <div id="swarm-mode-control-2">
+                              <label for="conversation-swarm-2" data-i18n="workspace.swarm.modeLabel">Swarm</label>
+                              <select id="conversation-swarm-2"></select>
+                            </div>
+                          </div>
+                          <div class="dual-mode-heading">
+                            <span id="dual-mode-title" data-i18n="workspace.dual.modes">Collaboration</span>
+                            <span class="dual-agent-key" id="dual-agent-key"></span>
+                          </div>
+                          <div class="dual-agent-modes" role="group" aria-labelledby="dual-mode-title">
+                            <button type="button" class="dual-mode-card is-active" data-dual-mode="adversarial" aria-pressed="true"
+                              aria-controls="dual-opts-adversarial" aria-describedby="dual-help-adversarial">
+                              <span class="dual-mode-head">
+                                <span aria-hidden="true">⚔️</span>
+                                <span class="dual-mode-name" data-i18n="workspace.dual.adversarial">Review loop</span>
+                              </span>
+                              <span class="dual-mode-diagram" id="dual-diagram-adversarial"></span>
+                            </button>
+                            <button type="button" class="dual-mode-card" data-dual-mode="parallel_judge" aria-pressed="false"
+                              aria-controls="dual-opts-parallel" aria-describedby="dual-help-parallel">
+                              <span class="dual-mode-head">
+                                <span aria-hidden="true">⚖️</span>
+                                <span class="dual-mode-name" data-i18n="workspace.dual.parallel">Parallel + judge</span>
+                              </span>
+                              <span class="dual-mode-diagram" id="dual-diagram-parallel"></span>
+                            </button>
+                            <button type="button" class="dual-mode-card" data-dual-mode="pipeline" aria-pressed="false"
+                              aria-controls="dual-opts-pipeline" aria-describedby="dual-help-pipeline">
+                              <span class="dual-mode-head">
+                                <span aria-hidden="true">🔗</span>
+                                <span class="dual-mode-name" data-i18n="workspace.dual.pipeline">Relay</span>
+                              </span>
+                              <span class="dual-mode-diagram" id="dual-diagram-pipeline"></span>
+                            </button>
+                          </div>
+                          <p class="dual-mode-help" id="dual-mode-help" aria-live="polite" aria-atomic="true">
+                            <span id="dual-help-adversarial" data-i18n="workspace.dual.adversarialHelp">Rounds start after the draft.</span>
+                            <span id="dual-help-parallel" hidden data-i18n="workspace.dual.parallelHelp">The judge merges independent answers.</span>
+                            <span id="dual-help-pipeline" hidden data-i18n="workspace.dual.pipelineHelp">One agent can cover several steps.</span>
+                          </p>
+                          <div id="dual-opts-adversarial" class="dual-mode-opts">
+                            <div class="dual-opt-row">
+                              <label for="dual-adv-first" data-i18n="workspace.dual.first">Drafted by</label>
+                              <select id="dual-adv-first">
+                                <option value="1" selected data-i18n="workspace.dual.agent1">Agent 1</option>
+                                <option value="2" data-i18n="workspace.dual.agent2">Agent 2</option>
+                              </select>
+                            </div>
+                            <div class="dual-opt-row">
+                              <label for="dual-adv-rounds" data-i18n="workspace.dual.rounds">Rounds</label>
+                              <select id="dual-adv-rounds">
+                                <option value="1">1</option>
+                                <option value="2" selected>2</option>
+                                <option value="3">3</option>
+                                <option value="4">4</option>
+                                <option value="5">5</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div id="dual-opts-parallel" class="dual-mode-opts" hidden>
+                            <div class="dual-opt-row">
+                              <label for="dual-par-judge" data-i18n="workspace.dual.arbiter">Judge</label>
+                              <select id="dual-par-judge">
+                                <option value="1" data-i18n="workspace.dual.agent1">Agent 1</option>
+                                <option value="2" selected data-i18n="workspace.dual.agent2">Agent 2</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div id="dual-opts-pipeline" class="dual-mode-opts" hidden>
+                            <div class="dual-opt-row">
+                              <label for="dual-pipe-front" data-i18n="workspace.dual.plan">Plan</label>
+                              <select id="dual-pipe-front">
+                                <option value="1" selected data-i18n="workspace.dual.agent1">Agent 1</option>
+                                <option value="2" data-i18n="workspace.dual.agent2">Agent 2</option>
+                              </select>
+                            </div>
+                            <div class="dual-opt-row">
+                              <label for="dual-pipe-back" data-i18n="workspace.dual.run">Code &amp; run</label>
+                              <select id="dual-pipe-back">
+                                <option value="1" data-i18n="workspace.dual.agent1">Agent 1</option>
+                                <option value="2" selected data-i18n="workspace.dual.agent2">Agent 2</option>
+                              </select>
+                            </div>
+                            <div class="dual-opt-row">
+                              <label for="dual-pipe-review" data-i18n="workspace.dual.verify">Verify</label>
+                              <select id="dual-pipe-review">
+                                <option value="1" selected data-i18n="workspace.dual.agent1">Agent 1</option>
+                                <option value="2" data-i18n="workspace.dual.agent2">Agent 2</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div class="dual-preferences" role="group" aria-labelledby="dual-preferences-title">
+                            <span id="dual-preferences-title" data-i18n="workspace.dual.preferences">Agent preferences (optional)</span>
+                            <label id="dual-preference-label-1" for="dual-preference-1" class="dual-key-item"></label>
+                            <textarea id="dual-preference-1" rows="1" maxlength="2000" autocomplete="off"
+                              placeholder="e.g. Be rigorous" data-i18n-placeholder="workspace.dual.example1"></textarea>
+                            <label id="dual-preference-label-2" for="dual-preference-2" class="dual-key-item"></label>
+                            <textarea id="dual-preference-2" rows="1" maxlength="2000" autocomplete="off"
+                              placeholder="e.g. Explore new ideas" data-i18n-placeholder="workspace.dual.example2"></textarea>
+                          </div>
+                        </div>
+                      </div>
                       <div id="bulk-model-controls" hidden>
-                        <button id="apply-bulk-model" class="secondary" type="button" disabled data-i18n="workspace.applyBulkModel" data-i18n-title="workspace.applyBulkModelTitle" title="Apply this agent, model, and reasoning effort to all conversations in this workspace. Running turns keep their current settings.">Apply to all</button>
+                        <button id="apply-bulk-model" class="secondary" type="button" disabled data-i18n="workspace.applyBulkModel" data-i18n-title="workspace.applyBulkModelTitle" title="Copy Agent 1’s model settings and Agent 2’s setup to existing chats. Agent 1’s swarm stays per chat. Agent 2 syncs in this browser only. When off, only its switch is copied.">Apply to all</button>
                       </div>
                       <button
                         id="refresh-models"

@@ -1,3 +1,4 @@
+import { dualAgent } from "./dual-agent.ts";
 import { captureMessage } from "../shared/composer-message.ts";
 import { safeParseJson } from "../shared/api.ts";
 import { icon } from "../shared/icons.ts";
@@ -1438,6 +1439,7 @@ export async function send(): Promise<void> {
   if (!project || !activeProject || isProjectReadonly(activeProject) || currentState.loadingProjectId) return;
   if (!attachmentsReady(project)) return;
   const captured = captureMessage(project, draft);
+  const collaboration = dualAgent?.getPayload(activeProject);
   const { message } = captured.payload;
   if (!message) return;
 
@@ -1474,7 +1476,9 @@ export async function send(): Promise<void> {
     // Navigation and new typing may happen while either request is pending.
     await h.saveConversationAgent("conversation", { onlyIfChanged: true });
     cancelScheduledPrewarm();
-    await api("message", captured.payload);
+    await api("message", collaboration
+      ? { ...captured.payload, dual_agent: collaboration }
+      : captured.payload);
     accepted = true;
     captured.clear();
     if (hostedStreamErrorProjectId === project) {
@@ -1780,6 +1784,7 @@ export function submitQuickStart(
     const currentState = ws();
     const request = currentState.projectRequest;
     if (!message && !stagedFiles.length) return;
+    const selection = dualAgent?.snapshot(null);
     const agent = await h.saveConversationAgent("home");
     if (request !== currentState.projectRequest) return;
     const knowledge = (globalThis as unknown as {
@@ -1805,6 +1810,7 @@ export function submitQuickStart(
       collection: projectsOrg()?.selected?.(),
       knowledge_sources: knowledge?.selection?.(),
     });
+    if (selection) dualAgent?.commitDraft(p, selection);
     if (stagedFiles.length) {
       const result = await uploadFilesList(p.id, stagedFiles, { fileReaderFactory, refresh: false });
       if (result.failed && message) chatDrafts.set(p.id, message);

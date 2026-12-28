@@ -47,6 +47,10 @@ During an **Autonomous study**, agents design experiments, check numerical contr
 
 More detail: [research loop](https://drawingsword.com/simjecture/concepts/research-loop.html) · [evidence and review](https://drawingsword.com/simjecture/concepts/evidence-and-claims.html) · [director oversight](https://drawingsword.com/simjecture/how-to/minimal-oversight.html#instrument-registration-recovery).
 
+**Two agents in a local chat.** Open the model picker and select **Enable Agent 2**. Choose a model and swarm strategy for each agent, then pick **Review loop** (draft and alternate reviews and revisions), **Parallel + judge** (two answers followed by a synthesis), or **Relay** (assign planning, implementation and verification). Optional preferences go to the selected agent at each of its stages. Both agents can access the same project files. Parallel answers work best for read-only tasks.
+
+Agent 2 settings stay with this conversation in this browser. **Apply to all** copies them to existing chats in the workspace. With Agent 2 off, only its switch is copied. Agent 1’s swarm setting stays per chat. Each stage makes a separate model call and saves its prompt in the local turn directory. Keep secrets out of preferences. [Desktop preview](media/dual-agent/desktop.png) · [Narrow preview](media/dual-agent/narrow.png)
+
 ## Persistent sessions, linked folders & `/btw`
 
 **Warm session pool.** Agent sessions stay pre-warmed in memory instead of restarting and reloading context on every turn, making follow-ups and mid-run steering immediate.

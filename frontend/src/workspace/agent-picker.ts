@@ -1,3 +1,4 @@
+import { dualAgent, initDualAgent } from "./dual-agent.ts";
 import {
   $,
   action,
@@ -62,6 +63,7 @@ export function mountHomeAgent(): void {
   if (!source || !host) return;
   const copy = source.cloneNode(true) as HTMLElement;
   copy.querySelector("#bulk-model-controls")?.remove();
+  copy.querySelector("#dual-agent-control")?.remove();
   const ids: Record<string, string> = {
     "conversation-backend": "home-backend",
     "conversation-model": "home-model",
@@ -141,7 +143,19 @@ function syncEffortOptions(
   }
 }
 
-interface ModelsResponse {
+function localEffort(select: HTMLSelectElement, backend: string, desired: string): string {
+  if (backend === "agy") {
+    select.replaceChildren(SimjectureI18n.bindText(new Option("", ""), () =>
+      SimjectureI18n.t("workspace.dual.fixedEffort"),
+    ));
+  } else {
+    syncEffortOptions(select, null, desired);
+  }
+  select.disabled = backend === "agy" || ws().readonly;
+  return select.value;
+}
+
+export interface ModelsResponse {
   models: Array<{ id: string; name: string }>;
   default?: string;
   note?: unknown;
@@ -202,6 +216,7 @@ export async function renderAgent(
     );
     controls.backend.value = selected;
   }
+  if (!hostedMode) localEffort(controls.effort, selected, "");
   controls.model.replaceChildren(
     SimjectureI18n.bindText(new Option("", ""), () =>
       SimjectureI18n.t("ui.loading-model-choices"),
@@ -310,9 +325,7 @@ export async function renderAgent(
     controls.effort.disabled =
       currentState.readonly || !hostedCanChangeEffort || allowedEfforts.length === 0;
   } else {
-    syncEffortOptions(controls.effort, null, current?.reasoning_effort || "");
-    controls.effort.disabled = selected === "agy" || currentState.readonly;
-    if (selected === "agy") controls.effort.value = "";
+    localEffort(controls.effort, selected, current?.reasoning_effort || "");
   }
   if (controls.swarm) {
     controls.swarm.value = home
@@ -480,6 +493,8 @@ export function initAgentPickerUi(): void {
     globalThis.WorkspaceComposer?.mount(quickStart, firstRequest, homeControls, "home");
   }
 
+  if (!isHosted() && $("dual-agent-control")) initDualAgent(localEffort);
+
   const bulkBtn = $<HTMLButtonElement>("apply-bulk-model");
   if (bulkBtn) {
     bulkBtn.onclick = async () => {
@@ -487,7 +502,14 @@ export function initAgentPickerUi(): void {
       bulkAgentPending = true;
       bulkBtn.disabled = true;
       try {
+        const selection = dualAgent?.snapshot(ws().project);
         await saveConversationAgent("conversation", { updateAll: true });
+        if (selection && dualAgent) {
+          await workspaceHooks.reloadProjects();
+          if (!dualAgent.applyToAll(ws().projects, selection)) {
+            throw new Error(SimjectureI18n.t("workspace.dual.storageError"));
+          }
+        }
         toast(SimjectureI18n.message("workspace.bulkModelSaved"));
       } catch (error) {
         toast(error instanceof Error ? error.message : String(error), true);

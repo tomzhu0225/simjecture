@@ -47,6 +47,10 @@ v0.9.0 默认开启**多智能体并行集群（Swarm）**。主代理可以按�
 
 更多说明：[研究循环](https://drawingsword.com/simjecture/concepts/research-loop.html) · [证据与评审](https://drawingsword.com/simjecture/concepts/evidence-and-claims.html) · [督导与预算控制](https://drawingsword.com/simjecture/how-to/minimal-oversight.html#instrument-registration-recovery)。
 
+**本地双智能体协同。** 在模型选择器里勾选「开启智能体 2」，分别配置模型和蜂群策略，再选择「对抗迭代」（起草后交替审查和修订）、「并行仲裁」（各自作答再由一方整合）或「分工接力」（分配设计、执行和验收）。两个偏好栏可留空。每个阶段只向执行该阶段的智能体附加对应偏好。双方共享项目文件，建议在只读任务中使用并行仲裁。
+
+智能体 2 的设置在当前浏览器中按对话保存。「应用到全部」会同步到当前工作区的已有对话。关闭智能体 2 时只同步开关，智能体 1 的蜂群策略始终按对话保留。每个阶段都会单独调用模型，并在本机保存提示词，请勿在偏好中填写密钥。[桌面预览](media/dual-agent/desktop.png) · [窄屏预览](media/dual-agent/narrow.png)
+
 ## 常驻会话池、本地关联目录与 `/btw`
 
 **常驻会话池。** 智能体会话常驻内存并提前预热，不再每轮冷启动重载上下文，追问与中途转向可以即时续接。

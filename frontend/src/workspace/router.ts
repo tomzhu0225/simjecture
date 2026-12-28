@@ -1,3 +1,4 @@
+import { dualAgent } from "./dual-agent.ts";
 import type { WaTabElement, WaTabGroupElement } from "../../types/webawesome.d.ts";
 import { scrollIntoViewSafe } from "../shared/motion.ts";
 import { setProjectLoadingState } from "./projects.ts";
@@ -223,6 +224,8 @@ export function view(rawName: string): void {
     globalThis.WorkspacePanels?.set("left", true);
   }
   currentState.view = name;
+  if (name === "home") dualAgent?.activate(null);
+  if (name === "project" && !currentState.loadingProjectId) dualAgent?.activate(currentState.project);
   h.syncInspectorMode();
   const rightToggle = $("right-sidebar-toggle");
   if (rightToggle) rightToggle.hidden = name !== "project";

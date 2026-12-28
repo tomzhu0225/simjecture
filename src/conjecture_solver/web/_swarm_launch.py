@@ -125,6 +125,7 @@ def _launch_member_job(
 
 def _start_controller(project_dir: Path, swarm_dir: Path) -> None:
     env = os.environ.copy()
+    env.pop("SIMJECTURE_DUAL_COORDINATOR", None)
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     cmd = [sys.executable, "-m", "conjecture_solver.web.swarm", "--run", str(swarm_dir)]
@@ -192,6 +193,34 @@ def _wait_for_swarm(
         time_mod.sleep(min(delay, max(0.0, deadline - time_mod.monotonic())))
 
 
+def _dual_coordinator(project_dir: Path, project: dict[str, Any]) -> dict[str, str]:
+    """Resolve the calling stage's public model settings, never its credentials."""
+    turn = str(project.get("active_turn") or "")
+    context = os.environ.get("SIMJECTURE_DUAL_COORDINATOR", "")
+    if not context or not turn.isdecimal():
+        return {}
+    directory = project_dir / "turns" / turn
+    read_fn = _bound("read", read)
+    if context == f"{project_dir.name}/{turn}/2":
+        agent = read_fn(directory / "dual-agent-config.json")["dual_agent"]["agent2"]
+    elif context == f"{project_dir.name}/{turn}/1":
+        agent = read_fn(directory / "request.json")["agent"]
+    else:
+        return {}
+    return {key: agent.get(key) or "" for key in ("backend", "model", "reasoning_effort")}
+
+
+def _inherit_coordinator(member: Any, coordinator: dict[str, str]) -> None:
+    if not coordinator or (member.backend and member.backend != coordinator["backend"]):
+        return
+    member.backend = coordinator["backend"]
+    member.model = member.model or coordinator["model"]
+    if member.backend == "agy":
+        member.reasoning_effort = ""
+    elif member.reasoning_effort is None:
+        member.reasoning_effort = coordinator["reasoning_effort"]
+
+
 def launch_swarm(workspace: Any, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Validate, persist, and launch a coordinated multi-agent swarm with DAG controller."""
     validate_fn = _bound("_validate_swarm_spec", validate_swarm_spec)
@@ -205,7 +234,9 @@ def launch_swarm(workspace: Any, project_id: str, payload: dict[str, Any]) -> di
     spec, stages = validate_fn(payload)
     project_dir = workspace.directory(project_id).resolve()
     project = read_fn(project_dir / "project.json")
+    coordinator = _dual_coordinator(project_dir, project)
     for member in spec.members:
+        _inherit_coordinator(member, coordinator)
         inputs_fn(project_dir, member.input_files)
         override = dict(project)
         if member.backend or member.model or member.reasoning_effort is not None:
@@ -266,6 +297,7 @@ def launch_swarm(workspace: Any, project_id: str, payload: dict[str, Any]) -> di
             "updated_at": now,
             "finished_at": None,
             "source_turn": project.get("active_turn"),
+            **({"coordinator_agent": coordinator} if coordinator else {}),
             "scientific_status": "exploration",
             "members": members,
         }
@@ -356,6 +388,7 @@ def _control_add_worker(
         record = read_fn(swarm_dir / "swarm.json")
         members = record.get("members", [])
         member_spec, stage = validate_added_member(members, worker_spec)
+        _inherit_coordinator(member_spec, record.get("coordinator_agent") or {})
         inputs_fn(project_dir, member_spec.input_files)
         entry = {
             "name": member_spec.name,

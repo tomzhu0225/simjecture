@@ -4,6 +4,8 @@ This project follows semantic versioning. Dates use ISO 8601.
 
 ## Unreleased
 
+- **Two agents in local conversations.** Run a review loop, compare parallel answers with a judge, or assign planning, coding and verification separately. The model picker supports an independent model, reasoning effort, swarm strategy and optional instructions for each agent. Agent 2 is off by default and its settings are scoped to each conversation in the current browser.
+
 ## 0.9.6rc1 - 2026-12-26
 
 **Experimental release candidate.** You can stay on [0.9.5](https://github.com/tomzhu0225/simjecture/releases/tag/v0.9.5) and wait for the stable update. To try RC1, save your work and back up important projects first. The 0.9.5 updater skips previews. Use the [RC1 installation instructions](https://github.com/tomzhu0225/simjecture/releases/tag/v0.9.6rc1) to opt in.
