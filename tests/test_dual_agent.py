@@ -1,0 +1,151 @@
+"""Local collaboration uses separate model and session settings for every stage."""
+
+import json
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from conjecture_solver import multi_agent_runner as runner
+from conjecture_solver.web import workspace_turns as turns
+from conjecture_solver.web.workspace import Workspace
+from conjecture_solver.workspace_sessions import save_session
+
+
+@pytest.fixture
+def chat(tmp_path, monkeypatch):
+    space = Workspace(tmp_path / ".workspace", runs_root=tmp_path)
+    space.save_api({"base_url": "http://127.0.0.1:1/v1", "api_key": "fixture-key"})
+    agent = {"backend": "builtin", "model": "model-one"}
+    pid = space.create({"name": "Test", "agent": agent, "knowledge_sources": []})["id"]
+    monkeypatch.setattr(space, "inventory_context", lambda: "[]")
+    monkeypatch.setattr(turns, "ws_spawn_is_default", lambda: False)
+    monkeypatch.setattr(turns, "ws_spawn", lambda *args: {})
+    return space, pid, space.directory(pid)
+
+
+def _options(mode="adversarial"):
+    return {
+        "enabled": True,
+        "mode": mode,
+        "agent2": {"backend": "builtin", "model": "model-two", "swarm_mode": "auto"},
+        "preferences": {"1": "Check the assumptions", "2": "Explore alternatives"},
+        "adversarial": {"first": "2", "rounds": 2},
+        "parallel": {"judge": "1"},
+        "pipeline": {"frontend": "2", "backend": "1", "review": "1"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("mode", "order", "start"),
+    [("adversarial", "212", 0), ("parallel_judge", "121", 1), ("pipeline", "211", 1)],
+)
+def test_collaboration_stages(chat, monkeypatch, mode, order, start):
+    space, pid, directory = chat
+    opts = _options(mode)
+    space.send(pid, {"message": "Compare estimates", "dual_agent": opts})
+    turn = next((directory / "turns").iterdir())
+    config = turn / "dual-agent-config.json"
+    assert "fixture-key" not in config.read_text()
+    assert space.project(pid)["agent"]["model"] == "model-one"
+    events = []
+    calls = {}
+    barrier = threading.Barrier(2)
+
+    def stage(**kwargs):
+        index = kwargs["stage_index"]
+        calls[index] = kwargs
+        if mode == "parallel_judge" and index < 3:
+            barrier.wait(timeout=3)
+        return f"answer-{index}"
+
+    monkeypatch.setattr(runner, "_run_stage", stage)
+    monkeypatch.setattr(runner, "emit", lambda kind, **data: events.append((kind, data)))
+    assert runner.main(["--config", str(config)]) == 0
+    assert len(calls) == len(order)
+    for index, slot in enumerate(order, start):
+        call = calls[index]
+        assert call["slot"] == slot
+        connection = json.loads(Path(call["connection_path"]).read_text())
+        assert connection["model"] == ("model-one" if slot == "1" else "model-two")
+        prompt = call["prompt_text"]
+        assert ("SWARM COORDINATION MODE IS ENABLED (auto)" in prompt) == (slot == "2")
+        for owner, preference in opts["preferences"].items():
+            assert (preference in prompt) == (owner == slot)
+            assert preference not in (turn / "prompt.txt").read_text()
+            assert preference not in (turn / "request.json").read_text()
+        if mode == "parallel_judge" and index < 3:
+            assert "answer-" not in prompt
+        elif index > start:
+            assert f"answer-{index - 1}" in prompt
+    if mode != "adversarial":
+        assert "answer-1" in calls[3]["prompt_text"]
+    assert events[-1][0] == "result"
+    assert events[-1][1]["result"].endswith(f"answer-{start + 2}")
+
+
+def test_failed_stage_stops_the_relay(chat, monkeypatch):
+    space, pid, directory = chat
+    space.send(pid, {"message": "Test", "dual_agent": _options("pipeline")})
+    config = next(directory.glob("turns/*/dual-agent-config.json"))
+    events = []
+
+    def launch(command, **kwargs):
+        session = Path(command[command.index("--session-dir") + 1])
+        assert session == config.parent / "dual-stage-1"
+        assert kwargs["env"]["SIMJECTURE_DUAL_COORDINATOR"] == f"{pid}/{config.parent.name}/2"
+        return SimpleNamespace(
+            stdout=['{"type":"result","is_error":true,"result":"failed"}'], wait=lambda: 1
+        )
+
+    monkeypatch.setattr(runner.subprocess, "Popen", launch)
+    monkeypatch.setattr(runner, "emit", lambda kind, **data: events.append(data))
+    assert runner.main(["--config", str(config)]) == 1
+    assert events[-1]["is_error"] and "failed" in events[-1]["result"]
+    assert not (config.parent / "dual-stage-2").exists()
+
+
+def test_invalid_settings_and_launch_failure_leave_no_turn(chat, monkeypatch):
+    space, pid, directory = chat
+    for invalid in (
+        {"mode": "unknown"},
+        {"adversarial": {"rounds": 6}},
+        {"pipeline": {"review": "3"}},
+        {"agent2": {"model": "bad model"}},
+    ):
+        with pytest.raises(ValueError):
+            space.send(pid, {"message": "Test", "dual_agent": _options() | invalid})
+
+    def fail(*args):
+        raise OSError("could not start")
+
+    monkeypatch.setattr(turns, "ws_spawn", fail)
+    with pytest.raises(OSError, match="could not start"):
+        space.send(pid, {"message": "Test", "dual_agent": _options()})
+    assert not list((directory / "turns").iterdir())
+    assert not list((space.root / "turn-connections").glob("*.json"))
+
+
+def test_return_to_single_agent_preserves_session_and_recent_answer(chat):
+    space, pid, directory = chat
+    config = space.project_connection(space.project(pid))
+    save_session(directory, config, cursor="existing")
+    space.send(pid, {"message": "Test", "dual_agent": _options()})
+    turn = next((directory / "turns").iterdir())
+    (turn / "events.jsonl").write_text('{"type":"result","result":"prior answer"}\n')
+    assert json.loads((directory / "agent-session.json").read_text())["cursor"] == "existing"
+    space.send(pid, {"message": "Continue", "dual_agent": {"enabled": False}})
+    latest = max((directory / "turns").iterdir())
+    assert not (latest / "dual-agent-config.json").exists()
+    prompt = (latest / "prompt.txt").read_text()
+    assert "prior answer" in prompt
+    assert "Explore alternatives" not in prompt
+
+
+def test_preferences_are_bounded_before_storage():
+    options = runner.collaboration_options(
+        {"preferences": {"1": "文" * 1999 + "📝tail", "2": " \x00 "}, "unknown": "ignored"}
+    )
+    assert options["preferences"] == {"1": "文" * 1999}
+    assert "unknown" not in options

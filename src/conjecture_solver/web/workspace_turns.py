@@ -255,7 +255,7 @@ class ConversationTurnMixin(_TurnsBase):
                 if p.parent.name != identifier
             }
             for folder, pattern in (
-                ("turn-connections", r"(?:[0-9]+|subagent-[0-9a-f]+|swarm-[a-z0-9-]+)"),
+                ("turn-connections", r"(?:[0-9]+(?:-agent2)?|subagent-[0-9a-f]+|swarm-[a-z0-9-]+)"),
                 ("connections", r"[0-9]+(?:-reviewer)?"),
             ):
                 for path in (self.root / folder).glob(f"{identifier}-*.json"):
@@ -1035,7 +1035,14 @@ class ConversationTurnMixin(_TurnsBase):
                         }
             config = self.project_connection(project)
             session = load_session(directory, config)
-            continuing = bool(session.get("cursor") or session.get("history"))
+            dual_agent = payload.get("dual_agent")
+            dual_enabled = (
+                isinstance(dual_agent, dict)
+                and dual_agent.get("enabled") is True
+                and not getattr(self, "hosted", False)
+            )
+            # Stages get the same bounded conversation history and independent CLI sessions.
+            continuing = not dual_enabled and bool(session.get("cursor") or session.get("history"))
             running = self._is_project_running(directory, excluding_pid=_excluding_pid)
             if running:
                 raise ValueError(
@@ -1104,6 +1111,7 @@ class ConversationTurnMixin(_TurnsBase):
                 ws_shutil().rmtree(turn, ignore_errors=True)
                 raise ValueError("Unknown swarm mode")
             connection = self.root / "turn-connections" / f"{identifier}-{turn.name}.json"
+            connection2: Path | None = None
             from ..interactive_flags import lean_interactive_enabled
 
             lean_interactive = lean_interactive_enabled()
@@ -1240,6 +1248,21 @@ class ConversationTurnMixin(_TurnsBase):
                     f"CURRENT USER REQUEST:\n{message}\n"
                     f"Study preparation guidance:\n{preparation}"
                 )
+            # The persistent single-agent session has not seen intervening dual turns.
+            previous_turn = str(project.get("active_turn") or "")
+            if (
+                continuing
+                and previous_turn.isdecimal()
+                and (directory / "turns" / previous_turn / "dual-agent-config.json").is_file()
+            ):
+                recent = []
+                for item in reversed(self.project(identifier)["messages"]):
+                    prior = directory / "turns" / item["turn"]
+                    if not (prior / "dual-agent-config.json").is_file():
+                        break
+                    recent.append(f"{item['role']}: {item['content']}")
+                transcript = "\n\n".join(reversed(recent))[-48000:]
+                prompt = f"Previous dual-agent conversation:\n{transcript}\n\n{prompt}"
             knowledge_hash = ""
             fallback_prompt_replacement: tuple[str, str] | None = None
             try:
@@ -1257,7 +1280,8 @@ class ConversationTurnMixin(_TurnsBase):
                 cu_allowed = browser_allowed or desktop_allowed
                 pool = self._session_pool
                 if (
-                    pool is None
+                    not dual_enabled
+                    and pool is None
                     and os.environ.get("SIMJECTURE_PERSISTENT_SESSIONS", "1") != "0"
                     and not getattr(self, "hosted", False)
                     and ws_spawn_is_default()
@@ -1271,7 +1295,8 @@ class ConversationTurnMixin(_TurnsBase):
                 ):
                     pool = self.enable_session_pool()
                 use_pool = (
-                    pool is not None
+                    not dual_enabled
+                    and pool is not None
                     and not getattr(self, "hosted", False)
                     and ws_spawn_is_default()
                 )
@@ -1344,7 +1369,7 @@ class ConversationTurnMixin(_TurnsBase):
                     prompt += agent_folders_prompt(directory / "files", attachments)
                 if frozen_conv_refs:
                     prompt += format_conversation_refs_prompt(frozen_conv_refs)
-                if swarm_mode != "off" and not getattr(self, "hosted", False):
+                if not dual_enabled and swarm_mode != "off" and not getattr(self, "hosted", False):
                     prompt += "\n" + swarm_coordination_prompt(swarm_mode)
                 # Describe the tools attached to this turn, not the software that
                 # happens to be installed on the host. The API uses its own wrappers.
@@ -1458,21 +1483,78 @@ class ConversationTurnMixin(_TurnsBase):
                     "knowledge": knowledge_hash,
                     "computer_use": cu_hash,
                 }
-                command = [
-                    sys.executable,
-                    "-m",
-                    "conjecture_solver.workspace_agent",
-                    "--provider-config",
-                    str(connection),
-                    "--prompt-file",
-                    str(turn / "prompt.txt"),
-                    "--cwd",
-                    str(agent_cwd),
-                    "--workspace",
-                    str(self.root),
-                    "--project",
-                    conv_id,
-                ]
+                if dual_enabled and isinstance(dual_agent, dict):
+                    from ..multi_agent_runner import collaboration_options
+
+                    options = collaboration_options(dual_agent)
+                    raw_a2 = dual_agent.get("agent2")
+                    if not isinstance(raw_a2, dict):
+                        raise ValueError("Invalid second agent")
+                    backend2 = text(raw_a2, "backend", 30) or agent["backend"]
+                    model2 = text(raw_a2, "model", 200) or self.models(backend2).get("default")
+                    if not model2:
+                        raise ValueError("Choose a model or enter a model ID for Agent 2")
+                    # Older clients could send a separate effort for a fixed AGY model.
+                    agent2, swarm2 = self._agent_options(
+                        {
+                            "backend": backend2,
+                            "model": model2,
+                            "reasoning_effort": ""
+                            if backend2 == "agy"
+                            else raw_a2.get("reasoning_effort") or "",
+                            "swarm_mode": raw_a2.get("swarm_mode"),
+                        }
+                    )
+                    swarm2 = swarm2 or "off"
+                    options["agent2"] = {**agent2, "swarm_mode": swarm2}
+                    config2 = self.project_connection({"agent": agent2})
+                    connection2 = connection.with_name(f"{connection.stem}-agent2.json")
+                    ws_private_json(connection2, config2)
+                    dual_cfg_path = turn / "dual-agent-config.json"
+                    ws_put(
+                        dual_cfg_path,
+                        {
+                            "prompt_file": str(turn / "prompt.txt"),
+                            "cwd": str(agent_cwd),
+                            "workspace": str(self.root),
+                            "project": conv_id,
+                            "turn_dir": str(turn),
+                            "agent1": {
+                                "connection": str(connection),
+                                "swarm_mode": swarm_mode,
+                                "label": f"智能体 1 ({agent.get('backend', 'agent1')})",
+                            },
+                            "agent2": {
+                                "connection": str(connection2),
+                                "swarm_mode": swarm2,
+                                "label": f"智能体 2 ({agent2.get('backend', 'agent2')})",
+                            },
+                            "dual_agent": options,
+                        },
+                    )
+                    command = [
+                        sys.executable,
+                        "-m",
+                        "conjecture_solver.multi_agent_runner",
+                        "--config",
+                        str(dual_cfg_path),
+                    ]
+                else:
+                    command = [
+                        sys.executable,
+                        "-m",
+                        "conjecture_solver.workspace_agent",
+                        "--provider-config",
+                        str(connection),
+                        "--prompt-file",
+                        str(turn / "prompt.txt"),
+                        "--cwd",
+                        str(agent_cwd),
+                        "--workspace",
+                        str(self.root),
+                        "--project",
+                        conv_id,
+                    ]
                 prev_bridge_hash = (
                     str(raw_session_hashes.get("bridge") or "")
                     if isinstance(raw_session_hashes, dict)
@@ -1551,9 +1633,12 @@ class ConversationTurnMixin(_TurnsBase):
                     )
                 else:
                     response = spawn_oneshot()
-                    update_session(directory, config, context_hashes=new_context_hashes)
+                    if not dual_enabled:
+                        update_session(directory, config, context_hashes=new_context_hashes)
             except Exception:
                 connection.unlink(missing_ok=True)
+                if connection2 is not None:
+                    connection2.unlink(missing_ok=True)
                 ws_shutil().rmtree(turn, ignore_errors=True)
                 raise
             record = ws_load(directory / "project.json")

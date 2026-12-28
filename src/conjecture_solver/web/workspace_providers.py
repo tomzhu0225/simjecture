@@ -421,18 +421,11 @@ class ProviderWorkspaceMixin(_ProviderBase):
                 warning=True,
             )
 
-    def select_agent(self, identifier: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    def _agent_options(self, payload: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+        """Validate a local selector without writing preferences or changing the project."""
         backend = text(payload, "backend", 30)
         model = text(payload, "model", 200)
         effort = text(payload, "reasoning_effort", 20)
-        update_all = payload.get("update_all_models", False)
-        only_if_missing = payload.get("only_if_model_missing", False)
-        if not isinstance(only_if_missing, bool) or (
-            only_if_missing and (identifier is None or update_all or not model)
-        ):
-            raise ValueError("A model fallback applies to a single conversation")
-        if not isinstance(update_all, bool) or (update_all and (identifier is None or not model)):
-            raise ValueError("Bulk agent updates require a conversation and a model")
         if backend not in {"builtin", "codex", "codex-glm", "grok", "agy"}:
             raise ValueError("Choose an API agent or an installed CLI")
         if backend != "builtin" and not ws_shutil().which(backend):
@@ -454,6 +447,19 @@ class ProviderWorkspaceMixin(_ProviderBase):
             if swarm_mode not in SWARM_MODES:
                 raise ValueError("Unknown swarm mode")
         agent = dict(backend=backend, model=model, reasoning_effort=effort)
+        return agent, swarm_mode
+
+    def select_agent(self, identifier: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        agent, swarm_mode = self._agent_options(payload)
+        model = agent["model"]
+        update_all = payload.get("update_all_models", False)
+        only_if_missing = payload.get("only_if_model_missing", False)
+        if not isinstance(only_if_missing, bool) or (
+            only_if_missing and (identifier is None or update_all or not model)
+        ):
+            raise ValueError("A model fallback applies to a single conversation")
+        if not isinstance(update_all, bool) or (update_all and (identifier is None or not model)):
+            raise ValueError("Bulk agent updates require a conversation and a model")
         with self.lock():
             if identifier is not None:
                 path = self.directory(identifier) / "project.json"

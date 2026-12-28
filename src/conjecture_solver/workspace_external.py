@@ -274,6 +274,7 @@ def run_external(
     *,
     wall_seconds: float | None = None,
     project: str | None = None,
+    session_dir: Path | None = None,
 ) -> str:
     """Reuse the native CLI supervision adapter for an interactive turn."""
     from .agent_supervisor import AgentSupervisor
@@ -320,7 +321,8 @@ def run_external(
         supervisor.record_review_identity = True
     from .workspace_sessions import load_session, update_session
 
-    session = load_session(project_dir, config) if workspace else {}
+    session_root = session_dir or project_dir
+    session = load_session(session_root, config) if workspace else {}
     if session.get("cursor"):
         supervisor.state["worker_cursor"] = session["cursor"]
     emit_event("session", resumed=bool(session.get("cursor")), backend=config["backend"])
@@ -345,7 +347,7 @@ def run_external(
         if bridge_hash:
             existing_hashes["bridge"] = bridge_hash
         update_session(
-            project_dir,
+            session_root,
             config,
             cursor=supervisor.state["worker_cursor"],
             context_hashes=existing_hashes,

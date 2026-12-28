@@ -171,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
                 workspace,
                 wall_seconds=args.wall_seconds,
                 project=args.project,
+                session_dir=args.session_dir,
             )
             extracted_title, answer = extract_and_strip_session_title(answer)
             after_brief = (
