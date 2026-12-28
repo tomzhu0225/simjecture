@@ -2,7 +2,9 @@ import { activeSpace } from "../shared/url.ts";
 import type { CollectionRecord } from "./state.ts";
 
 export function projectOrdering(get: () => CollectionRecord[], render: () => void) {
+  // i18n-technical-start: workspace storage key
   const key = "simjecture.projectOrder.v1:" + activeSpace();
+  // i18n-technical-end
   let saved: string[] = [];
   let source: string | null = null;
   let marker: HTMLElement | null = null;
@@ -80,7 +82,9 @@ export function projectOrdering(get: () => CollectionRecord[], render: () => voi
       event.stopPropagation();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
       marker = folder;
+      // i18n-technical-start: CSS drop indicator shadow
       marker.style.boxShadow = "inset 0 " + (isBelow(event) ? "-2px" : "2px") + " #839aff";
+      // i18n-technical-end
     }, true);
     folder.addEventListener("dragleave", (event) => {
       if (event.relatedTarget instanceof Node && folder.contains(event.relatedTarget)) return;
