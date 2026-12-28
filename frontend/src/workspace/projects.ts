@@ -361,6 +361,7 @@ interface WorkspaceProjectsOrgApi {
   render?: () => void;
   update?: (data: unknown) => void;
   selected?: () => string | null;
+  promote?: (id: string | null | undefined) => void;
   setSelected?: (id: string | null | undefined) => void;
 }
 
@@ -570,6 +571,8 @@ export async function openProject(id: string, signal?: AbortSignal): Promise<boo
   currentState.project = project;
   currentState.lastProjectFetchAt = Date.now();
   ++currentState.projectFetchSeq;
+  // Restoring a route on reload must preserve manual ordering.
+  if (!currentState.routing) projectsOrg()?.promote?.(project.collection);
   projectsOrg()?.setSelected?.(project.collection);
   currentState.routeStudy = window.StudyNavigation.selected(
     project,
@@ -1480,6 +1483,7 @@ export async function send(): Promise<void> {
       ? { ...captured.payload, dual_agent: collaboration }
       : captured.payload);
     accepted = true;
+    projectsOrg()?.promote?.(activeProject.collection);
     captured.clear();
     if (hostedStreamErrorProjectId === project) {
       hostedStreamErrorProjectId = null;

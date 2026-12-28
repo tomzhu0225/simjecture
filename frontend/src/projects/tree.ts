@@ -11,6 +11,7 @@ export interface TreeDeps {
   isRunning: (item: ConversationRecord | null | undefined) => boolean;
   onToggleExpand: (id: string, open: boolean) => void;
   onSelectCollection: (id: string) => void;
+  attachOrder: (folder: HTMLElement, row: HTMLElement, id: string) => void;
   attachDraggable: (node: HTMLElement, conversation: ConversationRecord) => void;
   attachMenu: (
     node: HTMLElement,
@@ -132,6 +133,7 @@ function createCollectionFolderNode(
   const count = el("span", "0", "collection-count");
   count.setAttribute("aria-hidden", "true");
   row.append(toggle, button, count);
+  deps.attachOrder(folder, row, collection.id);
   deps.attachMenu(row, collection, true);
 
   const childList = el("div", undefined, "collection-children");
