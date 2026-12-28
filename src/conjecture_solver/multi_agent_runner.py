@@ -10,10 +10,15 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
+import html
 import json
 import os
+import re
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +26,47 @@ from .web.workspace_io import SWARM_MODES, swarm_coordination_prompt
 from .workspace_paths import emit
 
 _PREFERENCE_LIMIT = 2000
+_EMIT_LOCK = threading.Lock()
+_PROC_LOCK = threading.Lock()
+_ACTIVE_PROCS: dict[int, Any] = {}
+_CANCEL_EVENT = threading.Event()
+_CLOSING_DETAILS_RE = re.compile(r"</\s*details\s*>", re.IGNORECASE)
+_FORWARDED_EVENTS = frozenset(
+    {"tool", "observation", "usage", "brief", "simulation", "file_edit", "swarm"}
+)
+
+
+def _emit(kind: str, **fields: Any) -> None:
+    with _EMIT_LOCK:
+        emit(kind, **fields)
+
+
+def _terminate_proc(proc: Any) -> None:
+    poll = getattr(proc, "poll", None)
+    if callable(poll) and poll() is not None:
+        return
+    terminate = getattr(proc, "terminate", None)
+    if callable(terminate):
+        with contextlib.suppress(OSError):
+            terminate()
+
+
+def _terminate_active_procs() -> None:
+    with _PROC_LOCK:
+        procs = list(_ACTIVE_PROCS.values())
+    for proc in procs:
+        _terminate_proc(proc)
+    for proc in procs:
+        poll = getattr(proc, "poll", None)
+        kill = getattr(proc, "kill", None)
+        if not (callable(poll) and callable(kill)):
+            continue
+        if poll() is None:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired, TypeError):
+                proc.wait(timeout=2)
+        if poll() is None:
+            with contextlib.suppress(OSError):
+                kill()
 
 
 def _preference_text(preferences: object, slot: str) -> str:
@@ -72,10 +118,11 @@ def _preference_block(preferences: object, slot: str) -> str:
     if not text:
         return ""
     return (
-        f"\n\n【用户给智能体 {slot} 的偏好】\n"
-        "请在符合当前任务和阶段职责的前提下遵循以下偏好，无需复述。\n"
+        f"\n\n[User preferences for Agent {slot}]\n"
+        "Follow these preferences when consistent with the current request and stage role; "
+        "do not repeat them verbatim.\n"
         f"{text}\n"
-        "【偏好结束】"
+        "[End preferences]"
     )
 
 
@@ -91,11 +138,13 @@ def _run_stage(
     project: str,
     turn_dir: Path,
 ) -> str:
+    if _CANCEL_EVENT.is_set():
+        raise InterruptedError("Dual-agent collaboration was stopped.")
     stage_dir = turn_dir / f"dual-stage-{stage_index}"
     stage_dir.mkdir()
     stage_prompt = stage_dir / "prompt.txt"
     stage_prompt.write_text(prompt_text, encoding="utf-8")
-    emit("status", message=f"多智能体协同 · {stage_title} 运行中…")
+    _emit("activity", state="working", label=f"Dual-agent · {stage_title}", detail="Running stage")
 
     cmd = [
         sys.executable,
@@ -124,39 +173,67 @@ def _run_stage(
         encoding="utf-8",
         errors="replace",
     )
+    proc_key = id(proc)
+    with _PROC_LOCK:
+        _ACTIVE_PROCS[proc_key] = proc
+    if _CANCEL_EVENT.is_set():
+        _terminate_proc(proc)
 
     failed = False
     final_result = ""
-    assert proc.stdout is not None
-    for raw_line in proc.stdout:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        ev_type = event.get("type")
-        if ev_type == "result":
-            failed = bool(event.get("is_error") or event.get("subtype") == "error")
-            final_result = str(event.get("result") or "")
-        elif ev_type == "status" and event.get("message"):
-            emit("status", message=f"[{stage_title}] {event['message']}")
-
-    code = proc.wait()
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            ev_type = event.get("type")
+            if ev_type == "result":
+                failed = bool(event.get("is_error") or event.get("subtype") == "error")
+                final_result = str(event.get("result") or "")
+            elif ev_type == "activity":
+                _emit(
+                    "activity",
+                    state=str(event.get("state") or "working"),
+                    label=f"{stage_title}: {event.get('label') or 'Working'}",
+                    detail=str(event.get("detail") or ""),
+                )
+            elif ev_type == "progress" and event.get("text"):
+                progress_fields = {k: v for k, v in event.items() if k not in {"type", "text"}}
+                _emit("progress", text=f"[{stage_title}] {event['text']}", **progress_fields)
+            elif ev_type == "status" and event.get("message"):
+                _emit("activity", state="working", label=stage_title, detail=str(event["message"]))
+            elif ev_type in _FORWARDED_EVENTS:
+                _emit(ev_type, **{k: v for k, v in event.items() if k != "type"})
+        code = proc.wait()
+    finally:
+        with _PROC_LOCK:
+            _ACTIVE_PROCS.pop(proc_key, None)
+    if _CANCEL_EVENT.is_set():
+        raise InterruptedError("Dual-agent collaboration was stopped.")
     if failed or code or not final_result.strip():
         reason = final_result.strip() if failed else ""
-        raise RuntimeError(f"{stage_title} 失败（退出码 {code}）：{reason or '未收到有效结果'}")
+        raise RuntimeError(
+            f"{stage_title} failed (exit code {code}): {reason or 'no valid result received'}"
+        )
     return final_result.strip()
 
 
 def _format_transcript(mode_label: str, stages: list[tuple[str, str]], final_text: str) -> str:
-    parts = [f"> **多智能体协同已完成** · {mode_label}\n"]
+    parts = [f"> **Dual-agent collaboration complete** · {mode_label}\n"]
     if len(stages) > 1:
         for title, body in stages[:-1]:
-            parts.append(f"<details>\n<summary>{title}</summary>\n\n{body}\n\n</details>\n")
+            safe_title = html.escape(title)
+            safe_body = _CLOSING_DETAILS_RE.sub("&lt;/details&gt;", body)
+            parts.append(
+                f"<details>\n<summary>{safe_title}</summary>\n\n{safe_body}\n\n</details>\n"
+            )
     parts.append(final_text)
     return "\n\n".join(parts)
 
@@ -165,6 +242,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run dual-agent collaboration turn")
     parser.add_argument("--config", required=True, type=Path)
     args = parser.parse_args(argv)
+
+    _CANCEL_EVENT.clear()
+    workspace = ""
+    project = ""
+    clean_completion = False
+    is_main_thread = threading.current_thread() is threading.main_thread()
+    prev_sigterm = None
+    prev_sigint = None
+
+    def _on_stop(_signum: int, _frame: object) -> None:
+        _CANCEL_EVENT.set()
+        _terminate_active_procs()
+        raise KeyboardInterrupt("Dual-agent collaboration was stopped.")
+
+    if is_main_thread:
+        prev_sigterm = signal.signal(signal.SIGTERM, _on_stop)
+        prev_sigint = signal.signal(signal.SIGINT, _on_stop)
 
     try:
         cfg: dict[str, Any] = json.loads(args.config.read_text(encoding="utf-8"))
@@ -210,28 +304,47 @@ def main(argv: list[str] | None = None) -> int:
 
         if mode == "parallel_judge":
             judge = "1" if str(dual.get("parallel", {}).get("judge")) == "1" else "2"
-            emit("status", message="模式 2 · 并行双盲：智能体 1 与智能体 2 正在独立作答…")
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                f1 = pool.submit(run_for, "1", 1, "独立作答 A")
-                f2 = pool.submit(run_for, "2", 2, "独立作答 B")
-                t1, out1 = f1.result()
-                t2, out2 = f2.result()
+            _emit(
+                "activity",
+                state="working",
+                label="Dual-agent · Parallel answers",
+                detail=f"{agents['1']['label']} ∥ {agents['2']['label']}",
+            )
+            pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+            try:
+                f1 = pool.submit(run_for, "1", 1, "Independent answer A")
+                f2 = pool.submit(run_for, "2", 2, "Independent answer B")
+                results: dict[
+                    concurrent.futures.Future[tuple[str, str]], tuple[str, str]
+                ] = {}
+                for done in concurrent.futures.as_completed((f1, f2)):
+                    results[done] = done.result()
+                t1, out1 = results[f1]
+                t2, out2 = results[f2]
+            except BaseException:
+                _CANCEL_EVENT.set()
+                _terminate_active_procs()
+                pool.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                pool.shutdown(wait=True)
             stages.extend([(t1, out1), (t2, out2)])
 
             judge_prompt = (
                 "---\n"
-                "【多智能体协同 · 仲裁阶段】\n"
-                "以下是由两个智能体独立生成的候选方案。请你作为仲裁者：\n"
-                "1. 对比两份方案的正确性、完整性与优缺点；\n"
-                "2. 指出其中存在的漏洞或不一致之处；\n"
-                "3. 融合双方优势，给出最终权威结论/方案。\n\n"
-                f"### 候选方案 A（{t1}）\n{out1}\n\n"
-                f"### 候选方案 B（{t2}）\n{out2}\n"
+                "[Dual-agent collaboration · Judge synthesis]\n"
+                "Below are two independent candidate responses. As the judge:\n"
+                "1. Compare their correctness, completeness, and trade-offs;\n"
+                "2. Point out any errors, missing edge cases, or contradictions;\n"
+                "3. Synthesize the best parts into a clear, authoritative final answer "
+                "(respond in the same language as the user's request).\n\n"
+                f"### Candidate A ({t1})\n{out1}\n\n"
+                f"### Candidate B ({t2})\n{out2}\n"
             )
-            tj, final_out = run_for(judge, 3, "⚖️ 最终仲裁", judge_prompt)
+            tj, final_out = run_for(judge, 3, "Judge synthesis", judge_prompt)
             stages.append((tj, final_out))
             answer = _format_transcript(
-                f"并行双盲 + 仲裁（仲裁者：{agents[judge]['label']}）", stages, final_out
+                f"Parallel + judge (judge: {agents[judge]['label']})", stages, final_out
             )
 
         elif mode == "pipeline":
@@ -242,33 +355,39 @@ def main(argv: list[str] | None = None) -> int:
 
             p1 = (
                 "---\n"
-                "【多智能体协同 · 阶段 1/3：前端（物理推导 / 方案设计）】\n"
-                "请你专注于问题分析、物理/数学推导与实施方案设计，输出清晰、可执行的设计文档与步骤，供下一阶段的后端智能体实现。"
+                "[Dual-agent collaboration · Stage 1/3: Plan (derivation & design)]\n"
+                "Focus on problem analysis, physical/mathematical derivation, and an actionable "
+                "implementation plan for the next stage (respond in the same language as the "
+                "user's request)."
             )
-            t1, out1 = run_for(front, 1, "📐 前端推导/方案", p1)
+            t1, out1 = run_for(front, 1, "Plan", p1)
             stages.append((t1, out1))
 
             p2 = (
                 "---\n"
-                "【多智能体协同 · 阶段 2/3：后端（写代码 / 跑脚本）】\n"
-                "请基于以下前端方案编写代码、运行实验/脚本并整理实际输出与结果：\n\n"
-                f"### 前端方案（{t1}）\n{out1}\n"
+                "[Dual-agent collaboration · Stage 2/3: Code & run]\n"
+                "Implement the plan below, run the required code/experiments, and report the "
+                "actual outputs and results (respond in the same language as the user's "
+                "request):\n\n"
+                f"### Plan ({t1})\n{out1}\n"
             )
-            t2, out2 = run_for(back, 2, "💻 后端编码/执行", p2)
+            t2, out2 = run_for(back, 2, "Code & run", p2)
             stages.append((t2, out2))
 
             p3 = (
                 "---\n"
-                "【多智能体协同 · 阶段 3/3：验收（审结果 / 写结论）】\n"
-                "请对照原始需求、前端方案与后端执行结果，核查是否存在偏差或遗漏，并给出最终完整结论。\n\n"
-                f"### 前端方案（{t1}）\n{out1}\n\n"
-                f"### 后端执行结果（{t2}）\n{out2}\n"
+                "[Dual-agent collaboration · Stage 3/3: Verify]\n"
+                "Check the implementation and execution results against the original request and "
+                "plan, flag any discrepancies or omissions, and deliver the final conclusion "
+                "(respond in the same language as the user's request):\n\n"
+                f"### Plan ({t1})\n{out1}\n\n"
+                f"### Execution results ({t2})\n{out2}\n"
             )
-            t3, out3 = run_for(rev, 3, "✅ 验收总结", p3)
+            t3, out3 = run_for(rev, 3, "Verify", p3)
             stages.append((t3, out3))
             answer = _format_transcript(
-                f"分工接力（{agents[front]['label']} → {agents[back]['label']} "
-                f"→ {agents[rev]['label']}）",
+                f"Relay ({agents[front]['label']} → {agents[back]['label']} "
+                f"→ {agents[rev]['label']})",
                 stages,
                 out3,
             )
@@ -279,41 +398,86 @@ def main(argv: list[str] | None = None) -> int:
             second = "1" if first == "2" else "2"
             rounds = max(1, min(5, int(adv.get("rounds") or 2)))
 
-            t0, prev_out = run_for(first, 0, "初始生成")
+            t0, prev_out = run_for(first, 0, "Draft")
             stages.append((t0, prev_out))
 
             for r in range(1, rounds + 1):
                 who = second if r % 2 == 1 else first
                 if r % 2 == 1:
-                    role_label = f"第 {r} 次对抗 · 挑刺审查"
+                    role_label = f"Round {r}/{rounds} · Review"
+                    final_clause = (
+                        " Since this is the final round, also provide the complete corrected "
+                        "final answer."
+                        if r == rounds
+                        else ""
+                    )
                     next_prompt = (
                         "---\n"
-                        f"【多智能体协同 · 第 {r}/{rounds} 次对抗（挑刺审查）】\n"
-                        "请严格审视上一轮输出，找出其中的逻辑漏洞、边界条件遗漏、物理/数学错误或可优化之处，给出具体可执行的改进建议（若为最后一轮，请同时给出修正后的完整最终答案）：\n\n"
-                        f"### 上一轮输出\n{prev_out}\n"
+                        f"[Dual-agent collaboration · Round {r}/{rounds} (Review)]\n"
+                        "Critically review the previous output for logical gaps, missing edge "
+                        "cases, physical/mathematical errors, or possible improvements, and give "
+                        f"concrete actionable feedback.{final_clause} Respond in the same "
+                        "language as the user's request.\n\n"
+                        f"### Previous output\n{prev_out}\n"
                     )
                 else:
-                    role_label = f"第 {r} 次对抗 · 修订完善"
+                    role_label = f"Round {r}/{rounds} · Revise"
                     next_prompt = (
                         "---\n"
-                        f"【多智能体协同 · 第 {r}/{rounds} 次对抗（修订完善）】\n"
-                        "请逐条审视上一轮的挑刺意见，采纳合理建议并修正原方案中的缺陷，输出更完善、可直接交付的完整答案：\n\n"
-                        f"### 上一轮挑刺意见\n{prev_out}\n"
+                        f"[Dual-agent collaboration · Round {r}/{rounds} (Revise)]\n"
+                        "Address each valid point from the critique below, fix defects in the "
+                        "previous draft, and provide a complete, polished final answer in the "
+                        "same language as the user's request.\n\n"
+                        f"### Critique\n{prev_out}\n"
                     )
                 tr, prev_out = run_for(who, r, role_label, next_prompt)
                 stages.append((tr, prev_out))
 
             answer = _format_transcript(
-                f"对抗迭代（先运行：{agents[first]['label']}，共 {rounds} 次对抗）",
+                f"Review loop (starts with {agents[first]['label']}, {rounds} "
+                f"{'round' if rounds == 1 else 'rounds'})",
                 stages,
                 prev_out,
             )
 
-        emit("result", subtype="success", result=answer)
+        clean_completion = True
+        _emit("result", subtype="success", result=answer)
         return 0
+    except KeyboardInterrupt as error:
+        _CANCEL_EVENT.set()
+        _terminate_active_procs()
+        _emit(
+            "result",
+            subtype="error",
+            is_error=True,
+            result=str(error) or "Dual-agent collaboration was stopped.",
+        )
+        return 124
     except Exception as error:
-        emit("result", subtype="error", is_error=True, result=f"多智能体协同执行失败：{error}")
+        _emit(
+            "result",
+            subtype="error",
+            is_error=True,
+            result=f"Dual-agent collaboration failed: {error}",
+        )
         return 1
+    finally:
+        _terminate_active_procs()
+        _CANCEL_EVENT.clear()
+        if is_main_thread:
+            if prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            if prev_sigint is not None:
+                signal.signal(signal.SIGINT, prev_sigint)
+        if workspace and project:
+            from .web.workspace import Workspace
+
+            ws = Workspace(Path(workspace))
+            with contextlib.suppress(OSError, ValueError):
+                ws.write_conversation(project)
+            if clean_completion:
+                with contextlib.suppress(OSError, ValueError):
+                    ws.dispatch_queued_steering(project, excluding_pid=os.getpid())
 
 
 if __name__ == "__main__":

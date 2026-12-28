@@ -212,7 +212,7 @@ function createPicker(localEffort: EffortPicker) {
     });
     const names = models.map((select, i) => {
       if (!ids[i]) return SimjectureI18n.t("workspace.dual.defaultModel");
-      return select.value === "__custom__" ? ids[i] : select.selectedOptions[0].text;
+      return select.value === "__custom__" ? ids[i] : (select.selectedOptions[0]?.text || ids[i]);
     });
     // When both agents use the same provider, keep model variants visible.
     // Keep the suffix of long names (e.g. "(High)") even in a narrow picker.
@@ -275,7 +275,7 @@ function createPicker(localEffort: EffortPicker) {
     agent.effort = localEffort(effort, agent.backend, agent.effort);
     const swarm = $<HTMLSelectElement>("conversation-swarm-2");
     const source = $<HTMLSelectElement>(scope + "-swarm") || $<HTMLSelectElement>("conversation-swarm");
-    swarm.disabled = source.disabled;
+    if (source) swarm.disabled = source.disabled;
     swarm.value = agent.swarm_mode;
     if (!swarm.value) agent.swarm_mode = swarm.value = "off";
   }

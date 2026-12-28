@@ -378,6 +378,8 @@ class ConversationTurnMixin(_TurnsBase):
             name_changed = False
             if record.get("name") in ("", "Untitled research") and turn_dir is not None:
                 req = ws_load(turn_dir / "request.json")
+                if not req and turn_dir.name.startswith("dual-stage-"):
+                    req = ws_load(turn_dir.parent / "request.json")
                 fallback = (
                     fallback_title_from_prompt(req.get("message"))
                     if isinstance(req, dict)
@@ -1013,6 +1015,28 @@ class ConversationTurnMixin(_TurnsBase):
             raise ValueError("Write a request first")
         directory = self.directory(identifier)
         conv_id = str(identifier)
+        raw_dual_agent = payload.get("dual_agent")
+        prefetched_backend2: str | None = None
+        prefetched_default_model2: str | None = None
+        if (
+            isinstance(raw_dual_agent, dict)
+            and raw_dual_agent.get("enabled") is True
+            and not getattr(self, "hosted", False)
+        ):
+            raw_a2_prefetch = raw_dual_agent.get("agent2")
+            if isinstance(raw_a2_prefetch, dict) and not text(raw_a2_prefetch, "model", 200):
+                candidate_backend2 = text(raw_a2_prefetch, "backend", 30)
+                if not candidate_backend2:
+                    peek = ws_load(directory / "project.json")
+                    if isinstance(peek, dict):
+                        peek_agent = self.normalize_agent(
+                            peek.get("agent") or self.default_agent()
+                        )
+                        candidate_backend2 = str(peek_agent.get("backend") or "")
+                if candidate_backend2 in {"builtin", "codex", "codex-glm", "grok", "agy"}:
+                    with suppress(Exception):
+                        prefetched_default_model2 = self.models(candidate_backend2).get("default")
+                        prefetched_backend2 = candidate_backend2
         with self.lock():
             project = ws_load(directory / "project.json")
             report_campaign = payload.get("report_campaign")
@@ -1491,7 +1515,11 @@ class ConversationTurnMixin(_TurnsBase):
                     if not isinstance(raw_a2, dict):
                         raise ValueError("Invalid second agent")
                     backend2 = text(raw_a2, "backend", 30) or agent["backend"]
-                    model2 = text(raw_a2, "model", 200) or self.models(backend2).get("default")
+                    model2 = text(raw_a2, "model", 200) or (
+                        prefetched_default_model2
+                        if backend2 == prefetched_backend2 and prefetched_default_model2
+                        else self.models(backend2).get("default")
+                    )
                     if not model2:
                         raise ValueError("Choose a model or enter a model ID for Agent 2")
                     # Older clients could send a separate effort for a fixed AGY model.
@@ -1522,12 +1550,12 @@ class ConversationTurnMixin(_TurnsBase):
                             "agent1": {
                                 "connection": str(connection),
                                 "swarm_mode": swarm_mode,
-                                "label": f"智能体 1 ({agent.get('backend', 'agent1')})",
+                                "label": f"Agent 1 ({agent.get('backend', 'agent1')})",
                             },
                             "agent2": {
                                 "connection": str(connection2),
                                 "swarm_mode": swarm2,
-                                "label": f"智能体 2 ({agent2.get('backend', 'agent2')})",
+                                "label": f"Agent 2 ({agent2.get('backend', 'agent2')})",
                             },
                             "dual_agent": options,
                         },

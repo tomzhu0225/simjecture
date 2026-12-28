@@ -149,3 +149,102 @@ def test_preferences_are_bounded_before_storage():
     )
     assert options["preferences"] == {"1": "文" * 1999}
     assert "unknown" not in options
+
+
+def test_stage_forwards_live_activity_and_tool_events(chat, monkeypatch):
+    space, pid, directory = chat
+    space.send(pid, {"message": "Compare estimates", "dual_agent": _options("pipeline")})
+    config = next(directory.glob("turns/*/dual-agent-config.json"))
+    events = []
+
+    def launch(command, **kwargs):
+        return SimpleNamespace(
+            stdout=[
+                json.dumps(
+                    {"type": "activity", "state": "working", "label": "Thinking", "detail": "step"}
+                ),
+                json.dumps({"type": "tool", "name": "read_file", "arguments": {"path": "a.py"}}),
+                json.dumps({"type": "progress", "time": 1.0, "text": "halfway"}),
+                json.dumps({"type": "usage", "input_tokens": 10, "output_tokens": 5}),
+                json.dumps({"type": "result", "subtype": "success", "result": "ok"}),
+            ],
+            wait=lambda: 0,
+        )
+
+    monkeypatch.setattr(runner.subprocess, "Popen", launch)
+    monkeypatch.setattr(runner, "emit", lambda kind, **data: events.append((kind, data)))
+    assert runner.main(["--config", str(config)]) == 0
+    kinds = [kind for kind, _ in events]
+    assert "status" not in kinds
+    assert "activity" in kinds
+    assert "tool" in kinds
+    assert "progress" in kinds
+    assert "usage" in kinds
+    assert any("Plan" in data.get("label", "") for kind, data in events if kind == "activity")
+
+
+def test_parallel_judge_terminates_sibling_on_fast_failure(chat, monkeypatch):
+    space, pid, directory = chat
+    space.send(pid, {"message": "Race check", "dual_agent": _options("parallel_judge")})
+    config = next(directory.glob("turns/*/dual-agent-config.json"))
+    events = []
+    started = threading.Event()
+    terminated = threading.Event()
+
+    class SlowProc:
+        def __init__(self):
+            self._done = False
+            self.stdout = self._lines()
+
+        def _lines(self):
+            started.set()
+            terminated.wait(timeout=3)
+            yield from ()
+
+        def poll(self):
+            return 0 if self._done else None
+
+        def terminate(self):
+            self._done = True
+            terminated.set()
+
+        def wait(self, timeout=None):
+            terminated.wait(timeout=timeout or 3)
+            return -15
+
+    def launch(command, **kwargs):
+        if kwargs["env"]["SIMJECTURE_DUAL_COORDINATOR"].endswith("/2"):
+            return SlowProc()
+        assert started.wait(timeout=3)
+        return SimpleNamespace(
+            stdout=['{"type":"result","is_error":true,"result":"boom"}'],
+            wait=lambda: 1,
+        )
+
+    monkeypatch.setattr(runner.subprocess, "Popen", launch)
+    monkeypatch.setattr(runner, "emit", lambda kind, **data: events.append((kind, data)))
+    assert runner.main(["--config", str(config)]) == 1
+    assert terminated.is_set()
+    assert events[-1][0] == "result" and events[-1][1]["is_error"]
+    assert "boom" in events[-1][1]["result"]
+
+
+def test_transcript_escapes_summary_and_closing_details_and_fallback_title(chat):
+    space, _, _ = chat
+    transcript = runner._format_transcript(
+        "Review loop",
+        [("Agent 1 <tag>", "Draft </details> text"), ("Agent 2", "Final answer")],
+        "Final answer",
+    )
+    assert "<summary>Agent 1 &lt;tag&gt;</summary>" in transcript
+    assert "&lt;/details&gt;" in transcript
+    assert transcript.count("</details>") == 1
+
+    untitled_id = space.create({"name": "", "knowledge_sources": []})["id"]
+    space.send(untitled_id, {"message": "Analyze magnetic reconnection", "dual_agent": _options()})
+    turn = next((space.directory(untitled_id) / "turns").iterdir())
+    stage = turn / "dual-stage-0"
+    stage.mkdir()
+    title = space.finalize_turn_title(untitled_id, extracted_title=None, turn_dir=stage)
+    assert title and title != "Untitled research"
+    assert "reconnection" in title.lower()
