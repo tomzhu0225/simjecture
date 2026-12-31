@@ -27,6 +27,12 @@ independent scientific review.
 | [Quantum ESPRESSO Si reference](qe_dft_reference/) | Material-specific diamond-Si DFT protocol (`vc-relax`, SCF, bands, DOS and `projwfc.x`), Bubblewrap launcher inputs, and completion-bound reassessment |
 | [Quantum ESPRESSO bcc Fe reference](qe_fe_reference/) | Collinear spin-polarized bcc-Fe protocol and reassessment record demonstrating how non-converged structural optimization (`exit_status=3`) is rejected |
 
+## Measurement choice
+
+[Two measurement plans](measurement_choice/) decide the same number of cases.
+A small offline example checks which plan preserves earlier answers and records
+the comparison in a temporary claim ledger.
+
 ## Formal proof checking with Lean
 
 These scripted commissioning examples exercise the `lean-4.24.0` capability.
