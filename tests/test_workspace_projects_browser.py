@@ -160,3 +160,33 @@ def test_standalone_conversation_and_initial_screen_file_upload(
             assert not errors
         finally:
             context.close()
+
+
+def test_project_sidebar_order(tmp_path, browser_context):
+    from playwright.sync_api import expect
+
+    app = SimjectureWebApplication(runs_root=tmp_path, scan_roots=(tmp_path,))
+    for name in ("Alpha", "Beta", "Gamma"):
+        group = app.workspace.save_collection({"name": name})
+        app.workspace.create({"name": f"Chat {name}", "collection": group["id"]})
+
+    context, _ = browser_context
+    with serve_http(app) as base:
+        page = context.new_page()
+        page.goto(f"{base}/workspace", wait_until="domcontentloaded")
+        names = page.locator("#collection-list .collection-link-name")
+        expect(names).to_have_count(3)
+        first, second, third = names.all_text_contents()
+        links = page.locator("#collection-list .collection-link")
+        links.last.drag_to(links.first, target_position={"x": 8, "y": 2})
+        expect(names).to_have_text([third, first, second])
+        page.reload(wait_until="domcontentloaded")
+        expect(names).to_have_text([third, first, second])
+        folder = page.locator("#collection-list .collection-folder").last
+        folder.locator(".collection-toggle").click()
+        folder.locator(".project-link").click(timeout=3000)
+        expect(names).to_have_text([second, third, first])
+        links.first.drag_to(links.last, target_position={"x": 8, "y": 21})
+        expect(names).to_have_text([third, first, second])
+        page.reload(wait_until="domcontentloaded")
+        expect(names).to_have_text([third, first, second])

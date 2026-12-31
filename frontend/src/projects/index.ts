@@ -1,3 +1,4 @@
+import { projectOrdering } from "./order.ts";
 import { $, el } from "../shared/dom.ts";
 import { workspaceURL } from "../shared/url.ts";
 import {
@@ -47,6 +48,7 @@ export interface WorkspaceProjectsApi {
   ): void;
   update(data: ProjectsBootstrapData): void;
   render(): void;
+  promote(id: string | null | undefined): void;
   select(id: string | null | undefined, navigate?: boolean): boolean;
   draggable(node: HTMLElement, conversation: ConversationRecord): void;
   rename(
@@ -71,6 +73,7 @@ export function createWorkspaceProjects(
   let boundDom = false;
   let spaces: WorkspaceSpace[] = [];
   let collections: CollectionRecord[] = [];
+  const order = projectOrdering(() => collections, render);
   let selected: string | null = null;
   let editing: string | null = null;
   let dragging: string | null = null;
@@ -93,7 +96,8 @@ export function createWorkspaceProjects(
 
   const isInteracting = (): boolean =>
     Boolean(
-      dragging ||
+      order.dragging() ||
+        dragging ||
         moving ||
         document.querySelector(
           ".conversation-context-menu, #organization-confirm-dialog, #rename-conversation-dialog, .folder-dialog, .refs-autocomplete",
@@ -248,6 +252,7 @@ export function createWorkspaceProjects(
   };
 
   const treeDeps: TreeDeps = {
+    attachOrder: order.attach,
     rt,
     collections: () => collections,
     selected: () => selected,
@@ -511,7 +516,7 @@ export function createWorkspaceProjects(
     if (!data || !Array.isArray(data.workspaces)) return;
     enabled = true;
     spaces = data.workspaces;
-    collections = data.collections || [];
+    collections = order.sort(data.collections || []);
     const active = new URLSearchParams(location.search).get("workspace") || "personal";
     window.WorkspaceResources?.apply(active === "personal" && !collections.length);
     const switcher = $("workspace-switcher");
@@ -533,7 +538,7 @@ export function createWorkspaceProjects(
 
   function update(data: ProjectsBootstrapData): void {
     if (!enabled) return;
-    collections = data.collections || [];
+    collections = order.sort(data.collections || []);
     spaces = data.workspaces || spaces;
     const validIds = new Set(collections.map((c) => c.id));
     let pruned = false;
@@ -693,6 +698,7 @@ export function createWorkspaceProjects(
     init,
     update,
     render,
+    promote: order.move,
     select,
     draggable,
     rename,
